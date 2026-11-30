@@ -2419,7 +2419,7 @@ TEST_CASE("dbno body (downed-fp-adult): a downed adult held lying gets the game'
     CHECK(Flags(g) == kOther);  // standing: not touched
     AdultHeld(c, g);
     CHECK(Flags(g) == (kOther | addr::kCrawlCameraBit));
-    CHECK(Lines(c, "the game's Crawl camera on (state flags were 0x00001001)") == 1);
+    CHECK(Lines(c, "the game's Crawl camera on (PlayerCamera state flags were 0x00001001)") == 1);
     // Held on: the game clearing it is answered by setting it again (counted, logged once).
     SetAs(g, "DamageLStand", 0.0f);
     RunFrame(c, g, 1116);

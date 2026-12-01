@@ -4037,8 +4037,27 @@ class FullBuildTest(unittest.TestCase):
         self.assertEqual(found["files"], {5: ["Adult"]})
         self.assertEqual(found["numbers"], {5: 7})
         self.assertIsNone(found["colours"])
-        m = build.build(self.romfs, mod, log=lambda *_: None, tunics=["red"], look_copies=0, characters=found)
+        # G4 (g4-charsel-step2): build() hands native_copy the characters' real Players (made there: test_native_copy),
+        # per age the character has a model for, with its puppet's project, clips, cloth and heaps.
+        asked = {}
+        real_add = build.native_copy.add_native_copies
+
+        def add(*a, **k):
+            asked.update(k)
+            return real_add(*a, **k)
+        build.native_copy.add_native_copies = add
+        try:
+            m = build.build(self.romfs, mod, log=lambda *_: None, tunics=["red"], look_copies=0, characters=found)
+        finally:
+            build.native_copy.add_native_copies = real_add
         actors = {a["actor"]: a for a in m["actors"]}
+        self.assertEqual(asked["projects"], {"Adult": "CoopLink_Adult", "Child": "CoopLink_Child"})
+        self.assertEqual(list(asked["characters"]), ["Adult"])   # no Child model file
+        (c,) = asked["characters"]["Adult"]
+        self.assertEqual((c["file"], c["project"]), (5, "Player_Adult_C005"))
+        self.assertEqual(c["heaps"], {"InstanceHeapSize": 0x7000000, "PreActorRenderInfoHeapSize": 0x60000})
+        self.assertIsNone(c["cloth_path"])   # (the mod has no cloth file for it: Link's cloth)
+        self.assertIsInstance(c["params"], dict)
         self.assertEqual(actors["CoopPuppet_Adult_C005"]["character"], 5)
         self.assertEqual(actors["CoopPuppet_Adult_C005"]["model"], "Player_Adult_C005")
         self.assertIsNone(actors["CoopPuppet_Adult_C005"]["tunic"])

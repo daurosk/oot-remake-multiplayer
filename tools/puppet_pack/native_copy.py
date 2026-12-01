@@ -59,6 +59,15 @@ copy above with what the puppet's `_Pvp` copy has (build.py add_pvp / pvp_sensor
 Its own files get the size-table room of the game files they are cut from (add_native_copies, build.chain_entry).
 
 Read from the pack, never guessed: build() calls this with the members of the romfs's own `Player_<Age>.pack.zs`.
+
+**G4, a Character Select character's real Player** (`CoopNative_<Age>_C<nnn>`, only in a pack made with that mod): the
+same copy, made from the same game pack with three of the character's own pieces, the ones its puppet
+`CoopPuppet_<Age>_C<nnn>` has (build.py): its ModelInfo names the character's model project `Player_<Age>_C<nnn>`
+(the mod's model; its hook only redirects the exact project `Player_<Age>`, so the viewer's own pick never replaces
+it), its AnimationParams are the mod's retargeted ones with the character's own clip sets (build.character_own_sets),
+and its ControllerSet's ClothList names the character's cloth (build.character_cloth) when the mod has one. Its
+ActorInfo row has at least the mod's heaps (characters.json actor_heaps: up to 685 bones); a heap still too small makes
+the game refuse or time out the actor, and the module then shows that character as its puppet (Director::NativeFails).
 """
 
 from . import byml
@@ -94,8 +103,10 @@ class NativeCopyError(Exception):
 PVP_SUFFIX = "_Pvp"  # build.PVP_SUFFIX (build imports this module: kept equal by test_native_copy)
 
 
-def native_name(age, pvp=False):
-    return NATIVE_PREFIX + age + (PVP_SUFFIX if pvp else "")
+def native_name(age, file=None, *, pvp=False):
+    """`CoopNative_<age>`, a Character Select character's `CoopNative_<age>_C<file:03d>` (G4); `pvp`: its PvP twin
+    (`..._Pvp`, rc17)."""
+    return (f"{NATIVE_PREFIX}{age}" + ("" if file is None else f"_C{file:03d}") + (PVP_SUFFIX if pvp else ""))
 
 
 def _ref(ref):
@@ -322,16 +333,28 @@ def _put(files, src, actor, doc):
     return "?" + dst
 
 
-def build_native_copy(members, age, collect, flatten, pvp_clients=None):
+def native_cloth(cs, cloth_path):
+    """G4: the merged ControllerSet `cs` with every ClothList path on `cloth_path` (a character's own cloth)."""
+    entries = [e for e in cs.get("ClothList") or () if isinstance(e, dict) and "Path" in e]
+    if not entries:
+        raise NativeCopyError("the player's ControllerSet has no ClothList path for the character's cloth")
+    cs["ClothList"] = [{**e, "Path": cloth_path} if isinstance(e, dict) and "Path" in e else e
+                       for e in cs["ClothList"]]
+    return cs
+
+
+def build_native_copy(members, age, collect, flatten, pvp_clients=None, file=None, cloth_path=None):
     """(files {member: bytes}, the ActorParam document, report {what: names}) for `CoopNative_<age>` from the
     members of the game's `Player_<age>` pack. `collect` / `flatten` are build.collect_members /
     build.flatten_actor_param (passed in: build imports this module). `pvp_clients` (build.attention_clients):
-    the PvP twin `CoopNative_<age>_Pvp` instead (the module docstring); its report's "attention" maps each
-    attention file it made to the EnemyCommon file it is cut from."""
+    the PvP twin `..._Pvp` instead (the module docstring); its report's "attention" maps each
+    attention file it made to the EnemyCommon file it is cut from. G4: `file`, a character's copy
+    `CoopNative_<age>_C<file>` (`members` then carry the character's AnimationParams); `cloth_path`, its own cloth.
+    Both together: that character's PvP twin `CoopNative_<age>_C<file>_Pvp`."""
     if age not in AGES:
         raise NativeCopyError(f"no such age {age!r}")
     pvp = pvp_clients is not None
-    actor = native_name(age, pvp)
+    actor = native_name(age, file, pvp=pvp)
     comps = dict(flatten(members, f"Player_{age}"))
     for key in ("PhysicsRef", "LifeRef", "PerceptionEmitterRef", "AffiliationRef", "DeathRef"):
         if not _ref(comps.get(key)) or _ref(comps[key]) not in members:
@@ -351,6 +374,9 @@ def build_native_copy(members, age, collect, flatten, pvp_clients=None):
         pvp_keep = {k: v for k, v in PVP_SENSORS.items()
                     if k in ("RigidBodySensorNamePathAry", "CColSensorNamePathAry")}
     cs, report = native_controller_set(members, cs_src, actor, files, pvp_keep)
+    if cloth_path:
+        cs = native_cloth(cs, cloth_path)
+        report["cloth"] = [cloth_path]
     cs["MatterRigidBodyNamePathAry"], report["matter"] = native_matter(
         members, cs.get("MatterRigidBodyNamePathAry"), actor, files)
     cs_dst = _own_path(cs_src, actor)
@@ -399,13 +425,21 @@ def native_pvp_attention(members, comps, actor, files, clients):
     return made
 
 
-def native_info_row(player_row, age, drop=("ActorName",), project=None, pvp=False):
+def native_info_row(player_row, age, drop=("ActorName",), project=None, pvp=False, file=None, heaps=None):
     """The copy's ActorInfo row: the player's (same heap and class), with its own row id (`pvp`: the PvP twin's);
-    `project`: the model project it names instead of the player's (build.link_project, R1)."""
+    `project`: the model project it names instead of the player's (build.link_project, R1; a character's, G4).
+    G4: `file`, a character's copy; `heaps` ({field: bytes}, characters.json actor_heaps): each at least that big,
+    as the character's puppet row."""
+    from .build import _num
+    from . import byml as _byml
     row = {k: v for k, v in player_row.items() if k not in drop}
-    row["__RowId"] = native_name(age, pvp)
+    row["__RowId"] = native_name(age, file, pvp=pvp)
     if project:
         row["ModelProjectName"] = project
+    for key, size in (heaps or {}).items():
+        old = row.get(key)
+        size = max(int(size), int(_num(old or 0)))
+        row[key] = type(old)(size) if isinstance(old, _byml._Num) else size
     return row
 
 
@@ -421,13 +455,16 @@ def _entry(table, members, src_paths, data, margin):
 
 
 def add_native_copies(romfs, out_romfs, dicts, table, ai_rows, new_ai, new_gai, log=print, projects=None,
-                      pvp_clients=None, client_chains=None):
+                      pvp_clients=None, client_chains=None, characters=None):
     """Writes `Pack/Actor/CoopNative_<Age>.pack.zs` for each age the romfs has, with its ActorInfo / GameActorInfo
     rows and size-table entries (as the stand-ins: build.py). `pvp_clients` (build.attention_clients, a
     `--puppet-pvp` pack): also each age's PvP twin `CoopNative_<Age>_Pvp`, its attention files sized by
     `client_chains` ({EnemyCommon file: its chain}, build.chain_entry). `projects` ({age: project}, build.write_link_projects):
     R1, a pack made with the Character Select mod: the copy's ModelInfo names that project, the game's Link model under
     a name the mod's hook never gives the viewer's own pick (it redirects the project Player_<Age>).
+    G4: `characters` ({age: [{"file", "project", "params", "cloth_path", "heaps"}]}, build.build): each character's
+    copy `CoopNative_<Age>_C<file>`, made after that age's Link copy; `params` ({member: bytes}) are its AnimationParams
+    (their size-table entries are the puppets', set before). Without its age's Link copy no character copy is made.
     Returns the manifest's "native_copies" list
     [{"actor", "from", "pack", "pack_bytes", "changed"}]; an age whose player pack lacks a piece is left out
     with a log line (the module then keeps that age's copies on the puppet)."""
@@ -449,35 +486,54 @@ def add_native_copies(romfs, out_romfs, dicts, table, ai_rows, new_ai, new_gai, 
             log(f"{name}: no {player} in this romfs, left out")
             continue
         members = b.sarc.read(dicts.decompress(b.read(src)))
-        for pvp in (False, True) if pvp_clients is not None else (False,):
-            made = _add_native_copy(members, age, player, pvp, pvp_clients, client_chains or {}, dicts, out_romfs,
-                                    table, ai_rows, new_ai, new_gai, log, projects)
-            if made is None:
-                break  # (no plain copy: no twin either)
-            out.append(made)
+        made = _add_native_pair(members, age, pvp_clients, client_chains, dicts, out_romfs, table, ai_rows, new_ai,
+                                new_gai, log, (projects or {}).get(age))
+        if not made:
+            continue  # (no Link copy of this age: no character copy either)
+        out.extend(made)
+        for c in (characters or {}).get(age, ()):
+            out.extend(_add_native_pair({**members, **(c.get("params") or {})}, age, pvp_clients, client_chains,
+                                        dicts, out_romfs, table, ai_rows, new_ai, new_gai, log, c["project"],
+                                        file=c["file"], cloth_path=c.get("cloth_path"), heaps=c.get("heaps")))
     return out
 
 
-def _add_native_copy(members, age, player, pvp, pvp_clients, client_chains, dicts, out_romfs, table, ai_rows,
-                     new_ai, new_gai, log, projects):
+def _add_native_pair(members, age, pvp_clients, client_chains, dicts, out_romfs, table, ai_rows, new_ai, new_gai,
+                     log, project, file=None, cloth_path=None, heaps=None):
+    """One copy (Link's or a character's, G4) and, in a `--puppet-pvp` pack, its PvP twin: their manifest entries
+    ([] when the plain copy is left out; no twin without it)."""
+    out = []
+    for pvp in (False, True) if pvp_clients is not None else (False,):
+        made = _add_native_copy(members, age, pvp, pvp_clients, client_chains or {}, dicts, out_romfs, table,
+                                ai_rows, new_ai, new_gai, log, project, file, cloth_path, heaps)
+        if made is None:
+            break  # (no plain copy: no twin either)
+        out.append(made)
+    return out
+
+
+def _add_native_copy(members, age, pvp, pvp_clients, client_chains, dicts, out_romfs, table, ai_rows,
+                     new_ai, new_gai, log, project, file=None, cloth_path=None, heaps=None):
     """One copy of add_native_copies: its pack, rows and size-table entries; its manifest entry, or None (left out)."""
     import os
     from . import build as b
-    name = native_name(age, pvp)
+    player = f"Player_{age}"
+    name = native_name(age, file, pvp=pvp)
     try:
         files, doc, changed = build_native_copy(members, age, b.collect_members, b.flatten_actor_param,
-                                                pvp_clients if pvp else None)
+                                                pvp_clients if pvp else None, file=file, cloth_path=cloth_path)
     except NativeCopyError as e:
-        log(f"{name}: {e}; left out (that age's copies stay the puppet"
-            f"{' under PvP: its _Pvp copy' if pvp else ''})")
+        stays = "that age's copies stay the puppet" if file is None else "that character stays its puppet"
+        log(f"{name}: {e}; left out ({stays}{' under PvP: its _Pvp copy' if pvp else ''})")
         return None
     attention = changed.pop("attention", {}) if pvp else {}
-    project, info_path = (projects or {}).get(age), None
+    info_path = None
     if project:
         # Its own ModelInfo sits in the room of the player's (as the colour puppets' do: build.chain_entry of
         # the player's ModelInfo chain). Sized as the file and 4 KB (124 bytes: 4220; the game's ModelInfo
         # entries run ~5.2 KB over the file), the game dropped every CoopNative create in the rc17d game
         # (forms-pick-342: 15 'request ... dropped (state 4)', where rc17, before this ModelInfo, made them).
+        # (G4: a character's copy names its model project Player_<Age>_C<nnn> the same way.)
         game_info = b.ref_to_member(doc["Components"].get("ModelInfoRef"))
         info_path, info = b.tunic_model_info(name, age, project)
         files[info_path] = info
@@ -490,7 +546,7 @@ def _add_native_copy(members, age, player, pvp, pvp_clients, client_chains, dict
     pack = b.sarc.write(files)
     dst_rel = f"Pack/Actor/{name}.pack.zs"
     b.write(os.path.join(out_romfs, dst_rel), dicts.compress(pack, b.PACK_DICT))
-    new_ai.append(native_info_row(ai_rows[player], age, project=project, pvp=pvp))
+    new_ai.append(native_info_row(ai_rows[player], age, project=project, pvp=pvp, file=file, heaps=heaps))
     new_gai.append({"__RowId": name})
     table.add_new(b.strip_zs(dst_rel), ((len(pack) + 0x1F) & ~0x1F) + b.PACK_SIZE_MARGIN)
     chain = [p for p, _ in b.actor_param_chain(members, player)]
@@ -504,6 +560,6 @@ def _add_native_copy(members, age, player, pvp, pvp_clients, client_chains, dict
         table.add_new(path, _entry(table, members, b.chain_paths(members, game), data, b.PACK_SIZE_MARGIN))
     log(f"{name}: {len(files)} files, {len(pack)} bytes -> {dst_rel} (sensors, contact collections and "
         f"non-ground bodies on NoHit, the puppet's ground body, life off the save, no damage or death, "
-        f"perceived as the puppet"
-        f"{'; PvP twin: the Tgt sensor and collection, damage rates, LockOn/AutoAim' if pvp else ''})")
+        f"perceived as the puppet" + (f"; the character's model {project}" if file is not None else "")
+        + ("; PvP twin: the Tgt sensor and collection, damage rates, LockOn/AutoAim" if pvp else "") + ")")
     return {"actor": name, "from": player, "pack": dst_rel, "pack_bytes": len(pack), "changed": changed}

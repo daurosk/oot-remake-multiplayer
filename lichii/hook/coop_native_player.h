@@ -13,6 +13,7 @@
 // which components it got. A test switch; off, nothing changes.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -21,6 +22,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace CoopNativePlayer {
 
@@ -45,10 +47,30 @@ inline constexpr std::string_view kNativeAdult = "CoopNative_Adult";
 inline constexpr std::string_view kNativeChildPvp = "CoopNative_Child_Pvp";
 inline constexpr std::string_view kNativeAdultPvp = "CoopNative_Adult_Pvp";
 
-// The game's own player actors or the pack's native copies of them: a real Player, run by the game.
+// G4 (tools/puppet_pack/native_copy.py add_native_copies, characters): a Character Select character's real Player,
+// CoopNative_<Age>_C<nnn>: the native copy with that character's model project (Player_<Age>_C<nnn>, which the mod's
+// hook never redirects), the mod's retargeted clips, its cloth and heaps. Only in a pack made with the mod.
+// g4-charsel-step2-r: its PvP twin CoopNative_<Age>_C<nnn>_Pvp (a --puppet-pvp pack) is one too.
+inline bool IsNativeCharacter(std::string_view actor) {
+    constexpr std::string_view pvp = "_Pvp";  // (CoopPvpNative::kPvpSuffix: that header includes this one)
+    if (actor.size() > pvp.size() && actor.substr(actor.size() - pvp.size()) == pvp) {
+        actor.remove_suffix(pvp.size());
+    }
+    for (const std::string_view head : {kNativeChild, kNativeAdult}) {
+        if (actor.size() == head.size() + 5 && actor.substr(0, head.size()) == head) {
+            const std::string_view rest = actor.substr(head.size());
+            return rest[0] == '_' && rest[1] == 'C' && rest[2] >= '0' && rest[2] <= '9' && rest[3] >= '0' &&
+                   rest[3] <= '9' && rest[4] >= '0' && rest[4] <= '9';
+        }
+    }
+    return false;
+}
+
+// The game's own player actors or the pack's native copies of them (their PvP twins, a character's too): a real
+// Player, run by the game.
 inline bool IsPlayerActor(std::string_view actor) {
     return actor == kChild || actor == kAdult || actor == kNativeChild || actor == kNativeAdult ||
-           actor == kNativeChildPvp || actor == kNativeAdultPvp;
+           actor == kNativeChildPvp || actor == kNativeAdultPvp || IsNativeCharacter(actor);
 }
 
 // The game's own Player_<Age> (a local co-op player: it is a player of this game).
@@ -61,20 +83,59 @@ inline std::string RemoteActorFor(bool adult) {
     return std::string(adult ? kNativeAdult : kNativeChild);
 }
 
-// The pack's "native_copies": ["CoopNative_Adult", ...] (build.py, json.dumps) lists both ages.
-// Whether the manifest's "native_copies" list names both `child` and `adult` (quoted: the plain name never matches
-// its _Pvp twin's).
-inline bool PackListsNative(std::string_view manifest, std::string_view child, std::string_view adult) {
+// G4: the real Player of the character whose model file is `file` (the pack's map, PackCharacterNumbers); "" past 999.
+inline std::string NativeCharacterFor(bool adult, std::uint16_t file) {
+    if (file > 999) {
+        return {};
+    }
+    std::string name(adult ? kNativeAdult : kNativeChild);
+    name += "_C";
+    name += static_cast<char>('0' + file / 100);
+    name += static_cast<char>('0' + file / 10 % 10);
+    name += static_cast<char>('0' + file % 10);
+    return name;
+}
+
+// The text of the pack's "native_copies" list ("[...]"), or "" when it has none.
+inline std::string_view NativeCopiesList(std::string_view manifest) {
     const auto at = manifest.find("\"native_copies\"");
     if (at == std::string_view::npos) {
-        return false;
+        return {};
     }
     const auto lb = manifest.find('[', at);
     const auto rb = lb == std::string_view::npos ? lb : manifest.find(']', lb);
     if (rb == std::string_view::npos) {
+        return {};
+    }
+    return manifest.substr(lb, rb - lb);
+}
+
+// G4: the characters' real Players the pack's "native_copies" lists (IsNativeCharacter), sorted, once each.
+inline std::vector<std::string> PackNativeCharacters(std::string_view manifest) {
+    std::vector<std::string> out;
+    const std::string_view list = NativeCopiesList(manifest);
+    for (std::size_t at = list.find('"'); at != std::string_view::npos;) {
+        const std::size_t end = list.find('"', at + 1);
+        if (end == std::string_view::npos) {
+            break;
+        }
+        if (const std::string_view name = list.substr(at + 1, end - at - 1); IsNativeCharacter(name)) {
+            out.emplace_back(name);
+        }
+        at = list.find('"', end + 1);
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return out;
+}
+
+// Whether the manifest's "native_copies" list (["CoopNative_Adult", ...], build.py, json.dumps) names both `child`
+// and `adult` (quoted: the plain name never matches its _Pvp twin's).
+inline bool PackListsNative(std::string_view manifest, std::string_view child, std::string_view adult) {
+    const auto list = NativeCopiesList(manifest);
+    if (list.empty()) {
         return false;
     }
-    const auto list = manifest.substr(lb, rb - lb);
     const auto has = [list](std::string_view name) {
         return list.find("\"" + std::string(name) + "\"") != std::string_view::npos;
     };

@@ -36,6 +36,7 @@ ATTACK = "GameBalance/AttackParam/Player_Sword.game__gamebalance__AttackParam.bg
 # EnemyCommon's clients as build.attention_clients gives them (merged)
 CLIENTS = {"LockOn": {"ActionType": byml.UInt(1), "Distance": 20.0},
            "AutoAim": {"ActionType": byml.UInt(2), "Distance": 30.0}}
+ANIM = "Component/AnimationParam/Player_Adult.engine__component__AnimationParam.bgyml"
 
 
 def work(member):
@@ -295,7 +296,8 @@ class NativeCopyTest(unittest.TestCase):
                                           project="CoopLink_Adult")
         self.assertEqual(row, {"__RowId": "CoopNative_Adult", "ModelProjectName": "CoopLink_Adult"})
 
-    def _add(self, projects, game=None, pvp=False):
+    def _add(self, projects, characters=None, members=None, made_names=None, game=None, pvp=False):
+        made_names = made_names or ("CoopNative_Adult",) + (("CoopNative_Adult_Pvp",) if pvp else ())
         # add_native_copies over a made-up romfs (one age, no compression): its pack, rows and size table.
         import tempfile
 
@@ -319,7 +321,7 @@ class NativeCopyTest(unittest.TestCase):
         out = tempfile.mkdtemp()
         os.makedirs(os.path.join(romfs, "Pack", "Actor"))
         with open(os.path.join(romfs, "Pack", "Actor", "Player_Adult.pack.zs"), "wb") as f:
-            f.write(build.sarc.write(fake_members()))
+            f.write(build.sarc.write(members or fake_members()))
         death = os.path.join(romfs, *native_copy.PLAYER_DEATH_TABLE.split("/"))
         os.makedirs(os.path.dirname(death))
         with open(death, "wb") as f:
@@ -328,11 +330,14 @@ class NativeCopyTest(unittest.TestCase):
         table.rows.update(game or {})
         made = native_copy.add_native_copies(
             romfs, out, Dicts(), table, {"Player_Adult": {"__RowId": "Player_Adult", "ModelProjectName": "Player_Adult"}},
-            new_ai, new_gai, log=lambda *_: None, projects=projects, pvp_clients=CLIENTS if pvp else None,
+            new_ai, new_gai, log=lambda *_: None, projects=projects, characters=characters,
+            pvp_clients=CLIENTS if pvp else None,
             client_chains={build._client_src(c): [build._client_src(c), "Attention/ClientParam/Base.bgyml"]
                            for c in CLIENTS} if pvp else None)
-        name = "CoopNative_Adult_Pvp" if pvp else "CoopNative_Adult"
-        self.assertEqual([c["actor"] for c in made], ["CoopNative_Adult", "CoopNative_Adult_Pvp"][:2 if pvp else 1])
+        self.assertEqual([c["actor"] for c in made], list(made_names))
+        self.assertEqual([r["__RowId"] for r in new_ai], list(made_names))
+        self.assertEqual([r["__RowId"] for r in new_gai], list(made_names))
+        name = made_names[-1]
         with open(os.path.join(out, "Pack", "Actor", f"{name}.pack.zs"), "rb") as f:
             files = build.sarc.read(f.read())
         doc = byml.loads(files[build.actor_param_path(name)])
@@ -361,6 +366,95 @@ class NativeCopyTest(unittest.TestCase):
         self.assertEqual(doc["Components"]["ModelInfoRef"], "?" + MODEL)
         self.assertEqual(row["ModelProjectName"], "Player_Adult")
 
+    # G4 (g4-charsel-step2): a Character Select character's real Player, CoopNative_<Age>_C<nnn>.
+    def test_character_name(self):
+        self.assertEqual(native_copy.native_name("Adult", 5), "CoopNative_Adult_C005")
+        self.assertEqual(native_copy.native_name("Child", 120), "CoopNative_Child_C120")
+
+    def _character_members(self):
+        m = fake_members()
+        base = byml.loads(m[BASE])
+        base["Components"]["AnimationRef"] = "?" + ANIM
+        m[BASE] = byml.dumps(base)
+        m[ANIM] = byml.dumps({"AnimationResources": [{"ModelProjectName": "Player_Adult_04_Animation"}]})
+        cs = byml.loads(m[CS])
+        cs["Cloth"] = "Work/Phive/Cloth/Player.phcl"
+        cs["ClothList"] = [{"Name": "Hat", "Path": "Work/Phive/Cloth/Player_Adult.phcl"}, "x"]
+        m[CS] = byml.dumps(cs)
+        return m
+
+    def test_character_copy(self):
+        # Its model project (the mod's model, never redirected), its own AnimationParam, its cloth, its heaps; the
+        # Link copy is made first and keeps Link's.
+        mine = byml.dumps({"AnimationResources": [{"ModelProjectName": "Player_Adult_04_Animation_C005"}]})
+        chars = {"Adult": [{"file": 5, "project": "Player_Adult_C005", "params": {ANIM: mine},
+                            "cloth_path": "Work/Phive/Cloth/Player_Adult_CAF.phcl",
+                            "heaps": {"InstanceHeapSize": 9000000, "PreActorRenderInfoHeapSize": 3}}]}
+        files, doc, row, table = self._add({"Adult": "CoopLink_Adult"}, chars, self._character_members(),
+                                           ("CoopNative_Adult", "CoopNative_Adult_C005"))
+        info = load(files, doc["Components"]["ModelInfoRef"])
+        self.assertEqual(info, {"FmdbName": "Player_Adult", "ModelProjectName": "Player_Adult_C005"})
+        self.assertEqual(row["ModelProjectName"], "Player_Adult_C005")
+        self.assertEqual(row["InstanceHeapSize"], 9000000)
+        self.assertEqual(row["PreActorRenderInfoHeapSize"], 3)
+        self.assertEqual(files[ANIM], mine)
+        phys = load(files, doc["Components"]["PhysicsRef"])
+        cs = byml.loads(files[build.ref_to_member(phys["ControllerSetPath"])])
+        self.assertEqual(cs["ClothList"], [{"Name": "Hat", "Path": "Work/Phive/Cloth/Player_Adult_CAF.phcl"}, "x"])
+        # its own params are its own files, each with a size-table entry; the Link copy's are not touched
+        own = [p for p in files if p.split("/")[-1].startswith("CoopNative_Adult_C005_")]
+        self.assertTrue(own)
+        for p in own:
+            self.assertIsNotNone(table.get(p), p)
+        self.assertFalse([p for p in files if p.split("/")[-1].startswith("CoopNative_Adult_Player")])
+
+    def test_character_copy_keeps_the_heap_when_bigger(self):
+        row = native_copy.native_info_row({"__RowId": "Player_Adult", "InstanceHeapSize": 50}, "Adult",
+                                          project="Player_Adult_C001", file=1, heaps={"InstanceHeapSize": 7})
+        self.assertEqual(row, {"__RowId": "CoopNative_Adult_C001", "InstanceHeapSize": 50,
+                               "ModelProjectName": "Player_Adult_C001"})
+
+    def test_character_without_a_cloth_list_is_left_out(self):
+        # No ClothList path to put the character's cloth on: that character is left out (its puppet), Link's stays.
+        chars = {"Adult": [{"file": 5, "project": "Player_Adult_C005", "params": {},
+                            "cloth_path": "Work/Phive/Cloth/Player_Adult_CAF.phcl", "heaps": {}}]}
+        self._add(None, chars)
+
+    def test_character_cloth_left_as_links_without_a_cloth_file(self):
+        m = self._character_members()
+        files, doc, _ = native_copy.build_native_copy(m, "Adult", build.collect_members, build.flatten_actor_param,
+                                                      file=7)[0:3]
+        phys = load(files, doc["Components"]["PhysicsRef"])
+        cs = byml.loads(files[build.ref_to_member(phys["ControllerSetPath"])])
+        self.assertEqual(cs["ClothList"][0]["Path"], "Work/Phive/Cloth/Player_Adult.phcl")
+        self.assertTrue(build.ref_to_member(phys["ControllerSetPath"]).split("/")[-1].startswith("CoopNative_Adult_C007_"))
+
+    def test_character_copy_pvp_twin(self):
+        # g4-charsel-step2-r: PvP is on by default (rc17), and the module shows a PvP player's character as
+        # CoopNative_<Age>_C<nnn>_Pvp (CoopPvpNative::PvpActor of the character's real Player). In a --puppet-pvp pack
+        # each character copy gets that twin after it: the character's model, clips, cloth and heaps, plus the
+        # twin's Tgt sensor, damage rates, attention sender and AttackParam rows.
+        mine = byml.dumps({"AnimationResources": [{"ModelProjectName": "Player_Adult_04_Animation_C005"}]})
+        chars = {"Adult": [{"file": 5, "project": "Player_Adult_C005", "params": {ANIM: mine},
+                            "cloth_path": "Work/Phive/Cloth/Player_Adult_CAF.phcl",
+                            "heaps": {"InstanceHeapSize": 9000000}}]}
+        files, doc, row, table = self._add(
+            {"Adult": "CoopLink_Adult"}, chars, self._character_members(),
+            ("CoopNative_Adult", "CoopNative_Adult_Pvp", "CoopNative_Adult_C005", "CoopNative_Adult_C005_Pvp"),
+            pvp=True)
+        self.assertEqual(row["__RowId"], "CoopNative_Adult_C005_Pvp")
+        self.assertEqual(row["ModelProjectName"], "Player_Adult_C005")
+        self.assertEqual(row["InstanceHeapSize"], 9000000)
+        self.assertEqual(load(files, doc["Components"]["ModelInfoRef"])["ModelProjectName"], "Player_Adult_C005")
+        self.assertEqual(files[ANIM], mine)
+        phys = load(files, doc["Components"]["PhysicsRef"])
+        cs = byml.loads(files[build.ref_to_member(phys["ControllerSetPath"])])
+        self.assertEqual(cs["ClothList"][0]["Path"], "Work/Phive/Cloth/Player_Adult_CAF.phcl")
+        sender = build.ref_to_member(doc["Components"]["AttentionSenderRef"])
+        self.assertTrue(sender.split("/")[-1].startswith("CoopNative_Adult_C005_Pvp"), sender)
+        self.assertIsNotNone(table.get(sender))
+        self.assertIn(ATTACK, files)
+
 
 
 class NativePvpTwinTest(unittest.TestCase):
@@ -373,7 +467,8 @@ class NativePvpTwinTest(unittest.TestCase):
     def test_name(self):
         self.assertEqual(native_copy.native_name("Child", pvp=True), "CoopNative_Child_Pvp")
         self.assertEqual(native_copy.PVP_SUFFIX, build.PVP_SUFFIX)
-        self.assertEqual(native_copy.native_name("Adult", True), build.pvp_name(native_copy.native_name("Adult")))
+        self.assertEqual(native_copy.native_name("Adult", pvp=True), build.pvp_name(native_copy.native_name("Adult")))
+        self.assertEqual(native_copy.native_name("Adult", 5, pvp=True), "CoopNative_Adult_C005_Pvp")
 
     def test_plain_copy_unchanged(self):
         _, plain, doc, _ = make()

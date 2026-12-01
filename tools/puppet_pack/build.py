@@ -3265,12 +3265,30 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
         log(f"{name}: {len(names)} files, {len(pack)} bytes -> {dst_rel} (ELink user {user})")
 
     # Row 11 G2 (native_copy.py): the remote players' real Player copies, CoopNative_<Age>, off this game's world.
-    # rc17 (native-pvp-0130): in a pack that says "pvp", each age's PvP twin CoopNative_<Age>_Pvp too, so with PvP on
-    # (the default) the other players are still shown as the native Link.
+    # G4: each Character Select character's real Player, CoopNative_<Age>_C<nnn>, with its puppet's model, clips,
+    # cloth and heaps (native_copy.py); the module shows a pick as it when its pack lists it.
+    native_characters = {}
+    if characters:
+        mod_romfs = os.path.join(characters["dir"], "romfs")
+        has_file = lambda rel: os.path.isfile(os.path.join(mod_romfs, *rel.split("/")))
+        for v in VARIANTS:
+            src = os.path.join(romfs, "Pack", "Actor", f"Player_{v}.pack.zs")
+            files = [n for n in sorted(characters["files"]) if v in characters["files"][n]]
+            if not files or not os.path.isfile(src):
+                continue
+            members = sarc.read(dicts.decompress(read(src)))
+            anims = character_anims(v, members)
+            native_characters[v] = [
+                {"file": n, "project": character_project(v, n), "params": character_own_sets(anims, n, has_file),
+                 "cloth_path": character_cloth(v, n, has_file) if cloth else None, "heaps": characters["heaps"][v]}
+                for n in files]
+    # rc17 (native-pvp-0130): in a pack that says "pvp", each copy's PvP twin (CoopNative_<Age>_Pvp, and
+    # CoopNative_<Age>_C<nnn>_Pvp for a character) too, so with PvP on (the default) the other players are still
+    # shown as their real Player.
     native_copies = native_copy.add_native_copies(romfs, out_romfs, dicts, table, ai_rows, new_ai, new_gai, log,
                                                   projects=link_projects,
                                                   pvp_clients=clients if clients and not pvp_failed else None,
-                                                  client_chains=client_chains)
+                                                  client_chains=client_chains, characters=native_characters)
 
     impacts = []
     for name, elink_user, slink_user, key in IMPACTS if template is not None else ():

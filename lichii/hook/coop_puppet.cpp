@@ -228,7 +228,8 @@ std::vector<Director::DressView> Director::DressTargets() const {
         // (a donor, the stand-in or hidden, wears its player's look: its own number has none)
         const std::uint8_t player = PlayerOf(s.number);
         const Target* t = Wanted(player);
-        const bool character = IsCharacterActor(s.actor_name);
+        // (G4: a character's real Player wears its character's parts, as the character's puppet does)
+        const bool character = IsCharacterActor(s.actor_name) || CoopNativePlayer::IsNativeCharacter(s.actor_name);
         // (their look as received: a Link puppet takes its eyes and hair parts, a character's puppet its character
         // parts, npc-customize; CoopCharColours::ForModel is the one rule)
         const auto parts = CoopLookShare::Of(player);
@@ -249,7 +250,8 @@ std::vector<Director::DressView> Director::DressTargets() const {
                        .cell = s.block + block::kDress,
                        .custom = colours.custom,
                        .character = character,
-                       .mods_routine = character && character_apply_ != 0 && character_apply_state_ == 1,
+                       .mods_routine = IsCharacterActor(s.actor_name) && character_apply_ != 0 &&
+                                       character_apply_state_ == 1,  // (the mod's own routine: puppets only)
                        .actor_name = s.actor_name,
                        .eyes = colours.eyes,
                        .hair = colours.hair});
@@ -656,7 +658,7 @@ void Director::NewFrame(Guest& guest, std::uint64_t now_ms) {
                 // puppet's too): one slow load must not cost the session its real Players (the retry 5 s later
                 // spawns). Only kNativeTimeouts timeouts in a row of the same player's real Player are the fallback.
                 if (slot.native && RemoteNative(slot) && ++native_timeouts_[slot.number] == kNativeTimeouts) {
-                    NativeFailed(slot.number, "was not made in " + std::to_string(kCreateTimeoutMs) + " ms, " +
+                    NativeFails(slot, "was not made in " + std::to_string(kCreateTimeoutMs) + " ms, " +
                                                   std::to_string(kNativeTimeouts) + "x");
                 }
                 // Twice for the same actor, and only while no tunic puppet has
@@ -785,9 +787,9 @@ void Director::NewFrame(Guest& guest, std::uint64_t now_ms) {
                     // local co-op player's (its own pad, its own place: coop_local_game.h).
                     if (!RemoteNative(slot)) {
                     } else if (!slot.probe.Failed().empty()) {
-                        NativeFailed(slot.number, slot.probe.Failed());
+                        NativeFails(slot, slot.probe.Failed());
                     } else if (slot.vtable != input_.main_base + addr::kActorVtable) {
-                        NativeFailed(slot.number, "is not of the actor class the game's setter is known for");
+                        NativeFails(slot, "is not of the actor class the game's setter is known for");
                     } else if (const Target* t = Wanted(slot.number); t != nullptr && !NativeShown(*t)) {
                         // Row 11 animations: parked out of sight above their place while their donor stands in
                         // (no input: CoopPlayerInput::Wraps::SetParked), put back there by the setter only when
@@ -837,7 +839,7 @@ void Director::NewFrame(Guest& guest, std::uint64_t now_ms) {
                             Pose(slot, guest, t->position, &t->rotation, now_ms);
                             slot.body_move = true;
                             if (++slot.native_far >= kNativeFarFrames) {
-                                NativeFailed(slot.number, "does not follow its player's input");
+                                NativeFails(slot, "does not follow its player's input");
                             }
                         } else {
                             slot.native_far = 0;
@@ -1019,6 +1021,14 @@ void Director::Finish(Guest& guest, std::uint64_t result, std::uint64_t now_ms) 
         }
         if (slot.refused == kRefusedFast) {
             CarryFails(slot.actor_name, who, "refused " + std::to_string(kRefusedFast) + "x");
+        }
+        // G4: a character's real Player the game keeps refusing (its row not in the ActorInfo it reads, a heap it will
+        // not give): that character shows as its puppet. Link's real Player keeps today's retries.
+        if (CoopNativePlayer::IsNativeCharacter(slot.actor_name) && slot.refused == kRefusedTunicFallback) {
+            NativeFails(slot, "refused " + std::to_string(kRefusedTunicFallback) + " times");
+            slot.refused = 0;
+            slot.retry_ms = now_ms;  // its puppet at once
+            break;
         }
         if (slot.refused < kRefusedFast) {
             slot.retry_ms = now_ms + kRefusedRetryMs;
@@ -3836,7 +3846,9 @@ Input Planner::Plan(std::uint64_t main_base, const std::optional<std::string>& s
             h.seen = true;
             native = native && h.native;
         }
-        t.actor = ActorFor(r.adult, t.color, r.character, r.tunic_copy, native_ok);
+        // (g4-charsel-step2-r: a PvP player's character is its real Player only when the pack has that copy's _Pvp twin)
+        const bool pvp = r.number >= 1 && r.number < 32 && (PvpCopies() & (1u << r.number)) != 0;
+        t.actor = ActorFor(r.adult, t.color, r.character, r.tunic_copy, native_ok, pvp);
         if (CoopNativePlayer::IsPlayerActor(t.actor)) {
             t.native_parked = !native;  // the real Player kept, parked; their donor shows it
             t.donor = ActorFor(r.adult, t.color, r.character, r.tunic_copy, false);  // row 11 looks
@@ -3847,7 +3859,6 @@ Input Planner::Plan(std::uint64_t main_base, const std::optional<std::string>& s
         // for the parked real Player (a swing, a roll, the shield, an item, Z-targeting, a ride, being carried), so
         // with PvP on it is the _Pvp puppet (hit and locked on to as the twin is; LivePvpActor follows the shown
         // body) and a carried player shows Ruto's carried pose, as their puppet does.
-        const bool pvp = r.number >= 1 && r.number < 32 && (PvpCopies() & (1u << r.number)) != 0;
         const auto twins = [&](std::string actor) {
             if (pvp) actor = CoopPvpNative::PvpActor(actor);  // PvP on real bodies (phase 4)
             if (std::find(failed_lifts_.begin(), failed_lifts_.end(), actor) != failed_lifts_.end()) {
@@ -3861,7 +3872,7 @@ Input Planner::Plan(std::uint64_t main_base, const std::optional<std::string>& s
         };
         t.actor = twins(std::move(t.actor));
         if (!t.donor.empty()) t.donor = twins(std::move(t.donor));
-        if (r.character != 0 && IsCharacterActor(t.actor)) {
+        if (r.character != 0 && (IsCharacterActor(t.actor) || CoopNativePlayer::IsNativeCharacter(t.actor))) {
             t.custom = (static_cast<std::uint64_t>(r.character) << 32) | (r.custom & 0xFFFFFFu);
         }
         t.position = r.position;
@@ -4433,7 +4444,8 @@ bool Planner::LiftNear(bool was, bool lifting, const Remote& r, const std::optio
 
 bool Planner::NativeKept(const Remote& r) {
     if (r.number < 1 || r.number >= 32 || (NativeAllowed() & (1u << r.number)) == 0) return false;
-    if (r.character != 0) return false;  // another mesh: the real Player cannot wear it
+    // (G4: a character pick is kept too; Planner::ActorFor gives its real Player CoopNative_<Age>_C<nnn> when the pack
+    // has it and it did not fail here, else the character's puppet as before: Link's real Player never wears a mesh)
     if (NativeLookRefused(r.number, LookKey(r))) return false;  // this look did not fit the real Player
     // PvP on real bodies: the native copy's own _Pvp twin (CoopNative_<Age>_Pvp) when the pack has it; an older pack
     // keeps that player on the puppet's _Pvp copy. (rc17: PvP is on by default, so before this every session's
@@ -4463,6 +4475,8 @@ std::uint64_t Planner::LookKey(const Remote& r) {
         }
     };
     byte(r.adult ? 1 : 0);
+    byte(static_cast<std::uint8_t>(r.character));  // (G4: each character's real Player is a look of its own)
+    byte(static_cast<std::uint8_t>(r.character >> 8));
     byte(r.color ? 1 : 0);
     for (int i = 0; i < 4; ++i) byte(static_cast<std::uint8_t>(r.color.value_or(0) >> (8 * i)));
     text(r.tunic_copy);
@@ -4473,7 +4487,7 @@ std::uint64_t Planner::LookKey(const Remote& r) {
 }
 
 std::string Planner::ActorFor(bool adult, std::optional<std::uint32_t> color, std::uint16_t character,
-                              const std::optional<std::string>& tunic_copy, bool native) const {
+                              const std::optional<std::string>& tunic_copy, bool native, bool pvp) const {
     if (!settings_.actor.empty()) {
         return settings_.actor;
     }
@@ -4483,14 +4497,30 @@ std::string Planner::ActorFor(bool adult, std::optional<std::uint32_t> color, st
                        std::find(settings_.quiet_scenes.begin(), settings_.quiet_scenes.end(), scene_) !=
                            settings_.quiet_scenes.end();
     // Row 11: the real Player only where guards cannot see it (a real Player is never a quiet copy).
-    if (settings_.native_player && native && !quiet) {
-        return CoopNativePlayer::RemoteActorFor(adult);  // G2: the pack's CoopNative_<Age>
-    }
-    const auto named = [quiet](std::string name) { return quiet ? QuietActor(name) : name; };
-    const std::string plain = adult ? "CoopPuppet_Adult" : "CoopPuppet_Child";
     const auto works = [this](const std::string& name) {
         return std::find(failed_tunics_.begin(), failed_tunics_.end(), name) == failed_tunics_.end();
     };
+    if (settings_.native_player && native && !quiet) {
+        if (character == 0) {
+            return CoopNativePlayer::RemoteActorFor(adult);  // G2: the pack's CoopNative_<Age>
+        }
+        // G4: their character's real Player when this pack made it (and it did not fail here: Director::NativeFails);
+        // else the character's puppet below, as before G4 (never Link's real Player for another mesh).
+        // g4-charsel-step2-r: with PvP on for them (`pvp`) the body shown is its twin CoopNative_<Age>_C<nnn>_Pvp
+        // (Plan's twins: CoopPvpNative::PvpActor), so that twin is the one the pack must list and that must work; a
+        // pack without it shows the character's puppet (its _Pvp copy), as an older pack does for Link.
+        if (const auto file = settings_.character_files.find(character); file != settings_.character_files.end()) {
+            const std::string name = CoopNativePlayer::NativeCharacterFor(adult, file->second);
+            const std::string shown = pvp ? CoopPvpNative::PvpActor(name) : name;
+            if (!name.empty() &&
+                std::binary_search(settings_.native_characters.begin(), settings_.native_characters.end(), shown) &&
+                works(shown)) {
+                return name;
+            }
+        }
+    }
+    const auto named = [quiet](std::string name) { return quiet ? QuietActor(name) : name; };
+    const std::string plain = adult ? "CoopPuppet_Adult" : "CoopPuppet_Child";
     // The character they picked in the Character Select mod, when this pack has its puppet (and it did not
     // fail, as a colour's): before the colours, since the character's own model has its own clothes.
     // The number is the sender's pick, the mod's id of the character; this pack's own map gives its file.
@@ -4564,6 +4594,23 @@ void Director::TunicFails(const std::string& actor, const std::string& why) {
     std::lock_guard lock(tunic_mutex_);
     if (tunic_failed_.insert(actor).second) {
         Say(actor + " " + why + "; that colour shows as the plain puppet from now on");
+    }
+}
+
+// G4: a character's real Player that fails (not made, refused, a failed probe, does not follow) ends only that copy:
+// it goes on the failed list the planner reads (FailedTunics -> Planner::ActorFor's works), so that character is its
+// puppet from now on and every other real Player stays. Link's real Player failing ends them all, as before.
+void Director::NativeFails(const Slot& slot, const std::string& why) {
+    if (!CoopNativePlayer::IsNativeCharacter(slot.actor_name)) {
+        NativeFailed(slot.number, why);
+        return;
+    }
+    // (its timeouts were that copy's: Link's real Player of this player counts its own from 0, kNativeTimeouts)
+    if (slot.number < native_timeouts_.size()) native_timeouts_[slot.number] = 0;
+    std::lock_guard lock(tunic_mutex_);
+    if (tunic_failed_.insert(slot.actor_name).second) {
+        Say("P" + std::to_string(slot.number) + " " + slot.actor_name + " " + why +
+            "; that character shows as its puppet from now on (the other real Players stay)");
     }
 }
 

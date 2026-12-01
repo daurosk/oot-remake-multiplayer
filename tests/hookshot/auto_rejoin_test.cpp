@@ -352,8 +352,6 @@ TEST_CASE("auto-rejoin: reconnect = off with the setting off: a drop is not trie
     CHECK_FALSE(p.Retrying());
 }
 
-// defaults-0130 (B #197): the host's own stop counts as a refusal (Seen::refusals via StopsRejoin(host_ended)): with
-// reconnect on by default, the guest makes no tries at all; it says "The host ended the session." instead.
 TEST_CASE("auto-rejoin: a join made again after a drop keeps the game being played (row 385)") {
     static_assert(AfterJoined(false, false, false) == AfterJoin::to_title);   // (the player's own join, a file loaded)
     static_assert(AfterJoined(false, false, true) == AfterJoin::stay);
@@ -380,6 +378,8 @@ TEST_CASE("auto-rejoin: a join made again after a drop keeps the game being play
     }
 }
 
+// defaults-0130 (B #197): the host's own stop counts as a refusal (Seen::refusals via StopsRejoin(host_ended)): with
+// reconnect on by default, the guest makes no tries at all; it says "The host ended the session." instead.
 TEST_CASE("auto-rejoin: the host ended the session: no reconnect tries, with reconnect on and Auto-rejoin on or off") {
     for (const bool setting : {false, true}) {
         CAPTURE(setting);

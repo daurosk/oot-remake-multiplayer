@@ -6,7 +6,9 @@
 #   cmake -DCOOP_GIT_DIR=<repo> -DCOOP_VERSION_PREFIX=<word, or empty> -DCOOP_VERSION_OUT=<file> -P coop_version.cmake
 #
 # Used by lichii/hook/core.cmake (the emulator) and hookshot/CMakeLists.txt (the module).
-execute_process(COMMAND git -C "${COOP_GIT_DIR}" describe --tags --always --dirty
+# --match "v[0-9]*": only release tags name the build; another tag (longshot-mirror-v*) that happens to be nearer would
+# make it "longshot-mirror-v3.0.0-N-g<sha>" (review-b220-1 on 051a9079a), unlike every other build of that commit.
+execute_process(COMMAND git -C "${COOP_GIT_DIR}" describe --tags --match "v[0-9]*" --always --dirty
     OUTPUT_VARIABLE _coop_version OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
 if(COOP_VERSION_PREFIX)
     set(COOP_VERSION_PREFIX "${COOP_VERSION_PREFIX} ")  # "hookshot v0.11.4"

@@ -665,7 +665,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
-          # all history + tags: the module in the oot-coop-linux kit gets the same `git describe --tags` build id as a
+          # all history + tags: the module in the oot-coop-linux kit gets the same `git describe --tags --match "v[0-9]*"` build id as a
           # local build (cmake/coop_version.cmake), not the bare sha of a shallow clone (review-b220-1 on cde1e52aa)
           fetch-depth: 0
       - name: Compilers and tools

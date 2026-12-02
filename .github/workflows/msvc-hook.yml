@@ -53,7 +53,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
-          # all history + tags: cmake/coop_version.cmake's `git describe --tags` then gives the same build id
+          # all history + tags: cmake/coop_version.cmake's `git describe --tags --match "v[0-9]*"` then gives the same build id
           # (hookshot vX-N-g<sha>) as a local build; a shallow clone gives only the bare sha (review-b220-1 on cde1e52aa).
           fetch-depth: 0
       - name: Fetched libraries cache

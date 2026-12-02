@@ -31,6 +31,7 @@ import os
 import re
 import shutil
 import struct
+import time
 import sys
 import tempfile
 
@@ -1871,6 +1872,52 @@ def upsert_rows(rows, new_rows):
     return [by_id[k] for k in sorted(by_id, key=lambda s: s.encode("utf-8"))]
 
 
+class StageClock:
+    """Each stage's wall time in the pack log (rollout step 7 of reports/workflow-design-fable.md: the pack had no
+    clock, so its 14 minutes could not be split): `time: <stage>: <seconds> s` after each stage, and at the end the
+    total and the slowest stages (a stage named twice adds up). Log only, never in the manifest: the pack's files
+    stay the same bytes for the same inputs."""
+
+    def __init__(self, log=print, clock=None):
+        self.log = log
+        self.clock = clock or time.perf_counter
+        self.start = self.last = self.clock()
+        self.times = {}
+        self.parts = {}     # (inside the stage that runs: part -> [seconds, how many])
+        self.current = None
+
+    def part(self, name):
+        """A part of the stage that runs (one puppet job of a kind): the time since the last part or lap goes to the
+        part before; lap() then says the parts of its stage, slowest first (no line per job)."""
+        now = self.clock()
+        self._close(now)
+        self.current, self.part_start = name, now
+
+    def _close(self, now):
+        if self.current is not None:
+            p = self.parts.setdefault(self.current, [0.0, 0])
+            p[0] += now - self.part_start
+            p[1] += 1
+            self.current = None
+
+    def lap(self, stage):
+        now = self.clock()
+        self._close(now)
+        took, self.last = now - self.last, now
+        self.times[stage] = self.times.get(stage, 0.0) + took
+        self.log(f"time: {stage}: {took:.1f} s")
+        for name, (t, n) in sorted(self.parts.items(), key=lambda kv: -kv[1][0]):
+            self.log(f"time:   of which {name}: {t:.1f} s ({n} x)")
+        self.parts = {}
+        return took
+
+    def summary(self):
+        total = self.last - self.start
+        self.log(f"time: all stages: {total:.1f} s; slowest: " + ", ".join(
+            f"{n} {t:.1f} s" for n, t in sorted(self.times.items(), key=lambda kv: -kv[1])[:5]))
+        return {n: round(t, 1) for n, t in self.times.items()}
+
+
 def tool_hash(folder=None):
     """One SHA-256 for the tool's own *.py files (this folder, not tests/), so the kit can tell a
     pack made by another version of the tool (play.ps1, Get-PuppetPackHint, computes the same):
@@ -2813,6 +2860,7 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
     `pvp`: every puppet gets a `_Pvp` copy beside it (`--puppet-pvp`, add_pvp; on in the kit); the manifest
     then says "pvp": true."""
     heaps = heaps or {}
+    clock = StageClock(log)
     if not os.path.isfile(os.path.join(romfs, "Pack", "ZsDic.pack.zs")):
         raise BuildError(f"{romfs} does not look like the game's romfs (no Pack/ZsDic.pack.zs)")
     dicts = zs.Dicts.from_romfs(romfs)
@@ -2830,6 +2878,7 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
     gai = byml.loads(gai_old)
     table = rstb.Rstb.loads(dicts.decompress(rs_raw))
     ai_rows = {r["__RowId"]: r for r in ai}
+    clock.lap("read tables")
     if sound and sound_user and not any(r.get("SLinkUserName") == sound_user for r in ai):
         raise BuildError(f"no actor has the SLink user {sound_user}")
     made = []
@@ -2901,6 +2950,7 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
             write(os.path.join(out_romfs, asb_carry.CARRY_AS + ".zs"), dicts.compress(carry_data, CARRY_AS_DICT))
             table.add_new(asb_carry.CARRY_AS, max(table.get(carry_src) or 0, len(carry_data)) + PACK_SIZE_MARGIN)
             log(f"{asb_carry.CARRY_AS}: {carry_src} with Eaten's clips on Ruto's {asb_carry.RUTO_CLIP}")
+    clock.lap("lift pieces")
     clients = None
     client_chains = {}
     attention_members = {}  # (ATTENTION_SOURCE's files: the _Pvp sender and clients are sized from them)
@@ -2934,6 +2984,7 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
             for path in seen_by:
                 if table.get(path) is None:
                     raise BuildError(f"the size table has no {path}")
+    clock.lap("pvp and perception sources")
     for c in list(tunics) + ([test_tunic] if test_tunic else []):
         if c not in tunic.COLORS:
             raise BuildError(f"no tunic colour {c} (have {', '.join(tunic.COLORS)})")
@@ -2980,6 +3031,7 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
             if cap_blob is not None:
                 write(os.path.join(mod_dir, look_live.DIR, look_cap.FILE), cap_blob)
                 look_files["cap"] = f"{look_live.DIR}/{look_cap.FILE}"
+    clock.lap("tunics")
     look_item_files = None
     look_copies = max(0, min(look_copies, look_items.MAX_COPIES))
     if tunics and look_copies > 0:
@@ -2988,6 +3040,7 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
                                                         look_copies, log)
         new_ai += rows
         new_gai += grows
+    clock.lap("look items")
     blade_files = None
     if blade_copies > 0:
         gai_rows = {r["__RowId"]: r for r in gai}
@@ -2995,9 +3048,11 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
                                                      blade_copies, log)
         new_ai += rows
         new_gai += grows
+    clock.lap("blade items")
     skin_list = write_skins(romfs, out_romfs, dicts, table, skins, ai_rows, new_ai, new_gai, log,
                             self_dir=os.path.join(mod_dir, skin.SELF_DIR), game_has=game_has,
                             game_read=game_read, effects=skin_effects) if skins else []
+    clock.lap("skins")
     by_id = {sk.id.lower(): (sk, refs) for sk, refs, _ in skin_list}
     if test_skin and test_skin.lower() not in by_id:
         if any(sid.lower() == test_skin.lower() for sid, _ in skins):
@@ -3006,6 +3061,7 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
     worn = by_id.get(test_skin.lower()) if test_skin else None
     # R1: with the Character Select mod, the other players' Links name a project its hook never redirects.
     link_projects = write_link_projects(romfs, out_romfs, dicts, table, log) if characters else {}
+    clock.lap("link projects")
     jobs = [(v, None) for v in VARIANTS] + [(v, c) for v in VARIANTS for c in tunics]
     jobs = [(v, c, False, None) for v, c in jobs] + ([(v, c, True, None) for v, c in jobs] if seen_by else [])
     # Each skin's puppet per age, with its quiet copy for the guard scenes when puppets are seen.
@@ -3014,6 +3070,7 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
     # The Character Select mod's voices: each puppet its own sound list (character_voices; none: as before). The
     # --sound-user test switch names one for all.
     voices = character_voices(characters, romfs, dicts, log) if characters and sound and not sound_user else None
+    clock.lap("character voices")
     voiced = voices if voices and "lists" in voices else None
     sound_lists = {}   # puppet -> the sound list its row names (the module says it when the puppet is made)
     # Each character of the Character Select mod per age it has, with its quiet copy as the skins'.
@@ -3060,6 +3117,8 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
     carry_twins = 0
     for v, color, quiet, own_skin, char, pvp_copy, twin in jobs:
         nolift, carry_twin = twin == "nolift", twin == "carry"
+        clock.part(("character" if char is not None else "skin" if own_skin else "colour" if color else "plain")
+                   + (" quiet" if quiet else "") + (" _Pvp" if pvp_copy else "") + (f" {twin} twin" if twin else ""))
         player = f"Player_{v}"
         # A skin job, or (--test-skin) any puppet of an age the tested skin changes.
         wears = own_skin or (worn if worn and v in worn[1] and char is None else None)
@@ -3296,6 +3355,7 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
             made[-1]["pvp"] = pvp_files  # (off: the manifest as before)
         if char is None:
             log(f"{actor}: {len(names)} files, {len(pack)} bytes, {len(keys)} equipment keys -> {dst_rel}")
+    clock.lap("puppets")
     if carry_twins:
         log(f"{carry_twins} carry twins (<copy>{CARRY_SUFFIX}: Ruto's carried pose; a twin the game drops is "
             "replaced by its copy for the session)")
@@ -3375,6 +3435,7 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
                       "param_size": ap_size, "members": names, "effect": None, "elink": user})
         log(f"{name}: {len(names)} files, {len(pack)} bytes -> {dst_rel} (ELink user {user})")
 
+    clock.lap("stand-ins")
     # Row 11 G2 (native_copy.py): the remote players' real Player copies, CoopNative_<Age>, off this game's world.
     # G4: each Character Select character's real Player, CoopNative_<Age>_C<nnn>, with its puppet's model, clips,
     # cloth and heaps (native_copy.py); the module shows a pick as it when its pack lists it.
@@ -3402,6 +3463,7 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
                                                   client_chains=client_chains, characters=native_characters,
                                                   attention_members=attention_members or None)
 
+    clock.lap("native copies")
     impacts = []
     for name, elink_user, slink_user, key in IMPACTS if template is not None else ():
         files = impact_files(template, name, elink_user, slink_user, key)
@@ -3417,10 +3479,12 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
                         "pack": dst_rel, "pack_bytes": len(pack), "members": sorted(files)})
         log(f"{name}: {key} on {elink_user or '-'} / {slink_user or '-'}, {len(pack)} bytes -> {dst_rel}")
 
+    clock.lap("impacts")
     forms = []
     if enemy_forms_on:
         forms = write_enemy_forms(romfs, out_romfs, dicts, table, ai_rows, new_ai, new_gai, log)
     write_form_names(romfs, mod_dir, dicts, forms, log)
+    clock.lap("enemy forms")
 
     # The title screen's Host, Join and Co-op Settings rows (title_menu.py): left out on any trouble,
     # the puppets do not need them.
@@ -3447,6 +3511,7 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
             log(f"characters tab: left out ({e}); the - menu keeps the game's three tabs and co-op's")
             charsel_files = []
             charsel_ui.remove_code_patch(mod_dir)
+    clock.lap("charsel tab")
     title_files = []
     if title_rows:
         try:
@@ -3455,6 +3520,7 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
                                            run=ui_run)
         except (title_menu.TitleMenuError, OSError, ValueError, KeyError, IndexError, struct.error) as e:
             log(f"title menu: rows left out ({e}); the title keeps its own three, co-op uses the Minus prompt")
+    clock.lap("title menu")
     # The pause menu's Multiplayer tab and page (pause_menu.py, issue 264): Hookshot's game only (--pause-tab), with
     # the co-op module that shows them (patch 0030); both stored hidden, so without the module the menu is the game's.
     # After the title rows, through the same view (ui_run): its labels join theirs in each language archive. All or
@@ -3471,6 +3537,7 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
         except (coop_menu.CoopMenuError, charsel_ui.CharselError, ui_pack.UiPackError, sarc.SarcError, OSError,
                 ValueError, KeyError, IndexError, struct.error) as e:
             log(f"co-op's - menu screen: left out ({e}); the - menu's tabs keep their page in the strip")
+    clock.lap("coop menu trial")
     pause_files = []
     if pause_tab:
         try:
@@ -3480,6 +3547,7 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
         except (pause_menu.PauseMenuError, OSError, ValueError, KeyError, IndexError, struct.error) as e:
             log(f"pause menu: the Multiplayer tab left out ({e}); the pause menu keeps its four")
             coop_screen = False
+    clock.lap("pause menu")
     if coop_screen:
         try:
             pause_files += coop_menu.build(romfs, out_romfs, dicts, table,
@@ -3488,6 +3556,7 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
         except (coop_menu.CoopMenuError, charsel_ui.CharselError, ui_pack.UiPackError, sarc.SarcError, OSError,
                 ValueError, KeyError, IndexError, struct.error) as e:   # (it was made a moment ago: never seen)
             log(f"co-op's - menu screen: NOT made after its trial ({e}); the - menu's tabs have no page this time")
+    clock.lap("coop menu")
     # The other players on the game's own maps (map_icons.py, native-ui-audit item 8): hidden copies of the map icon
     # part in MapMenu_00, after the menus' steps through the same view (ui_run), so their edits of Common are kept.
     # Hookshot's game only (the module shows them); left out on any trouble: the maps then show no other players.
@@ -3499,6 +3568,7 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
         except (map_icons.MapIconsError, ui_pack.UiPackError, sarc.SarcError, OSError, ValueError, KeyError,
                 IndexError, struct.error) as e:
             log(f"map icons: left out ({e}); the maps show no other players")
+    clock.lap("map icons")
     # Co-op's chat window (coop_talk.py, row 340): the talk window's layout on a screen of the banner's class, for chat
     # in the game's own talk window. Row 356: with the Character Select mod too (its layout category, screens table,
     # Common and Mals win; the kit's start merges our row, layout name, layout and messages into his copies:
@@ -3515,6 +3585,7 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
                 IndexError, struct.error) as e:
             log(f"co-op's chat window: left out ({e}); chat stays on the banner")
 
+    clock.lap("chat window")
     if characters:
         # The mod's own rows first, the pack's own over them, then the player's own Link's heaps (as the mod alone).
         mod_ai = character_mod_rows(characters, rel(romfs, ai_path), dicts, ai_rows, log)
@@ -3561,10 +3632,12 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
         write(os.path.join(out_romfs, r), recompress(dicts, read(path), new))
         log(f"wrote {r}")
 
+    clock.lap("actor tables and voices")
     guards = guard_scenes(romfs, dicts) if seen_by else {}
     quiet_scenes = sorted(guards)
     if seen_by:
         log(f"quiet puppets (no perception) in {len(quiet_scenes)} scenes with stealth guards: {', '.join(quiet_scenes)}")
+    clock.lap("quiet scenes")
     manifest = {
         "tool": "tools/puppet_pack",
         "title_id": TITLE_ID,
@@ -3619,11 +3692,14 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
         manifest["liftable"] = True  # --puppet-liftable (off: the manifest as before)
     if clients and not pvp_failed:
         manifest["pvp"] = True  # --puppet-pvp (off, or an auto pack missing a copy: the manifest as before)
+    clock.lap("manifest")
     scenes, rooms, points = dungeon_rooms.write_table(romfs, os.path.join(mod_dir, "coop_rooms.txt"), dicts)
     log(f"coop_rooms.txt: {points} placements in {rooms} rooms of {scenes} dungeons")
+    clock.lap("rooms table")
     manifest["rooms"] = {"scenes": scenes, "rooms": rooms, "placements": points}
     maps = map_captures.write_table(romfs, os.path.join(mod_dir, "coop_maps.txt"))
     log(f"coop_maps.txt: {maps} maps (players on the minimap and the pause map)")
+    clock.lap("maps table")
     manifest["maps"] = maps
     # Row 341: the typing / talking / muted marks the game's own font can draw (talk_marks.py); the module shows a
     # mark only when it is listed here (none: the words of before).
@@ -3633,6 +3709,8 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
         log(f"talk marks: the game's fonts not read ({e})")
         manifest["talk_marks"] = []
     log(f"talk marks: {', '.join(manifest['talk_marks']) or 'none (the font has none of them)'}")
+    clock.lap("talk marks")
+    clock.summary()   # (log only: the pack's files stay the same bytes for the same inputs)
     manifest["tool_sha256"] = tool_hash()  # the kit compares it with its own tool (Get-PuppetPackHint)
     write(os.path.join(mod_dir, "coop_puppet.json"), json.dumps(manifest, indent=1).encode())
     return manifest
@@ -3772,6 +3850,7 @@ def main(argv=None):
         # the scene files dungeon_rooms reads for coop_rooms.txt (Banc/<scene>/*.bcett.byml.zs;
         # without them a .nup gave an empty room table).
         tmp = tempfile.mkdtemp(prefix="coop-puppet-")
+        started = time.perf_counter()
         try:
             with nup.Nup(a.romfs) as n:
                 menus = nup_menu_files(n) if (a.title_rows or a.pause_tab) else []
@@ -3781,6 +3860,7 @@ def main(argv=None):
                 for rel in nup_look_files(n, zs.Dicts.from_romfs(tmp)):
                     nup.write_under(tmp, rel, n.read(rel))
             print(f"read the game files from {a.romfs}")
+            print(f"time: read the game files: {time.perf_counter() - started:.1f} s")
             with nup.Nup(a.romfs) as n:
                 return _main_build(a, tmp, hud.NupReader(n))
         except nup.NupError as e:
@@ -3842,7 +3922,9 @@ def _main_build(a, romfs, hud_reader=None):
         print(f"error: a game file does not decompress ({e}); dump the game again", file=sys.stderr)
         return 1
     if hud_reader is not None and not a.no_hud:
+        started = time.perf_counter()
         _build_hud(hud_reader, os.path.join(mod_dir, hud.HUD_DIR), a.hud_lang)
+        print(f"time: hud: {time.perf_counter() - started:.1f} s")
     print(f"done: {mod_dir}")
     return 0
 

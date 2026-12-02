@@ -2192,6 +2192,11 @@ class FullBuildTest(unittest.TestCase):
         self.assertIsNotNone(m["look_items"], said)
         self.assertEqual(m["look_items"]["actors"], [item])
         self.assertTrue(any("Weapon_Shield_Mirror" in line for line in said))   # not in this romfs: said
+        # rollout step 7: every stage's time in the log and the manifest, the puppet jobs split by kind
+        for stage in ("read tables", "tunics", "puppets", "stand-ins", "native copies", "rooms table", "talk marks"):
+            self.assertTrue(any(line.startswith(f"time: {stage}: ") for line in said), stage)
+        self.assertTrue(any(line.startswith("time:   of which colour") for line in said), said)
+        self.assertTrue(any(line.startswith("time: all stages: ") for line in said))
         rows = {r["__RowId"]: r for r in byml.loads(d.decompress(build.read(
             os.path.join(out, "RSDB/ActorInfo.Product.999.rstbl.byml.zs"))))}
         t = rstb.Rstb.loads(d.decompress(build.read(os.path.join(
@@ -5417,6 +5422,26 @@ class PlaceRoomsTest(unittest.TestCase):
         self.assertEqual(place_rooms.guess(points, (0.0, 1.5, 0.0)), 1)  # height counts twice
         self.assertEqual(place_rooms.guess(points, (0.0, 2.5, 0.0)), 2)
         self.assertIsNone(place_rooms.guess(points, (30.0, 0.0, 0.0)))  # beyond kFar
+
+
+class StageClockTest(unittest.TestCase):
+    """build.StageClock (rollout step 7): each stage's own time, parts summed by kind, a stage named twice adds up."""
+
+    def test_laps_parts_and_summary(self):
+        ticks = iter([0.0, 2.0, 2.5, 3.0, 4.5, 5.0, 9.0, 10.0])
+        said = []
+        c = build.StageClock(said.append, clock=lambda: next(ticks))   # start 0.0
+        self.assertEqual(c.lap("read tables"), 2.0)                  # 2.0
+        c.part("plain")                                              # 2.5 (0.5 not in a part)
+        c.part("colour")                                             # 3.0: plain 0.5
+        c.part("colour")                                             # 4.5: colour 1.5
+        self.assertEqual(c.lap("puppets"), 3.0)                      # 5.0: colour 0.5 more
+        self.assertEqual(said[:4], ["time: read tables: 2.0 s", "time: puppets: 3.0 s",
+                                    "time:   of which colour: 2.0 s (2 x)", "time:   of which plain: 0.5 s (1 x)"])
+        c.lap("read tables")                                         # 9.0: 4.0 more, no parts left
+        self.assertEqual(said[4:], ["time: read tables: 4.0 s"])
+        self.assertEqual(c.summary(), {"read tables": 6.0, "puppets": 3.0})
+        self.assertEqual(said[-1], "time: all stages: 9.0 s; slowest: read tables 6.0 s, puppets 3.0 s")
 
 
 if __name__ == "__main__":

@@ -15,6 +15,7 @@
 
 #include "coop/host/flags.hpp"
 #include "coop_gold_mode.h"
+#include "../test_temp.h"
 
 namespace proto = coop::protocol;
 using CoopGoldMode::Mode;
@@ -227,10 +228,7 @@ FakeGame MakeGame(std::int32_t count, bool get) {
 
 namespace fs = std::filesystem;
 fs::path FreshDir(const char* name) {
-    const fs::path dir = fs::temp_directory_path() / name;
-    std::error_code ec;
-    fs::remove_all(dir, ec);
-    return dir;
+    return ModTestDir(name);  // (own per process and run: parallel runs, nothing left from an old run)
 }
 
 const std::array<std::uint8_t, 16> kHostKey{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};

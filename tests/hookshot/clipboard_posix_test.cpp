@@ -18,6 +18,7 @@
 #include <unistd.h>
 
 #include "coop_clipboard_posix.h"
+#include "../test_temp.h"
 
 namespace {
 
@@ -58,8 +59,7 @@ struct Desktop {
     std::string path, wayland, display;
     Desktop(const char* wayland_display, const char* x_display)
         : path(Get("PATH")), wayland(Get("WAYLAND_DISPLAY")), display(Get("DISPLAY")) {
-        dir = fs::temp_directory_path() / ("coop-clip-test-" + std::to_string(getpid()) + "-" +
-                                           std::to_string(reinterpret_cast<std::uintptr_t>(this)));
+        dir = ModTestDir("coop-clip-test");
         fs::create_directories(dir);
         const std::string clip = (dir / "clip.txt").string(), fds = (dir / "fds.txt").string();
         // (the copy tools also list their own open descriptors, to see that none of the game's came along)

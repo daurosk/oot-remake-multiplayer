@@ -14,6 +14,7 @@
 
 #include "coop/host/flags.hpp"
 #include "coop/host/save_transfer.hpp"
+#include "../test_temp.h"
 
 namespace save = coop::host::save;
 namespace fs = std::filesystem;
@@ -90,7 +91,7 @@ save::SaveSlot Slot(const Values& v) { return {{{"progress.sav", FakeSave(v)}, {
 
 struct TempDir {
   fs::path path;
-  explicit TempDir(const char* name) : path(fs::temp_directory_path() / name) {
+  explicit TempDir(const char* name) : path(ModTestDir(name)) {  // (own per process: parallel runs)
     fs::remove_all(path);
     fs::create_directories(path);
   }

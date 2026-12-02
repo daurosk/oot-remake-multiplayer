@@ -11,6 +11,7 @@
 #include "coop_i18n.h"
 #include "coop_problem_ask.h"
 #include "coop_title_native.h"
+#include "../test_temp.h"
 
 using namespace CoopProblemAsk;
 
@@ -86,8 +87,7 @@ TEST_CASE("problem ask: the words fit the title's buttons in Chinese too") {
 
 TEST_CASE("problem ask: the game folder's files") {
     namespace fs = std::filesystem;
-    const fs::path dir = fs::temp_directory_path() /
-                         ("coop-problem-ask-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    const fs::path dir = ModTestDir("coop-problem-ask");
     CHECK(PendingNames(dir).empty());   // (no folder)
     CHECK(ReadAsked(dir).empty());
     fs::create_directories(dir / "bug-reports" / "pending");
@@ -128,8 +128,7 @@ TEST_CASE("problem ask: a stuck load's record (black-01112)") {
 
 TEST_CASE("problem ask: stuck records in bug-reports/coop-stuck") {
     namespace fs = std::filesystem;
-    const fs::path dir = fs::temp_directory_path() /
-                         ("coop-stuck-ask-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    const fs::path dir = ModTestDir("coop-stuck-ask");
     CHECK(StuckNames(dir).empty());   // (no folder)
     const std::string name = StuckName(kNow - 30);
     CHECK(WriteStuck(dir, name, "a scene load ran 120 s\n"));

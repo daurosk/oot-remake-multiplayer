@@ -241,9 +241,22 @@ std::vector<std::string> BuildArgs(const std::filesystem::path& seed_file, const
 // `mods_root` the game loads next time, each into <stage>/<n>/romfs/System/Resource. Left out: seeds
 // (randomizer-*), the control folder, a folder whose name starts with '-' or '_' (Longshot skips those) and a row
 // switched off. The count of tables copied; -1 when one could not be copied.
+// Also copied (after those): MergedSeedTables. A seed made again in the game for the other mods' tables (Plan::Do::
+// refresh) replaced its table with OOTRR's, built from the other mods' own tables alone: every entry the kit's
+// merge_tables.py had raised in it (the Character Select archive merged with the pack's members: Player_Child.pack
+// 1,474,696 bytes on Character Select's own 1,471,864, rc12 lane1-A 2026-12-02) was gone until the next merge, and a
+// start without that merge loaded the pack bigger than its entry. OOTRR keeps every staged table's larger entry.
 int StageSizeTables(const std::filesystem::path& mods_root, const std::vector<CoopMods::Row>& rows,
                     const std::filesystem::path& stage);
-// Those size tables (the same choice as StageSizeTables), in the order found.
+// The size tables of seed folders (on, or with no row) that merge_tables.py wrote: its stamp
+// <seed>/_coop-size-table/merged.txt names the live table in its `out` (or `prev`) line, with the seed's own copy kept
+// beside (merge_one, fit_in_place). They hold the merge's raised entries (its one source: no copy of its rules here),
+// so a seed made again keeps them. Sorted. Not in TablesStamp: each merge rewrites them (no refresh loop).
+inline constexpr const char* kSizeTableKeep = "_coop-size-table";   // (merge_tables.py KEEP_DIR)
+inline constexpr const char* kSizeTableStamp = "merged.txt";        // (merge_tables.py STAMP)
+std::vector<std::filesystem::path> MergedSeedTables(const std::filesystem::path& mods_root,
+                                                    const std::vector<CoopMods::Row>& rows);
+// The other mods' size tables (StageSizeTables' first choice), in the order found.
 std::vector<std::filesystem::path> OtherSizeTables(const std::filesystem::path& mods_root,
                                                    const std::vector<CoopMods::Row>& rows);
 // What a seed was built beside, as kept in its coop-tables.txt: each table's path under `mods_root`, length and a

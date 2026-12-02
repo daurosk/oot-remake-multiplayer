@@ -566,7 +566,10 @@ std::vector<fs::path> OtherSizeTables(const fs::path& mods_root, const std::vect
 
 int StageSizeTables(const fs::path& mods_root, const std::vector<CoopMods::Row>& rows, const fs::path& stage) {
     int count = 0;
-    for (const fs::path& table : OtherSizeTables(mods_root, rows)) {
+    std::vector<fs::path> tables = OtherSizeTables(mods_root, rows);
+    const std::vector<fs::path> merged = MergedSeedTables(mods_root, rows);  // (the kit's raised entries: kept)
+    tables.insert(tables.end(), merged.begin(), merged.end());
+    for (const fs::path& table : tables) {
         const fs::path to = stage / std::to_string(count) / "romfs" / "System" / "Resource" / table.filename();
         std::error_code cec;
         fs::create_directories(to.parent_path(), cec);
@@ -697,6 +700,37 @@ bool IsSizeTablePath(std::string_view rel) {
     return rel.substr(0, dir.size()) == dir && rel.find('/', dir.size()) == std::string_view::npos;
 }
 }  // namespace
+
+std::vector<fs::path> MergedSeedTables(const fs::path& mods_root, const std::vector<CoopMods::Row>& rows) {
+    std::vector<fs::path> out;
+    std::error_code ec;
+    for (fs::directory_iterator d(mods_root, ec), last; !ec && d != last; d.increment(ec)) {
+        std::error_code dec;
+        if (!d->is_directory(dec)) continue;
+        const std::string name = CoopMods::ToUtf8(d->path().filename());
+        if (!IsSeedFolder(name)) continue;
+        if (const CoopMods::Row* row = RowOf(rows, name); row != nullptr && !row->on) continue;
+        const fs::path keep = d->path() / kSizeTableKeep;
+        std::error_code fec;
+        for (fs::directory_iterator f(d->path() / "romfs" / "System" / "Resource", fec), end; !fec && f != end;
+             f.increment(fec)) {
+            const std::string file = CoopMods::ToUtf8(f->path().filename());
+            const std::string_view tail = ".rsizetable.zs";
+            std::error_code rec;
+            if (!f->is_regular_file(rec) || file.size() <= tail.size() ||
+                file.compare(file.size() - tail.size(), tail.size(), tail) != 0) {
+                continue;
+            }
+            // merge_tables.py's own output (its stamp's `out`/`prev` names this file now): it holds every entry the
+            // kit's merge raised (merge_one / fit_in_place: archive members, rows, saved values, menus)
+            if (!KeptCopy(d->path(), f->path(), keep / f->path().filename(), keep / kSizeTableStamp).empty()) {
+                out.push_back(f->path());
+            }
+        }
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
 
 bool IsCharacterSelectFolder(std::string_view name) {
     std::string lower(name);

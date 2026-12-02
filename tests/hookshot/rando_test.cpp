@@ -2152,6 +2152,94 @@ TEST_CASE("rando: a kept archive counts only while its stamp names the archive n
                                fs::path("_coop-archives") / "Mals" / (f + ".txt"), "coop-members 1");
 }
 
+TEST_CASE("rando: a seed made again keeps the kit's merged size table's raised entries (seed-table-fit-0121)") {
+    // rc12 lane1-A 2026-12-02: the seed made again in the game (Plan::Do::refresh, 05:09 AKST) replaced its table, which
+    // merge_tables.py had raised (Character Select's archive merged with the pack's members: 'fit
+    // Pack/Actor/Player_Child.pack 1768176'), with OOTRR's from the other mods' own tables (1,471,864 there): a start
+    // without the merge then loaded the 1,474,696-byte pack. The merge's own output is staged too (OOTRR keeps every
+    // staged table's larger entry), and only while its stamp names the live table.
+    World w;
+    const fs::path live = fs::path("System") / "Resource" / "T.rsizetable.zs";
+    Put(w.mods / "contents" / "0400486024DEC000" / "coop-puppet" / kTable, "puppet");
+    const fs::path seed = w.mods / "randomizer-S1";
+    Put(seed / kTable, "seed merged with fit");
+    Put(seed / kSizeTableKeep / "T.rsizetable.zs", "seed own");
+    PutKeptStamp(seed, fs::path(kSizeTableKeep) / kSizeTableStamp, "coop-merged 1", live);
+    const fs::path other = w.mods / "randomizer-S2";  // (OOTRR's own table: no merge stamp)
+    Put(other / kTable, "seed2 own");
+    const std::vector<CoopMods::Row> rows{RowNamed("randomizer-S1", true), RowNamed("randomizer-S2", true)};
+
+    const auto merged = MergedSeedTables(w.mods, rows);
+    REQUIRE(merged.size() == 1);
+    CHECK(merged[0] == seed / kTable);
+    // Staged after the other mods' tables, with the merged one's bytes.
+    const fs::path stage = w.base / "stage";
+    CHECK(StageSizeTables(w.mods, rows, stage) == 2);
+    CHECK(Get(stage / "0" / kTable) == "puppet");
+    CHECK(Get(stage / "1" / kTable) == "seed merged with fit");
+    // Not in the stamp a seed is refreshed by: the next merge rewrites it (no refresh at every start).
+    const std::string stamp = TablesStamp(w.mods, OtherSizeTables(w.mods, rows));
+    Put(seed / kTable, "seed merged again");
+    PutKeptStamp(seed, fs::path(kSizeTableKeep) / kSizeTableStamp, "coop-merged 1", live);
+    CHECK(TablesStamp(w.mods, OtherSizeTables(w.mods, rows)) == stamp);
+    CHECK(MergedSeedTables(w.mods, rows).size() == 1);
+    // The stamp names an earlier table (OOTRR's new one is live): not the merge's output, not staged.
+    Put(seed / kTable, "ootrr new");
+    CHECK(MergedSeedTables(w.mods, rows).empty());
+    // A stopped re-write: `out` names a file never written, `prev` the live one: still the merge's output.
+    Put(seed / fs::path(kSizeTableKeep) / kSizeTableStamp,
+        "coop-merged 1\nout x 3 0000000000000000\nprev " + KeptStampLine(seed, live) + "\n");
+    CHECK(MergedSeedTables(w.mods, rows).size() == 1);
+    // A seed switched off in the Mods tab: left out. No kept copy: left out.
+    CHECK(MergedSeedTables(w.mods, {RowNamed("randomizer-S1", false)}).empty());
+    fs::remove(seed / kSizeTableKeep / "T.rsizetable.zs");
+    CHECK(MergedSeedTables(w.mods, rows).empty());
+    fs::remove_all(stage);
+}
+
+TEST_CASE("rando: the seed made again in the game keeps what the kit's merge raised in its table (rc12 05:09)") {
+    World w;
+    const fs::path seed = w.mods / "randomizer-FIT1";
+    const fs::path live = fs::path("System") / "Resource" / "T.rsizetable.zs";
+    {   // Run 1: the seed is built while there is no pack yet.
+        CoopMods::Loader loader(w.mods, {nullptr, 1, nullptr, nullptr});
+        loader.Start();
+        Rando rando(loader, w.Hooks());
+        rando.Start();
+        w.Settings(loader);
+        REQUIRE(loader.Set(kFolder, "seed", "FIT1"));
+        REQUIRE(loader.Set(kFolder, "on", "1"));
+        rando.Wait();
+        REQUIRE(Get(seed / kTable) == "game");
+    }
+    // The kit makes the pack, and its merge raises entries in the seed's table (merge_tables.py merge_one: the seed's
+    // own kept, a stamp naming the merged table).
+    Put(w.mods / "contents" / "0400486024DEC000" / "coop-puppet" / kTable, "puppet");
+    Put(seed / kSizeTableKeep / "T.rsizetable.zs", "game");
+    Put(seed / kTable, "game|fit Player_Child.pack");
+    PutKeptStamp(seed, fs::path(kSizeTableKeep) / kSizeTableStamp, "coop-merged 1", live);
+    PlaysSeed(w, "randomizer-FIT1", 2);
+    {   // Run 2: made again for the pack's table, in the game: the merge's raise stays in the new table.
+        CoopMods::Loader loader(w.mods, {nullptr, 2, nullptr, nullptr});
+        loader.Start();
+        Rando rando(loader, w.Hooks());
+        rando.Start();
+        rando.Wait();
+        CHECK(Count(rando.TakeLines(), RefreshLine("FIT1")) == 1);
+        CHECK(w.staged == std::vector<std::string>{"game|fit Player_Child.pack", "puppet"});
+        CHECK(Get(seed / kTable) == "game+game|fit Player_Child.pack+puppet");
+    }
+    {   // Run 3: the new table is the seed's (no merge since): nothing to do, nothing made again.
+        PlaysSeed(w, "randomizer-FIT1", 3);
+        CoopMods::Loader loader(w.mods, {nullptr, 3, nullptr, nullptr});
+        loader.Start();
+        Rando rando(loader, w.Hooks());
+        rando.Start();
+        rando.Wait();
+        CHECK(Count(rando.TakeLines(), RefreshLine("FIT1")) == 0);
+    }
+}
+
 TEST_CASE("rando: a seed the kit merged other mods' saved values and archives into (report 206)") {
     World w;
     const fs::path seed = w.mods / "randomizer-S2";

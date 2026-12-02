@@ -3465,8 +3465,15 @@ function Get-KitDownloadFailText([string]$File, [string]$Why, [string]$TestUrl, 
 # (Model/<project>.Skeleton.bfres, now made from Ruto's model). It is now on a twin of its own (<copy>_Carry); the hook
 # goes back to the plain copy (Link's own Eaten) for the session if the game drops a twin. Linux: build.sh's pack line
 # has the same flags.
-function Get-KitPackArgs([string]$Tool, [string]$From, [string]$Mod) {
-    return @('-I', '-B', $Tool, '--romfs', $From, '--mod-dir', $Mod, '--title-rows', '--pause-tab', '--puppet-body=auto', '--puppet-liftable=auto', '--puppet-pvp=auto', '--puppet-carry')
+# $Stages (pack-stages, option B of reports/workflow-design-fable.md): a folder where the pack tool keeps its slow stages
+# between packs, each keyed by its own inputs (tools\puppet_pack\stage_cache.py): a new kit whose pack tool changed
+# makes again only the stages that change touches (the Character Select voices, 684.5 s of a measured pack, are kept
+# while their own code, table and game files are the same). The kit passes hookshot\pack-stages (hookshot-build.ps1);
+# none: every stage is made, as before.
+function Get-KitPackArgs([string]$Tool, [string]$From, [string]$Mod, [string]$Stages = '') {
+    $a = @('-I', '-B', $Tool, '--romfs', $From, '--mod-dir', $Mod, '--title-rows', '--pause-tab', '--puppet-body=auto', '--puppet-liftable=auto', '--puppet-pvp=auto', '--puppet-carry')
+    if ($Stages) { $a += @('--stage-cache', $Stages) }
+    return $a
 }
 
 # Row 235: the no-Python start. The puppet pack's menu files (coop_puppet.json "title_menu" and "pause_menu": larger copies

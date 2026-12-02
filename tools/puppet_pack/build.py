@@ -39,7 +39,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     __package__ = "puppet_pack"  # noqa: A001
 
-from . import ainb, asb_carry, byml, native_copy, charsel_ui, coop_menu, coop_talk, dumpcheck, dungeon_rooms, enemy_forms, hud, look_cap, look_items, look_live, look_metal, map_captures, map_icons, msbt, nup, pause_menu, rstb, sarc, skin, talk_marks, title_menu, tunic, tunic_extra, ui_pack, zs  # noqa: E402
+from . import ainb, asb_carry, byml, native_copy, charsel_ui, coop_menu, coop_talk, dumpcheck, dungeon_rooms, enemy_forms, hud, look_cap, look_items, look_live, look_metal, map_captures, map_icons, msbt, nup, pause_menu, rstb, sarc, skin, stage_cache, talk_marks, title_menu, tunic, tunic_extra, ui_pack, zs  # noqa: E402
 
 TITLE_ID = "0400486024DEC000"
 DEFAULT_MOD_NAME = "coop-puppet"
@@ -621,7 +621,43 @@ def puppet_sound_list(variant):
     return f"CoopPuppet_{variant}"
 
 
-def character_voices(characters, romfs, dicts, log=print):
+def voices_stage_values(romfs, names):
+    """The voices stage's inputs besides its code (stage_cache.STAGES["voices"]) and the game files it reads (recorded):
+    the characters ({stored number: name}), numpy's and Python's versions (the clips are numpy maths) and the game's zs
+    dictionaries (its archives are read through them)."""
+    from . import voices
+    dic = os.path.join(romfs, "Pack", "ZsDic.pack.zs")
+    return {"names": sorted([int(n), str(v)] for n, v in names.items()),
+            "numpy": getattr(voices.np, "__version__", None), "python": list(sys.version_info[:2]),
+            "zsdic": hashlib.sha256(read(dic)).hexdigest() if os.path.isfile(dic) else None}
+
+
+def make_voices(romfs, dicts, names, cache=None, log=print):
+    """voices.build for the characters, or the one kept in `cache` (stage_cache.StageCache) for the same inputs:
+    {"files": {rel: bytes}, "lists": {age: {number: archive}}}. 684.5 s of a measured 14-minute pack
+    (reports/pack-stages.md), and its inputs rarely change with the tool."""
+    from . import voices
+    files = voices.RomfsFiles(romfs, dicts)
+    if cache is None:
+        return voices.build(files, names, log=log)
+
+    def raw(kind, r):
+        p = os.path.join(romfs, *((r + ".zs") if kind == "bars" else r).split("/"))
+        return read(p) if os.path.isfile(p) else None
+
+    key = stage_cache.stage_key("voices", voices_stage_values(romfs, names))
+    got = cache.get("voices", key, raw)
+    if got is not None:
+        value, out = got
+        return {"files": out, "lists": {a: {int(n): arch for n, arch in value["lists"][a].items()}
+                                        for a in value["lists"]}}
+    rec = stage_cache.Recorder(files, raw)
+    made = voices.build(rec, names, log=log)
+    cache.put("voices", key, rec.reads, {"lists": made["lists"]}, made["files"])
+    return made
+
+
+def character_voices(characters, romfs, dicts, log=print, cache=None):
     """The mod's BarslistPack for the game's version: {"rel": its path, "sha256": of the mod's file, "doc": the mod's
     lists with CoopPuppet_<Age> added, "lists": the names in it} when it has a voice list, else the first two only
     (the manifest records them, so the kit sees the file change). None when the mod has none or it cannot be read."""
@@ -661,7 +697,7 @@ def character_voices(characters, romfs, dicts, log=print):
         names = characters.get("names") or {}
         made, why = None, None
         try:
-            made = voices.build(voices.RomfsFiles(romfs, dicts), names, log=log)
+            made = make_voices(romfs, dicts, names, cache, log)
         except (ImportError, OSError, ValueError, KeyError, IndexError, struct.error) as e:
             why = str(e)
             log(f"characters: no voices made ({e})")
@@ -2834,8 +2870,10 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
           look_copies=look_items.COPIES, perception=True, blade_copies=look_items.BLADE_COPIES,
           skins=(), test_skin=None, game_has=None, game_read=None, skin_effects=False, body=False, liftable=False,
           pvp=False, characters=None, charsel_native=False, cloth=True, effects=True, carry=False,
-          enemy_forms_on=False):
-    """`enemy_forms_on`: the enemy forms' actors (`--enemy-forms`, enemy_forms.py, row 342; on in the kit: its pack
+          enemy_forms_on=False, stages=None):
+    """`stages`: a folder where slow stages are kept between packs, each keyed by its own inputs (stage_cache.py,
+    `--stage-cache`; the kit passes one); None: every stage is made.
+    `enemy_forms_on`: the enemy forms' actors (`--enemy-forms`, enemy_forms.py, row 342; on in the kit: its pack
     is made with `--enemy-forms`, kit-paths.ps1 Get-KitPackArgs; False only for a hand-built pack without it).
     `cloth`: each puppet has a cloth Physics of its own (add_cloth, row 313; `--no-cloth`: the pack before).
     `characters`: find_characters()'s answer, for a puppet per character of the Character Select mod
@@ -3069,7 +3107,8 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
              for q in ((False, True) if seen_by else (False,))]
     # The Character Select mod's voices: each puppet its own sound list (character_voices; none: as before). The
     # --sound-user test switch names one for all.
-    voices = character_voices(characters, romfs, dicts, log) if characters and sound and not sound_user else None
+    voices = (character_voices(characters, romfs, dicts, log, cache=stage_cache.StageCache(stages, log) if stages else None)
+              if characters and sound and not sound_user else None)
     clock.lap("character voices")
     voiced = voices if voices and "lists" in voices else None
     sound_lists = {}   # puppet -> the sound list its row names (the module says it when the puppet is made)
@@ -3832,6 +3871,9 @@ def main(argv=None):
     ap.add_argument("--blade-copies", type=int, default=look_items.BLADE_COPIES, metavar="N",
                     help="copies of each sword per player number, so every puppet's blade is its own "
                          "(look_items.is_wearer_item; 0: none, puppets wear the game's items)")
+    ap.add_argument("--stage-cache", metavar="FOLDER",
+                    help="keep slow stages here between packs, each keyed by its own inputs (stage_cache.py; "
+                         "the kit passes one): a new pack tool then makes only what its change touches")
     ap.add_argument("--no-characters", action="store_true",
                     help="no puppets for the characters of an installed Character Select mod (find_characters)")
     a = ap.parse_args(argv)
@@ -3912,7 +3954,7 @@ def _main_build(a, romfs, hud_reader=None):
               game_has=(lambda path: _reader_has(hud_reader, path)) if hud_reader is not None else None,
               game_read=hud_reader.read if hud_reader is not None else None,
               body=a.puppet_body, cloth=not a.no_cloth, liftable=a.puppet_liftable, pvp=a.puppet_pvp, carry=a.puppet_carry,
-              enemy_forms_on=a.enemy_forms,
+              enemy_forms_on=a.enemy_forms, stages=a.stage_cache,
               characters=None if a.no_characters else find_characters(mod_dir),
               charsel_native=charsel_native_wanted(mod_dir))
     except BuildError as e:

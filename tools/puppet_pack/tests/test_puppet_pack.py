@@ -4810,9 +4810,22 @@ class FullBuildTest(unittest.TestCase):
                 "lists": {v: {7: f"CoopVoice_{v}_Custom_Saria.bars"} for v in build.VARIANTS}}
         made["files"][f"{stream}/V0aPlAdult_Wait_01.bwav"] = b"made up stream"
         pack, said = os.path.join(mods, "pack"), []
+        stages = os.path.join(self.dir, "stages_made")
         with mock.patch.object(voices, "build", return_value=made):
             m = build.build(self.romfs, pack, log=said.append, look_copies=0,
-                            characters=build.find_characters(pack, log=lambda *_: None))
+                            characters=build.find_characters(pack, log=lambda *_: None), stages=stages)
+        # Option B: the same pack again with the stage folder: the voices are kept (voices.build never runs) and
+        # every file of the pack is the same bytes.
+        pack2, said2 = os.path.join(mods, "pack2"), []
+        with mock.patch.object(voices, "build", side_effect=AssertionError("voices made again")):
+            build.build(self.romfs, pack2, log=said2.append, look_copies=0,
+                        characters=build.find_characters(pack2, log=lambda *_: None), stages=stages)
+        self.assertIn("stage voices: kept from an earlier pack (its inputs did not change)", said2)
+
+        def tree(d):
+            return {os.path.relpath(os.path.join(r, n), d): build.read(os.path.join(r, n))
+                    for r, _, ns in os.walk(d) for n in ns}
+        self.assertEqual(tree(pack), tree(pack2))
         out = byml.loads(d.decompress(build.read(os.path.join(pack, "romfs", rel_list))))["BarslistTable"]
         self.assert_no_missing_voice(out, pack)
         for v in build.VARIANTS:

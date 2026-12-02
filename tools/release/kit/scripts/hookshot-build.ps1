@@ -351,7 +351,7 @@ function Invoke-PuppetPackStep([string]$exeDir) {
         $ErrorActionPreference = 'Continue'
         # The kit's pack command (kit-paths.ps1 Get-KitPackArgs: with the title's rows and the pause menu's tab), the
         # same one the test kits run. As the Linux kit's build.sh.
-        $packArgs = Get-KitPackArgs $packTool $packFrom $mod
+        $packArgs = Get-KitPackArgs $packTool $packFrom $mod (Join-Path $hs 'pack-stages')
         & $python @packArgs 2>&1 | ForEach-Object { Write-Host "    $_" }
         $code = $LASTEXITCODE
         $made = $true

@@ -52,6 +52,10 @@ jobs:
       SCCACHE_GHA_ENABLED: "true"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          # all history + tags: cmake/coop_version.cmake's `git describe --tags` then gives the same build id
+          # (hookshot vX-N-g<sha>) as a local build; a shallow clone gives only the bare sha (review-b220-1 on cde1e52aa).
+          fetch-depth: 0
       - name: Fetched libraries cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
         with:
@@ -111,12 +115,18 @@ jobs:
           cp build/_deps/fmt-src/LICENSE* "$out/_deps/fmt-src/"
           cp .deps/enet/LICENSE* "$out/_deps/enet-src/"
           cl_line=$(cl 2>&1 | head -n 1 | tr -d '\r')
+          # the module's build id (cmake/coop_version.cmake -> build/hookshot/coop_version/coop_version.h); it must be
+          # the tagged describe form, as local builds have it, or the artifact is not made
+          build_id=$(sed -n 's/^#define LICHII_COOP_VERSION "\(.*\)"$/\1/p' build/hookshot/coop_version/coop_version.h)
+          echo "build id: $build_id"
+          echo "$build_id" | grep -Eq '^hookshot v[0-9][^ ]*-g[0-9a-f]+$|^hookshot v[0-9][^ -]*$' || { echo "::error::build id '$build_id' is not 'hookshot v<tag>[-N-g<sha>]' (git describe without tags: a shallow checkout?)"; exit 1; }
           {
             echo "commit=$GITHUB_SHA"
             echo "run_id=$GITHUB_RUN_ID"
             echo "run_attempt=$GITHUB_RUN_ATTEMPT"
             echo "ref=$GITHUB_REF"
             echo "compiler=$cl_line"
+            echo "build_id=$build_id"
             echo "cmake=-DCOOP_BUILD_TESTS=OFF -DCOOP_BUILD_HOOKSHOT=ON -DCMAKE_BUILD_TYPE=Release"
             echo "hookshot_coop.dll_sha256=$(sha256sum "$out/hookshot/hookshot_coop.dll" | cut -d' ' -f1)"
             echo "coop_server.exe_sha256=$(sha256sum "$out/server/coop_server.exe" | cut -d' ' -f1)"

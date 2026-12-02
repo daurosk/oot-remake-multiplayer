@@ -2317,8 +2317,16 @@ TEST_CASE("hookshot: party-hud-crash-c126: the map page and the pause tab call i
     CHECK(page.find("g_hud_at = {}, g_panel_at = {};", gate) != std::string::npos);
     // party-hud-crash-c126-6: patch 0018's HUD and panel screens are looked in only while they run (a freed one at the
     // title had its layout word changed: the anew walk called FindPane into it), and the frame site sets the title.
-    CHECK(page.find("if (menu->HudRuns() && anew(g_hud_at, menu->hud_screen)) {", frame) != std::string::npos);
-    CHECK(page.find("if (menu->Runs(menu->panel_screen) && anew(g_panel_at, menu->panel_screen)) {", frame) !=
+    // GitHub #340 (issue-340-0121): and only while each still is its class (patch 0018 knows a screen by its address:
+    // another screen made there ran as 'the HUD'); draw_test pins HudSearchDue/PanelSearchDue's cases.
+    CHECK(page.find("if (HudSearchDue(g_hud_at, *menu, main, now, Read64)) {", frame) != std::string::npos);
+    CHECK(page.find("if (PanelSearchDue(g_panel_at, *menu, main, now, Read64)) {", frame) != std::string::npos);
+    const std::string page_h = ReadFile(kRepo / "hookshot" / "src" / "coop_map_page.h");
+    CHECK(page_h.find("return SearchDue(at, menu.hud_screen, menu.HudRuns(), main + kHudVtable, now_ms, read);") !=
+          std::string::npos);
+    CHECK(page_h.find("return SearchDue(at, menu.panel_screen, menu.Runs(menu.panel_screen), main + kPanelVtable, "
+                      "now_ms, read);") != std::string::npos);
+    CHECK(page.find("if (g_status_screen.load() != 0 || !menu.HudRuns() || menu.screen_count == 0) {") !=
           std::string::npos);
     const std::string site = ReadFile(kRepo / "hookshot" / "src" / "coop_hookshot.cpp");
     const std::size_t loading = site.find("CoopNativeUi::SetSceneLoading(loading);");

@@ -296,7 +296,8 @@ void SearchStatus(void* ctx, const HosCoopApi* api, const Menu& menu) {
         ForgetStatus();   // (another screen made at its address: its panes are not the ones found)
         LOG_INFO(Core, "coop: hud: the player status screen {:#x} has another layout now: forgotten", had);
     }
-    if (g_status_screen.load() != 0 || menu.hud_screen == 0 || menu.screen_count == 0) {
+    // (the HUD's layout is read only while the HUD runs: issue 340)
+    if (g_status_screen.load() != 0 || !menu.HudRuns() || menu.screen_count == 0) {
         return;
     }
     const std::uint64_t hud_layout = Read64(menu.hud_screen + kScreenLayout);
@@ -421,18 +422,18 @@ void Frame(void* ctx, const HosCoopApi* api) {
         LOG_INFO(Core, "coop: map refresh: run at the HUD screen's update; its copy now {}", HudCopy(menu->hud_screen));
     }
     const std::uint64_t now = NowMs();
-    const auto anew = [&](CoopScreen::ScreenInstance& at, std::uint64_t screen) {
-        return screen != 0 && at.Next(screen, Read64(screen + kScreenLayout), true, now);
-    };
-    // (only a screen that runs now is called into: the HUD screen ran in the last 100 ms, the panel's is one of the
-    // running screens; a gap while it does not run makes its next run a new one, looked in again)
-    if (menu->HudRuns() && anew(g_hud_at, menu->hud_screen)) {
+    // (only a screen that runs now and still is that class is called into: the HUD screen ran in the last 100 ms, the
+    // panel's is one of the running screens; a gap while it does not run makes its next run a new one, looked in again.
+    // GitHub #340: patch 0018 knows a screen by its address alone, so another screen made at a freed HUD's address ran
+    // as 'the HUD' and FindPane was handed what is not a map layout)
+    const std::uint64_t main = CoopRuntime::MainBase();
+    if (HudSearchDue(g_hud_at, *menu, main, now, Read64)) {
         const std::uint64_t old = g_searched_hud.exchange(menu->hud_screen);
         Forget(g_field, old), Forget(g_dungeon, old);
         for (Found* f : {&g_mini_dungeon, &g_mini_field, &g_mini_window, &g_mini_field_window, &g_mini_root}) Forget(*f, old);
         Search(ctx, api, menu->hud_screen, "HUD");
     }
-    if (menu->Runs(menu->panel_screen) && anew(g_panel_at, menu->panel_screen)) {
+    if (PanelSearchDue(g_panel_at, *menu, main, now, Read64)) {
         const std::uint64_t old = g_searched_panel.exchange(menu->panel_screen);
         Forget(g_field, old), Forget(g_dungeon, old);
         Search(ctx, api, menu->panel_screen, "panel's");

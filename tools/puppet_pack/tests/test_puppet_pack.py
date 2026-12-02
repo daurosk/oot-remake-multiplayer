@@ -5503,5 +5503,24 @@ class PlaceRoomsTest(unittest.TestCase):
         self.assertIsNone(place_rooms.guess(points, (30.0, 0.0, 0.0)))  # beyond kFar
 
 
+# Carry seat (P0 probe branch; coord reports/carry-design-b.md MERGED PLAN): the young puppet's RidableRef.
+class CarrySeat(unittest.TestCase):
+    def test_two_seats_at_the_lifter_bind_bone(self):
+        p = byml.loads(byml.dumps(build.carry_seat_param()))
+        self.assertTrue(p["IsCheckSafeGetOff"])
+        self.assertTrue(p["IsWarpWhenNoSafe"])
+        self.assertEqual([int(s["RidableType"].v if hasattr(s["RidableType"], "v") else s["RidableType"]) for s in p["Seats"]],
+                         [4045965626, 1659278454])  # Morpha's tentacle, then the Like Like (Link's RiderParam takes both)
+        for s in p["Seats"]:
+            self.assertEqual(s["SaddleBoneName"], "Weapon_R")
+            self.assertAlmostEqual(s["SaddleOffset"]["Z"], 0.05008, places=4)
+
+    def test_add_carry_seat_refs_its_own_member(self):
+        doc, files = {"Components": {}}, {}
+        path, data = build.add_carry_seat(doc, "CoopPuppet_Child", files)
+        self.assertEqual(doc["Components"]["RidableRef"], "?" + path)
+        self.assertEqual(files[path], data)
+        self.assertTrue(path.startswith("Component/RidableParam/CoopPuppet_Child."))
+
 if __name__ == "__main__":
     unittest.main()

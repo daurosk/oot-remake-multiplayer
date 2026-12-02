@@ -1334,6 +1334,34 @@ def add_liftable(doc, actor, files, liftable):
     return path, data, src
 
 
+# Carry seat (reports/carry-design-b.md, MERGED PLAN; P0 probe branch carry-seat-p0): the young puppet gets a
+# RidableRef of its own, so the held player's real Link can RIDE it as Link rides Morpha's tentacle or a Like Like
+# (Link's own RiderParam/Player accepts both seat types; the game replaces his main body while he rides). Two seats
+# at the Lifter's own bind bone (PlayerLifterParam Default: Weapon_R) with Ruto's LiftPosOffset: seat 0 Morpha's
+# type, seat 1 the Like Like's; the probe picks one. IsCheckSafeGetOff / IsWarpWhenNoSafe as both enemies have.
+CARRY_SEAT_BONE = "Weapon_R"
+CARRY_SEAT_OFFSET = {"X": 0.0, "Y": -0.002199999988079071, "Z": 0.05008000135421753}  # Ruto's LiftPosOffset
+CARRY_SEAT_TYPES = (4045965626, 1659278454)  # Enemy_DungeonBoss_Morpha_Tentacle, Enemy_LikeLike RidableParam
+
+
+def carry_seat_param():
+    return {
+        "IsCheckSafeGetOff": True,
+        "IsWarpWhenNoSafe": True,
+        "Seats": [{"RidableType": byml.UInt(t), "SaddleBoneName": CARRY_SEAT_BONE,
+                   "SaddleOffset": dict(CARRY_SEAT_OFFSET)} for t in CARRY_SEAT_TYPES],
+    }
+
+
+def add_carry_seat(doc, actor, files):
+    """Gives the puppet's ActorParam `doc` a RidableRef of its own (carry_seat_param). Returns (member path, bytes)."""
+    path = f"Component/RidableParam/{actor}.game__component__RidableParam.bgyml"
+    data = byml.dumps(carry_seat_param())
+    files[path] = data
+    doc["Components"]["RidableRef"] = "?" + path
+    return path, data
+
+
 # Native puppets phase 4 (docs/native-puppets.md section 5, `--puppet-pvp`, on in the kit: its pack passes it; implies
 # `--puppet-body`): beside each puppet a second actor, `<puppet>_Pvp`, that the hook makes only while PvP is on
 # between two games that run PvP on real bodies (LICHII_COOP_PVP_NATIVE=1). It has the player's own SensorHit,
@@ -1697,6 +1725,7 @@ def build_pack(members, variant, sound=True, player_footsteps=False, sound_user=
         add_pvp(doc, player_components, members, actor, files, pvp, variant)
     if liftable and variant in LIFTABLE_VARIANTS:
         add_liftable(doc, actor, files, liftable)
+        add_carry_seat(doc, actor, files)  # P0 probe branch only (carry-design-b MERGED PLAN)
         if lift_prompt is not None:
             add_lift_prompt(doc, actor, files, lift_prompt)
         if carry and variant in asb_carry.CARRY_VARIANTS and not as_ref:

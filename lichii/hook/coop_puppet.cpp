@@ -1522,6 +1522,7 @@ std::optional<Call> Director::Next(Slot& slot, Guest& guest, std::uint64_t now_m
             }
         }
         AfterLiftFrame(slot, t, now_ms);  // row 408: a lift over: lift_fresh (a hidden spare swapped in, FreshCopies)
+        if (auto c = SeatProbeCall(slot, guest)) return c;  // carry seat P0 probe (off unless its env)
         // Phase 4: a copy lifted by our Link or holding something keeps its plain or _Pvp actor until that
         // ends; the re-make would drop what it carries (CoopPvpNative::RemakeNow).
         if (!PvpHold(slot, t, input_.scene) && (t == nullptr || t->actor != slot.actor_name ||
@@ -3493,6 +3494,121 @@ std::optional<Call> Director::ThirdHoldCall(Slot& slot, Guest& guest, bool endin
         Say(who + "'s Lifter still holds " + whom + "'s donor after " +
             std::to_string(CoopLiftPlayer::release::kTries) + " let-go calls: left to the game");
         return std::nullopt;
+    }
+    return std::nullopt;
+}
+
+// Carry seat P0 probe (coop_carry_seat_probe.h; coord reports/carry-design-b.md MERGED PLAN). Off unless
+// LICHII_COOP_SEAT_PROBE=0|1. Host: the first live young remote PUPPET (CoopPuppet_Child*, not a donor) with a
+// Ridable, within kNearM of our real Link. Our Link rides it with the game's own ride call, for kWatchFrames frames,
+// then asks the get-off (mode 3). Each step one Call; the verdict is one 'seat probe: RESULT' line.
+std::optional<Call> Director::SeatProbeCall(Slot& slot, Guest& guest) {
+    namespace sp = CoopCarrySeatProbe;
+    namespace th = CoopLiftPlayer::third_hold;
+    namespace ba = CoopBossNative::addr;
+    if (!seat_probe_read_) {
+        seat_probe_read_ = true;
+        if (const auto seat = sp::SeatFromEnv(std::getenv("LICHII_COOP_SEAT_PROBE"))) {
+            seat_probe_.emplace(*seat);
+            Say("seat probe: on (seat " + std::to_string(*seat) + "); waiting for a young remote puppet with a Ridable");
+        }
+    }
+    if (!seat_probe_ || seat_probe_->Now() == sp::Probe::Stage::done) return std::nullopt;
+    const bool puppet = slot.number < kDonorBase && !slot.native && slot.actor != 0 && slot.block != 0 &&
+                        slot.actor_name.rfind("CoopPuppet_Child", 0) == 0;
+    if (seat_probe_host_ != 0 ? slot.number != seat_probe_host_ : !puppet) return std::nullopt;
+    const std::uint64_t ours = CoopPose::FindPlayer(guest, input_.main_base);
+    std::uint64_t our_table = 0, rider = 0, host_table = 0, ridable = 0;
+    if (ours == 0 || !ReadValue(guest, ours + ba::kActorComponents, our_table) || our_table == 0 ||
+        !ReadValue(guest, our_table + sp::addr::kComponentRider, rider) || rider == 0) {
+        return std::nullopt;
+    }
+    sp::Frame f;
+    Vec3 a{}, b{};
+    if (ReadValue(guest, ours + addr::kActorPosition, a)) f.ours = sp::Vec3{a[0], a[1], a[2]};
+    if (ReadValue(guest, slot.actor + addr::kActorPosition, b)) f.host = sp::Vec3{b[0], b[1], b[2]};
+    const bool ridable_read = ReadValue(guest, slot.actor + ba::kActorComponents, host_table) && host_table != 0 &&
+                              ReadValue(guest, host_table + sp::addr::kComponentRidable, ridable);
+    if (seat_probe_host_ == 0) {
+        if (!ridable_read || ridable == 0) {
+            static bool said = false;
+            if (!std::exchange(said, true)) Say("seat probe: " + slot.actor_name + " has no Ridable (slot 116): not the probe pack?");
+            return std::nullopt;
+        }
+        if (!f.ours || !f.host) return std::nullopt;
+        const float dx = (*f.ours)[0] - (*f.host)[0], dy = (*f.ours)[1] - (*f.host)[1], dz = (*f.ours)[2] - (*f.host)[2];
+        f.host_ok = std::sqrt(dx * dx + dy * dy + dz * dz) <= sp::kNearM;
+    }
+    std::uint32_t gen = 0xffffffffu;
+    std::uint64_t record = 0, ridden = 0;
+    if (ReadValue(guest, rider + sp::addr::kRiderGeneration, gen) && gen != 0xffffffffu) {
+        f.riding_any = true;
+        f.riding_host = ReadValue(guest, rider + sp::addr::kRiderRecord, record) && record != 0 &&
+                        ReadValue(guest, record + sp::addr::kRecordActor, ridden) && ridden == slot.actor;
+    }
+    std::uint64_t bsa = 0;
+    std::int32_t verb = -1;
+    if (ReadValue(guest, our_table + ba::kComponentBsa, bsa) && bsa != 0 &&
+        ReadValue(guest, CoopBossNative::addr::ActionVerbAt(bsa, 0), verb)) {
+        f.verb = verb;
+    }
+    std::string say;
+    const sp::Do step = seat_probe_->Step(f, &say);
+    if (!say.empty()) Say(say);
+    const std::uint64_t cell = slot.block + block::kThirdLink;
+    Call c;
+    switch (step) {
+    case sp::Do::nothing:
+        return std::nullopt;
+    case sp::Do::bind: {
+        seat_probe_host_ = slot.number;
+        std::uint64_t vt = 0;
+        if (!ReadValue(guest, input_.main_base + th::kLinkVtableGot, vt) || vt == 0) {
+            Say("seat probe: RESULT seat " + std::to_string(seat_probe_->Seat()) + ": FAIL link vtable not read");
+            seat_probe_.reset();
+            return std::nullopt;
+        }
+        WriteValue(guest, cell, vt + th::kVtableOffset);
+        WriteValue(guest, cell + 8, std::uint64_t{0});
+        WriteValue(guest, cell + 0x10, th::kLinkGeneration);
+        Say("seat probe: host P" + std::to_string(PlayerOf(slot.number)) + " " + slot.actor_name + " at " + Hex(slot.actor) +
+            ", Ridable " + Hex(ridable) + ", our rider " + Hex(rider));
+        c.function = input_.main_base + th::kBind;
+        c.x[0] = cell;
+        c.x[1] = slot.actor;
+        c.x[2] = 0;
+        return c;
+    }
+    case sp::Do::ride:
+    case sp::Do::get_off: {
+        std::uint64_t arg = 0, link_record = 0;
+        std::uint32_t state = 0, link_gen = 0;
+        ReadValue(guest, input_.main_base + sp::addr::kRideArgGot, arg);
+        ReadValue(guest, rider + sp::addr::kRiderState, state);
+        ReadValue(guest, cell + 8, link_record);
+        ReadValue(guest, cell + 0x10, link_gen);
+        const bool off = step == sp::Do::get_off;
+        Say(std::string("seat probe: ") + (off ? "get-off" : "ride") + " call main+" + Hex(sp::addr::kRide) +
+            " mode " + std::to_string(off ? sp::addr::kModeOff : sp::addr::kModeRide) + " seat " +
+            std::to_string(seat_probe_->Seat()) + " (rider state " + std::to_string(state) + ", link record " +
+            Hex(link_record) + " gen " + std::to_string(link_gen) + ", x4 " + Hex(arg) + ")");
+        c.function = input_.main_base + sp::addr::kRide;
+        c.x[0] = rider;
+        c.x[1] = cell;
+        c.x[2] = static_cast<std::uint64_t>(off ? sp::addr::kModeOff : sp::addr::kModeRide);
+        c.x[3] = static_cast<std::uint64_t>(seat_probe_->Seat());
+        c.x[4] = arg;
+        return c;
+    }
+    case sp::Do::unbind: {
+        std::uint64_t base_vt = 0;
+        if (ReadValue(guest, input_.main_base + th::kLinkBaseVtableGot, base_vt) && base_vt != 0) {
+            WriteValue(guest, cell, base_vt + th::kVtableOffset);
+        }
+        c.function = input_.main_base + th::kUnbind;
+        c.x[0] = cell;
+        return c;
+    }
     }
     return std::nullopt;
 }

@@ -35,6 +35,7 @@
 #include "coop_ocarina.h"
 #include "coop_follow.h"
 #include "coop_lift_player.h"
+#include "coop_carry_seat_probe.h"
 #include "coop_puppet_body.h"
 #include "coop_snap.h"
 #include "coop_link_sound.h"
@@ -1195,6 +1196,11 @@ private:
     bool LetGoFirst(Slot& slot, Guest& guest, bool kept, const char* what);
     // lift-hot-model-b step 2: the carrier's real Player's Lifter holds the carried player's donor (third games).
     std::optional<Call> ThirdHoldCall(Slot& slot, Guest& guest, bool ending);
+    // Carry seat P0 probe (coop_carry_seat_probe.h; off unless LICHII_COOP_SEAT_PROBE=0|1).
+    std::optional<Call> SeatProbeCall(Slot& slot, Guest& guest);
+    std::optional<CoopCarrySeatProbe::Probe> seat_probe_;
+    bool seat_probe_read_ = false;
+    std::uint8_t seat_probe_host_ = 0;  // the host slot's number (0: none yet)
     std::optional<Call> ObjectHoldCall(Slot& slot, Guest& guest, const Target* target, bool ending);  // row 414
     // lift-anim-0131 order 2 (CoopCarriedPose::Carriers): that carrier's real Player plays its player's sampled carry
     // (Lift*) on slot 0 while its Lifter holds the donor; its AI's own slot-0 plays are skipped meanwhile.

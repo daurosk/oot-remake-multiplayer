@@ -93,6 +93,43 @@ jobs:
             -DFETCHCONTENT_SOURCE_DIR_ENET="$(pwd -W)/.deps/enet" \
             -DFETCHCONTENT_SOURCE_DIR_MONOCYPHER="$(pwd -W)/.deps/monocypher"
           cmake --build build --target hookshot_coop coop_server --parallel
+      # rebuild-speed-ac (workflow-design-fable option C): the module this job built, for lane prep and owner kits, so
+      # they take the exact bytes CI built with the shipping compiler instead of building it again (about 4.4 min a
+      # prep). Laid out as a build folder that tools/release/make_kit_hookshot.ps1 -BuildDir reads: hookshot\,
+      # server\, _deps\<name>-src\LICENSE* (kit_deps.ps1 Find-KitDepLicense) and ci-module.txt (the commit it is
+      # of). tools/release/ci_module.ps1 downloads it from a green Build of the same commit. Only the commits lanes
+      # and kits use (main, integrate-*, release-*, tags).
+      - name: Module artifact layout (hookshot_coop, coop_server, licences, ci-module.txt)
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/integrate-') || startsWith(github.ref, 'refs/heads/release-') || startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          out="$RUNNER_TEMP/hookshot-module"
+          rm -rf "$out"
+          mkdir -p "$out/hookshot" "$out/server" "$out/_deps/fmt-src" "$out/_deps/enet-src"
+          cp build/hookshot/hookshot_coop.dll "$out/hookshot/"
+          cp build/server/coop_server.exe "$out/server/"
+          cp build/_deps/fmt-src/LICENSE* "$out/_deps/fmt-src/"
+          cp .deps/enet/LICENSE* "$out/_deps/enet-src/"
+          cl_line=$(cl 2>&1 | head -n 1 | tr -d '\r')
+          {
+            echo "commit=$GITHUB_SHA"
+            echo "run_id=$GITHUB_RUN_ID"
+            echo "run_attempt=$GITHUB_RUN_ATTEMPT"
+            echo "ref=$GITHUB_REF"
+            echo "compiler=$cl_line"
+            echo "cmake=-DCOOP_BUILD_TESTS=OFF -DCOOP_BUILD_HOOKSHOT=ON -DCMAKE_BUILD_TYPE=Release"
+            echo "hookshot_coop.dll_sha256=$(sha256sum "$out/hookshot/hookshot_coop.dll" | cut -d' ' -f1)"
+            echo "coop_server.exe_sha256=$(sha256sum "$out/server/coop_server.exe" | cut -d' ' -f1)"
+          } > "$out/ci-module.txt"
+          cat "$out/ci-module.txt"
+      - name: Module artifact upload
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/integrate-') || startsWith(github.ref, 'refs/heads/release-') || startsWith(github.ref, 'refs/tags/')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: hookshot-module-win-${{ github.sha }}
+          path: ${{ runner.temp }}/hookshot-module/
+          if-no-files-found: error
+          retention-days: 14
       - name: sccache stats
         if: always()
         run: sccache --show-stats

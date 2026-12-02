@@ -463,6 +463,8 @@ jobs:
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/release/tests/update_test.ps1
       - name: Kit path check tests
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/release/tests/paths_test.ps1
+      - name: CI module download tests (fake gh)
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/release/tests/ci_module_test.ps1
       - name: Kit Nucleus handler refresh tests
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/release/tests/nucleus_handler_test.ps1
       - name: Kit no-Python menu park tests

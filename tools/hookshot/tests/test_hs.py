@@ -744,6 +744,41 @@ class PinModsTest(Fixture):
         env = self.build_env([a, os.path.join(self.tmp, "B1")], self.LINE)
         self.assertEqual(env["HOS_MODS"], os.path.abspath(os.path.join(a, "mods")))
 
+    def dry_steps(self, dll):
+        """The commands a dry build of one pair runs, and its log (rebuild-speed-ac: dll= skips the module build)."""
+        steps = []
+
+        def run_steps(s, prefix, dry, say=print, cwd=None, env=None):
+            steps.extend(s)
+            return True
+        old_run = hs.run_steps
+        hs.run_steps = run_steps
+        try:
+            ok = hs.build([os.path.join(self.tmp, "A1")], os.path.join(self.tmp, "b"), kit=self.kit(), game="g.nup",
+                          repo=self.repo, dry=True, say=self.say, dll=dll)
+        finally:
+            hs.run_steps = old_run
+        return ok, steps
+
+    def test_a_given_dll_is_copied_and_the_module_is_not_built(self):
+        dll = os.path.join(self.tmp, "ci", "hookshot", "hookshot_coop.dll")
+        write(dll, "CI's module")
+        ok, steps = self.dry_steps(dll)
+        self.assertTrue(ok)
+        self.assertFalse([s for s in steps if "--target" in s and "hookshot_coop" in s])
+        self.assertIn("copy %s -> " % dll, self.out.getvalue())
+
+    def test_without_a_dll_the_module_is_built_as_before(self):
+        ok, steps = self.dry_steps(None)
+        self.assertTrue(ok)
+        self.assertTrue([s for s in steps if "--target" in s and "hookshot_coop" in s])
+
+    def test_a_missing_dll_fails_before_anything_runs(self):
+        ok, steps = self.dry_steps(os.path.join(self.tmp, "none", "hookshot_coop.dll"))
+        self.assertFalse(ok)
+        self.assertEqual(steps, [])
+        self.assertIn("build: FAIL", self.out.getvalue())
+
     def test_the_empty_folder_is_made_empty_again(self):
         d = os.path.join(self.cache, hs.NO_MODS)
         self.assertEqual(hs.no_mods_dir(dry=True), os.path.abspath(d))

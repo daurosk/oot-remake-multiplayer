@@ -1318,9 +1318,15 @@ def in_pins(folder):
 
 
 def build(pairs, build_dir, kit=None, game=None, jobs=0, keep=3, repo=REPO, dry=False, say=print, root=None,
-          owner="hs-build"):
-    """Game from the cache (or built once through a kit and stored), hookshot_coop.dll rebuilt, both into each pair."""
+          owner="hs-build", dll=None):
+    """Game from the cache (or built once through a kit and stored), hookshot_coop.dll rebuilt, both into each pair.
+    dll: a hookshot_coop.dll built already (rebuild-speed-ac: the green CI Build's module artifact of the same commit);
+    then build_dir is not built in and that file goes into each pair."""
     root = root or main_root(repo)
+    if dll is not None and not os.path.isfile(dll):
+        say("no hookshot_coop.dll at %s" % dll)
+        say("build: FAIL")
+        return False
     for p, how in sync_charsel_native(pairs, repo).items():
         if how:
             say("co-op's Characters tab's code patch %s of %s's pack (kit-paths.ps1 Sync-KitCharselNativePatch)"
@@ -1391,11 +1397,14 @@ def build(pairs, build_dir, kit=None, game=None, jobs=0, keep=3, repo=REPO, dry=
                     remove_tree(out)
         else:
             say("cache: hit %s" % k)
-        prefix = [] if dry else msvc_prefix()
-        if not run_steps(unit_steps(build_dir, jobs or os.cpu_count() or 8, repo, target="hookshot_coop"),
-                         prefix, dry, say):
-            raise Fail("hookshot_coop did not build")
-        dll = find_dll(build_dir)
+        if dll is None:
+            prefix = [] if dry else msvc_prefix()
+            if not run_steps(unit_steps(build_dir, jobs or os.cpu_count() or 8, repo, target="hookshot_coop"),
+                             prefix, dry, say):
+                raise Fail("hookshot_coop did not build")
+            dll = find_dll(build_dir)
+        else:
+            say("hookshot_coop: the given one, not built here (%s)" % dll)
         for p in pairs:
             if not dry:
                 os.makedirs(p, exist_ok=True)

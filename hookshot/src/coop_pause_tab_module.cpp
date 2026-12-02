@@ -2227,20 +2227,20 @@ void ApplyPages(void* ctx, const Facts& f, const Page::Do& d) {
     }
 }
 
-// A screen's own menu sound by name (kScreenSound), on its update.
+// A screen's own menu sound by name, on its update (CoopModsRuntime::ScreenSound: the screen's sound user's search,
+// then kScreenSound; row 424: kScreenSound returns nothing, so the search says whether the game knows the name).
 void PlaySound(void* ctx, std::uint64_t screen, const char* name) {
-    const std::uint64_t at = g_api->scratch(ctx, name, std::strlen(name) + 1);
-    std::uint64_t started = 0;
-    if (at == 0 || !Call(ctx, kScreenSound, screen, at, 0, 0, 0, &started)) return;
-    // (each name's first play said once: whether the game knows it, bit 0 started. menu-polish-01113: B's
-    // "button_cancel" was never heard in a run; a name the game does not know is silent)
+    const CoopModScreens::Sound got = CoopModsRuntime::ScreenSound(g_api, ctx, screen, name);
+    // (each name's first play, and each change of what it did, said once; menu-polish-01113: B's "button_cancel" was
+    // never heard in a run, a name the game does not know is silent)
     static std::mutex said_mutex;
-    static std::vector<std::string> said;
+    static std::vector<std::pair<std::string, CoopModScreens::Sound>> said;
     std::lock_guard lock(said_mutex);
-    if (std::find(said.begin(), said.end(), name) == said.end()) {
-        said.emplace_back(name);
-        LOG_INFO(Core, "coop: pause tab: the menu sound {} {}", name, (started & 1) != 0 ? "started" : "NOT started (unknown name?)");
-    }
+    auto it = std::find_if(said.begin(), said.end(), [&](const auto& s) { return s.first == name; });
+    if (it != said.end() && it->second == got) return;
+    if (it == said.end()) said.emplace_back(name, got);
+    else it->second = got;
+    LOG_INFO(Core, "coop: pause tab: the menu sound {} {}", name, CoopModScreens::SoundSaid(got));
 }
 
 // --- The - menu's tabs of ours (0.11.9): Multiplayer, Lobby, Mods, right of Map ---

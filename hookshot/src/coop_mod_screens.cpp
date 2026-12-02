@@ -3,6 +3,8 @@
 
 #include "coop_mod_api.h"
 
+#include <cstring>
+
 namespace CoopModScreens {
 
 namespace {
@@ -86,6 +88,83 @@ bool SoundName(const char* name) {
         }
     }
     return true;
+}
+
+namespace {
+
+// The screen's sound user, [[screen+0x198]+8]; 0 when none.
+std::uint64_t SoundUser(const Reader& read, std::uint64_t screen) {
+    if (screen == 0) {
+        return 0;
+    }
+    const std::uint64_t holder = Peek<std::uint64_t>(read, screen + kScreenSoundUser);
+    return holder != 0 ? Peek<std::uint64_t>(read, holder + kSoundUserAt) : 0;
+}
+
+}  // namespace
+
+bool SoundGatesOpen(const Reader& read, std::uint64_t main_base, std::uint64_t screen) {
+    const std::uint64_t user = SoundUser(read, screen);
+    if (user == 0 || main_base == 0) {
+        return false;
+    }
+    // sound on: the slot by the user's flag (0x43e448-0x43e450), two loads, its byte +0x9c bit 0
+    const bool alt = (Peek<std::uint8_t>(read, user + kUserFlags19) & kUserFlagsAlt) != 0;
+    const std::uint64_t p = Peek<std::uint64_t>(read, main_base + (alt ? kSoundOnSlotAlt : kSoundOnSlot));
+    const std::uint64_t q = p != 0 ? Peek<std::uint64_t>(read, p) : 0;
+    if (q == 0 || (Peek<std::uint8_t>(read, q + kSoundOnFlag) & 1) == 0) {
+        return false;
+    }
+    // user ready (0x4409e0): r = [user+0x48+8*([user+0x18]&1)], its byte +0x20 bit 0
+    const std::uint64_t i = Peek<std::uint32_t>(read, user + kUserReadyIndex) & 1;
+    const std::uint64_t ready = Peek<std::uint64_t>(read, user + kUserReadyAt + 8 * i);
+    return ready != 0 && (Peek<std::uint8_t>(read, ready + kReadyFlag) & 1) != 0;
+}
+
+std::uint64_t SoundAccessor(const Reader& read, std::uint64_t screen) {
+    const std::uint64_t user = SoundUser(read, screen);
+    const std::uint64_t resource = user != 0 ? Peek<std::uint64_t>(read, user + kUserResource) : 0;
+    return resource != 0 ? Peek<std::uint64_t>(read, resource + kResourceAccessor) : 0;
+}
+
+const char* SoundSaid(Sound s) {
+    switch (s) {
+    case Sound::kNoUser: return "not asked: the screen has no sound user yet";
+    case Sound::kNotReady: return "not started: the game's sound is off or its sound user is not ready";
+    case Sound::kUnknown: return "NOT known by this screen's sound user: silent";
+    case Sound::kNoCall: return "not asked: the game call could not be made";
+    case Sound::kStarted: return "started (its sound user knows it)";
+    }
+    return "?";
+}
+
+Sound PlaySound(const Reader& read, const ScratchCall& call, std::uint64_t main_base, std::uint64_t screen,
+                const char* name) {
+    if (name == nullptr || *name == 0) {
+        return Sound::kUnknown;
+    }
+    if (SoundUser(read, screen) == 0) {
+        return Sound::kNoUser;
+    }
+    if (!SoundGatesOpen(read, main_base, screen)) {
+        return Sound::kNotReady;   // (the game makes no search and starts nothing then either)
+    }
+    const std::uint64_t accessor = SoundAccessor(read, screen);
+    if (accessor == 0) {
+        return Sound::kNoUser;
+    }
+    const std::size_t n = std::strlen(name) + 1;
+    std::vector<std::uint8_t> search(8 + n, 0);  // the asset the search fills, then the name and its 0
+    std::memcpy(search.data() + 8, name, n);
+    const auto found = call(kSoundSearch, accessor, search, 0, std::uint64_t{8});
+    if (!found) {
+        return Sound::kNoCall;
+    }
+    if ((*found & 1) == 0) {
+        return Sound::kUnknown;
+    }
+    const std::vector<std::uint8_t> text(name, name + n);
+    return call(kScreenSound, screen, text, 0, std::nullopt) ? Sound::kStarted : Sound::kNoCall;
 }
 
 std::uint8_t FocusState(const Reader& read, std::uint64_t button) {

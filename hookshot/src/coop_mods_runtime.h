@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "coop_mod_screens.h"
 #include "coop_mods.h"
 #include "coop_rando.h"
 #include "hos_coop_api.h"
@@ -56,5 +57,10 @@ std::uint64_t HeldButtons();
 // that asked for the game's menu screens (the title's own menu then has one Start row, CoopTitleMenu::MenuFor). Any
 // other menu-screen mod is not one. Takes no lock of co-op's.
 bool FileSelectRuns();
+
+// A screen's own menu sound by name on its update (ctx may call()), with the caller's game table:
+// CoopModScreens::PlaySound through api's scratch + call (the user's search, then the screen sound call). The mod API's
+// play_sound, the - menu's pages and strip, and the title use it (row 424: what the game did, read from the search).
+CoopModScreens::Sound ScreenSound(const HosCoopApi* api, void* ctx, std::uint64_t screen, const char* name);
 
 }  // namespace CoopModsRuntime

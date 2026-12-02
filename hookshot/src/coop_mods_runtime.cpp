@@ -45,6 +45,27 @@
 
 namespace CoopModsRuntime {
 
+CoopModScreens::Sound ScreenSound(const HosCoopApi* api, void* ctx, std::uint64_t screen, const char* name) {
+    if (api == nullptr || api->call == nullptr || ctx == nullptr || screen == 0 ||
+        api->size < offsetof(HosCoopApi, scratch) + sizeof(api->scratch) || api->scratch == nullptr) {
+        return CoopModScreens::Sound::kNoCall;
+    }
+    const CoopModScreens::Reader read = [](std::uint64_t a, void* out, std::size_t n) { return CoopRuntime::Read(a, out, n); };
+    const CoopModScreens::ScratchCall call = [api, ctx](std::uint64_t offset, std::uint64_t x0,
+                                                        const std::vector<std::uint8_t>& block, std::uint64_t x1_at,
+                                                        std::optional<std::uint64_t> x2_at) -> std::optional<std::uint64_t> {
+        const std::uint64_t at = api->scratch(ctx, block.data(), block.size());
+        if (at == 0) return std::nullopt;
+        HosCoopCall k{};
+        k.function = CoopRuntime::MainBase() + offset;
+        k.x[0] = x0, k.x[1] = at + x1_at, k.x[2] = x2_at ? at + *x2_at : 0;
+        std::uint64_t r = 0;
+        if (api->call(ctx, &k, &r) == 0) return std::nullopt;
+        return r;
+    };
+    return CoopModScreens::PlaySound(read, call, CoopRuntime::MainBase(), screen, name);
+}
+
 namespace {
 
 std::unique_ptr<CoopMods::Loader> g_loader;
@@ -119,24 +140,11 @@ bool ChooseFocused(void* ctx, std::uint64_t screen) {
     return true;
 }
 
-// (mod API v2) play_sound: the screen's own menu sound by name, on its update (CoopModScreens::kScreenSound): the name
-// into the call's scratch memory, then the game's searchAndEmit on the screen's xlink user. False when the screen has no
-// such sound.
+// (mod API v2) play_sound: the screen's own menu sound by name, on its update (ScreenSound). False when the screen has no
+// sound user, its user does not know the name, or a call could not be made (row 424: the screen sound call itself
+// returns nothing to test).
 bool PlaySound(void* ctx, std::uint64_t screen, const std::string& name) {
-    if (g_api == nullptr || g_api->call == nullptr || ctx == nullptr || screen == 0 ||
-        g_api->size < offsetof(HosCoopApi, scratch) + sizeof(g_api->scratch) || g_api->scratch == nullptr) {
-        return false;
-    }
-    const std::uint64_t at = g_api->scratch(ctx, name.c_str(), name.size() + 1);
-    if (at == 0) {
-        return false;
-    }
-    HosCoopCall k{};
-    k.function = CoopRuntime::MainBase() + CoopModScreens::kScreenSound;
-    k.x[0] = screen;
-    k.x[1] = at;
-    std::uint64_t x0 = 0;
-    return g_api->call(ctx, &k, &x0) != 0 && (x0 & 1) != 0;
+    return CoopModsRuntime::ScreenSound(g_api, ctx, screen, name.c_str()) == CoopModScreens::Sound::kStarted;
 }
 
 std::string Env(const char* name) {

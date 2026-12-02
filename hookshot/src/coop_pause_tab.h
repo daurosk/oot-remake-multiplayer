@@ -114,7 +114,8 @@ inline constexpr float kFollowMost = 200.0f;   // the most our tab is moved from
 inline constexpr std::uint64_t kPaneMoved = 0x152af50;
 inline constexpr std::uint64_t kTabOpen = 0x208350;    // (tab, 0): the tab's part opened and shown, as the game's fill
                                                        //  ends for each of its tabs (else no text shows)
-// (screen, const char* name) -> bit 0: started. A screen's own menu sound by name, as the game's screens start theirs:
+// (screen, const char* name), nothing back (row 424: it is void; CoopModScreens::PlaySound asks the user's search
+// first). A screen's own menu sound by name, as the game's screens start theirs:
 // xlink2's searchAndEmit (main+0x43e400, "searchAndEmit(%s)") on the screen's xlink user ([screen+0x198]+8). Seen in
 // a run, 2026-11-19: the strip starts "mc_TabToRight" / "mc_TabToLeft" when L and R change its tab, the pages
 // "button_on" at a cursor step and "button_decide" at a choice.

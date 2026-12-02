@@ -1605,7 +1605,7 @@ TEST_CASE("lift-throw-0131-2: thrown, our Link is put at the hands once, launche
     CHECK_FALSE(v.Carried());  // its samples carry its own flight, not the carried pose
     auto s = v.Frame(Here(), now += kFrame);
     REQUIRE(s.put);
-    CHECK(*s.put == Vec3{1, 2, 3});
+    CHECK(*s.put == Vec3{1 + CoopLiftPlayer::kThrowClearM, 2, 3});  // row 384: ahead of the hands, clear of the carrier
     REQUIRE(s.launch);
     CHECK(s.launch->velocity == Vec3{6, 0, 0});
     CHECK(s.flying);
@@ -2022,4 +2022,20 @@ TEST_CASE("lift-view-0131, a held place is put in the hands of the carrier as we
         CHECK_FALSE(s.facing);
         CHECK(v.By() == 0);
     }
+}
+
+TEST_CASE("row 384: a throw's flight starts kThrowClearM ahead of the hands along the throw, at the hands' height") {
+    using CoopLiftPlayer::kThrowClearM;
+    using CoopLiftPlayer::Throw;
+    using CoopLiftPlayer::ThrowStart;
+    // The rc4 throw: from -94.63 98.76 51.45 at 5.78 0 -2.55 m/s.
+    const Vec3 at = ThrowStart(Throw{Vec3{-94.63f, 98.76f, 51.45f}, Vec3{5.78f, 0.0f, -2.55f}});
+    const float flat = std::hypot(at[0] + 94.63f, at[2] - 51.45f);
+    CHECK(flat == doctest::Approx(kThrowClearM).epsilon(1e-4));
+    CHECK(at[1] == 98.76f);
+    CHECK(at[0] > -94.63f);  // along the throw
+    CHECK(at[2] < 51.45f);
+    // No flat velocity (or not finite): at the hands, as before.
+    CHECK(ThrowStart(Throw{Vec3{1, 2, 3}, Vec3{0, 0, 0}}) == Vec3{1, 2, 3});
+    CHECK(ThrowStart(Throw{Vec3{1, 2, 3}, Vec3{std::nanf(""), 0, 1}}) == Vec3{1, 2, 3});
 }

@@ -495,6 +495,30 @@ struct Throw {
     Vec3 velocity{};
 };
 
+// Row 384 (owner on rc4 af49748f8: "throwing a carried player does not work"). The owner's rc4 A log (the thrown
+// game, game-out-A 10140-10156, 10454-10466, 10607-10625, every throw): 'P2 threw our Link: it flies from
+// -94.63 98.76 51.45 at 5.78 0.00 -2.55 m/s', then 'our thrown Link's own flight is over (main verb 32, 2 velocity
+// gives)': our Link's Fall ended in Land (verb 32) after two frames, from 1.3 m above the ground (B's next pick-up:
+// 'P1 held at -94.44 97.41 51.26', 0.2 m from the throw's start: it dropped at the carrier's feet). A free fall from
+// that height lasts about 0.5 s; two frames means a floor right under the hands: the carrier's own copy (its body,
+// CoopPuppet 'has a body', drawn under the place the carried game held our Link in; the carried Link stood on it
+// playing 'Slide' through the carry, game-out-A 9725 / 10143). A thrown Ruto never lands on her lifter (the game's
+// lift keeps the two apart); our Link is a Player and collides with the copy. So the flight starts kThrowClearM
+// ahead of the hands along the throw (past the carrier's body and ours side by side), where the Fall has air under
+// it and the forward speed carries our Link on as the game's thrown Ruto. A throw with no flat velocity starts at
+// the hands, as before.
+inline constexpr float kThrowClearM = 0.6f;
+inline Vec3 ThrowStart(const Throw& t) {
+    const float len = std::hypot(t.velocity[0], t.velocity[2]);
+    if (!std::isfinite(len) || len < 1e-3f) return t.from;
+    const Vec3 at{t.from[0] + t.velocity[0] / len * kThrowClearM, t.from[1],
+                  t.from[2] + t.velocity[2] / len * kThrowClearM};
+    for (const float v : at) {
+        if (!std::isfinite(v)) return t.from;
+    }
+    return at;
+}
+
 // lift-view-0131 (row 382, owner on rc1: "on their screen ... they are floating off to the side"). The carried game put
 // its Link at the WORLD place the carrier's game had the copy (LIFT_PLACE position), but it draws the carrier where the
 // carrier's samples were a show delay ago (CoopShowDelay, coop/presence show_delay.hpp: kMarginUs 60 ms over the
@@ -1080,7 +1104,7 @@ public:
             s.flying = true;
             if (!launched_) {
                 launched_ = true;
-                s.put = thrown_->from;
+                s.put = ThrowStart(*thrown_);  // row 384: clear of the carrier's body, not on it
                 s.launch = *thrown_;
             }
             return s;

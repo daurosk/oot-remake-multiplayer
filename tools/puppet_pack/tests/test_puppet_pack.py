@@ -4,7 +4,6 @@
 """
 import contextlib
 import hashlib
-import inspect
 import io
 import json
 import os
@@ -20,7 +19,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 from puppet_pack import voices  # noqa: E402
-from puppet_pack import asb_carry, build, byml, dumpcheck, dungeon_rooms, map_captures, nup, place_rooms, rstb, sarc, skin, zs  # noqa: E402
+from puppet_pack import asb_carry, build, byml, dumpcheck, dungeon_rooms, map_captures, nup, place_rooms, rstb, sarc, zs  # noqa: E402
 
 # The co-op HUD's tests run with these (CI runs this file).
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -801,34 +800,6 @@ class BuildPackTest(unittest.TestCase):
         self.assertIsNone(build.liftable_param(
             {build.actor_param_path("Npc_Zora_Ruto_Child_001"): byml.dumps({"Components": {}})}))
         self.assertIsNone(build.liftable_param({}))
-
-    def test_player_liftable(self):
-        # Row 419: the REAL Player_Child gets Ruto's LiftableRef (its own copy of the param), nothing else changes,
-        # and no Lift attention client (no prompt ever offers lifting a real Player).
-        lift = build.liftable_param(fake_ruto_pack())
-        members = fake_player_pack("Child")
-        files, path = build.add_player_liftable(members, lift)
-        self.assertEqual(path, "Component/LiftableParam/Player_Child.game__component__LiftableParam.bgyml")
-        ap = byml.loads(files[build.actor_param_path("Player_Child")])
-        self.assertEqual(ap["Components"]["LiftableRef"], "?" + path)
-        self.assertEqual(byml.loads(files[path]), lift[1])
-        before = byml.loads(members[build.actor_param_path("Player_Child")])
-        self.assertEqual({k: v for k, v in ap["Components"].items() if k != "LiftableRef"}, before["Components"])
-        self.assertEqual({k for k in files if k not in members}, {path})
-        self.assertFalse(any("Attention" in k for k in files if k not in members))
-        # A skin wearer's own Player_Child pack (write_skins, skin.self_pack) is liftable too: the LiftableRef stays
-        # when its ASRef moves to the skin's own AS copy, and its param file is in the pack.
-        ap_path = build.actor_param_path("Player_Child")
-        doc = byml.loads(members[ap_path])
-        doc["Components"]["ASRef"] = "?AS/Player_Child.as"
-        skinned = dict(members, **{ap_path: byml.dumps(doc)})
-        own, _ = build.add_player_liftable(skinned, lift)
-        worn = sarc.read(skin.self_pack(own, "Child", "AS/Player_Child_Skin_x.as"))
-        comps = byml.loads(worn[ap_path])["Components"]
-        self.assertEqual(comps["LiftableRef"], "?" + path)
-        self.assertEqual(comps["ASRef"], "?AS/Player_Child_Skin_x.as")
-        self.assertEqual(byml.loads(worn[path]), lift[1])
-        self.assertIn("lift_param=lift_param) if skins else []", inspect.getsource(build))
 
     def test_pack_lift_prompt(self):
         # Row 317 (a): the young copy's own attention sender with Ruto's Lift client (ActionType murmur3 "Lift"), so the

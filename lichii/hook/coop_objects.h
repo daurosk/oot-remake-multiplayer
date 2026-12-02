@@ -123,6 +123,14 @@ void NoteOurLinkStepHit(std::uint64_t print, const std::array<std::uint32_t, 0x9
 // flash, sparks and sound, nothing is taken. Any thread.
 void ReplayOnCopy(std::uint64_t actor, std::int32_t amount, const std::array<float, 3>& at,
                   const std::array<std::uint32_t, kPvpKindWords>& kind);
+// Native puppets phase 3 (coop_lift_player.h; lift on unless LICHII_COOP_LIFT_PLAYER=0): another player's Link holds ours.
+// Our Link is put at `at` by the next walk, the way copies are moved: its place written, then the game's own
+// physics-aware setter (kSetMatrix, vtable slot 0x218) on it. A place older than 200 ms is not used. Any thread.
+// lift-view-0131: `facing` (flat, unit): our Link is turned to face it too; nothing: it keeps its own facing.
+void PlaceOurLink(const std::array<float, 3>& at,
+                  const std::optional<std::array<float, 3>>& facing = std::nullopt);
+// Row 402 F1: the last place is put by no later walk (a throw's flight let go: our Link is its own at once).
+void ForgetOurLinkPut();
 
 // Emulator thread, each frame (G1, coop/host/event_owner.hpp): whether an event
 // runs in our game (`in_event`: the actors it binds here act for it and their

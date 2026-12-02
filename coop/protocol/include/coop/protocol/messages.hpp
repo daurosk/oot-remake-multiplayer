@@ -2408,11 +2408,10 @@ struct LiftPlace {
   LiftPhase phase = LiftPhase::held;
   Vec3 position{};
   std::uint16_t lift = 0;                    // the taken lift's number (LiftAsk::lift)
-  // lift-throw-0131-2 / row 419: a throw's first flying place carries this
-  // field as the throw's MARK (sent as zero; its value is never used): the
-  // lifted game's Link is thrown by the game's own throw (the carrier's real
-  // Player copy's Lifter there) and flies by its own fall until it lands; no
-  // more places follow. Nothing: a plain place. Sent only after `lift`.
+  // lift-throw-0131-2: a throw's first flying place carries the game's throw
+  // velocity (m/s, world): the lifted game flies its own Link from `position`
+  // at it (its own controller and fall), and no more places follow. Nothing:
+  // a plain place. Sent only after `lift`.
   std::optional<Vec3> velocity;
   // lift-view-0131 (row 382): a held place in the lifter's own frame, so the
   // lifted game puts its Link in the hands of the lifter's copy as IT draws

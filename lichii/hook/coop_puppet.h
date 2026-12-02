@@ -993,7 +993,6 @@ private:
         std::uint8_t third_carried = 0;
         bool third_gate_said = false;
         bool third_last_held = false;  // its Lifter held that player's donor when last read (CarrierHolds)
-        bool self_threw = false;       // row 419: the game's throw of our real Link was called this carry (once)
         bool third_going = false;      // (a donor) to be deleted or parked while held: the carrier lets go first
         // Row 414 (a real Player only, CoopLiftPlayer::object_hold): its Lifter holds our copy of what its player holds
         // (ObjectHoldCall, the same steps as third_hold); `object_actor`: that actor while held or let go (0 none).
@@ -1659,9 +1658,6 @@ void SetOurLinkLifts(bool lifts);
 // director read it on its last frame; nothing when not read or older than kOurLiftStaleMs (no director frame: the
 // glue falls back to the animation gate). Any thread.
 std::optional<CoopLiftPlayer::OurLift> OurLinkLift();
-// Row 419: our Link's own main action verb as the director last read it (Fall 33 in the air, ...); nothing: not read
-// or stale (as OurLinkLift). Any thread.
-std::optional<std::int32_t> OurLinkMainVerb();
 // lift-throw-0131: our Link's main action verb is the throw (CoopLiftPlayer::verb::kThrow), as the director read it on
 // its last frame (not read or stale: no). Any thread.
 bool OurLinkThrows();
@@ -1678,15 +1674,6 @@ std::uint32_t ThirdLifters();
 // Row 399: for the whole carry (held, dropped, put down or thrown, until his landing) their copy's body steps aside
 // and is never our Link's floor (CoopPuppetBody::FloorOk / Yield floor_ok).
 void SetOurCarrier(std::uint8_t number);
-// Row 419 (owner: "The character should be natively carried and thrown. No copies, no fake anything."): our Link's
-// carry as the lift glue has it each frame. held: our carrier's real Player copy (SetOurCarrier) lifts and holds our
-// REAL Link with its own Lifter (Director::ThirdHoldCall, the third_hold steps); thrown: that Lifter throws it by the
-// game's own throw (third_hold::kThrow); none: any other end, the game's own drop (release::kLetGo). Any thread.
-enum class OurCarry : std::uint8_t { none = 0, held = 1, thrown = 2 };
-void SetOurCarry(OurCarry carry);
-// Row 419: the carrier copy's Lifter held our real Link when last read (the game's own state; false once it let go).
-// Any thread.
-bool OurLinkLifterHeld();
 std::uint32_t ThirdLifted();
 // lift-hot-model-b step 2: `held_by[n]`: the number + 1 of the player carrying player n in our scene while that carry
 // is held (not thrown), 0 none (set each frame by the lift glue). Any thread.

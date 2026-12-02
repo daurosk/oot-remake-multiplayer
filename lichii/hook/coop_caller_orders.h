@@ -46,15 +46,15 @@ inline constexpr int kEmote = 71;         // our Link's gesture and the Navis' c
 inline constexpr int kEnemyForms = 72;    // row 342: our enemy form, after the spawn copies made it (coop_enemy_forms_game.h)
 inline constexpr int kFormCopies = 73;    // row 342 P3: the others' forms' copies, after the spawn copies made them (coop_form_copies_game.h)
 inline constexpr int kPvpBlade = 74;      // gap 4: the _Pvp copies' swords' attack layer (coop_objects.cpp)
-// 75 stays reserved: lift-hold-0131's carried gravity 0 on our Link, removed by row 419 (the game's own Lifter holds it).
+inline constexpr int kLiftCarried = 75;   // lift-hold-0131: our carried Link's gravity 0 while a lift places it (coop_objects.cpp)
 inline constexpr int kCarriedPose = 76;   // lift-anim-0131: our carried Link held in the carried pose on our screen (coop_carried_pose.h)
 // 77 stays reserved: lift-throw-0131-2's throw order, no AddCaller since row 402 (the throw is a moving hold).
-inline constexpr int kLiftHeldStill = 78; // row 419: our Link's Liftable gate (LiftGateStep, coop_objects.cpp); no speed or put
+inline constexpr int kLiftHeldStill = 78; // row 385: our held Link's velocity 0 every held frame, after the throw's (coop_objects.cpp)
 
 inline constexpr std::array kAll{kSpawn,     kShotReflect, kFairy,       kMover,     kDrops,   kGrass,        kTime,
                                  kSwitchStand, kBrainState, kBossTable, kBossOrders, kLiftRide,    kDbnoBody,  kSwitchShare, kBossRooms, kBossShooter, kEventResult, kEyeSwitch,
                                  kLiveEvents, kTeleportEvent, kScrubs, kCounters, kStory,      kHorseCall, kOcarinaEquip, kPvpShield,
-                                 kTestDress, kKeptShield, kLifeGauge, kEmote, kEnemyForms, kFormCopies, kPvpBlade,
+                                 kTestDress, kKeptShield, kLifeGauge, kEmote, kEnemyForms, kFormCopies, kPvpBlade, kLiftCarried,
                                  kCarriedPose, kLiftHeldStill};
 
 constexpr bool Unique() {

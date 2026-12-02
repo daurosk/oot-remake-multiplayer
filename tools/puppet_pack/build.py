@@ -2469,7 +2469,7 @@ class _StagedTable:
 
 
 def write_skins(romfs, out_romfs, dicts, table, skins, ai_rows=None, new_ai=None, new_gai=None, log=print,
-                self_dir=None, game_has=None, game_read=None, effects=False, lift_param=None):
+                self_dir=None, game_has=None, game_read=None, effects=False):
     """Reads each character model mod (skin.load) and writes its own new files, its AS root copy and
     its copies of the gear it changes (skin.gear_items, `<item>_Skin_<id>`, rows into `new_ai` and
     `new_gai`) into the pack, with their size-table entries. `skins`: [(id, mod folder)]. With
@@ -2480,9 +2480,7 @@ def write_skins(romfs, out_romfs, dicts, table, skins, ai_rows=None, new_ai=None
     A skin that cannot be built (a broken mod, a file another skin has with other contents) is left out
     with a line in the log; the others and the rest of the pack are built. `game_has(path)`: whether the
     game's romfs has that file (default: a file under `romfs`); `game_read(path)`: its bytes (default: read
-    under `romfs`). A .nup build gives both through its reader: `romfs` there holds only some files.
-    `lift_param` (liftable_param(), row 419): your own Link's Player_Child pack in a skin gets Ruto's LiftableRef too
-    (add_player_liftable), as the game's own one does (write_player_liftable), so a skin wearer is lifted natively."""
+    under `romfs`). A .nup build gives both through its reader: `romfs` there holds only some files."""
     ai_rows = ai_rows or {}
     new_ai = new_ai if new_ai is not None else []
     new_gai = new_gai if new_gai is not None else []
@@ -2605,16 +2603,7 @@ def write_skins(romfs, out_romfs, dicts, table, skins, ai_rows=None, new_ai=None
         for v in variants if self_dir else ():
             # Your own Link: the mod's player pack with its ASRef on the skin's own AS copy, so the puppets
             # keep the game's AS root. Put over Pack/Actor/Player_<age> only for the player who wears it.
-            own = sk.members[v]
-            if lift_param is not None and f"Player_{v}" == PLAYER_LIFT_ACTOR:
-                # Row 419: the wearer's own real Link is lifted and thrown by the game's own Lifter, as without a skin.
-                try:
-                    own, _ = add_player_liftable(own, lift_param)
-                    ap = actor_param_path(PLAYER_LIFT_ACTOR)
-                    t.set(ap, max(t.get(ap) or 0, len(own[ap]) + PACK_SIZE_MARGIN))
-                except (BuildError, byml.BymlError) as e:
-                    log(f"skin {skin_id}: your own Link in it is not liftable (no co-op carry): {e}")
-            pack = skin.self_pack(own, v, as_refs[v])
+            pack = skin.self_pack(sk.members[v], v, as_refs[v])
             rel_ = f"Pack/Actor/Player_{v}.pack.zs"
             fname = f"{skin_id}/Player_{v}.pack.zs"
             w(os.path.join(self_dir, fname), dicts.compress(pack, PACK_DICT))
@@ -2730,53 +2719,6 @@ def write_form_names(romfs, mod_dir, dicts, forms, log=print):
     write(path, enemy_forms.names_text(made, names).encode("utf-8"))
     log(f"form names: {len(names)} of {len(made)} form(s) named by the game, {len(msbts)} language(s)"
         f" -> {enemy_forms.NAMES_FILE}")
-
-
-# Row 419 (owner 2026-12-02: "The player should literally be lifted and thrown"): the REAL young Player gets Ruto's
-# LiftableRef too, so on the held player's own game the carrier's real-Player copy lifts, carries and throws our real
-# Link with the game's own Lifter (no puts, no hand arc). No Lift attention client: no prompt ever offers lifting a
-# real Player. The module keeps the Liftable's +0x276 bit 2 clear except during an asked co-op carry
-# (coop_lift_player.h), so nothing else (baby Dodongo, hookshot, solo) can take a real Link.
-PLAYER_LIFT_ACTOR = "Player_Child"
-
-
-def add_player_liftable(members, lift_param):
-    """Player_Child's pack members with Ruto's LiftableRef on its own ActorParam: (new members, liftable path)."""
-    files = dict(members)
-    path = actor_param_path(PLAYER_LIFT_ACTOR)
-    if path not in files:
-        raise BuildError(f"{path} is not in the pack")
-    doc = byml.loads(files[path])
-    comps = doc.setdefault("Components", {})
-    lift_path, data, _ = add_liftable({"Components": comps}, PLAYER_LIFT_ACTOR, files, lift_param)
-    files[path] = byml.dumps(doc)
-    return files, lift_path
-
-
-def write_player_liftable(romfs, out_romfs, dicts, table, lift_param, lift_chain, log=print):
-    """Row 419: Pack/Actor/Player_Child.pack with Ruto's LiftableRef (add_player_liftable). None (a note) on trouble:
-    the puppets do not need it."""
-    src = os.path.join(romfs, "Pack", "Actor", f"{PLAYER_LIFT_ACTOR}.pack.zs")
-    if not os.path.isfile(src):
-        log(f"note: real-player lift: missing {rel(romfs, src)}")
-        return None
-    members = sarc.read(dicts.decompress(read(src)))
-    try:
-        files, lift_path = add_player_liftable(members, lift_param)
-    except (BuildError, byml.BymlError) as e:
-        log(f"note: real-player lift left out: {e}")
-        return None
-    pack = sarc.write(files)
-    dst_rel = f"Pack/Actor/{PLAYER_LIFT_ACTOR}.pack.zs"
-    write(os.path.join(out_romfs, dst_rel), dicts.compress(pack, PACK_DICT))
-    key = strip_zs(dst_rel)
-    table.set(key, max(table.get(key) or 0, ((len(pack) + 0x1F) & ~0x1F) + PACK_SIZE_MARGIN))
-    ap = actor_param_path(PLAYER_LIFT_ACTOR)
-    table.set(ap, max(table.get(ap) or 0, len(files[ap]) + PACK_SIZE_MARGIN))
-    size = chain_entry(table, lift_chain, files[lift_path])
-    table.add_new(lift_path, size)
-    log(f"{PLAYER_LIFT_ACTOR}: Ruto's LiftableRef -> {lift_path} ({size}), {len(pack)} bytes -> {dst_rel}")
-    return {"pack": dst_rel, "param": lift_path, "size": size}
 
 
 def write_enemy_forms(romfs, out_romfs, dicts, table, ai_rows, new_ai, new_gai, log=print):
@@ -3055,7 +2997,7 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
         new_gai += grows
     skin_list = write_skins(romfs, out_romfs, dicts, table, skins, ai_rows, new_ai, new_gai, log,
                             self_dir=os.path.join(mod_dir, skin.SELF_DIR), game_has=game_has,
-                            game_read=game_read, effects=skin_effects, lift_param=lift_param) if skins else []
+                            game_read=game_read, effects=skin_effects) if skins else []
     by_id = {sk.id.lower(): (sk, refs) for sk, refs, _ in skin_list}
     if test_skin and test_skin.lower() not in by_id:
         if any(sid.lower() == test_skin.lower() for sid, _ in skins):
@@ -3475,10 +3417,6 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
                         "pack": dst_rel, "pack_bytes": len(pack), "members": sorted(files)})
         log(f"{name}: {key} on {elink_user or '-'} / {slink_user or '-'}, {len(pack)} bytes -> {dst_rel}")
 
-    player_lift = None
-    if lift_param is not None:
-        player_lift = write_player_liftable(romfs, out_romfs, dicts, table, lift_param, lift_chain, log)
-
     forms = []
     if enemy_forms_on:
         forms = write_enemy_forms(romfs, out_romfs, dicts, table, ai_rows, new_ai, new_gai, log)
@@ -3679,8 +3617,6 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
     }
     if lift_param:
         manifest["liftable"] = True  # --puppet-liftable (off: the manifest as before)
-        if player_lift:
-            manifest["player_liftable"] = player_lift   # row 419: the real Player_Child is liftable (gated by the module)
     if clients and not pvp_failed:
         manifest["pvp"] = True  # --puppet-pvp (off, or an auto pack missing a copy: the manifest as before)
     scenes, rooms, points = dungeon_rooms.write_table(romfs, os.path.join(mod_dir, "coop_rooms.txt"), dicts)

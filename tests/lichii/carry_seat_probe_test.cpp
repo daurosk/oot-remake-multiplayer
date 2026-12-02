@@ -189,3 +189,19 @@ TEST_CASE("seat probe: pending, then idle after the get-off: unbound only then")
     CHECK(p.Step(Idle(), &say) == sp::Do::unbind);
     CHECK(say.find("rider idle after") != std::string::npos);
 }
+
+TEST_CASE("seat probe decider: Holding() covers pending, riding, getting off and waiting for idle, not before or after") {
+    sp::Probe p(0);
+    std::string say;
+    CHECK_FALSE(p.Holding());
+    CHECK(p.Step(Found(), &say) == sp::Do::bind);
+    CHECK_FALSE(p.Holding());
+    CHECK(p.Step(Idle(), &say) == sp::Do::ride);
+    CHECK(p.Holding());  // pending
+    for (int i = 0; i < sp::kWatchFrames; ++i) p.Step(Held(0.01f * i), &say);
+    CHECK(p.Holding());  // getting off
+    sp::Frame off = Idle();
+    for (int i = 0; i < 5 && p.Now() != sp::Probe::Stage::done; ++i) p.Step(off, &say);
+    CHECK(p.Now() == sp::Probe::Stage::done);
+    CHECK_FALSE(p.Holding());
+}

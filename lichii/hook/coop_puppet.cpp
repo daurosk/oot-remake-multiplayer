@@ -2098,6 +2098,7 @@ bool Director::LeftOff(const std::string& name) const {
 // Character Select: the mod's colour routine for a character's puppet (its player's Customize options), once
 // per change and every kDressAgainMs while any is set; only once its first 16 bytes are the pack's.
 std::optional<Call> Director::Dress(Slot& slot, const Target& target, Guest& guest, std::uint64_t now_ms) {
+    if (SeatProbeHolds(slot)) return std::nullopt;  // seat probe decider: no re-dress of the ridden copy
     if (character_apply_ == 0 || character_apply_state_ == 2 || !IsCharacterActor(slot.actor_name)) {
         return std::nullopt;
     }
@@ -2145,6 +2146,7 @@ std::optional<Call> Director::Dress(Slot& slot, const Target& target, Guest& gue
 // puppet again without it (slot.remake; issue 91: a mask taken off stayed on).
 std::optional<Call> Director::Equip(Slot& slot, const Target& target, Guest& guest,
                                     std::uint64_t now_ms) {
+    if (SeatProbeHolds(slot)) return std::nullopt;  // seat probe decider: no re-wear of the ridden copy
     if (anim_ && now_ms - slot.gear_log_ms >= 2000) {
         slot.gear_log_ms = now_ms;
         std::uint64_t parts = 0;
@@ -3537,7 +3539,16 @@ std::optional<Call> Director::SeatProbeCall(Slot& slot, Guest& guest) {
         }
         if (!f.ours || !f.host) return std::nullopt;
         const float dx = (*f.ours)[0] - (*f.host)[0], dy = (*f.ours)[1] - (*f.host)[1], dz = (*f.ours)[2] - (*f.host)[2];
-        f.host_ok = std::sqrt(dx * dx + dy * dy + dz * dz) <= sp::kNearM;
+        if (slot.actor != seat_probe_actor_) {
+            seat_probe_actor_ = slot.actor;
+            seat_probe_live_ = 0;
+        }
+        ++seat_probe_live_;
+        if (seat_probe_live_ == sp::kReadyFrames) {
+            Say("seat probe: copy " + Hex(slot.actor) + " live " + std::to_string(sp::kReadyFrames) +
+                " frames (dressed long before): it may be ridden now");
+        }
+        f.host_ok = seat_probe_live_ >= sp::kReadyFrames && std::sqrt(dx * dx + dy * dy + dz * dz) <= sp::kNearM;
     }
     std::uint32_t rider_state = 0;
     if (ReadValue(guest, rider + sp::addr::kRiderState, rider_state)) f.rider_state = static_cast<std::int32_t>(rider_state);

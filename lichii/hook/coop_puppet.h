@@ -1201,6 +1201,11 @@ private:
     std::optional<CoopCarrySeatProbe::Probe> seat_probe_;
     bool seat_probe_read_ = false;
     std::uint8_t seat_probe_host_ = 0;  // the host slot's number (0: none yet)
+    std::uint64_t seat_probe_actor_ = 0;  // decider: the candidate copy actor and how long it has been live
+    int seat_probe_live_ = 0;
+    bool SeatProbeHolds(const Slot& slot) const {
+        return seat_probe_ && seat_probe_host_ != 0 && slot.number == seat_probe_host_ && seat_probe_->Holding();
+    }
     std::optional<Call> ObjectHoldCall(Slot& slot, Guest& guest, const Target* target, bool ending);  // row 414
     // lift-anim-0131 order 2 (CoopCarriedPose::Carriers): that carrier's real Player plays its player's sampled carry
     // (Lift*) on slot 0 while its Lifter holds the donor; its AI's own slot-0 plays are skipped meanwhile.

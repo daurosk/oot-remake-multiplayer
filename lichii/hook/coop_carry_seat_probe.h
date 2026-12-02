@@ -46,6 +46,9 @@ inline constexpr std::int32_t kModeOff = 3;
 }  // namespace addr
 
 inline constexpr float kNearM = 2.5f;          // the puppet must be this near our Link to start
+// reports/carry-ride-crash.md (decider): every crashing run rode a copy created that very frame, before its first
+// dress. Start only once the same copy actor has been live this many frames (its first dress lands in ~1 s).
+inline constexpr int kReadyFrames = 300;
 inline constexpr int kRideTries = 3;           // ride calls, each followed by up to kMountFrames of waiting
 // P0 seat 0 (21:25 UTC 12-02, seat0-212206): the ride is ASYNCHRONOUS. The 1st call takes the rider from state 0 to
 // 1 (pending) and [rider+0x190] names nothing yet; 4 calls on 4 frames then an unbind while state 1 crashed the game
@@ -175,6 +178,9 @@ public:
     explicit Probe(std::int32_t seat) : seat_(seat) {}
     std::int32_t Seat() const { return seat_; }
     Stage Now() const { return stage_; }
+    // The ride is asked or on (pending, riding, getting off, waiting for idle): the copy's Dress/Equip must not
+    // change what the ride holds (reports/carry-ride-crash.md cause (b)).
+    bool Holding() const { return stage_ == Stage::mount || stage_ == Stage::held || stage_ == Stage::off || stage_ == Stage::idle; }
     float GapMax() const { return gap_max_; }
     bool Passed() const { return passed_; }
 

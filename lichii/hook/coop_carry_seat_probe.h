@@ -51,6 +51,7 @@ inline constexpr int kWatchFrames = 1200;      // ~20 s held
 inline constexpr int kOffFrames = 120;         // after the get-off ask
 inline constexpr float kGapPassM = 0.020f;     // |(our - host) - first held offset|, max over the watch
 inline constexpr int kSettleFrames = 30;       // the first held frames (the mount animation) are not judged
+inline constexpr float kMovedPassM = 0.5f;    // the host must walk this far while held (else the gap proves nothing)
 
 // Restraint verbs of Player.action.root (ActionVerb enum, main's rodata order): verb 45 = RestraintRideOnEnemy is
 // the one design-a read; a verb outside this set while riding is logged as "not restraint".
@@ -171,11 +172,11 @@ private:
 
     std::string Verdict() {
         const bool gap_ok = judged_ > 0 && gap_max_ <= kGapPassM;
-        passed_ = gap_ok && lost_frames_ == 0 && any_restraint_ && verb_changes_ == 0;
+        passed_ = gap_ok && lost_frames_ == 0 && any_restraint_ && verb_changes_ == 0 && moved_ >= kMovedPassM;
         std::string v = std::to_string(held_frames_) + " frames, gap max " + Fixed(gap_max_) + " m (" +
                         (gap_ok ? "<= " : "> ") + Fixed(kGapPassM) + "), lost " + std::to_string(lost_frames_) +
                         ", verb " + std::to_string(last_verb_) + (any_restraint_ ? " restraint" : " NOT restraint") +
-                        ", verb changes " + std::to_string(verb_changes_) + ", host moved " + Fixed(moved_) + " m";
+                        ", verb changes " + std::to_string(verb_changes_) + ", host moved " + Fixed(moved_) + " m" + (moved_ >= kMovedPassM ? "" : " (< 0.5: not judged, re-run)");
         return std::string(passed_ ? "PASS " : "FAIL ") + v;
     }
 

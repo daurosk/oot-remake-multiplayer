@@ -112,3 +112,19 @@ TEST_CASE("seat probe: the ride never takes: FAIL after the tries, then unbind")
     CHECK(d == sp::Do::unbind);
     CHECK(say.find("FAIL rider holds nothing") != std::string::npos);
 }
+
+TEST_CASE("seat probe: a host that never moved is not a PASS") {
+    sp::Probe p(0);
+    std::string say, last;
+    CHECK(p.Step(Found(), &say) == sp::Do::bind);
+    CHECK(p.Step(sp::Frame{}, &say) == sp::Do::ride);
+    for (int i = 0; i < sp::kWatchFrames; ++i) p.Step(Held(0.0f), &say);
+    sp::Frame off;
+    for (int i = 0; i < 3 && p.Now() != sp::Probe::Stage::done; ++i) {
+        say.clear();
+        p.Step(off, &say);
+        if (!say.empty()) last = say;
+    }
+    CHECK_FALSE(p.Passed());
+    CHECK(last.find("not judged, re-run") != std::string::npos);
+}

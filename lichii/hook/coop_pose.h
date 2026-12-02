@@ -400,6 +400,9 @@ bool Writes(std::uint8_t number, std::uint64_t now_ms);
 // .carried, a carried player). Their puppets take no body pose (written or not) and Drives says no at once, so
 // the director plays the carried pose their samples name the same frame. Any thread.
 void SetAsShown(std::uint32_t players);
+// Tests only: every received track, our outbox, plan, log and SetAsShown back to a fresh start. The state is one
+// per process, so without it a test's poses (their times, their players) leak into the next test.
+void ResetForTests();
 bool AsShown(std::uint8_t number);
 
 }  // namespace CoopPose

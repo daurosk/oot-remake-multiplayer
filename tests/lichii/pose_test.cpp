@@ -15,6 +15,30 @@
 #include "coop_puppet.h"
 
 namespace {
+// CoopPose keeps one state per process (received tracks by player and time, our outbox, the plan, SetAsShown). A
+// test case left it behind for the next one: fairy_test's row 316 case gives player 5 a Navi track at t = 80e6, and
+// pose_test's 'a stopped stream' case (player 5, t0 = 3e6) then saw it as fresh (Drives true): it failed only when
+// both ran, in file order. Every test case (and each subcase pass) starts from a fresh CoopPose, in every test file
+// (the Director's tests reach it too: PoseFrame, Drives).
+struct FreshPose : doctest::IReporter {
+    explicit FreshPose(const doctest::ContextOptions&) {}
+    void report_query(const doctest::QueryData&) override {}
+    void test_run_start() override {}
+    void test_run_end(const doctest::TestRunStats&) override {}
+    void test_case_start(const doctest::TestCaseData&) override { CoopPose::ResetForTests(); }
+    void test_case_reenter(const doctest::TestCaseData&) override { CoopPose::ResetForTests(); }
+    void test_case_end(const doctest::CurrentTestCaseStats&) override {}
+    void test_case_exception(const doctest::TestCaseException&) override {}
+    void subcase_start(const doctest::SubcaseSignature&) override {}
+    void subcase_end() override {}
+    void log_assert(const doctest::AssertData&) override {}
+    void log_message(const doctest::MessageData&) override {}
+    void test_case_skipped(const doctest::TestCaseData&) override {}
+};
+REGISTER_LISTENER("fresh-coop-pose", 1, FreshPose);
+}  // namespace
+
+namespace {
 
 using CoopPose::Quat;
 using CoopPose::Rows;

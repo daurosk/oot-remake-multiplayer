@@ -764,8 +764,8 @@ struct Written {
     float rows[12]{};
 };
 
-struct State {
-    std::mutex mutex;
+// Everything but the lock, so ResetForTests can put it all back to a fresh start at once.
+struct StateData {
     std::function<void(const std::string&)> log;
     bool debug = false;
     bool no_as = false;
@@ -827,6 +827,9 @@ struct State {
     std::map<std::uint8_t, Evenness> evenness;  // the puppets' shown body pose
     unsigned sent = 0, received = 0, written = 0, refused = 0, kept = 0, overwritten = 0;
     unsigned pieces_sent_n = 0, pieces_written = 0;
+};
+struct State : public StateData {
+    std::mutex mutex;
 };
 
 // What was last written: kept for this many actors (puppets and pieces).
@@ -1038,6 +1041,13 @@ std::atomic<std::uint32_t> g_as_shown{0};
 }  // namespace
 
 void SetAsShown(std::uint32_t players) { g_as_shown.store(players, std::memory_order_relaxed); }
+
+void ResetForTests() {
+    State& s = S();
+    std::lock_guard lock(s.mutex);
+    static_cast<StateData&>(s) = StateData();
+    g_as_shown.store(0, std::memory_order_relaxed);
+}
 
 bool AsShown(std::uint8_t number) {
     return number != 0 && number < 32 && (g_as_shown.load(std::memory_order_relaxed) & (1u << number)) != 0;

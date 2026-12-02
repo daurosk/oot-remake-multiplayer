@@ -350,6 +350,7 @@ struct LiveSlot {
     std::string fit_for;
     std::size_t fit_n = 0;
     bool fit_done = false;
+    bool said_no_width = false;   // (row 429: the row's 'no width kept' said once)
     bool fit_brief = false;     // the words' brief tag shown in place of their tag (FitPut: the two were too wide)
 };
 std::mutex g_live_mutex;        // the slots (the pages' updates come on several threads)
@@ -472,7 +473,17 @@ bool FitPut(void* ctx, std::uint64_t layout, const std::string& path, LiveSlot& 
     const std::uint64_t pane = TextPaneAt(ctx, layout, path);
     const float drawn = pane != 0 ? Read<float>(pane + kPaneTextWidth) : 0.0f;
     const float box = pane != 0 ? Read<float>(pane + kPaneBoxWidth) : 0.0f;
-    if (!(drawn > 0.0f) || !(box > 10.0f)) return true;
+    if (!(drawn > 0.0f) || !(box > 10.0f)) {
+        // Row 429: the game keeps no width (+0x13c) for left-aligned text, so these rows were never fitted (no
+        // "drew N wide" line in any log). Said once per row with the pane's kept box, so a run shows it.
+        if (!l.said_no_width && pane != 0) {
+            l.said_no_width = true;
+            LOG_INFO(Core, "coop: pause tab: {} not fitted: the game keeps no width for it (+0x13c {:.1f}, box {:.1f}; "
+                     "+0x134..+0x140: {:.1f} {:.1f} {:.1f} {:.1f})", path, drawn, box, Read<float>(pane + 0x134),
+                     Read<float>(pane + 0x138), Read<float>(pane + 0x13c), Read<float>(pane + 0x140));
+        }
+        return true;
+    }
     if (box < drawn * 0.5f) {   // (a box read under half the words: not the pane's real width; nothing cut, said once)
         l.fit_done = true;
         LOG_INFO(Core, "coop: pause tab: {} drew {:.0f} wide, its box read {:.0f}: not trusted, left whole", path, drawn, box);

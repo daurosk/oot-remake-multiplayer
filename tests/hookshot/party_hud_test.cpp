@@ -732,11 +732,17 @@ TEST_CASE("party hud: every line's text panes are found by path and the log says
     // The width the game drew it, logged once: here the game draws Pa_CoopName_0's T_Text_00 200 wide.
     std::uint64_t box = 0;
     for (const auto& [b, path] : game.boxes) box = path == "Pa_CoopName_0/T_Text_00" ? b : box;
-    const float drawn = 200.0f;
+    const float drawn = 200.0f, left = -12.5f;
     game.Write(box + party::addr::kPaneTextWidth, &drawn, sizeof drawn);
+    game.Write(box + party::addr::kPaneTextBox, &left, sizeof left);
     hud.Step(game, party::TestBlocks(0), std::nullopt, &log, 0, party::TestOwn());
     hud.Step(game, party::TestBlocks(0), std::nullopt, &log, 0, party::TestOwn());
-    CHECK(Said(log, "text Pa_CoopName_0 drawn 200 wide"));
+    CHECK(Said(log, "text Pa_CoopName_0 drawn 200 wide (box +0x134..+0x140: T_Text_00 kept -12.5 0.0 200.0 0.0; T_Text_01 kept"));
+    // Row 429: a pane whose +0x13c the game leaves 0 (left-aligned text, drawn all the same) is said once after a
+    // second as "no width kept", never "not drawn".
+    for (int i = 0; i < 60; ++i) hud.Step(game, party::TestBlocks(0), std::nullopt, &log, 0, party::TestOwn());
+    CHECK(Said(log, "text Pa_CoopSelf_0 has no width kept by the game (+0x13c 0: left-aligned text?)"));
+    for (const std::string& line : log) CHECK(line.find("(not drawn)") == std::string::npos);
 
     // A new text on a line: set again on both panes, the pointer the text box keeps holds the new words.
     REQUIRE(hud.Step(game, party::TestBlocks(party::kTestStepMs), std::nullopt, &log, 0, "You (muted)"));

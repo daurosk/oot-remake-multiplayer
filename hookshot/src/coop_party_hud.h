@@ -61,6 +61,8 @@ inline constexpr std::uint64_t kTablePane = 0x43e300;      // (table, name) -> t
 inline constexpr std::uint64_t kPaneSetMsg = 0x439520;     // (text pane, &{text, bytes, attributes}, 0)
 inline constexpr std::uint64_t kPaneMsgAttrs = 0x10;       // text pane+: the message attributes it keeps
 inline constexpr std::uint64_t kPaneTextWidth = 0x13c;     // text pane+: f32 the width its text was drawn
+inline constexpr std::uint64_t kPaneTextBox = 0x134;       // text pane+: 4 f32 the game keeps for its text
+                                                           //  (left, ?, width, height: docs/game-ui.md; row 429)
 inline constexpr std::uint32_t kTextPaneKind = 2;          // pane flags bits 22..25: a text box
 // Run-time gauges (R2/R3: a player without a pack copy), made as the status screen makes its own (f_834053e0 at
 // 0x83405b70): the HUD's Pa_HeartGauge_00 part layout cloned (f_80791f70), a gauge object built on the clone

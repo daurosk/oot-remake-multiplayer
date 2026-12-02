@@ -742,14 +742,32 @@ void Hud::SetLabel(Game& game, std::size_t index, const std::string& line, float
                                         : ": not set (" + why + ")"));
         }
     }
-    // Once per layout: the width the game drew the text (0 after a second: set but not drawn).
+    // Once per layout: the width the game keeps for the text (+0x13c), with the pane's whole kept box (+0x134 ..
+    // +0x140) of both text panes. Row 429: on these left-aligned panes +0x13c stays 0 although the shots show the
+    // text drawn (it is filled for centred text only, as far as the logs show), so a 0 is said as "no width kept",
+    // never "not drawn"; the box words are there to find where the game keeps a left-aligned text's width.
     if (log && l.has_text && !l.said_width && l.boxes[0] != 0 && ++l.drawn_frames >= 2) {
         float drawn = 0.0f;
         ReadValue(game, l.boxes[0] + addr::kPaneTextWidth, drawn);
         if (drawn > 0.0f || l.drawn_frames >= 60) {
             l.said_width = true;
-            log->push_back(std::string(kSay) + "text " + LabelPart(index) + " drawn " + std::to_string(static_cast<int>(drawn)) +
-                           " wide" + (drawn > 0.0f ? "" : " (not drawn)"));
+            std::string boxes;
+            for (std::size_t k = 0; k < l.boxes.size(); ++k) {
+                if (l.boxes[k] == 0) continue;
+                std::array<float, 4> kept{};   // +0x134 +0x138 +0x13c +0x140
+                for (std::size_t w = 0; w < kept.size(); ++w) {
+                    ReadValue(game, l.boxes[k] + addr::kPaneTextBox + 4 * w, kept[w]);
+                }
+                char line[160];
+                std::snprintf(line, sizeof line, "%s T_Text_0%zu kept %.1f %.1f %.1f %.1f", boxes.empty() ? "" : ";", k,
+                              static_cast<double>(kept[0]), static_cast<double>(kept[1]), static_cast<double>(kept[2]),
+                              static_cast<double>(kept[3]));
+                boxes += line;
+            }
+            log->push_back(std::string(kSay) + "text " + LabelPart(index) +
+                           (drawn > 0.0f ? " drawn " + std::to_string(static_cast<int>(drawn)) + " wide"
+                                         : std::string(" has no width kept by the game (+0x13c 0: left-aligned text?)")) +
+                           " (box +0x134..+0x140:" + boxes + ")");
         }
     }
     Alpha(game, l.pane, l.alpha, alpha);

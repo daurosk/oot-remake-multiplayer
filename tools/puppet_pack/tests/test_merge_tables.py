@@ -1680,34 +1680,6 @@ class MergeMembersTest(unittest.TestCase):
         self.assertEqual(read(os.path.join(self.mod, "romfs", *MALS.split("/"))), self.mod_raw)
         self.assertFalse(os.path.isdir(os.path.join(self.mod, mt.MEMBERS_KEEP)))
 
-    def test_the_winners_player_pack_gets_the_packs_liftable_ref(self):
-        # Row 419: Character Select ships its own Pack/Actor/Player_Child.pack.zs and wins it; the pack's liftable
-        # ActorParam and its LiftableParam go into his copy, his cloth/controller changes stay.
-        rel = mt.PACK_ARCHIVES[0]
-        ap = "Component/ActorParam/Player_Child.engine__actor__ActorParam.bgyml"   # (any member name: compared as bytes)
-        lift = "Component/LiftableParam/Player_Child.game__component__LiftableParam.bgyml"
-        cloth = "Phive/ClothParam/Player_Child.phive__ClothParam.bgyml"
-        game = {ap: b"game ap", cloth: b"game cloth"}
-        self.put(os.path.join(self.romfs, *rel.split("/")), self.archive(game))
-        self.put(os.path.join(self.pack, "romfs", *rel.split("/")), self.archive(
-            dict(game, **{ap: b"ap with LiftableRef", lift: b"ruto's param"})))
-        his = self.archive(dict(game, **{cloth: b"his cloth", "Phive/ClothReaction/Mant.bgyml": b"his"}))
-        self.put(os.path.join(self.mod, "romfs", *rel.split("/")), his)
-        failed, _ = self.merge()
-        self.assertEqual(failed, 0)
-        raw = read(os.path.join(self.mod, "romfs", *rel.split("/")))
-        got = sarc.read(zstandard.ZstdDecompressor().decompressobj().decompress(raw))
-        self.assertEqual(got[ap], b"ap with LiftableRef")
-        self.assertEqual(got[lift], b"ruto's param")
-        self.assertEqual(got[cloth], b"his cloth")
-        self.assertEqual(got["Phive/ClothReaction/Mant.bgyml"], b"his")
-        self.assertEqual(read(os.path.join(self.mod, mt.MEMBERS_KEEP, *rel.split("/"))), his)
-        # A pack without it (a pack before row 419): his file is left as it is.
-        os.remove(os.path.join(self.pack, "romfs", *rel.split("/")))
-        mt.undo(self.mods, say=lambda line: None)
-        self.merge()
-        self.assertEqual(read(os.path.join(self.mod, "romfs", *rel.split("/"))), his)
-
     def test_a_menu_layout_both_changed_gets_co_ops_part_made_on_the_winners(self):
         # lane R1 (0.11.9): Character Select and the pack both change MenuOverlay_00.buil; his alone lost co-op's tabs.
         from unittest import mock

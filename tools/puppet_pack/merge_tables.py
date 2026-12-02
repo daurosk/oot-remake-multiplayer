@@ -706,9 +706,6 @@ def merge_members(root, romfs, say=print):
     files = [rel for rel in menu_files(pack_path)
              if (rel.endswith(ARCHIVE_TAILS) or rel == CATEGORY_FILE)
              and os.path.isfile(os.path.join(pack_path, "romfs", *rel.split("/")))] if pack_path else []
-    # Row 419: the pack's liftable Player_Child pack (PACK_ARCHIVES), when the pack ships it.
-    files += [rel for rel in PACK_ARCHIVES if pack_path and rel not in files
-              and os.path.isfile(os.path.join(pack_path, "romfs", *rel.split("/")))]
     # The archives two other mods share too (SHARED_NOTE: a seed's and the Character Select mod's messages).
     files += sorted({rel for _, p in order for rel in archives_of(p)} - set(files))
     if CATEGORY_FILE not in files and any(os.path.isfile(os.path.join(p, "romfs", *CATEGORY_FILE.split("/")))
@@ -884,13 +881,6 @@ def pack_edit(rel, name, theirs):
 
 ARCHIVE_DIRS = (("Mals",), ("UI", "Layout2Archive"))
 ARCHIVE_TAILS = (".sarc.zs", ".blarc.zs")
-# Row 419 (native carry): the pack's real Player_Child pack has Ruto's LiftableRef (build.py write_player_liftable), so
-# the game's own Lifter lifts and throws a real Link. The Character Select mod ships its own Player_Child pack and wins
-# it (loaded after the pack: owner rc11 hookshot_log-A 4062), so without this the game read his pack and no Link was
-# liftable. merge_members gives the winner's copy the pack's changed members (the ActorParam's LiftableRef, the
-# LiftableParam file) where the winner left them as the game has them (his changes are cloth, controller and
-# animation params: both kept), as for the menu archives.
-PACK_ARCHIVES = ("Pack/Actor/Player_Child.pack.zs",)
 
 
 def archives_of(path):

@@ -16,6 +16,10 @@ Results (one summary per run, DIR/summary.json + summary.md, and pytest's --juni
               run (the games are gone): the job is rerun once; a second gpu-reset of that rerun (same test + commit) is FAIL
 Smoke gate: a smoke test (marker `smoke`) that FAILs or SETUP-FAILs stops the run there (the rc is broken), unless
 --no-smoke-gate.
+HARD / SOFT (rollout step 9, owner 12-02): the results above are HARD (boot, load, connect, pause, no crash): they alone
+decide whether the owner's games open. A SOFT problem (Pair.soft_problem: the smoke's pause shot SSIM score, a title or
+load wait past its usual time but still arrived) never FAILs a test: it is kept in the row's 'soft' list and
+summary.json 'soft', and the RESULT line ends '; SOFT n: <first>' (for the harness owner; 'RESULT: PASS' stays PASS).
 """
 import hashlib
 import json
@@ -984,6 +988,7 @@ def pair(request, lane_pair):
             lane_pair.notes.append("left the boot's place (the next test recovers first): %s" % "; ".join(away))
     request.node.user_properties.append(("shots", list(lane_pair.shots)))
     request.node.user_properties.append(("notes", list(lane_pair.notes)))
+    request.node.user_properties.append(("soft", list(getattr(lane_pair, "soft", None) or [])))
     missing = lane_pair.no_ref()
     if missing:
         raise NoRef("NO-REF: no stored reference for %s (candidates under new/)" % ", ".join(missing))
@@ -1122,7 +1127,7 @@ def pytest_runtest_logreport(report):
     if cfg is not None:
         cfg._bt_rows.append({"test": report.nodeid, "result": props["result"], "seconds": props.get("seconds"),
                              "why": props.get("why", ""), "shots": props.get("shots", []),
-                             "notes": props.get("notes", []), "rerun": props.get("rerun"),
+                             "notes": props.get("notes", []), "soft": props.get("soft", []), "rerun": props.get("rerun"),
                              "worker": getattr(report, "node", None) and getattr(report.node, "gateway", None)
                              and report.node.gateway.id})
 
@@ -1194,7 +1199,8 @@ def pytest_sessionfinish(session, exitstatus):
                "lane_closed": getattr(config, "_bt_lane_closed", None),
                "commit": getattr(config, "_bt_commit", None),
                "boot_proof": getattr(config, "_bt_boot_proof", None),
-               "verdict": "PASS" if rows and counts["PASS"] == len(rows) else "NOT PASS"}
+               "verdict": "PASS" if rows and counts["PASS"] == len(rows) else "NOT PASS",
+               "soft": soft_list(rows)}
     with open(os.path.join(out, "summary.json"), "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=1)
     lines = ["# In-game tests: %s" % summary["verdict"], "",
@@ -1203,6 +1209,9 @@ def pytest_sessionfinish(session, exitstatus):
              "", "| Result | Test | s | Why |", "|---|---|---|---|"]
     for r in rows:
         lines.append("| %s | %s | %s | %s |" % (r["result"], r["test"], r["seconds"], r["why"].replace("|", "/")))
+    if summary["soft"]:
+        lines += ["", "## SOFT (reported, not blocking: the harness owner looks)", ""]
+        lines += ["- %s: %s" % (x["test"], x["what"].replace("|", "/")) for x in summary["soft"]]
     with open(os.path.join(out, "summary.md"), "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
     if summary["verdict"] != "PASS" and session.exitstatus == 0:
@@ -1210,9 +1219,25 @@ def pytest_sessionfinish(session, exitstatus):
     print(result_line(summary), flush=True)   # (stdout: the queue's log shows the reason, never NO-REASON)
 
 
+def soft_list(rows):
+    """Every row's SOFT problems, in run order: [{"test", "what"}]."""
+    return [{"test": r["test"], "what": w} for r in rows for w in (r.get("soft") or [])]
+
+
 def result_line(summary):
     """The run's one line: 'RESULT: PASS', 'RESULT: SETUP-FAIL <why>' when nothing got past set-up, else
-    'RESULT: NOT PASS <counts>; first: <test> <why>'."""
+    'RESULT: NOT PASS <counts>; first: <test> <why>'. SOFT problems (HARD/SOFT split) add '; SOFT n: <test> <what>'
+    at the end and never change the verdict word ('^RESULT: PASS' readers keep working)."""
+    line = _result_line(summary)
+    soft = summary.get("soft")
+    if soft is None:
+        soft = soft_list(summary.get("tests") or [])
+    if soft:
+        line += "; SOFT %d: %s %s" % (len(soft), soft[0]["test"], soft[0]["what"][:200])
+    return line
+
+
+def _result_line(summary):
     rows, c = summary["tests"], summary["counts"]
     if rows and c["PASS"] == len(rows):
         return "RESULT: PASS (%d tests, %.1f min)" % (len(rows), summary["minutes"])

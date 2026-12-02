@@ -57,6 +57,13 @@ TO_TITLE_ASKED = r"coop: multiplayer tab: test: back to the title asked \(to-tit
 TO_TITLE_GAVE_UP = r"coop: pause tab: back to the title: given up"
 AT_TITLE = r"coop: live events: the title: "
 TITLE_FRAMES = 1500   # 50 s of game for the menu's way back (its own give-up is 25 s of wall clock: kToTitleMs)
+# HARD / SOFT (rollout step 9, owner 12-02 "use the fable workers new plan"): boot, load, connect, pause and no crash are
+# HARD (they decide the owner's games); the pause shot's SSIM score and the title/load waits' usual times are SOFT
+# (Pair.soft_problem: reported in the RESULT line, never a FAIL). A SOFT-late wait gets LATE_* more frames once; a game
+# that is still not there then is HARD FAIL (a hang, not a slow lane). 3 of 13 rc smokes failed on SOFT checks only.
+LATE_TITLE_FRAMES = TITLE_FRAMES      # +50 s of game for the way back to the title
+LATE_LOAD_FRAMES = 1800               # +60 s of game for the load from the title (load_both's own 3600)
+LATE_READY_FRAMES = READY_FRAMES      # +10 s of game for in play after the load
 WARP_TO = "KakarikoVillage_Child"
 NATIVE_LINE = r"coop: native player:"
 NATIVE_FALLBACKS = (
@@ -257,7 +264,7 @@ def test_pause(pair):
         raise
     pair.step_both(30)                    # (the page's open animation; the shot is the open page)
     for x in ("A", "B"):
-        pair.check_shot(x, "smoke-pause", tolerance=0.90, box=PAUSE_PAGE_BOX)
+        pair.check_shot(x, "smoke-pause", tolerance=0.90, box=PAUSE_PAGE_BOX, soft=True)   # (SOFT: the score)
     for x in ("A", "B"):
         pair.press(x, ["PLUS"], frames=4)
     pair.until("both games back in play after the second +",
@@ -317,7 +324,7 @@ def _menu_up(st):
     return st.get("not_ready") is not None and not st.get("loading") and not st.get("event")
 
 
-@pytest.mark.budget(330)   # (+30 s: TITLE_HOLD, ~20 s at the title)
+@pytest.mark.budget(450)   # (+30 s: TITLE_HOLD, ~20 s at the title; +120 s: the SOFT-late waits, LATE_* at 30 fps)
 @pytest.mark.leaves_play
 @pytest.mark.row("smoke: back to the title, menu -> load again")
 def test_title_and_load_again(pair):
@@ -335,22 +342,29 @@ def test_title_and_load_again(pair):
     def at_title(x):
         return pair.log[x].find(AT_TITLE, pos=asked[x]) is not None
 
+    def gave_up(x):
+        return pair.log[x].find(TO_TITLE_GAVE_UP, pos=asked[x])
+
     def both_at_title():
-        for x in ("A", "B"):
-            gave_up = pair.log[x].find(TO_TITLE_GAVE_UP, pos=asked[x])
-            assert gave_up is None, "%s: the way back to the title gave up: %s" % (x, gave_up.strip())
+        if any(gave_up(x) is not None for x in ("A", "B")):
+            return True       # (stops the wait: the HARD assert below names it, never a SOFT 'late')
         return all(at_title(x) and not pair.in_play(pair.state(x)) for x in ("A", "B"))
     # (left play = the title's own line since the ask, never 'not in play': an open pause menu is not in play too,
     # pilot test-bridge-pilot-fa63e90f: 'left play' passed on A's menu, then A was pressed in play for 3600 frames)
-    pair.until("both games at the title", both_at_title, max_frames=TITLE_FRAMES)
+    _late_soft(pair, lambda n: pair.until("both games at the title", both_at_title, max_frames=n),
+               TITLE_FRAMES, LATE_TITLE_FRAMES)
+    for x in ("A", "B"):
+        g = gave_up(x)
+        assert g is None, "%s: the way back to the title gave up: %s" % (x, g.strip())
     for x in ("A", "B"):   # (party-hud-crash-c126-6: the title from play is no play scene: nothing is called into)
         pair.expect_log(x, TITLE_UP, max_frames=300)
         pair.expect_log(x, MAP_TITLE, max_frames=300)
     pair.step_both(TITLE_HOLD)   # (frames run at the title: a game that crashed there stops answering)
     for x in ("A", "B"):
         pair.never_log(x, CRASH_LINE)
-    pair.load_both(at_title, max_frames=3600)
-    pair.until_in_play("both games in play after the load", max_frames=READY_FRAMES)
+    _late_soft(pair, lambda n: pair.load_both(at_title, max_frames=n), 3600, LATE_LOAD_FRAMES)
+    _late_soft(pair, lambda n: pair.until_in_play("both games in play after the load", max_frames=n),
+               READY_FRAMES, LATE_READY_FRAMES)
     for x in ("A", "B"):
         pair.never_log(x, CRASH_LINE)
     pair.until("both games list two connected players again",
@@ -358,3 +372,17 @@ def test_title_and_load_again(pair):
                                 if p.get("state") == "connected"]) >= 2 for x in ("A", "B")), max_frames=900)
     # (smoke-drop-check: the whole session's creates once more at its end, and the native copy made again after the load)
     _creates_ok(pair, "both games' co-op creates made after the load again", native_pos=asked)
+
+
+def _late_soft(pair, wait, frames, late_frames):
+    """wait(frames); past its usual time (an AssertionError, not the test's budget) it is a SOFT problem ('late: ...')
+    and wait(late_frames) runs once more: arriving then PASSes with the SOFT note, not arriving is the HARD FAIL."""
+    try:
+        return wait(frames)
+    except TestTimeout:
+        raise
+    except AssertionError as e:
+        pair.soft_problem("late: %s; waited %d frames more" % (" ".join(str(e).split())[:200], late_frames))
+    for x in ("A", "B"):
+        pair.never_log(x, CRASH_LINE)     # (a crash is HARD at once: no more waiting on a game that is gone)
+    return wait(late_frames)

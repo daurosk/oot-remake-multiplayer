@@ -484,6 +484,7 @@ class Pair:
         self.shots = []        # [{"game", "name", "path", "ref", "score", "ok"}] of the running test
         self.boot_scene = None # the boot's scene (bt_plugin._boot_proof): where every default-boot test starts
         self.notes = []
+        self.soft = []         # SOFT problems of the running test (soft_problem): reported, never a FAIL (smoke HARD/SOFT)
         self._ui = {}          # {x: [log path, bytes read, last PLAY_UI word or None]} (Pair.play_ui)
         self.window_shooter = None   # (x, path) -> path: window shots (windowshot.Shooter; the fake lane's own)
         # 'NAME=V' / 'A:NAME=V' -> bool: does the boot give that switch (its '#! switches' + --env; bt_plugin lane_pair
@@ -507,7 +508,7 @@ class Pair:
     def begin(self, seconds):
         """A new test: its deadline, fresh log marks, no shots yet."""
         self.deadline = Deadline(seconds)
-        self.shots, self.notes = [], []
+        self.shots, self.notes, self.soft = [], [], []
         for lg in self.log.values():
             lg.mark()
 
@@ -1516,20 +1517,32 @@ class Pair:
         return lg
 
     # -- looks ------------------------------------------------------------------------------------------------
-    def check_shot(self, x, name, tolerance=0.90, box=None):
+    def soft_problem(self, what):
+        """A SOFT problem (smoke HARD/SOFT split, rollout step 9): a check whose miss is the harness's or the lane's,
+        not the product's (a shot's SSIM score, a title/load wait past its usual time). The test goes on and can PASS;
+        the problem is kept in the row's 'soft' list and the run's RESULT line ('SOFT n: ...'), for the harness owner."""
+        self.soft.append(what)
+        self.notes.append("SOFT: " + what)
+
+    def check_shot(self, x, name, tolerance=0.90, box=None, soft=False):
         """A bridge shot of game x (the game's framebuffer, no overlay), compared to refs/<name>-<x>.png by SSIM.
         No reference yet: the shot is kept as <out>/new/<name>-<x>.png, the test goes on, and its result is NO-REF (an
         owner-approved reference is copied into refs/ by hand; never made a pass by the test itself).
         box (left, top, right, bottom fractions): only that part is compared (imagecheck.ssim); the whole shot and
-        reference are still kept."""
+        reference are still kept.
+        soft (the smoke's shots): an SSIM score under tolerance is a SOFT problem (soft_problem), not a FAIL; a missing
+        reference stays NO-REF (a person approves references); no shot file or a compare error still FAILs."""
         import imagecheck   # (Pillow + scikit-image: only tests with a look check need them)
         r = self.call(x, "shot", name="%s-%s" % (name, x))
         path = r.get("path")
         ref = os.path.join(self.refs_dir or os.path.join(HERE, "refs"), "%s-%s.png" % (name, x))
         res = imagecheck.compare(path, ref, tolerance, keep_dir=self.out_dir, box=box)
-        self.shots.append(dict(res, game=x, name=name))
+        self.shots.append(dict(res, game=x, name=name, soft=bool(soft)))
         if res["why"].startswith("NO-REF"):
             return res        # (the test goes on; bt_plugin labels it NO-REF at its end, never PASS)
+        if soft and not res["ok"] and res["why"].startswith("colour SSIM"):   # (a score only: no file / a size error raise)
+            self.soft_problem("shot %s-%s: %s" % (name, x, res["why"]))
+            return res
         assert res["ok"], "shot %s-%s: %s" % (name, x, res["why"])
         return res
 

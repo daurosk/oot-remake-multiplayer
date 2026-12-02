@@ -184,6 +184,8 @@ jobs:
         run: python tools/autotest/tests/test_stale_state.py -v
       - name: Pair.until chunk selftests (smoke-copy-rc4, the create wait's steps)
         run: python tools/autotest/tests/test_until_chunk.py -v
+      - name: Smoke HARD/SOFT split selftests (soft shot score, late title/load waits, RESULT line SOFT part)
+        run: python tools/autotest/tests/test_smoke_soft.py -v
       - name: In-game tests' flag names are the game's (flag_table.json from GameDataList; probe0121e Get_Epona)
         run: python tools/autotest/tests/test_flag_names.py -v
       - name: In-game VOID gpu-reset label selftests (fake driver events)

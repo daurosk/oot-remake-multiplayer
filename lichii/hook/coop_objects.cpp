@@ -8133,10 +8133,22 @@ std::optional<CoopPuppet::Call> CarriedGravityStep(CoopPuppet::Guest& guest, boo
 // after the teleport); the one frame the velocity's block is asked of the game's malloc makes neither.
 std::optional<CoopPuppet::Call> HeldStillStep(CoopPuppet::Guest& guest, bool after_call, std::uint64_t result) {
     namespace tv = CoopLiftPlayer::thrown_velocity;
+    namespace tw = CoopLiftPlayer::throw_wall;
+    using CoopLiftPlayer::Vec3;
     static CoopLiftPlayer::HeldStill still;
     static u64 block = 0, block_main = 0;
     static bool asked_block = false, pending_give = false, pending_put = false, miss_said = false, put_said = false;
     static std::optional<CoopPuppet::Call> queued_give;  // row 410: the give made right after this frame's put
+    // Row 412 (throw-wall-412, CoopLiftPlayer::throw_wall): the game's own ray cast before each flight put.
+    // wall_ok: 0 not checked for this game, 1 the guards hold, 2 off for this game (said once; flies as before).
+    static int wall_ok = 0;
+    static u64 ray_block = 0;
+    static bool asked_ray = false, pending_cast = false, wall_miss_said = false, wall_said = false;
+    static u64 wall_flight = 0;              // the flight the state below is for (OurFlightId)
+    static std::optional<Vec3> wall_last;    // its last put (the next ray's start)
+    static std::optional<Vec3> wall_stop;    // its wall stop: held there until the present thread lets go
+    static CoopLiftPlayer::WallRay cast_ray; // the cast made: its ray, and the frame (the arc's put) it checks
+    static CoopLiftPlayer::HeldFrame cast_frame;
     // A new game process (another main): the old block is not its memory (as CarriedGravityStep).
     if (const u64 m = TheWalkMain().load(); m != 0 && m != block_main) {
         block_main = m;
@@ -8147,9 +8159,112 @@ std::optional<CoopPuppet::Call> HeldStillStep(CoopPuppet::Guest& guest, bool aft
         queued_give.reset();
         still = CoopLiftPlayer::HeldStill{};
         miss_said = false;
+        wall_ok = 0;
+        ray_block = 0;
+        asked_ray = false;
+        pending_cast = false;
+        wall_miss_said = false;
+        wall_flight = 0;
+        wall_last.reset();
+        wall_stop.reset();
     }
+    // This frame's put (the setter on `link`), then its give (the controller's SetLinearVelocity): rows 385/410/412.
+    const auto put_and_give = [&](u64 main, u64 link, const CoopLiftPlayer::HeldFrame& frame, bool flight,
+                                  bool first) -> std::optional<CoopPuppet::Call> {
+        std::optional<CoopPuppet::Call> put;
+        if (frame.put && guest.Write(link + kActorPosition, frame.put->data(), sizeof *frame.put)) {
+            CoopPuppet::Call c;
+            c.function = main + kSetMatrix;
+            c.x[0] = link;
+            c.x[1] = 0;
+            put = c;
+            if (!std::exchange(put_said, true)) {
+                LOG_INFO(Core, "coop: lift: our held Link put in the carrier's hands every game frame at {:.2f} {:.2f} "
+                               "{:.2f} (setter main+{:#x} on the calc thread, its speed 0 right after; said once a "
+                               "hold): it does not fall between the share's puts (row 410)",
+                         (*frame.put)[0], (*frame.put)[1], (*frame.put)[2], kSetMatrix);
+            }
+        }
+        const auto finish = [&](std::optional<CoopPuppet::Call> give) -> std::optional<CoopPuppet::Call> {
+            if (put) {
+                pending_put = true;
+                queued_give = give;
+                return put;
+            }
+            if (give) pending_give = true;
+            return give;
+        };
+        u64 p = link;
+        for (const u64 offset : CoopLiftPlayer::carried_gravity::kChain) {
+            if (p == 0 || !guest.Read(p + offset, &p, sizeof p)) p = 0;
+        }
+        const std::array<float, 4> give{frame.velocity[0], frame.velocity[1], frame.velocity[2], 0.0f};
+        u64 vtable = 0, function = 0;
+        if (p == 0 || !guest.Read(p, &vtable, sizeof vtable) ||
+            !guest.Read(vtable + tv::kSlotSetLinearVelocity, &function, sizeof function) ||
+            !CoopLiftPlayer::VelocityCallOk(main, vtable, function) || !guest.Write(block, give.data(), sizeof give)) {
+            if (!std::exchange(miss_said, true)) {
+                LOG_WARNING(Core, "coop: lift: our held Link's controller is not the proven class (controller {:#x}, "
+                                  "vtable {:#x} = main+{:#x}, slot 0x78 {:#x}; want main+{:#x}): its speed is not "
+                                  "cleared",
+                            p, vtable, vtable >= main ? vtable - main : 0, function, tv::kSetLinearVelocity);
+            }
+            return finish(std::nullopt);
+        }
+        if (first) {
+            LOG_INFO(Core, "coop: lift: our held Link's speed cleared each frame (its controller's SetLinearVelocity "
+                           "main+{:#x}, vtable main+{:#x}): no sinking out of the carrier's hands",
+                     tv::kSetLinearVelocity, vtable - main);
+        }
+        static bool flight_said = false;
+        if (flight && !std::exchange(flight_said, true)) {
+            LOG_INFO(Core, "coop: lift: our thrown Link's controller given {:.2f} {:.2f} {:.2f} m/s (SetLinearVelocity "
+                           "main+{:#x}): it flies by the game's own collided move", give[0], give[1], give[2],
+                     tv::kSetLinearVelocity);
+        }
+        if (!flight) flight_said = false;
+        CoopPuppet::Call c;
+        c.function = function;
+        c.x[0] = p;
+        c.x[1] = block;
+        return finish(c);
+    };
     if (after_call) {
-        if (asked_block) {
+        if (pending_cast) {
+            // Row 412 (throw-wall-412): the cast is back. A hit: our Link is put there (kBackM short) with speed 0
+            // and the present thread lets the flight go there; no hit: the arc's put as planned.
+            pending_cast = false;
+            float fraction = -1.0f;
+            Vec3 hit_at{};
+            const bool hit = (result & 1) != 0 && guest.Read(ray_block + tw::kFraction, &fraction, sizeof fraction);
+            if (hit) guest.Read(ray_block + tw::kHitAt, hit_at.data(), sizeof hit_at);
+            CoopLiftPlayer::HeldFrame frame = cast_frame;
+            if (const auto stop = CoopLiftPlayer::WallStopAt(cast_ray, hit, fraction)) {
+                wall_stop = stop;
+                frame.put = stop;
+                frame.velocity = Vec3{};
+                CoopLiftPlayerGame::OurFlightWall(wall_flight, *stop);
+                LOG_INFO(Core, "coop: lift: our thrown Link's ray (the game's cast main+{:#x}, mask HitOnlyGround) "
+                               "from {:.2f} {:.2f} {:.2f} to {:.2f} {:.2f} {:.2f} hit at {:.2f} {:.2f} {:.2f} (fraction "
+                               "{:.3f}): stopped there at {:.2f} {:.2f} {:.2f}, speed 0 (row 412 wall stop)",
+                         tw::kCast, cast_ray.from[0], cast_ray.from[1], cast_ray.from[2], cast_ray.to[0],
+                         cast_ray.to[1], cast_ray.to[2], hit_at[0], hit_at[1], hit_at[2], fraction, (*stop)[0],
+                         (*stop)[1], (*stop)[2]);
+            } else if (!std::exchange(wall_said, true)) {
+                LOG_INFO(Core, "coop: lift: our thrown Link's flight is checked by the game's own ray cast each frame "
+                               "(main+{:#x}, mask HitOnlyGround; first answer: {}, fraction {:.3f}): a wall or ceiling "
+                               "stops it (row 412; said once a flight)",
+                         tw::kCast, hit ? "hit out of range" : "clear", fraction);
+            }
+            if (frame.put) wall_last = frame.put;
+            const u64 main = TheWalkMain().load();
+            const auto link = OurLinkActor();
+            if (main == 0 || !link) return std::nullopt;
+            return put_and_give(main, *link, frame, true, false);
+        }
+        if (asked_ray) {
+            ray_block = result;
+        } else if (asked_block) {
             block = result;
         } else if (pending_put) {
             pending_put = false;
@@ -8163,12 +8278,15 @@ std::optional<CoopPuppet::Call> HeldStillStep(CoopPuppet::Guest& guest, bool aft
             still.Given();
         }
         asked_block = false;
+        asked_ray = false;
         pending_give = false;
         return std::nullopt;
     }
     asked_block = false;
+    asked_ray = false;
     pending_give = false;
     pending_put = false;
+    pending_cast = false;
     queued_give.reset();
     const bool held = CoopLiftPlayerGame::OurInputOff();  // row 402: held or on a throw's arc (a moving hold)
     const auto link = OurLinkActor();
@@ -8190,63 +8308,81 @@ std::optional<CoopPuppet::Call> HeldStillStep(CoopPuppet::Guest& guest, bool aft
     // Row 410: held (not thrown), the hands put now and velocity 0 (CoopLiftPlayer::HeldFrameOf).
     const auto flight_frame = CoopLiftPlayerGame::OurFlight();
     const bool flight = flight_frame.has_value();
-    const auto frame = CoopLiftPlayer::HeldFrameOf(flight_frame, CoopLiftPlayerGame::OurHoldHands());
-    std::optional<CoopPuppet::Call> put;
-    if (frame.put && guest.Write(*link + kActorPosition, frame.put->data(), sizeof *frame.put)) {
-        CoopPuppet::Call c;
-        c.function = main + kSetMatrix;
-        c.x[0] = *link;
-        c.x[1] = 0;
-        put = c;
-        if (!std::exchange(put_said, true)) {
-            LOG_INFO(Core, "coop: lift: our held Link put in the carrier's hands every game frame at {:.2f} {:.2f} "
-                           "{:.2f} (setter main+{:#x} on the calc thread, its speed 0 right after; said once a hold): "
-                           "it does not fall between the share's puts (row 410)",
-                     (*frame.put)[0], (*frame.put)[1], (*frame.put)[2], kSetMatrix);
+    auto frame = CoopLiftPlayer::HeldFrameOf(flight_frame, CoopLiftPlayerGame::OurHoldHands());
+    if (!flight) {  // no flight: no wall state left (owner row 408: nothing lingers)
+        wall_flight = 0;
+        wall_last.reset();
+        wall_stop.reset();
+        wall_said = false;
+    } else {
+        if (const u64 id = CoopLiftPlayerGame::OurFlightId(); id != wall_flight) {  // a new throw
+            wall_flight = id;
+            wall_last.reset();
+            wall_stop.reset();
+            wall_said = false;
+        }
+        if (wall_stop) {
+            // Stopped at a wall: held there, speed 0, until the present thread lets the flight go (its next frame).
+            frame.put = wall_stop;
+            frame.velocity = Vec3{};
+        } else if (frame.put) {
+            if (wall_ok == 0) {  // the guards, once for this game
+                CoopLiftPlayer::WallCastReads r;
+                std::array<std::uint32_t, 2> words{};
+                const bool read = guest.Read(main + tw::kRayVtableGot, &r.ray_vtable_got, 8) &&
+                                  guest.Read(main + tw::kFilterVtableGot, &r.filter_vtable_got, 8) &&
+                                  guest.Read(main + tw::kSingletonGot, &r.singleton_got, 8) &&
+                                  guest.Read(main + tw::kRayVtable + tw::kRaySlotCast, &r.ray_cast_slot, 8) &&
+                                  guest.Read(main + tw::kCast, words.data(), sizeof words);
+                r.cast_word0 = words[0];
+                r.cast_word1 = words[1];
+                wall_ok = read && CoopLiftPlayer::WallCastOk(main, r) ? 1 : 2;
+                if (wall_ok == 2) {
+                    LOG_WARNING(Core, "coop: lift: the game's ray cast is not the proven code (read {}: GOTs {:#x} "
+                                      "{:#x} {:#x}, ray slot 0x70 {:#x}, cast words {:#x} {:#x}): no wall stop in this "
+                                      "game, a throw flies through walls as before (row 412)",
+                                read, r.ray_vtable_got, r.filter_vtable_got, r.singleton_got, r.ray_cast_slot,
+                                r.cast_word0, r.cast_word1);
+                }
+            }
+            if (wall_ok == 1 && ray_block == 0) {  // the ray's guest block: the game's malloc, once
+                asked_ray = true;
+                CoopPuppet::Call c;
+                c.function = main + tv::kMalloc;
+                c.x[0] = tw::kRayBytes;
+                return c;
+            }
+            std::optional<CoopLiftPlayer::WallRay> ray;
+            if (wall_ok == 1 && wall_last) ray = CoopLiftPlayer::WallRayOf(*wall_last, *frame.put);
+            if (ray) {
+                // The HitOnlyGround mask as main+0x3d3bf0 reads it; the cast's physics must be there too.
+                u64 single = 0, tables = 0, masks = 0, mask = 0, physics = 0;
+                const bool read = guest.Read(main + tw::kSingleton, &single, 8) && single != 0 &&
+                                  guest.Read(single + tw::kSingletonPhysics, &physics, 8) && physics != 0 &&
+                                  guest.Read(single + tw::kSingletonTables, &tables, 8) && tables != 0 &&
+                                  guest.Read(tables + tw::kTablesMasks, &masks, 8) && masks != 0 &&
+                                  guest.Read(masks + 8 * tw::kMaskHitOnlyGround, &mask, 8);
+                const auto image = CoopLiftPlayer::WallRayImage(main, ray_block, ray->from, ray->to, mask);
+                if (read && guest.Write(ray_block, image.data(), image.size())) {
+                    cast_ray = *ray;
+                    cast_frame = frame;
+                    pending_cast = true;
+                    CoopPuppet::Call c;
+                    c.function = main + tw::kCast;
+                    c.x[0] = ray_block;
+                    c.x[1] = 0;
+                    return c;
+                }
+                if (!std::exchange(wall_miss_said, true)) {
+                    LOG_WARNING(Core, "coop: lift: the game's physics tables were not read (singleton {:#x}, physics "
+                                      "{:#x}, tables {:#x}, masks {:#x}): this flight frame is not cast (row 412)",
+                                single, physics, tables, masks);
+                }
+            }
+            wall_last = frame.put;
         }
     }
-    const auto finish = [&](std::optional<CoopPuppet::Call> give) -> std::optional<CoopPuppet::Call> {
-        if (put) {
-            pending_put = true;
-            queued_give = give;
-            return put;
-        }
-        if (give) pending_give = true;
-        return give;
-    };
-    u64 p = *link;
-    for (const u64 offset : CoopLiftPlayer::carried_gravity::kChain) {
-        if (p == 0 || !guest.Read(p + offset, &p, sizeof p)) p = 0;
-    }
-    const std::array<float, 4> give{frame.velocity[0], frame.velocity[1], frame.velocity[2], 0.0f};
-    u64 vtable = 0, function = 0;
-    if (p == 0 || !guest.Read(p, &vtable, sizeof vtable) ||
-        !guest.Read(vtable + tv::kSlotSetLinearVelocity, &function, sizeof function) ||
-        !CoopLiftPlayer::VelocityCallOk(main, vtable, function) || !guest.Write(block, give.data(), sizeof give)) {
-        if (!std::exchange(miss_said, true)) {
-            LOG_WARNING(Core, "coop: lift: our held Link's controller is not the proven class (controller {:#x}, "
-                              "vtable {:#x} = main+{:#x}, slot 0x78 {:#x}; want main+{:#x}): its speed is not cleared",
-                        p, vtable, vtable >= main ? vtable - main : 0, function, tv::kSetLinearVelocity);
-        }
-        return finish(std::nullopt);
-    }
-    if (out.first) {
-        LOG_INFO(Core, "coop: lift: our held Link's speed cleared each frame (its controller's SetLinearVelocity "
-                       "main+{:#x}, vtable main+{:#x}): no sinking out of the carrier's hands",
-                 tv::kSetLinearVelocity, vtable - main);
-    }
-    static bool flight_said = false;
-    if (flight && !std::exchange(flight_said, true)) {
-        LOG_INFO(Core, "coop: lift: our thrown Link's controller given {:.2f} {:.2f} {:.2f} m/s (SetLinearVelocity "
-                       "main+{:#x}): it flies by the game's own collided move", give[0], give[1], give[2],
-                 tv::kSetLinearVelocity);
-    }
-    if (!flight) flight_said = false;
-    CoopPuppet::Call c;
-    c.function = function;
-    c.x[0] = p;
-    c.x[1] = block;
-    return finish(c);
+    return put_and_give(main, *link, frame, flight, out.first);
 }
 
 static_assert(CoopLiftPlayer::carried_gravity::kMainTextEnd == CoopPuppet::addr::kMainTextEnd &&

@@ -51,6 +51,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <map>
 #include <optional>
 #include <string>
@@ -1131,6 +1132,9 @@ public:
         // lift-view-0131: held, our Link's facing (flat) as the carrier's copy holds it on our screen; nothing: keep
         // our Link's own (no carrier pose, or a place without a hold).
         std::optional<Vec3> facing;
+        // Row 412 (throw-wall-412): the frame a wall stop ends the flight (`released` too): where the calc thread put
+        // our Link at the wall (WallStop). Nothing: not stopped by a wall.
+        std::optional<Vec3> wall;
     };
 
     // A LIFT_ASK; `lifter_at` is the lifter's Link as presence has it in our place, either era (unset: not known, or
@@ -1184,6 +1188,7 @@ public:
                                carrier_at_ ? (*carrier_at_)[1] : own_floor_y_};
             thrown_us_ = now_us;
             flight_frames_ = 0;
+            wall_.reset();
             at_ = m.position;
             return;
         }
@@ -1231,6 +1236,14 @@ public:
             const Vec3 vel = thrown_->Velocity(secs);
             s.flying = true;
             ++flight_frames_;
+            if (wall_) {
+                // Row 412 (throw-wall-412): the game's ray met a wall or a ceiling; the calc thread already put our
+                // Link there with speed 0: let go there (its own fall from the wall), nothing more put.
+                s.released = true;
+                s.wall = wall_;
+                End();
+                return s;
+            }
             if (secs >= thrown_->ReleaseS()) {
                 s.released = true;  // its own from here, the arc's velocity still on it: its own Fall lands it
                 End();
@@ -1286,6 +1299,11 @@ public:
     // Row 412: the arc flown now and its clock's start (the let-go), for the calc thread's per-game-frame put.
     const std::optional<ThrowArc>& Arc() const { return thrown_; }
     std::uint64_t ThrownUs() const { return thrown_us_; }
+    // Row 412 (throw-wall-412): the calc thread stopped the flight that started at `thrown_us` at a wall, our Link put
+    // at `at`. Taken only for the flight flown now (a late one of an older throw is not).
+    void WallStop(std::uint64_t thrown_us, const Vec3& at) {
+        if (by_ != 0 && thrown_ && thrown_us == thrown_us_) wall_ = at;
+    }
     void Reset() { *this = Victim{}; }
 
 private:
@@ -1298,6 +1316,7 @@ private:
         thrown_.reset();
         last_put_.reset();
         flight_frames_ = 0;
+        wall_.reset();
     }
 
     std::uint8_t by_ = 0;
@@ -1317,6 +1336,7 @@ private:
     float own_floor_y_ = 0.0f;        // row 402: our Link's height when it was lifted (Ask)
     std::optional<Vec3> last_put_;    // row 402: the last held place put (the throw starts there)
     int flight_frames_ = 0;            // frames of this flight so far (row 412: the flight's log)
+    std::optional<Vec3> wall_;         // row 412 (throw-wall-412): the wall stop of this flight (WallStop)
 };
 
 // lift-hot-model-b (third games): a game that neither lifts nor is lifted sees another pair's lift by the server's
@@ -1592,6 +1612,122 @@ inline HeldFrame HeldFrameOf(const std::optional<HeldFrame>& flight, const std::
     HeldFrame f;
     f.put = hands;
     return f;
+}
+
+// Row 412 follow-up (throw-wall-412): the arc is put (a teleport), so a throw at a wall or a ceiling went THROUGH it.
+// Now each flight game frame, before the put, the calc thread casts the GAME'S OWN ray from the last put to the next
+// arc place; a hit stops the flight there (put once at the hit, speed 0, let go: its own fall from there).
+// Every value read in the game's code (dump main, offsets main+; reports/throw-wall-412.md has the listings):
+// - main+0xe66730 = the game's cast entry, bool (ray*, 0): ldrb w8,[x0,#0x118] / tbnz w8,#3 (skip), ray slot 0x68
+//   (prepare), the physics singleton's [+0xc0] lock (slot 0x30 then 0x18), ray slot 0x70 (the cast), ray slot 0x78
+//   (the hit's body), unlock, returns ray+0x20 & 1. 533 calls in the game; every caller builds the ray as below.
+// - The ray (0x180 bytes), as main+0xdf610-0xdf750 builds it on its stack (an actor's ground check: from its place
+//   +2.5 m to -2.5 m, mask HitOnlyGround, then main+0xe66730): vtable [GOT main+0x4c7e370]+0x10 = main+0x497fba0
+//   (slot 0x70 = main+0x11fd820, the cast: it reads from +0x08 and to +0x14 as 3 floats, builds a hknpRayCastQuery and
+//   calls hknpWorld::castRay main+0x18d4f28 (named by its own __PRETTY_FUNCTION__, hknpWorld vtable main+0x48b51a0
+//   slot 0x448), then writes the hit: +0x20 hit byte, +0x24 the place (3 floats), +0x30 the normal, +0x3c the
+//   fraction of the ray, +0x40 the distance); +0x60 = &ray+0x128; +0x128 a filter part: vtable [GOT main+0x4cb7580]+0x10,
+//   +0x130 layer word 0xe, +0x138 the layer mask = main+0x3d3bf0(ray+0x128, 0x1a) = [[[singleton]+0x18]+0x48][0x1a]
+//   with bits 0xc000 cleared (main+0xdf714). The singleton: [GOT main+0x4c7df00] = main+0x4e87ff0.
+// - 0x1a = the layer mask 'HitOnlyGround' (romfs Pack/Actor: RayCastLayerMask "HitOnlyGround" with
+//   RayCastLayerMaskValue 26); the game's most used mask for its own casts (35 of 247 calls of main+0x3d3bf0). It hits
+//   the scene's walls, floors and ceilings, not actors (the carrier and the players are not walls).
+// - The collector main+0x11fd820 makes (vtable main+0x4c53148) reads the ray's from/to only as data.
+// The cast runs on the calc thread, in the same step as the setter puts (the thread the game's own actor casts run on).
+namespace throw_wall {
+inline constexpr std::uint64_t kCast = 0xe66730;             // main+: bool (ray*, 0)
+inline constexpr std::uint32_t kCastWord0 = 0x39446008;      // its first two words: ldrb w8,[x0,#0x118]
+inline constexpr std::uint32_t kCastWord1 = 0x37180608;      //                      tbnz w8,#3,(skip)
+inline constexpr std::uint64_t kRayVtable = 0x497fba0;       // main+
+inline constexpr std::uint64_t kRayVtableGot = 0x4c7e370;    // main+: holds main+kRayVtable-0x10
+inline constexpr std::uint64_t kRaySlotCast = 0x70;          // the ray's cast slot ...
+inline constexpr std::uint64_t kRayCastMethod = 0x11fd820;   // ... = main+0x11fd820
+inline constexpr std::uint64_t kFilterVtableGot = 0x4cb7580; // main+: holds main+kFilterVtable-0x10
+inline constexpr std::uint64_t kFilterVtable = 0x4c31470;    // main+
+inline constexpr std::uint64_t kSingletonGot = 0x4c7df00;    // main+: holds main+kSingleton
+inline constexpr std::uint64_t kSingleton = 0x4e87ff0;       // main+: the physics singleton's pointer
+inline constexpr std::uint64_t kSingletonTables = 0x18;      // [singleton+0x18] (main+0x3d3c00)
+inline constexpr std::uint64_t kTablesMasks = 0x48;          // [..+0x48] = the layer masks, 8 bytes each (main+0x3d3c04)
+inline constexpr std::uint64_t kSingletonPhysics = 0xc0;     // [singleton+0xc0] the cast's physics (main+0xe66768)
+inline constexpr std::uint32_t kMaskHitOnlyGround = 0x1a;
+inline constexpr std::uint64_t kMaskClear = 0xc000;          // main+0xdf714: and x8, x8, #0xffffffffffff3fff
+inline constexpr std::size_t kRayBytes = 0x180;
+inline constexpr std::size_t kFrom = 0x08, kTo = 0x14, kHit = 0x20, kHitAt = 0x24, kFraction = 0x3c;
+inline constexpr float kBodyUpM = 0.5f;  // the ray at the young Link's middle, not its feet (the floor is not a wall)
+inline constexpr float kBackM = 0.3f;    // its body's reach: the ray goes this much further, the stop this much short
+}  // namespace throw_wall
+
+// The ray as main+0xdf610-0xdf750 builds it, at guest `block` (its +0x60 points into itself): `from`, `to` (the ray's
+// own ends), `mask` = the HitOnlyGround layer mask already read (bits 0xc000 are cleared here).
+inline std::array<std::uint8_t, throw_wall::kRayBytes> WallRayImage(std::uint64_t main, std::uint64_t block,
+                                                                     const Vec3& from, const Vec3& to,
+                                                                     std::uint64_t mask) {
+    namespace w = throw_wall;
+    std::array<std::uint8_t, w::kRayBytes> b{};
+    const auto put64 = [&](std::size_t at, std::uint64_t v) { std::memcpy(b.data() + at, &v, sizeof v); };
+    const auto put32 = [&](std::size_t at, std::uint32_t v) { std::memcpy(b.data() + at, &v, sizeof v); };
+    const auto putv = [&](std::size_t at, const Vec3& v) { std::memcpy(b.data() + at, v.data(), 12); };
+    put64(0x00, main + w::kRayVtable);       // 0xdf6ec
+    putv(w::kFrom, from);                    // 0xdf730-0xdf74c (zeroed first at 0xdf638-0xdf640)
+    putv(w::kTo, to);
+    put32(0x3c, 0xbf800000u);                // 0xdf648: stur x8 (-0x40800000 sign-extended): -1.0f, then ~0
+    put32(0x40, 0xffffffffu);
+    put64(0x60, block + 0x128);              // 0xdf6e4
+    put32(0x90, 1);                          // 0xdf668
+    put32(0x114, 1);                         // 0xdf674 (0x98..0x113 memset 0 at 0xdf66c)
+    put64(0x128, main + w::kFilterVtable);   // 0xdf6b4
+    put32(0x130, 0xe);                       // 0xdf69c
+    put64(0x138, mask & ~w::kMaskClear);     // 0xdf700-0xdf718
+    put64(0x140, 0x07ffffffeeffffffull);     // 0xdf6c0
+    put64(0x148, 0x3fffff);                  // 0xdf6a8
+    put64(0x150, 0x07ffffffeeffffffull);     // 0xdf6c4
+    put64(0x158, 1);                         // 0xdf68c
+    return b;
+}
+
+// The guards, read once per game (main): every GOT and slot the cast relies on holds the proven value, and the cast
+// entry's first words are the proven code. Anything else: no cast for this game (the throw flies as before).
+struct WallCastReads {
+    std::uint64_t ray_vtable_got = 0, filter_vtable_got = 0, singleton_got = 0, ray_cast_slot = 0;
+    std::uint32_t cast_word0 = 0, cast_word1 = 0;
+};
+inline bool WallCastOk(std::uint64_t main, const WallCastReads& r) {
+    namespace w = throw_wall;
+    return main != 0 && r.ray_vtable_got == main + w::kRayVtable - 0x10 &&
+           r.filter_vtable_got == main + w::kFilterVtable - 0x10 && r.singleton_got == main + w::kSingleton &&
+           r.ray_cast_slot == main + w::kRayCastMethod && r.cast_word0 == w::kCastWord0 &&
+           r.cast_word1 == w::kCastWord1;
+}
+
+// One flight frame's ray: our Link's feet from `from` (the last put) to `to` (this frame's arc place). The ray runs at
+// its middle (kBodyUpM up) and kBackM further along the move (its body's reach). Nothing: no move to cast.
+struct WallRay {
+    Vec3 feet_from{};
+    Vec3 dir{};      // the move's unit direction
+    float len = 0;   // the ray's length (the move plus kBackM)
+    Vec3 from{};     // the ray's ends (the image's +0x08 and +0x14)
+    Vec3 to{};
+};
+inline std::optional<WallRay> WallRayOf(const Vec3& from, const Vec3& to) {
+    namespace w = throw_wall;
+    const Vec3 d{to[0] - from[0], to[1] - from[1], to[2] - from[2]};
+    const float move = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    if (!(move > 1e-4f)) return std::nullopt;
+    WallRay r;
+    r.feet_from = from;
+    r.dir = Vec3{d[0] / move, d[1] / move, d[2] / move};
+    r.len = move + w::kBackM;
+    r.from = Vec3{from[0], from[1] + w::kBodyUpM, from[2]};
+    r.to = Vec3{r.from[0] + r.dir[0] * r.len, r.from[1] + r.dir[1] * r.len, r.from[2] + r.dir[2] * r.len};
+    return r;
+}
+// The cast's answer: `hit` (its bool) and `fraction` (ray+0x3c). A hit: where our Link's feet stop, kBackM short of
+// it along the move, never behind the last put. Nothing: no hit (or a fraction out of 0..1: not taken).
+inline std::optional<Vec3> WallStopAt(const WallRay& r, bool hit, float fraction) {
+    if (!hit || !(fraction >= 0.0f && fraction <= 1.0f)) return std::nullopt;
+    const float along = std::max(0.0f, fraction * r.len - throw_wall::kBackM);
+    return Vec3{r.feet_from[0] + r.dir[0] * along, r.feet_from[1] + r.dir[1] * along,
+                r.feet_from[2] + r.dir[2] * along};
 }
 
 // Row 385 part 3: a copy whose owner holds it (its owner's slot-0 animation is the lifted one: Lifted, Act_LiftRest,

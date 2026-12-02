@@ -105,6 +105,10 @@ struct Glue {
     std::optional<CoopLiftPlayer::ThrowArc> flight_arc;
     std::uint64_t flight_from_us = 0;
     std::uint64_t flight_us = 0;
+    // Row 412 (throw-wall-412): the calc thread's wall stop (OurFlightWall) for the flight that started at wall_id
+    // (0 none); the present thread hands it to the Victim and clears it.
+    std::uint64_t wall_id = 0;
+    std::array<float, 3> wall_at{};
     // Row 406: held (Victim::Carried, not thrown), the hands our Link is put in this frame and its stamp (0 none, fresh
     // as input_off_us): HeldStillStep puts our Link there every game frame (row 410).
     std::array<float, 3> hold_hands{};
@@ -179,6 +183,21 @@ std::optional<CoopLiftPlayer::HeldFrame> OurFlight() {
     return CoopLiftPlayer::FlightFrameAt(*g.flight_arc, g.flight_from_us, now);
 }
 
+std::uint64_t OurFlightId() {
+    if (!On()) return 0;
+    Glue& g = TheGlue();
+    std::lock_guard lock(g.flight_mutex);
+    return g.flight_arc ? g.flight_from_us : 0;
+}
+
+void OurFlightWall(std::uint64_t flight_id, const std::array<float, 3>& at) {
+    if (!On() || flight_id == 0) return;
+    Glue& g = TheGlue();
+    std::lock_guard lock(g.flight_mutex);
+    g.wall_id = flight_id;
+    g.wall_at = at;
+}
+
 std::optional<std::array<float, 3>> OurHoldHands() {
     if (!On()) return std::nullopt;
     Glue& g = TheGlue();
@@ -200,6 +219,16 @@ void SetFlight(const std::optional<CoopLiftPlayer::ThrowArc>& arc, std::uint64_t
     g.flight_us = arc ? (now_us == 0 ? 1 : now_us) : 0;
     g.flight_arc = arc;
     g.flight_from_us = from_us;
+    if (!arc) g.wall_id = 0;  // row 412: no flight, no wall stop left over (owner row 408: nothing lingers)
+}
+// Row 412 (throw-wall-412): the calc thread's wall stop, taken once (cleared here).
+std::optional<std::pair<std::uint64_t, Vec3>> TakeFlightWall() {
+    Glue& g = TheGlue();
+    std::lock_guard lock(g.flight_mutex);
+    if (g.wall_id == 0) return std::nullopt;
+    const auto out = std::make_pair(g.wall_id, Vec3{g.wall_at[0], g.wall_at[1], g.wall_at[2]});
+    g.wall_id = 0;
+    return out;
 }
 // Row 408 (owner: "after a player is dropped or thrown there should be no lasting effects lingering"): the ONE
 // end-of-lift reset of our Link's own state, run by every end path (set down, a throw's landing or block, a drop on a
@@ -597,6 +626,7 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
     }
     const auto world = g.victim.WorldPlace();
     const std::uint16_t lift_now = g.victim.Lift();
+    if (const auto wall = TakeFlightWall()) g.victim.WallStop(wall->first, wall->second);
     const auto step = g.victim.Frame(local, now_us);
     // Row 412: thrown, the calc thread puts the arc every game frame (OurFlight); a share put as well would land a
     // frame or two late and pull it back along the arc (a bump).
@@ -645,7 +675,11 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
     }
     if (step.released) {
         CoopObjects::ForgetOurLinkPut();  // F1: its own at once, where the game has it (no 200 ms pin)
-        if (local.our_link) {
+        if (step.wall) {
+            LOG_INFO(Core, "coop: lift: our Link's throw from P{} stopped at a wall/ceiling at {:.2f} {:.2f} {:.2f} (the "
+                           "game's own ray cast, row 412): let go there, its own fall from there",
+                     by, (*step.wall)[0], (*step.wall)[1], (*step.wall)[2]);
+        } else if (local.our_link) {
             LOG_INFO(Core, "coop: lift: our Link let go from P{}'s throw at {:.2f} {:.2f} {:.2f} (over the floor, its "
                            "own fall lands it): its own again",
                      by, (*local.our_link)[0], (*local.our_link)[1], (*local.our_link)[2]);

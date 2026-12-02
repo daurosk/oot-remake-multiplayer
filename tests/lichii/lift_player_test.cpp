@@ -2815,3 +2815,148 @@ TEST_CASE("row 414 step 2: another player's held bomb is the game's own bomb in 
     CHECK_FALSE(oh::DeleteWaits(true, oh::kLetGoWaitMs));
     CHECK_FALSE(oh::DeleteWaits(false, 0));
 }
+
+TEST_CASE("row 412 (throw-wall-412): the game's ray is built as main+0xdf610-0xdf750 builds it") {
+    namespace w = CoopLiftPlayer::throw_wall;
+    const std::uint64_t main = 0x8500000000ull, block = 0x9100001000ull;
+    const Vec3 from{1.0f, 2.0f, 3.0f}, to{4.0f, 5.0f, 6.0f};
+    const std::uint64_t mask = 0x123456789abcdefull;
+    const auto b = CoopLiftPlayer::WallRayImage(main, block, from, to, mask);
+    const auto u64 = [&](std::size_t at) { std::uint64_t v; std::memcpy(&v, b.data() + at, 8); return v; };
+    const auto u32 = [&](std::size_t at) { std::uint32_t v; std::memcpy(&v, b.data() + at, 4); return v; };
+    const auto f32 = [&](std::size_t at) { float v; std::memcpy(&v, b.data() + at, 4); return v; };
+    CHECK(b.size() == 0x180);
+    CHECK(u64(0x00) == main + 0x497fba0);
+    CHECK(f32(0x08) == 1.0f);
+    CHECK(f32(0x0c) == 2.0f);
+    CHECK(f32(0x10) == 3.0f);
+    CHECK(f32(0x14) == 4.0f);
+    CHECK(f32(0x18) == 5.0f);
+    CHECK(f32(0x1c) == 6.0f);
+    CHECK(b[0x20] == 0);  // no hit yet
+    CHECK(f32(0x3c) == -1.0f);
+    CHECK(u32(0x40) == 0xffffffffu);
+    CHECK(u64(0x60) == block + 0x128);  // into itself
+    CHECK(u32(0x90) == 1);
+    for (std::size_t i = 0x98; i < 0x114; ++i) CHECK(b[i] == 0);  // the memset at 0xdf66c
+    CHECK(u32(0x114) == 1);
+    CHECK(b[0x118] == 0);  // state bits: not skipped (bit 3), as each game caller
+    CHECK(u64(0x128) == main + 0x4c31470);
+    CHECK(u32(0x130) == 0xe);
+    CHECK(u64(0x138) == (mask & ~std::uint64_t{0xc000}));
+    CHECK(u64(0x140) == 0x07ffffffeeffffffull);
+    CHECK(u64(0x148) == 0x3fffffull);
+    CHECK(u64(0x150) == 0x07ffffffeeffffffull);
+    CHECK(u64(0x158) == 1);
+    CHECK(u64(0x160) == 0);
+    CHECK(w::kMaskHitOnlyGround == 26);  // romfs RayCastLayerMask "HitOnlyGround" = RayCastLayerMaskValue 26
+}
+
+TEST_CASE("row 412 (throw-wall-412): the cast is made only when every guard reads the proven value") {
+    namespace w = CoopLiftPlayer::throw_wall;
+    const std::uint64_t main = 0x8500000000ull;
+    CoopLiftPlayer::WallCastReads r;
+    r.ray_vtable_got = main + 0x497fb90;     // the GOT word at main+0x4c7e370 (main.flat: 0x497fb90)
+    r.filter_vtable_got = main + 0x4c31460;  // main+0x4cb7580
+    r.singleton_got = main + 0x4e87ff0;      // main+0x4c7df00
+    r.ray_cast_slot = main + 0x11fd820;      // the ray vtable's slot 0x70
+    r.cast_word0 = 0x39446008;
+    r.cast_word1 = 0x37180608;
+    CHECK(CoopLiftPlayer::WallCastOk(main, r));
+    CHECK_FALSE(CoopLiftPlayer::WallCastOk(0, r));
+    auto bad = r;
+    bad.ray_cast_slot += 4;
+    CHECK_FALSE(CoopLiftPlayer::WallCastOk(main, bad));
+    bad = r;
+    bad.cast_word0 = 0xd503237f;  // another build's code
+    CHECK_FALSE(CoopLiftPlayer::WallCastOk(main, bad));
+    bad = r;
+    bad.singleton_got = 0;
+    CHECK_FALSE(CoopLiftPlayer::WallCastOk(main, bad));
+    bad = r;
+    bad.filter_vtable_got = main + w::kFilterVtable;  // the vtable itself, not its symbol (-0x10)
+    CHECK_FALSE(CoopLiftPlayer::WallCastOk(main, bad));
+}
+
+TEST_CASE("row 412 (throw-wall-412): a ray that meets a wall stops our Link short of it, never behind its last put") {
+    namespace w = CoopLiftPlayer::throw_wall;
+    // One flight frame: 0.1 m along +x.
+    const Vec3 last{10.0f, 1.0f, 0.0f}, next{10.1f, 1.0f, 0.0f};
+    const auto r = CoopLiftPlayer::WallRayOf(last, next);
+    REQUIRE(r);
+    CHECK(r->len == doctest::Approx(0.1f + w::kBackM));
+    CHECK(r->from[1] == doctest::Approx(1.0f + w::kBodyUpM));  // at its middle: the floor is not a wall
+    CHECK(r->to[0] == doctest::Approx(10.0f + 0.1f + w::kBackM));
+    CHECK(r->to[1] == doctest::Approx(1.0f + w::kBodyUpM));
+    CHECK_FALSE(CoopLiftPlayer::WallStopAt(*r, false, 0.5f));    // no hit: the arc's put
+    CHECK_FALSE(CoopLiftPlayer::WallStopAt(*r, true, -1.0f));    // the untouched -1: not taken
+    CHECK_FALSE(CoopLiftPlayer::WallStopAt(*r, true, 1.5f));
+    // A wall at the ray's end (0.4 m on): stopped kBackM short of it = the next put itself.
+    auto at = CoopLiftPlayer::WallStopAt(*r, true, 1.0f);
+    REQUIRE(at);
+    CHECK((*at)[0] == doctest::Approx(10.1f));
+    CHECK((*at)[1] == doctest::Approx(1.0f));
+    // A wall right in front (0.2 m): stopped at the last put (not 0.1 m behind it).
+    at = CoopLiftPlayer::WallStopAt(*r, true, 0.2f / r->len);
+    REQUIRE(at);
+    CHECK((*at)[0] == doctest::Approx(10.0f));
+    // Started inside (the game's fraction 0): the last put.
+    at = CoopLiftPlayer::WallStopAt(*r, true, 0.0f);
+    REQUIRE(at);
+    CHECK((*at)[0] == doctest::Approx(10.0f));
+    // No move: nothing cast.
+    CHECK_FALSE(CoopLiftPlayer::WallRayOf(last, last));
+    // A ceiling: straight up 0.1 m, the ray goes up too, the stop is below the hit.
+    const auto up = CoopLiftPlayer::WallRayOf(last, Vec3{10.0f, 1.1f, 0.0f});
+    REQUIRE(up);
+    at = CoopLiftPlayer::WallStopAt(*up, true, 1.0f);
+    REQUIRE(at);
+    CHECK((*at)[1] == doctest::Approx(1.1f));
+}
+
+TEST_CASE("row 412 (throw-wall-412): a wall stop lets the flight go there at once, and nothing lingers") {
+    const float floor_y = 96.77f;
+    const Vec3 hands{-117.89f, 98.04f, 58.67f};
+    const Vec3 thrown_v{3.43f, 0.0f, 5.31f};
+    std::uint64_t now = 0;
+    Local here;
+    here.self = 2;
+    here.our_link = Vec3{-118.08f, floor_y, 58.38f};
+    here.young = true;
+    Victim v;
+    REQUIRE(v.Ask(proto::LiftAsk{1, 2, 4}, here, Vec3{-118.0f, floor_y, 58.0f}, now).refusal ==
+            proto::LiftRefusal::none);
+    v.Place(proto::LiftPlace{1, 2, proto::LiftPhase::held, hands, 4, {}, {}}, now);
+    v.Frame(here, now += kFrame);
+    v.Place(proto::LiftPlace{1, 2, proto::LiftPhase::flying, hands, 4, thrown_v, {}}, now);
+    const std::uint64_t flight = v.ThrownUs();
+    REQUIRE(v.Thrown());
+    auto s = v.Frame(here, now += kFrame);
+    CHECK(s.flying);
+    CHECK(s.put);
+    CHECK_FALSE(s.wall);
+    v.WallStop(flight + 1, Vec3{0.0f, 0.0f, 0.0f});  // an older/other flight's stop: not taken
+    s = v.Frame(here, now += kFrame);
+    CHECK(s.put);
+    CHECK_FALSE(s.released);
+    const Vec3 wall{-117.5f, 98.2f, 59.3f};
+    v.WallStop(flight, wall);
+    s = v.Frame(here, now += kFrame);
+    CHECK(s.flying);
+    CHECK(s.released);  // let go there: input back, gravity 1, its own fall
+    REQUIRE(s.wall);
+    CHECK((*s.wall)[0] == wall[0]);
+    CHECK_FALSE(s.put);
+    CHECK_FALSE(s.velocity);
+    CHECK_FALSE(s.input_off);
+    CHECK(v.By() == 0);
+    CHECK_FALSE(v.Thrown());
+    s = v.Frame(here, now += kFrame);  // nothing after: no put, no flight, no stop
+    CHECK_FALSE(s.put);
+    CHECK_FALSE(s.flying);
+    CHECK_FALSE(s.released);
+    CHECK_FALSE(s.wall);
+    v.WallStop(flight, wall);  // a late stop after the end: ignored
+    s = v.Frame(here, now += kFrame);
+    CHECK_FALSE(s.released);
+}

@@ -43,6 +43,13 @@ bool OurInputOff();
 // flying (or stale, as OurInputOff).
 std::optional<CoopLiftPlayer::HeldFrame> OurFlight();
 
+// Any thread (HeldStillStep): row 412 (throw-wall-412), the flight flown now: its arc's start (the let-go's stamp, 0
+// none), so the calc thread's wall cast knows a new throw from the one it cast for.
+std::uint64_t OurFlightId();
+// Calc thread (HeldStillStep): the game's ray met a wall on the flight `flight_id`, our Link put at `at` with speed 0.
+// The present thread lets the flight go there on its next frame (Victim::WallStop). An older flight's: ignored.
+void OurFlightWall(std::uint64_t flight_id, const std::array<float, 3>& at);
+
 // Any thread (HeldStillStep): row 406, the carrier's hands our held Link is put in this frame (Victim::Carried, not
 // thrown); HeldStillStep puts our Link there every game frame (row 410, CoopLiftPlayer::HeldFrameOf). Nothing: not
 // held (or stale).

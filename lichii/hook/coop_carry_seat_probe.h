@@ -46,7 +46,12 @@ inline constexpr std::int32_t kModeOff = 3;
 }  // namespace addr
 
 inline constexpr float kNearM = 2.5f;          // the puppet must be this near our Link to start
-inline constexpr int kRideTries = 4;           // ride calls (one a frame, re-asked while not riding)
+inline constexpr int kRideTries = 3;           // ride calls, each followed by up to kMountFrames of waiting
+// P0 seat 0 (21:25 UTC 12-02, seat0-212206): the ride is ASYNCHRONOUS. The 1st call takes the rider from state 0 to
+// 1 (pending) and [rider+0x190] names nothing yet; 4 calls on 4 frames then an unbind while state 1 crashed the game
+// (0xC0000005). So: one call, wait while state != 0; never unbind until the rider is back at state 0.
+inline constexpr int kMountFrames = 120;       // wait for the ride after one call (state 1 = pending)
+inline constexpr int kIdleWaitFrames = 240;    // before an unbind: the rider must be back at state 0
 inline constexpr int kWatchFrames = 1200;      // ~20 s held
 inline constexpr int kOffFrames = 120;         // after the get-off ask
 inline constexpr float kGapPassM = 0.020f;     // |(our - host) - first held offset|, max over the watch
@@ -72,12 +77,13 @@ struct Frame {
     std::optional<Vec3> ours;      // our Link's place
     std::optional<Vec3> host;      // the host's place
     std::int32_t verb = -1;        // our Link's main action verb (-1 not read)
+    std::int32_t rider_state = -1; // [rider+0x38] (-1 not read); 0 = idle
 };
 
 // The probe's steps and its judge. Each Frame() is one game frame of the Director.
 class Probe {
 public:
-    enum class Stage { wait, bind, ride, held, off, done };
+    enum class Stage { wait, bind, ride, mount, held, off, idle, done };
 
     Do Step(const Frame& f, std::string* say) {
         switch (stage_) {
@@ -97,12 +103,51 @@ public:
                 return Track(f, say);
             }
             if (tries_ >= kRideTries) {
-                Finish(say, "FAIL rider holds nothing after " + std::to_string(tries_) + " ride calls" +
-                                (f.riding_any ? " (it rides another actor)" : ""));
-                return Do::unbind;
+                fail_ = "FAIL rider holds nothing after " + std::to_string(tries_) + " ride calls, " +
+                        std::to_string(mount_waited_) + " frames waited" + (f.riding_any ? " (it rides another actor)" : "");
+                return ToIdle(f, say);
             }
             ++tries_;
+            mount_frames_ = 0;
+            stage_ = Stage::mount;
             return Do::ride;
+        case Stage::mount:
+            ++mount_frames_;
+            ++mount_waited_;
+            if (f.riding_host) {
+                stage_ = Stage::held;
+                Say(say, "seat probe: rider holds the host after " + std::to_string(tries_) + " ride call(s), " +
+                             std::to_string(mount_waited_) + " frame(s) (seat " + std::to_string(seat_) + ")");
+                return Track(f, say);
+            }
+            if (f.riding_any) {
+                fail_ = "FAIL the rider rides another actor";
+                return ToIdle(f, say);
+            }
+            if (mount_frames_ == 1 || mount_frames_ % 30 == 0) {
+                Say(say, "seat probe: waiting for the ride, frame " + std::to_string(mount_frames_) + ", rider state " +
+                             std::to_string(f.rider_state));
+            }
+            if (f.rider_state != 0) {
+                if (mount_frames_ < kMountFrames) return Do::nothing;  // pending: wait, never a 2nd call now
+                fail_ = "FAIL the ride stayed pending (rider state " + std::to_string(f.rider_state) + ") for " +
+                        std::to_string(kMountFrames) + " frames after call " + std::to_string(tries_);
+                return ToIdle(f, say);
+            }
+            stage_ = Stage::ride;  // back at idle without riding (the game dropped it): one more call
+            return Do::nothing;
+        case Stage::idle:
+            ++idle_frames_;
+            if (f.rider_state == 0 && !f.riding_any) {
+                Finish(say, fail_ + "; rider idle after " + std::to_string(idle_frames_) + " frames: link unbound");
+                return Do::unbind;
+            }
+            if (idle_frames_ >= kIdleWaitFrames) {
+                Finish(say, fail_ + "; rider NOT idle after " + std::to_string(kIdleWaitFrames) + " frames (state " +
+                                std::to_string(f.rider_state) + "): link left bound (an unbind here crashed seat 0)");
+                return Do::nothing;
+            }
+            return Do::nothing;
         case Stage::held:
             return Track(f, say);
         case Stage::off:
@@ -110,13 +155,15 @@ public:
             if (!f.riding_any) {
                 std::string where = f.ours ? Place(*f.ours) : std::string("not read");
                 if (f.ours && f.host && (*f.ours)[1] < (*f.host)[1] - 0.5f) where += " (UNDER the host: check the floor)";
-                Finish(say, Verdict() + "; got off after " + std::to_string(off_frames_) + " frames at " + where);
-                return Do::unbind;
+                fail_ = Verdict() + "; got off after " + std::to_string(off_frames_) + " frames at " + where;
+                stage_ = Stage::idle;
+                idle_frames_ = 0;
+                return Do::nothing;
             }
             if (off_frames_ >= kOffFrames) {
                 Finish(say, Verdict() + "; FAIL get-off: still riding " + std::to_string(kOffFrames) +
-                                " frames after the mode-3 call");
-                return Do::unbind;
+                                " frames after the mode-3 call (link left bound)");
+                return Do::nothing;
             }
             return Do::nothing;
         case Stage::done:
@@ -132,6 +179,18 @@ public:
     bool Passed() const { return passed_; }
 
 private:
+    // A failed mount: a pending rider is asked to get off first, then unbound only once it is idle again.
+    Do ToIdle(const Frame& f, std::string* say) {
+        stage_ = Stage::idle;
+        idle_frames_ = 0;
+        if (f.rider_state != 0) {
+            Say(say, "seat probe: mount failed with the rider at state " + std::to_string(f.rider_state) +
+                         ": get-off asked before any unbind");
+            return Do::get_off;
+        }
+        return Do::nothing;
+    }
+
     Do Track(const Frame& f, std::string* say) {
         ++held_frames_;
         if (!f.riding_host) {
@@ -185,7 +244,8 @@ private:
         Say(say, "seat probe: RESULT seat " + std::to_string(seat_) + ": " + text);
     }
     static void Say(std::string* say, const std::string& text) {
-        if (say != nullptr) *say = text;
+        if (say == nullptr) return;
+        *say = say->empty() ? text : *say + " | " + text;  // (two lines in one frame: both kept)
     }
     static float Dist(const Vec3& a, const Vec3& b) {
         return std::sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
@@ -204,7 +264,8 @@ private:
 
     std::int32_t seat_ = 0;
     Stage stage_ = Stage::wait;
-    int tries_ = 0;
+    int tries_ = 0, mount_frames_ = 0, mount_waited_ = 0, idle_frames_ = 0;
+    std::string fail_;
     int held_frames_ = 0, lost_frames_ = 0, off_frames_ = 0, judged_ = 0, verb_changes_ = 0;
     std::int32_t last_verb_ = -1;
     bool any_restraint_ = false, have_offset_ = false, passed_ = false;

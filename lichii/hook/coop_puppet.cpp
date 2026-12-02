@@ -3539,6 +3539,8 @@ std::optional<Call> Director::SeatProbeCall(Slot& slot, Guest& guest) {
         const float dx = (*f.ours)[0] - (*f.host)[0], dy = (*f.ours)[1] - (*f.host)[1], dz = (*f.ours)[2] - (*f.host)[2];
         f.host_ok = std::sqrt(dx * dx + dy * dy + dz * dz) <= sp::kNearM;
     }
+    std::uint32_t rider_state = 0;
+    if (ReadValue(guest, rider + sp::addr::kRiderState, rider_state)) f.rider_state = static_cast<std::int32_t>(rider_state);
     std::uint32_t gen = 0xffffffffu;
     std::uint64_t record = 0, ridden = 0;
     if (ReadValue(guest, rider + sp::addr::kRiderGeneration, gen) && gen != 0xffffffffu) {

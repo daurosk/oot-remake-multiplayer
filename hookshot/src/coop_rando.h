@@ -99,7 +99,9 @@ std::string FolderFor(std::string_view seed, std::string_view preset);
 // page for its extra settings). The "settings" setting holds one: when set and valid it is used in place of the
 // preset (shared, so a guest builds the host's). Valid: "OOTRR" then letters, digits, '-' and '_', at most
 // kSettingsMax, spaces around it left out (SettingsString gives it trimmed; empty when not valid).
-inline constexpr std::size_t kSettingsMax = 400;
+// Row 447: 400 was too short (a string with excluded locations); this is the one shared cap, the mods tab's, the
+// settings file's and MOD_SETTINGS' (coop/protocol messages.hpp kMaxModSettingValueChars says how it was found).
+inline constexpr std::size_t kSettingsMax = CoopMods::kMaxSettingValue;
 bool IsSettingsString(std::string_view text);
 std::string SettingsString(std::string_view text);
 // The settings as the tab and the log name them: a preset, or "settings OOTRR1-EYAQCT..." (cut).

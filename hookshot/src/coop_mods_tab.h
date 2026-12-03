@@ -91,7 +91,7 @@ private:
     void Decide(const Line& l);
     void Say(std::string line);
     static bool IsText(const Line& l);
-    std::size_t MaxLength(const std::string& key) const;  // the text setting's max_length (and the 512 cap)
+    std::size_t MaxLength(const std::string& key) const;  // the text setting's max_length (and kMaxSettingValue)
     void AskPaste(const Line& l);
 
     Sources src_;

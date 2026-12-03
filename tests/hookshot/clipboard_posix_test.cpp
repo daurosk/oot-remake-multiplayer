@@ -136,10 +136,13 @@ TEST_CASE("Linux clipboard: the tool gets none of the game's descriptors") {
     CHECK(count >= 3);   // (0, 1, 2 and the shell's own script)
 }
 
-TEST_CASE("Linux clipboard: a long paste is cut at 4096 bytes") {
+TEST_CASE("Linux clipboard: a long paste is cut at kMaxPasteBytes, past the longest setting") {
     Desktop d("wayland-0", "");
-    REQUIRE(CoopClipboard::Copy(std::string(10000, 'a')));
-    CHECK(CoopClipboard::Paste().value_or("").size() == 4096);
+    // Row 447: a ~700-character OOTRR settings string (and one of 30000, the cap) comes back whole (4096 before).
+    REQUIRE(CoopClipboard::Copy(std::string(30000, 'a')));
+    CHECK(CoopClipboard::Paste().value_or("").size() == 30000);
+    REQUIRE(CoopClipboard::Copy(std::string(CoopClipboard::kMaxPasteBytes + 1000, 'a')));
+    CHECK(CoopClipboard::Paste().value_or("").size() == CoopClipboard::kMaxPasteBytes);
 }
 
 TEST_CASE("Linux clipboard: an empty clipboard is empty, not 'no tool'") {
@@ -164,12 +167,12 @@ TEST_CASE("Linux clipboard: the tools in order: Wayland's first, then xclip, the
     CHECK_FALSE(CoopClipboard::Paste().has_value());
 }
 
-TEST_CASE("Linux clipboard: a tool that prints without end: 64 KiB read, 4096 bytes kept") {
+TEST_CASE("Linux clipboard: a tool that prints without end: 160 KiB read, kMaxPasteBytes kept") {
     Desktop d("wayland-0", "");
     d.Tool("wl-paste", "exec yes abcdefg\n");
     const auto got = CoopClipboard::Paste();
     REQUIRE(got.has_value());
-    CHECK(got->size() == 4096);
+    CHECK(got->size() == CoopClipboard::kMaxPasteBytes);
     CHECK(got->rfind("abcdefg\nabcdefg", 0) == 0);
 }
 

@@ -10,6 +10,7 @@
 // the tool's standard input from a file, and what the tool prints is only read back from a pipe.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -35,7 +36,11 @@ struct Done {
 };
 std::optional<Done> Take(std::uint64_t ticket);
 
-// The clipboard's text: at most 4096 bytes (at most 64 KiB is read from the tool, what was read stands),
+// What Paste gives back, at most: above the longest setting a paste goes into (coop_pause_files.h
+// kMaxClipboardChars, row 447; 4096 before).
+inline constexpr std::size_t kMaxPasteBytes = 128 * 1024;
+
+// The clipboard's text: at most kMaxPasteBytes (at most 160 KiB is read from the tool, what was read stands),
 // trailing line ends dropped. The tool is Wayland's (with $WAYLAND_DISPLAY), else xclip, else xsel (with
 // $DISPLAY), each at most 2 s (`timeout`, when there is one). A tool that is there is believed even when it
 // fails or is stopped: an empty clipboard makes wl-paste and xclip exit 1, and that is "" (empty). Nothing

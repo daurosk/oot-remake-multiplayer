@@ -19,6 +19,7 @@
 #include "coop_switch_stand_mode.h"
 #include "coop_name_privacy.h"
 #include "coop_runtime.h"
+#include "coop_mod_library.h"
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -274,6 +275,11 @@ std::string Narrow(const wchar_t* w) {
 }  // namespace
 #endif
 
+static_assert(kMaxClipboardChars > CoopMods::kMaxSettingValue, "a too-long paste must be seen as too long");
+#ifndef _WIN32
+static_assert(CoopClipboard::kMaxPasteBytes > CoopMods::kMaxSettingValue, "a too-long paste must be seen as too long");
+#endif
+
 std::optional<std::string> ReadClipboard() {
     std::string out;
 #ifdef _WIN32
@@ -285,17 +291,17 @@ std::optional<std::string> ReadClipboard() {
     if (!open) {
         return std::nullopt;
     }
-    // Read no further than the block holds (a program may leave the text unterminated), and at most 4096 characters.
+    // Read no further than the block holds (a program may leave the text unterminated), and at most kMaxClipboardChars.
     if (HANDLE h = GetClipboardData(CF_UNICODETEXT)) {
         if (const auto* w = static_cast<const wchar_t*>(GlobalLock(h))) {
-            const std::size_t room = std::min<std::size_t>(GlobalSize(h) / sizeof(wchar_t), 4096);
+            const std::size_t room = std::min<std::size_t>(GlobalSize(h) / sizeof(wchar_t), kMaxClipboardChars);
             const std::wstring text(w, wcsnlen(w, room));
             GlobalUnlock(h);
             out = Narrow(text.c_str());
         }
     } else if (HANDLE a = GetClipboardData(CF_TEXT)) {   // only 8-bit text on it (some older programs)
         if (const auto* s = static_cast<const char*>(GlobalLock(a))) {
-            out.assign(s, strnlen(s, std::min<std::size_t>(GlobalSize(a), 4096)));
+            out.assign(s, strnlen(s, std::min<std::size_t>(GlobalSize(a), kMaxClipboardChars)));
             GlobalUnlock(a);
         }
     }

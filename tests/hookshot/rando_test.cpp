@@ -162,6 +162,12 @@ TEST_CASE("rando: the control mod's mod.json is valid, with the seed and preset 
         if (s.shared) shared.insert(s.key);
     }
     CHECK(shared == std::set<std::string>{"on", "seed", "preset", "settings"});
+    // Row 447: the Settings string row takes the one shared cap (the mods tab, the settings file, MOD_SETTINGS).
+    for (const auto& s : m->settings) {
+        if (s.key == "settings") CHECK(s.max_length == kSettingsMax);
+    }
+    static_assert(kSettingsMax == CoopMods::kMaxSettingValue);
+    static_assert(kSettingsMax == coop::protocol::kMaxModSettingValueChars);
     CHECK(m->settings[2].initial == "default");
     CHECK(m->settings[2].choices.size() == std::size(kPresets));
     // Each choice is {"value", "name"}: OOTRR and the folder get the value, the
@@ -1762,6 +1768,10 @@ TEST_CASE("rando: a settings string from OOTRR's page is known, named short, and
     CHECK_FALSE(IsSettingsString("OOTRR1-AB CD"));
     CHECK_FALSE(IsSettingsString("OOTRR1-..\\x"));
     CHECK_FALSE(IsSettingsString("OOTRR1-" + std::string(kSettingsMax, 'A')));
+    // Row 447: the player's string was about 700 characters (refused at 400); the longest the cap takes is valid.
+    CHECK(IsSettingsString("OOTRR1-" + std::string(700, 'A')));
+    CHECK(IsSettingsString("OOTRR1-" + std::string(kSettingsMax - 7, 'A')));
+    CHECK(SettingsString(" OOTRR1-" + std::string(700, 'A') + "\n") == "OOTRR1-" + std::string(700, 'A'));
     CHECK(SettingsString("  OOTRR1-EYAQCTABAHIHE\r\n") == "OOTRR1-EYAQCTABAHIHE");
     CHECK(SettingsString("keysanity").empty());
     CHECK(SettingsString("   ").empty());

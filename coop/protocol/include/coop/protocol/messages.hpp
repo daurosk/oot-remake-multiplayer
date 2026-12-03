@@ -43,7 +43,11 @@ namespace coop::protocol {
 // new, JOIN_KNOCK's flag bit 1 is the wait for the host's seed check, and MOD_SETTINGS values go up to 400 characters
 // (256 before: an OOTRR settings string is up to 400). A protocol 18 reader cannot read such a HELLO, so mixed versions
 // are refused at HELLO.
-inline constexpr std::uint16_t kProtocolVersion = 19;
+// 20 (0.14.0): MOD_SETTINGS and REFUSED's randomizer values go up to kMaxModSettingValueChars (30000) each, all values
+// of one message together at most kMaxModSettingValuesBytes (row 447: an OOTRR settings string with excluded
+// locations is longer than 400, up to about 34000). A protocol 19 reader refuses such a value as string_too_long and
+// drops the whole message (the guest builds another world), so mixed versions are refused at HELLO.
+inline constexpr std::uint16_t kProtocolVersion = 20;
 // A public game (anyone joins without typing a password) lists itself on the relay's room list with this bit
 // on top of kProtocolVersion; the relay repeats the version as given. A listing without it is a private game
 // (or an older kit's): the joiner asks for the host's password and never tries the public one on it.
@@ -290,9 +294,19 @@ inline constexpr std::size_t kMaxModIdChars = 48;
 inline constexpr std::size_t kMaxModVersionChars = 32;
 inline constexpr std::size_t kMaxModSettingEntries = 32;
 inline constexpr std::size_t kMaxModSettingKeyChars = 32;
-// 400 since protocol 19 (256 before): an OOTRR settings string is up to 400 characters (hookshot/src/coop_rando.h
-// kSettingsMax), and a longer value was left out of MOD_SETTINGS, so a guest built another world.
-inline constexpr std::size_t kMaxModSettingValueChars = 400;
+// One value (256 before protocol 19, 400 in 19, row 447: 30000 since 20). The longest value is OOTRR's settings
+// string (hookshot/src/coop_rando.h kSettingsMax is this): OOTRR 0.8.2 with every setting at its longest and its
+// "Excluded locations" list full (500 names, the longest of its 1484 locations; names that are not locations are
+// refused) encodes to 33987 characters. 30000 holds about 440 excluded locations: the string goes to `ootrr generate`
+// on its command line, which Windows ends at 32767 characters with the program, seed and file paths (coop_rando.cpp
+// CommandLine). The mods tab, the mods' settings file and the clipboard (coop_pause_files.h kMaxClipboardChars)
+// take this too (hookshot/src/coop_mod_library.h kMaxSettingValue is this).
+inline constexpr std::size_t kMaxModSettingValueChars = 30000;
+// All values of one MOD_SETTINGS (or one REFUSED's randomizer values) together, in bytes, so a message stays inside
+// one packet (a body is at most 65535 bytes: 32 entries' ids and keys take at most 32 x 86) without every entry's
+// budget growing: one long settings string and the short rest fit; a game leaves out a value that would not fit.
+inline constexpr std::size_t kMaxModSettingValuesBytes = 48 * 1024;
+static_assert(kMaxModSettingValueChars <= kMaxModSettingValuesBytes);
 using ModHash = std::array<std::uint8_t, 16>;
 
 struct ModEntry {

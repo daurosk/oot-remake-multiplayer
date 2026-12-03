@@ -170,7 +170,8 @@ std::string ManifestText(const std::vector<std::string>& offered) {
      "help": "OOTRR's presets: only the ones the installed OOTRR can build are offered.",
      "help_zh-Hans": "OOTRR 的预设：只列出已安装的 OOTRR 能构建的那些。",
      "help_zh-Hant": "OOTRR 的預設：只列出已安裝的 OOTRR 能建置的那些。"},
-    {"key": "settings", "name": "Settings string", "type": "text", "max_length": 400, "shared": true, "restart": true,
+    {"key": "settings", "name": "Settings string", "type": "text", "max_length": )" +
+           std::to_string(kSettingsMax) + R"(, "shared": true, "restart": true,
      "name_zh-Hans": "设定字符串", "name_zh-Hant": "設定字串",
      "help": "Optional: a settings string from OOTRR's own page (OOTRR1-...), used in place of Settings. In co-op the host's is everyone's.",
      "help_zh-Hans": "可选：OOTRR 官网的设定字符串（OOTRR1-...），代替上面的设定。联机时所有人用房主的。",

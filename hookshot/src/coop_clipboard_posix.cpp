@@ -45,8 +45,8 @@ constexpr const char* kPickTool =
 
 thread_local bool t_sdl_thread = false;   // (OnSdlThread)
 
-constexpr std::size_t kMax = 4096;         // what Paste gives back, at most
-constexpr std::size_t kRead = 64 * 1024;   // what is read from the tool, at most
+constexpr std::size_t kMax = kMaxPasteBytes;   // what Paste gives back, at most
+constexpr std::size_t kRead = 160 * 1024;      // what is read from the tool, at most
 
 enum class Ran {
     kNotStarted,   // no process (no temporary file, pipe or fork)

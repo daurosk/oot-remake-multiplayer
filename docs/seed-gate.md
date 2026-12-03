@@ -52,7 +52,7 @@ Start the game again with **Start Squadala**, not the game's own .exe: the kit's
 
 ## Also in this change
 
-- **Shared setting values up to 400 characters** (`kMaxModSettingValueChars`, 256 before). An OOTRR settings string can be 400 characters long. A longer value was silently left out of MOD_SETTINGS, so the guests built another world.
+- **Shared setting values up to 400 characters** (`kMaxModSettingValueChars`, 256 before). A longer value was silently left out of MOD_SETTINGS, so the guests built another world. Protocol 20 (0.14.0, row 447) raised it to 30000 (all values of one message at most 49152 bytes): an OOTRR settings string with excluded locations is longer than 400 (docs/protocol.md, "Mods").
 - **The held state is gone**: `Client::set_world_held`, the server's `world_held` and its message drops, and the game's "you are HELD" lines. A joined game always plays the host's seed now.
 - **Other clients**: the ExeFS module (`switch/net/coop_join.cpp`, v1 cross-play) writes HELLO's seed count as 0 from protocol 19 on and sends an empty `MOD_LIST` (sealed) once welcomed: it plays the base game, and when it is the first player in on a dedicated `coop_server` (so the host) the next joiner is checked against that list instead of waiting for one. `coop_test`'s probes send an empty `MOD_LIST` when welcomed, so a server with the gate on checks the next joiner against a base-game host instead of making it wait (`tools/switch_mod/net_host.py`).
 - **Auto-rejoin stops on `wrong_world`** (the Join page offers what to do) and keeps retrying on `world_not_ready`.

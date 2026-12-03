@@ -297,6 +297,23 @@ Error encode_body(const Welcome& m, Writer& w) {
   return Error::none;
 }
 
+// MOD_SETTINGS' and REFUSED's mod settings: valid ids and keys, a mod id and key once, each value at most
+// kMaxModSettingValueChars and all values together at most kMaxModSettingValuesBytes (protocol 20, row 447).
+Error check_mod_setting_values(const std::vector<ModSetting>& settings) {
+  std::size_t bytes = 0;
+  for (std::size_t i = 0; i < settings.size(); ++i) {
+    const ModSetting& s = settings[i];
+    if (!valid_mod_id(s.mod_id) || !valid_mod_key(s.key)) return Error::bad_value;
+    COOP_TRY(check_string(s.value, kMaxModSettingValueChars));
+    bytes += s.value.size();
+    if (bytes > kMaxModSettingValuesBytes) return Error::string_too_long;
+    for (std::size_t j = 0; j < i; ++j) {
+      if (settings[j].mod_id == s.mod_id && settings[j].key == s.key) return Error::bad_value;
+    }
+  }
+  return Error::none;
+}
+
 // REFUSED: u8 reason; with wrong_world (and only then) the host's world: u8 mismatch (1 to 3), str host name, str host
 // release, the host's seeds (as HELLO's, hashes may be zero), u8 count and per randomizer setting str mod id, str key,
 // str value.
@@ -308,15 +325,7 @@ Error check_join_world(const JoinWorld& w) {
   COOP_TRY(check_string(w.host_release, kMaxBuildIdChars));
   COOP_TRY(check_seeds(w.host_seeds, /*hashed=*/false));
   if (w.rando.size() > kMaxModSettingEntries) return Error::bad_value;
-  for (std::size_t i = 0; i < w.rando.size(); ++i) {
-    const ModSetting& s = w.rando[i];
-    if (!valid_mod_id(s.mod_id) || !valid_mod_key(s.key)) return Error::bad_value;
-    COOP_TRY(check_string(s.value, kMaxModSettingValueChars));
-    for (std::size_t j = 0; j < i; ++j) {
-      if (w.rando[j].mod_id == s.mod_id && w.rando[j].key == s.key) return Error::bad_value;
-    }
-  }
-  return Error::none;
+  return check_mod_setting_values(w.rando);
 }
 
 Error encode_body(const Refused& m, Writer& w) {
@@ -2961,15 +2970,7 @@ Error decode_body(Reader& r, ModList& m) {
 
 Error check_mod_settings(const ModSettings& m) {
   if (!valid_player_or_self(m.player_number) || m.settings.size() > kMaxModSettingEntries) return Error::bad_value;
-  for (std::size_t i = 0; i < m.settings.size(); ++i) {
-    const ModSetting& s = m.settings[i];
-    if (!valid_mod_id(s.mod_id) || !valid_mod_key(s.key)) return Error::bad_value;
-    COOP_TRY(check_string(s.value, kMaxModSettingValueChars));
-    for (std::size_t j = 0; j < i; ++j) {
-      if (m.settings[j].mod_id == s.mod_id && m.settings[j].key == s.key) return Error::bad_value;
-    }
-  }
-  return Error::none;
+  return check_mod_setting_values(m.settings);
 }
 
 // Split screen (docs/protocol.md, "Local players").

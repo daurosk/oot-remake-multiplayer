@@ -2313,7 +2313,7 @@ TEST_CASE("player life: type 251, session channel, quarter hearts, both ways") {
 }
 
 TEST_CASE("party wait mode: type 560, protocol 19, the session channel, both sides, two bytes") {
-  CHECK(kProtocolVersion == 19);  // party-wait-298's bump (PARTY_WAIT_MODE); the next bump changes this pin
+  CHECK(kProtocolVersion >= 19);  // party-wait-298's bump (PARTY_WAIT_MODE); 20 is row 447's (long setting values)
   CHECK(static_cast<int>(MessageType::party_wait_mode) == 560);
   CHECK(channel_of(MessageType::party_wait_mode) == kChannelSession);
   CHECK_FALSE(allowed_on_channel(MessageType::party_wait_mode, kChannelOwnership));
@@ -3207,6 +3207,54 @@ TEST_CASE("mod settings: type 491, session channel, unique keys (modloader)") {
   CHECK(encode(longer, out) == Error::string_too_long);
 }
 
+TEST_CASE("mod settings: a long OOTRR settings string goes whole, all values within one packet (row 447, protocol 20)") {
+  CHECK(kProtocolVersion == 20);  // row 447's bump (MOD_SETTINGS values past 400); the next bump changes this pin
+  // The player's string was about 700 characters (OOTRR1-AMAQABABAAD...AQD365): refused at 400 before.
+  const std::string player = "OOTRR1-" + std::string(700, 'Q');
+  const std::string longest = "OOTRR1-" + std::string(kMaxModSettingValueChars - 7, 'Q');
+  for (const std::string& value : {player, longest}) {
+    ModSettings m{0, {{"oot-remake-randomizer", "seed", "abcd1234"}, {"oot-remake-randomizer", "settings", value}}};
+    const Bytes b = must_encode(Message{m});
+    Message back;
+    REQUIRE(decode(b, back) == Error::none);
+    CHECK(std::get<ModSettings>(back).settings[1].value == value);
+    JoinWorld w;
+    w.host_name = "Saria";
+    w.rando = m.settings;
+    const Bytes rb = must_encode(Message{Refused{RefuseReason::wrong_world, w}});
+    REQUIRE(decode(rb, back) == Error::none);
+    REQUIRE(std::get<Refused>(back).world.has_value());
+    CHECK(std::get<Refused>(back).world->rando[1].value == value);
+  }
+  // Every entry's budget does not grow: all values of one message together at most kMaxModSettingValuesBytes.
+  Bytes out;
+  ModSettings two{0, {{"a", "x", longest}, {"a", "y", longest}}};
+  CHECK(encode(two, out) == Error::string_too_long);
+  JoinWorld w2;
+  w2.host_name = "Saria";
+  w2.rando = two.settings;
+  CHECK(encode(Refused{RefuseReason::wrong_world, w2}, out) == Error::string_too_long);
+  // The fullest message the rules let through still fits one packet (a body of at most 65535 bytes): 32 entries
+  // with the longest ids and keys, values of exactly kMaxModSettingValuesBytes together.
+  ModSettings full;
+  std::size_t left = kMaxModSettingValuesBytes;
+  for (std::size_t i = 0; i < kMaxModSettingEntries; ++i) {
+    std::string id(kMaxModIdChars, 'm');
+    id.replace(0, 2, std::to_string(10 + i));
+    const std::size_t n = i == 0 ? std::min(left, kMaxModSettingValueChars) : left / (kMaxModSettingEntries - i);
+    full.settings.push_back({id, std::string(kMaxModSettingKeyChars, 'k'), std::string(n, 'v')});
+    left -= n;
+  }
+  CHECK(left == 0);
+  const Bytes fb = must_encode(Message{full});
+  CHECK(fb.size() <= 4 + 0xffff);
+  Message back;
+  REQUIRE(decode(fb, back) == Error::none);
+  CHECK(std::get<ModSettings>(back) == full);
+  full.settings[1].value += "v";   // one byte past the budget
+  CHECK(encode(full, out) == Error::string_too_long);
+}
+
 TEST_CASE("mod data: type 492, session channel, 0 to 64 bytes, a mod id and key (issue 250)") {
   CHECK(static_cast<int>(MessageType::mod_data) == 492);
   CHECK(channel_of(MessageType::mod_data) == kChannelSession);
@@ -4095,7 +4143,7 @@ TEST_CASE("seed gate: HELLO carries the seeds, REFUSED wrong_world the host's wo
   w.host_release = "v0.12.0";
   w.host_seeds = {ModEntry{"randomizer-abc", "", {}}};   // (a hash may be zero here)
   w.rando = {{"oot-remake-randomizer", "seed", "abc"},
-             {"oot-remake-randomizer", "settings", "OOTRR1-" + std::string(393, 'A')}};   // 400 characters
+             {"oot-remake-randomizer", "settings", "OOTRR1-" + std::string(kMaxModSettingValueChars - 7, 'A')}};
   Refused r{RefuseReason::wrong_world, w};
   b = must_encode(r);
   REQUIRE(decode(b, m) == Error::none);
@@ -4108,10 +4156,10 @@ TEST_CASE("seed gate: HELLO carries the seeds, REFUSED wrong_world the host's wo
   no_name.host_name.clear();
   CHECK(encode(Refused{RefuseReason::wrong_world, no_name}, out) == Error::bad_value);
   JoinWorld long_value = w;
-  long_value.rando[1].value += "A";   // 401
+  long_value.rando[1].value += "A";   // one past kMaxModSettingValueChars
   CHECK(encode(Refused{RefuseReason::wrong_world, long_value}, out) == Error::string_too_long);
-  // A MOD_SETTINGS value of 400 characters goes (256 before), 401 does not.
-  ModSettings settings{0, {{"oot-remake-randomizer", "settings", std::string(400, 'A')}}};
+  // A MOD_SETTINGS value of kMaxModSettingValueChars goes (256 before protocol 19, 400 in 19), one more does not.
+  ModSettings settings{0, {{"oot-remake-randomizer", "settings", std::string(kMaxModSettingValueChars, 'A')}}};
   CHECK(encode(settings, out) == Error::none);
   settings.settings[0].value += "A";
   CHECK(encode(settings, out) == Error::string_too_long);

@@ -321,6 +321,41 @@ TEST_CASE("mods tab: the randomizer's row is its name and a Settings button that
     CHECK(tab.on_mod_page());
 }
 
+// Row 447 (Deeder): a ~700-character OOTRR settings string was refused ("longer than this setting takes (400)").
+// It is pasted whole now, kept after a restart (the settings file), and only a string past the shared cap is refused.
+TEST_CASE("mods tab: row 447 - a long OOTRR settings string is pasted whole and kept") {
+    const std::string player = "OOTRR1-AMAQABABAAD" + std::string(676, 'Q') + "AQD365";   // 700 characters
+    const std::string longest = "OOTRR1-" + std::string(CoopRando::kSettingsMax - 7, 'Q');
+    for (const std::string& text : {player, longest}) {
+        Mods m;
+        Put(m.root / CoopRando::kFolder / "mod.json", CoopRando::ManifestText());
+        m.loader->Refresh();
+        Tab tab({m.loader.get(), nullptr, nullptr});
+        tab.Show();
+        tab.Click(static_cast<std::size_t>(RowNamed(tab.view(), "OoT Remake Randomizer")), 1);
+        REQUIRE(tab.on_mod_page());
+        const int row = RowNamed(tab.view(), "Settings string");
+        REQUIRE(row > 0);
+        tab.Select(static_cast<std::size_t>(row));
+        tab.Press(Input::kRight);
+        REQUIRE(tab.TakePasteRequest());
+        tab.Paste(text + "\r\n", false);
+        CHECK(m.loader->Value(CoopRando::kId, "settings") == text);
+        CHECK(tab.view().gold.rfind("Pasted", 0) == 0);
+        // One character past the cap: refused with the cap named, the value kept.
+        tab.Press(Input::kRight);
+        REQUIRE(tab.TakePasteRequest());
+        tab.Paste("OOTRR1-" + std::string(CoopRando::kSettingsMax, 'Q'), false);
+        CHECK(m.loader->Value(CoopRando::kId, "settings") == text);
+        CHECK(tab.view().gold.find(std::to_string(CoopRando::kSettingsMax)) != std::string::npos);
+        // A restart reads it back from the settings file whole.
+        m.loader.reset();
+        m.loader = std::make_unique<CoopMods::Loader>(m.root, CoopMods::Loader::Hooks{nullptr, 1, nullptr, nullptr});
+        m.loader->Start();
+        CHECK(m.loader->Value(CoopRando::kId, "settings") == text);
+    }
+}
+
 // Row 359 (rc11 hand shots): the host cycled the randomizer's Settings preset and put it back to Default; every step
 // was a Set, so a seed was built for Keysanity (and sent to the guest, who built it too). A "restart" choice is now
 // browsed with Left / Right and set by A only.

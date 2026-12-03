@@ -177,7 +177,7 @@ For OOTRR's extra settings, use the Settings string: copy the settings string OO
 - `id`: 1 to 48 of `a-z 0-9 . _ -`, starting with a letter or digit. Without a `mod.json` the folder's name gives it.
 - `coop`: `everyone` (default: every player needs the same mod) or `own`.
 - `code`: a path inside the mod's folder, or one per system. `api`: the interface version the code was written for; a loader with an older one refuses the mod.
-- Settings: `toggle` ("0"/"1"), `choice`, `number`, `text`. `restart`: a change counts after a restart. `shared`: the host's value in co-op.
+- Settings: `toggle` ("0"/"1"), `choice`, `number`, `text` (`max_length` 1 to 30000, 512 before 0.14.0; default 64). `restart`: a change counts after a restart. `shared`: the host's value in co-op.
 
 ### Writing a code mod
 

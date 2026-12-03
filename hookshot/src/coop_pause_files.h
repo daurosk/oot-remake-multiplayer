@@ -49,7 +49,13 @@ CoopTitleMenu::Options ReadOptions();
 // The settings' LICHII_COOP_* variables for this run (co-op not started yet).
 void SetCoopEnvironment(const CoopTitleMenu::Options& o);
 
-// The clipboard's text (at most 4096 bytes): nothing when it could not be read (another program held it on
+// The most a clipboard read gives (characters on Windows, bytes on Linux: CoopClipboard::kMaxPasteBytes), above
+// the longest setting a paste goes into (CoopMods::kMaxSettingValue, an OOTRR settings string, row 447), so a text
+// too long for it is seen as too long and refused, never cut quietly to a shorter one (4096 before: a 5000-character
+// settings string was taken cut, and OOTRR refused it as damaged).
+inline constexpr std::size_t kMaxClipboardChars = 32 * 1024;
+
+// The clipboard's text (at most kMaxClipboardChars): nothing when it could not be read (another program held it on
 // Windows; no wl-paste, xclip or xsel on Linux: CoopClipboard, coop_clipboard_posix.h). ClipboardText: "" then.
 // And text put on it.
 std::optional<std::string> ReadClipboard();

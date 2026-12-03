@@ -859,7 +859,7 @@ bool Tab::Char(std::uint32_t cp) {
     const std::size_t max = selected_ < lines.size() ? MaxLength(lines[selected_].name) : CoopMods::kMaxSettingValue;
     std::string one;
     AppendUtf8(one, cp);
-    if (typed_.size() + one.size() <= max) typed_ += one;   // (the setting's own max_length, not only the 512 cap)
+    if (typed_.size() + one.size() <= max) typed_ += one;   // (the setting's own max_length, not only kMaxSettingValue)
     return true;
 }
 

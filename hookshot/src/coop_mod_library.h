@@ -21,6 +21,8 @@
 #include <utility>
 #include <vector>
 
+#include "coop/protocol/messages.hpp"
+
 namespace CoopMods {
 
 // The plugin interface this loader serves (coop_mod_api.h COOP_MOD_API_VERSION).
@@ -30,7 +32,9 @@ inline constexpr std::size_t kMaxId = 48;
 inline constexpr std::size_t kMaxVersion = 32;
 inline constexpr std::size_t kMaxSettings = 32;       // per mod
 inline constexpr std::size_t kMaxSettingKey = 32;
-inline constexpr std::size_t kMaxSettingValue = 512;
+// A setting's value (and a text setting's "max_length"): the protocol's MOD_SETTINGS value (row 447: 30000, OOTRR's
+// settings string; 512 before), so every value a mod takes can be shared.
+inline constexpr std::size_t kMaxSettingValue = coop::protocol::kMaxModSettingValueChars;
 inline constexpr std::size_t kMaxManifestBytes = 256 * 1024;
 inline constexpr const char* kManifestFile = "mod.json";
 inline constexpr const char* kSettingsFile = "coop-mods.settings.json";

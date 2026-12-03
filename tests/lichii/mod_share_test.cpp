@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "coop_mod_share.h"
+#include "coop/protocol/codec.hpp"
 
 using namespace coop::protocol;
 
@@ -200,4 +201,40 @@ TEST_CASE("mod share: seed gate, HELLO's seeds wait for the hash, and come as th
     CoopModShare::SetProvider({});
     CHECK(CoopModShare::HelloSeeds() == std::optional<std::vector<ModEntry>>(std::vector<ModEntry>{}));   // no loader
     CHECK_FALSE(CoopModShare::TakeRefusal().has_value());
+}
+
+// Row 447: the host's list keeps a long OOTRR settings string (up to kMaxModSettingValueChars) and fits one message:
+// a value that would take all values past kMaxModSettingValuesBytes, or is too long by itself, is left out.
+TEST_CASE("mod share: the host's settings fit one MOD_SETTINGS, a long settings string kept (row 447)") {
+    const std::string longest(kMaxModSettingValueChars, 'Q');
+    std::vector<ModSetting> s{{"coop", "gold", "1"},
+                              {"oot-remake-randomizer", "settings", longest},
+                              {"other", "a", longest},                                  // past the total: out
+                              {"other", "b", std::string(kMaxModSettingValueChars + 1, 'x')},  // too long: out
+                              {"oot-remake-randomizer", "seed", "abcd1234"}};
+    CoopModShare::FitSettings(s);
+    REQUIRE(s.size() == 3);
+    CHECK(s[0].key == "gold");
+    CHECK(s[1].value == longest);
+    CHECK(s[2].key == "seed");
+    CHECK(encode(Message{ModSettings{kPlayerSelf, s}}).has_value());
+    // Another mod's long value before the randomizer's: the settings string is still kept whole, the other left out.
+    std::vector<ModSetting> t{{"other", "a", longest}, {"oot-remake-randomizer", "seed", "abcd1234"},
+                              {"oot-remake-randomizer", "settings", longest}};
+    CoopModShare::FitSettings(t);
+    REQUIRE(t.size() == 2);
+    CHECK(t[0].key == "seed");
+    CHECK(t[1].value == longest);
+    // More than kMaxModSettingEntries: the randomizer's entries past the 32nd are kept, the last other ones go.
+    std::vector<ModSetting> many;
+    for (std::size_t i = 0; i < kMaxModSettingEntries + 5; ++i) many.push_back({"other", "k" + std::to_string(i), "1"});
+    many.push_back({"oot-remake-randomizer", "seed", "abcd1234"});
+    many.push_back({"oot-remake-randomizer", "settings", longest});
+    CoopModShare::FitSettings(many);
+    REQUIRE(many.size() == kMaxModSettingEntries);
+    CHECK(many[0].key == "k0");
+    CHECK(many[kMaxModSettingEntries - 3].key == "k29");   // k0..k29 kept, k30.. left out
+    CHECK(many[kMaxModSettingEntries - 2].key == "seed");
+    CHECK(many[kMaxModSettingEntries - 1].value == longest);
+    CHECK(encode(Message{ModSettings{kPlayerSelf, many}}).has_value());
 }

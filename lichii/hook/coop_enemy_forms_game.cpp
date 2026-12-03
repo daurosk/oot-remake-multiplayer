@@ -140,6 +140,8 @@ struct Shared {
     float stick_x = 0, stick_y = 0;     // (pad_mutex) -1..1
     bool attack = false, sink = false, second = false;  // (pad_mutex) presses not yet taken by the caller
     bool attack_held = false, sink_held = false, second_held = false;  // (pad_mutex)
+    // A pressed in a form, for the frame's Session (World::a_pressed: a do-action prompt ends the form only with A).
+    std::atomic<bool> a_leave{false};
 
     // The kind (coop_enemy_forms_kinds.h kKinds row): `chosen` by ChooseKind (any thread), `form_kind` the one the
     // frame asked the current form copy as (with `key`), read by the caller when the key changes.
@@ -189,7 +191,7 @@ public:
                 break;
             case Pending::move: {
                 const bool taken = result == bn::addr::kActionTaken;
-                driver_.Answer(taken, now_ms);
+                driver_.Answer(taken, frame_no_);
                 if (taken) {
                     CoopFormCopiesGame::OurMoveTaken(asked_);  // row 342 P3: the others' copies ask it too
                 }
@@ -205,7 +207,7 @@ public:
             }
         } else {
             frame_ = {};
-            NewFrame(guest, main);
+            NewFrame(guest, main, now_ms);
         }
         if (main == 0) {
             return std::nullopt;
@@ -234,7 +236,7 @@ public:
         }
         if (!frame_.move_done) {
             frame_.move_done = true;
-            return Move(guest, main, now_ms);
+            return Move(guest, main);
         }
         return std::nullopt;
     }
@@ -246,8 +248,9 @@ private:
         bool move_done = false;
     };
 
-    void NewFrame(CoopPuppet::Guest& guest, std::uint64_t main) {
+    void NewFrame(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t now_ms) {
         Shared& s = TheShared();
+        ++frame_no_;  // (the Driver's clock: game frames, never wall ms; design-forms-control-452 P2)
         if (main == 0) {
             anchor_.Begin(guest, 0, 0, 0, {});  // (no game: nothing of ours kept, never a call)
             link_ = 0;
@@ -313,6 +316,8 @@ private:
             refusals_ = 0;
             taken_noted_ = 0;
             brain_noted_ = false;
+            moves_noted_ = 0;
+            trail_.clear();
         }
         std::uint64_t bsa = 0;
         if (form != 0) {
@@ -331,6 +336,18 @@ private:
             form_ = form;
         }
         bsa_ = bsa;
+        slot_.reset();
+        if (bsa != 0) {
+            // The main action slot's verb as the game holds it (coop_boss_native.h ActionVerbAt): the Driver's "the
+            // game moved on" (design-forms-control-452 P2 (1)).
+            std::int32_t v = 0;
+            if (guest.Read(bn::addr::ActionVerbAt(bsa, 0), &v, sizeof v)) {
+                slot_ = ef::Slot{v, WorldVerb(v)};
+            }
+            Trail(form_at_, now_ms);
+        } else {
+            trail_.clear();
+        }
         s.form_bsa.store(bsa, std::memory_order_release);
         s.form_live.store(form != 0, std::memory_order_release);
         anchor_.Begin(guest, main, link_, form, form_at_);
@@ -400,11 +417,34 @@ private:
         }
     }
 
-    std::optional<CoopPuppet::Call> Move(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t now_ms) {
+    // The form's ground speed (m/s) over its last kTrailFrames frames (Pad::speed: how far ahead a walk's place goes).
+    static constexpr std::size_t kTrailFrames = 30;
+    void Trail(const std::array<float, 3>& at, std::uint64_t now_ms) {
+        trail_.push_back({at, now_ms});
+        if (trail_.size() > kTrailFrames + 1) {
+            trail_.erase(trail_.begin());
+        }
+    }
+    float Speed() const {
+        if (trail_.size() < 2) {
+            return 0.0f;
+        }
+        const auto& [a, a_ms] = trail_.front();
+        const auto& [b, b_ms] = trail_.back();
+        if (b_ms <= a_ms) {
+            return 0.0f;
+        }
+        const float dx = b[0] - a[0], dz = b[2] - a[2];
+        return std::sqrt(dx * dx + dz * dz) * 1000.0f / static_cast<float>(b_ms - a_ms);
+    }
+
+    std::optional<CoopPuppet::Call> Move(CoopPuppet::Guest& guest, std::uint64_t main) {
         Shared& s = TheShared();
         ef::Pad p;
+        p.speed = Speed();
         {
             std::lock_guard lock(s.pad_mutex);
+            // The presses go to the Driver every frame: one made while a move plays is kept there for its end.
             p.attack = std::exchange(s.attack, false);
             p.sink = std::exchange(s.sink, false);
             p.second = std::exchange(s.second, false);
@@ -422,7 +462,21 @@ private:
                 p.camera_yaw = stick->yaw;
             }
         }
-        const auto move = driver_.Step(p, form_at_, now_ms);
+        if (ef::SendsBackToLink(s.do_action.load(std::memory_order_acquire))) {
+            p.sink = false;  // (A at a door, a ladder, a talk is Link's: the Session ends the form, no A move asked)
+        }
+        const auto move = driver_.Step(p, form_at_, frame_no_, slot_);
+        if (const auto ended = driver_.TakeEnded()) {
+            // N1's check (design-forms-control-452 P2 (9)): how long each move played and what ended it.
+            if (moves_noted_ < 12 || moves_noted_ % 50 == 0) {
+                Say("form move: verb " + std::to_string(ended->verb) + " played " + std::to_string(ended->frames) +
+                    " frames, ended by " +
+                    (ended->by ? "slot verb " + std::to_string(*ended->by)
+                               : std::string(ended->seen ? "cap" : "cap (never seen in the slot)")) +
+                    "; next " + (move ? std::to_string(move->verb) : std::string("none")));
+            }
+            ++moves_noted_;
+        }
         if (!move) {
             return std::nullopt;
         }
@@ -441,7 +495,7 @@ private:
         a.changed = true;
         const bn::Request r = bn::RequestFromAction(a, kNoNode);
         if (!guest.Write(block_, r.data(), r.size())) {
-            driver_.Answer(false, now_ms);
+            driver_.Answer(false, frame_no_);
             return std::nullopt;
         }
         CoopPuppet::Call c;
@@ -483,6 +537,10 @@ private:
     int refusals_ = 0;
     int taken_noted_ = 0;
     bool brain_noted_ = false;
+    std::uint64_t frame_no_ = 0;          // raised once a frame (NewFrame)
+    std::optional<ef::Slot> slot_;        // the form's main action slot this frame (none: unread)
+    std::vector<std::pair<std::array<float, 3>, std::uint64_t>> trail_;  // the form's places, last frames
+    std::uint64_t moves_noted_ = 0;
 };
 
 Caller& TheCaller() {
@@ -665,6 +723,9 @@ std::uint64_t OnPad(std::uint64_t buttons, std::int32_t stick[4], std::uint64_t 
     const bool sink = (buttons & pad::a) != 0;
     const bool second = (buttons & pad::r) != 0;
     s.attack = s.attack || (attack && !s.attack_held);
+    if (sink && !s.sink_held) {
+        s.a_leave.store(true, std::memory_order_release);
+    }
     s.sink = s.sink || (sink && !s.sink_held);
     s.second = s.second || (second && !s.second_held);
     s.attack_held = attack;
@@ -764,6 +825,7 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, boo
     in.form_live = s.form_live.load(std::memory_order_acquire);
     in.node = in.form_live;  // (row 342 P-AI: no AI node is needed to ask a move, kNoNode)
     in.do_action = s.do_action.load(std::memory_order_acquire);
+    in.a_pressed = s.a_leave.exchange(false, std::memory_order_acq_rel);
     std::size_t strip_kinds = 0;
     {
         // The strip: Link, then each kind of the pack this Link may be (child-only kinds need a child) that the

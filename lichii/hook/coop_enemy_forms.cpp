@@ -91,8 +91,6 @@ DownButton::Out DownButton::Step(bool held, std::uint64_t now_ms, bool armed) {
     return out;
 }
 
-// P1's Stalchild timings are its row's (the tests use the constants).
-static_assert(kKinds[0].attack_ms == Driver::kAttackMs && kKinds[0].a_ms == Driver::kSinkMs);
 static_assert(kKinds[0].attack == verb::kBasicAttack && kKinds[0].a_verb == verb::kDisappear &&
               kKinds[0].a_back == verb::kAppear && kKinds[0].walk == verb::kWalk && kKinds[0].run == verb::kRun);
 
@@ -120,41 +118,112 @@ std::optional<Move> Driver::Press(std::int32_t v, bool start_over, const std::ar
     return asked_;
 }
 
-std::optional<Move> Driver::Step(const Pad& pad, const std::array<float, 3>& at, std::uint64_t now_ms) {
+std::optional<Move> Driver::PressFor(Button b, const std::array<float, 3>& at, const Pad& pad) {
+    const Kind& k = *kind_;
+    switch (b) {
+    case Button::attack:
+        if (k.attack != 0 && !sunk_) {
+            return Press(k.attack, moving_ == k.attack, at, pad);
+        }
+        break;
+    case Button::sink:
+        if (k.a_verb == 0) {
+            break;
+        }
+        if (k.a_press == APress::hide) {
+            Move m;
+            m.verb = sunk_ ? k.a_back : k.a_verb;
+            asked_ = m;
+            return asked_;
+        }
+        if (!sunk_) {
+            return Press(k.a_verb, moving_ == k.a_verb, at, pad);
+        }
+        break;
+    case Button::second:
+        if (k.r_verb != 0 && !sunk_) {
+            return Press(k.r_verb, moving_ == k.r_verb, at, pad);
+        }
+        break;
+    }
+    return std::nullopt;
+}
+
+bool Driver::Walking() const {
+    const Kind& k = *kind_;
+    return moving_ == k.walk || (k.run != 0 && moving_ == k.run);
+}
+
+std::optional<Move> Driver::Step(const Pad& pad, const std::array<float, 3>& at, std::uint64_t frame,
+                                 std::optional<Slot> slot) {
     if (retry_) {
         asked_ = retry_;
         retry_.reset();
         return asked_;
     }
     const Kind& k = *kind_;
-    // A, B or R starts a move even while the stick is held; a move asked while an attack or a sink still plays is
-    // only the next press (the game's own verb ends the swing; the kind's time keeps a walk from cutting it).
-    if (k.a_press == APress::hide && k.a_verb != 0 && pad.sink && now_ms >= busy_until_ms_) {
-        Move m;
-        m.verb = sunk_ ? k.a_back : k.a_verb;
-        asked_ = m;
-        return asked_;
+    // This frame's press (A first for a sinking kind: sunk, only A brings it up).
+    std::optional<Button> press;
+    if (k.a_press == APress::hide && k.a_verb != 0 && pad.sink) {
+        press = Button::sink;
+    } else if (pad.attack && k.attack != 0 && !sunk_) {
+        press = Button::attack;
+    } else if (pad.sink && k.a_verb != 0 && k.a_press == APress::move && !sunk_) {
+        press = Button::sink;
+    } else if (pad.second && k.r_verb != 0 && !sunk_) {
+        press = Button::second;
+    }
+    // A move the pad asked plays until the game moves the slot on (its verb seen there, then another), or the cap.
+    // Meanwhile nothing is asked (no Wait, no Walk cutting it); a press is kept for its end.
+    if (playing_) {
+        Play& now = *playing_;
+        if (slot && slot->verb == now.verb) {
+            now.seen = true;
+        }
+        const std::uint64_t frames = frame - now.from;
+        const bool moved_on = now.seen && slot && slot->verb != now.verb;
+        if (!moved_on && frames < kMoveCapFrames) {
+            if (press) {
+                kept_ = Kept{*press, frame};
+            }
+            return std::nullopt;
+        }
+        Ended e;
+        e.verb = now.verb;
+        e.frames = frames;
+        if (moved_on) {
+            e.by = slot->verb;
+        }
+        e.seen = now.seen;
+        ended_ = e;
+        playing_.reset();
+    }
+    // A reaction the game plays on the form (a hit, Fall, Land) plays whole: nothing asked until it leaves.
+    if (slot && slot->world) {
+        if (press) {
+            kept_ = Kept{*press, frame};
+        }
+        return std::nullopt;
+    }
+    if (!press && kept_ && frame - kept_->frame <= kPressKeepFrames) {
+        press = kept_->button;
+    }
+    kept_.reset();
+    if (press) {
+        if (auto m = PressFor(*press, at, pad)) {
+            return m;
+        }
     }
     if (sunk_) {
         return std::nullopt;  // under the ground: only A brings it up (the game's Stalchild walks only above)
     }
-    if (now_ms >= busy_until_ms_) {
-        if (pad.attack && k.attack != 0) {
-            return Press(k.attack, moving_ == k.attack, at, pad);
-        }
-        if (k.a_press == APress::move && pad.sink && k.a_verb != 0) {
-            return Press(k.a_verb, moving_ == k.a_verb, at, pad);
-        }
-        if (pad.second && k.r_verb != 0) {
-            return Press(k.r_verb, moving_ == k.r_verb, at, pad);
-        }
-    }
-    if (now_ms < busy_until_ms_) {
-        return std::nullopt;
-    }
     const float length = std::sqrt(pad.stick_x * pad.stick_x + pad.stick_y * pad.stick_y);
     if (length < kDeadZone) {
-        if (moving_ == verb::kWait) {
+        // Wait only when the slot is not already waiting (the game's own end of a move falls to Wait by itself).
+        const bool want = slot ? slot->verb != verb::kWait &&
+                                     (moving_ != verb::kWait || frame - wait_at_ >= kReaskFrames)
+                               : moving_ != verb::kWait;
+        if (!want) {
             return std::nullopt;
         }
         asked_ = Move{};
@@ -164,23 +233,25 @@ std::optional<Move> Driver::Step(const Pad& pad, const std::array<float, 3>& at,
     const float yaw = pad.camera_yaw + std::atan2(pad.stick_x, pad.stick_y);
     Move m;
     m.verb = length >= kRunAt && k.run != 0 ? k.run : k.walk;
-    if (moving_ == m.verb && walk_yaw_ && now_ms - walk_at_ms_ < kReaskMs) {
+    if (moving_ == m.verb && walk_yaw_ && frame - walk_at_ < kReaskFrames) {
         float turn = std::fabs(yaw - *walk_yaw_);
         turn = std::fmod(turn, 6.2831853f);
         if (turn > 3.1415927f) {
             turn = 6.2831853f - turn;
         }
         if (turn < kReaskTurnRad) {
-            return std::nullopt;  // the same walk goes on (see kReaskMs)
+            return std::nullopt;  // the same walk goes on (asked again every kReaskFrames)
         }
     }
-    m.place = std::array<float, 3>{at[0] + kStrideM * std::sin(yaw), at[1], at[2] + kStrideM * std::cos(yaw)};
+    // Ahead of where the form gets in a second at its own speed: it never arrives (and stops) before the next ask.
+    const float reach = kStrideM + std::max(pad.speed, 0.0f);
+    m.place = std::array<float, 3>{at[0] + reach * std::sin(yaw), at[1], at[2] + reach * std::cos(yaw)};
     asked_ = m;
     asked_yaw_ = yaw;
     return asked_;
 }
 
-void Driver::Answer(bool taken, std::uint64_t now_ms) {
+void Driver::Answer(bool taken, std::uint64_t frame) {
     if (!asked_) {
         return;
     }
@@ -192,23 +263,24 @@ void Driver::Answer(bool taken, std::uint64_t now_ms) {
     const Kind& k = *kind_;
     const std::int32_t v = asked_->verb;
     moving_ = v;
-    const bool walk = v == k.walk || (k.run != 0 && v == k.run);
+    const bool walk = Walking();
     if (walk) {
         walk_yaw_ = asked_yaw_;
-        walk_at_ms_ = now_ms;
+        walk_at_ = frame;
         last_yaw_ = asked_yaw_;
     } else {
         walk_yaw_.reset();
     }
-    if (v == k.attack && k.attack != 0) {
-        busy_until_ms_ = now_ms + k.attack_ms;
-    } else if (k.a_press == APress::hide && k.a_verb != 0 && (v == k.a_verb || v == k.a_back)) {
+    if (v == verb::kWait) {
+        wait_at_ = frame;
+    }
+    if (k.a_press == APress::hide && k.a_verb != 0 && (v == k.a_verb || v == k.a_back)) {
         sunk_ = v == k.a_verb;
-        busy_until_ms_ = now_ms + k.a_ms;
-    } else if (k.a_press == APress::move && v == k.a_verb && k.a_verb != 0) {
-        busy_until_ms_ = now_ms + k.a_ms;
-    } else if (v == k.r_verb && k.r_verb != 0) {
-        busy_until_ms_ = now_ms + k.r_ms;
+    }
+    if (!walk && v != verb::kWait) {
+        playing_ = Play{v, frame, false};
+    } else {
+        playing_.reset();
     }
     asked_.reset();
 }
@@ -282,7 +354,7 @@ Leave LeaveFor(const World& w) {
     if (!w.form_live) {
         return Leave::form_gone;
     }
-    if (SendsBackToLink(w.do_action)) {
+    if (SendsBackToLink(w.do_action) && w.a_pressed) {
         return Leave::do_action;
     }
     if (w.toggle) {
@@ -384,6 +456,7 @@ Session::Out Session::Step(const In& in, std::uint64_t now_ms) {
     w.link_life = in.start.link_life;
     w.form_live = state_ == State::making || in.form_live;
     w.do_action = state_ == State::live ? in.do_action : action::kNone;
+    w.a_pressed = in.a_pressed;
     w.event = in.start.event;
     w.scene_changed = in.scene != scene_;
     w.switch_on = in.start.switch_on;

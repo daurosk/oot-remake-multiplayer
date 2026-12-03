@@ -92,6 +92,8 @@ enum class Age : std::uint8_t { child, any };
 // Stalchild's Disappear/Appear); `move` asks a_verb as one more move, like B.
 enum class APress : std::uint8_t { hide, move };
 
+// A move's length is the game's own (design-forms-control-452 P2: the Driver reads the action slot's verb each frame
+// and the move is over when the game moved on), so a kind has no move times.
 struct Kind {
     std::string_view enemy;
     std::string_view actor;
@@ -99,13 +101,10 @@ struct Kind {
     std::int32_t walk = 1;         // stick
     std::int32_t run = 0;          // stick pushed far (0: `walk` at every length)
     std::int32_t attack = 0;       // B or Y
-    std::uint64_t attack_ms = 0;   // the stick waits this long after a taken attack (the game's verb ends itself)
     APress a_press = APress::move;
     std::int32_t a_verb = 0;       // A (0: nothing)
     std::int32_t a_back = 0;       // A while sunk (hide only)
-    std::uint64_t a_ms = 0;
     std::int32_t r_verb = 0;       // R (0: nothing)
-    std::uint64_t r_ms = 0;
     bool places = true;            // attack, A and R are asked with a place ahead (false: no place, P1's Stalchild)
     float reach_m = 2.0f;          // ... this far ahead along the stick, else the last walk, else the camera
     // The museum's framing radius (the kind's Enemy_*_Dictionary EnemyDictionaryParam CharacterBoundingRadius):
@@ -117,74 +116,74 @@ struct Kind {
 // others are made only once a kind is chosen (CoopEnemyFormsGame::ChooseKind, the swap strip's pick).
 inline constexpr std::array<Kind, 20> kKinds{{
     {.enemy = "Enemy_Stalchild", .actor = "CoopForm_Stalchild", .age = Age::child, .walk = 1, .run = 4,
-     .attack = 112, .attack_ms = 900, .a_press = APress::hide, .a_verb = 96, .a_back = 95, .a_ms = 1200,
-     .r_verb = 0, .r_ms = 0, .places = false, .reach_m = 2.0f, .camera_radius_m = 2.3f},
+     .attack = 112, .a_press = APress::hide, .a_verb = 96, .a_back = 95,
+     .r_verb = 0, .places = false, .reach_m = 2.0f, .camera_radius_m = 2.3f},
     {.enemy = "Enemy_Moblin", .actor = "CoopForm_Moblin", .age = Age::any, .walk = 1, .run = 0,
-     .attack = 116, .attack_ms = 1500, .a_press = APress::move, .a_verb = 118, .a_back = 0, .a_ms = 1500,
-     .r_verb = 0, .r_ms = 0, .places = true, .reach_m = 4.0f, .camera_radius_m = 3.8f},
+     .attack = 116, .a_press = APress::move, .a_verb = 118, .a_back = 0,
+     .r_verb = 0, .places = true, .reach_m = 4.0f, .camera_radius_m = 3.8f},
     {.enemy = "Enemy_Stalfos", .actor = "CoopForm_Stalfos", .age = Age::any, .walk = 4, .run = 0,
-     .attack = 112, .attack_ms = 1200, .a_press = APress::move, .a_verb = 13, .a_back = 0, .a_ms = 1200,
-     .r_verb = 9, .r_ms = 800, .places = true, .reach_m = 2.0f, .camera_radius_m = 2.5f},
+     .attack = 112, .a_press = APress::move, .a_verb = 13, .a_back = 0,
+     .r_verb = 9, .places = true, .reach_m = 2.0f, .camera_radius_m = 2.5f},
     {.enemy = "Enemy_Wolfos", .actor = "CoopForm_Wolfos", .age = Age::any, .walk = 1, .run = 4,
-     .attack = 112, .attack_ms = 1000, .a_press = APress::move, .a_verb = 13, .a_back = 0, .a_ms = 1200,
-     .r_verb = 10, .r_ms = 900, .places = true, .reach_m = 2.0f, .camera_radius_m = 2.0f},
-    // P4 (forms-kinds-p4). The busy times are choices (NOT proven: no game run); camera radius from each
+     .attack = 112, .a_press = APress::move, .a_verb = 13, .a_back = 0,
+     .r_verb = 10, .places = true, .reach_m = 2.0f, .camera_radius_m = 2.0f},
+    // P4 (forms-kinds-p4). (Move times: the game's own, P2.) Camera radius from each
     // Enemy_<X>_Dictionary EnemyDictionaryParam CharacterBoundingRadius.
     {.enemy = "Enemy_Dinolfos", .actor = "CoopForm_Dinolfos", .age = Age::any, .walk = 1, .run = 4,
-     .attack = 116, .attack_ms = 1500, .a_press = APress::move, .a_verb = 13, .a_back = 0, .a_ms = 1200,
-     .r_verb = 9, .r_ms = 800, .places = true, .reach_m = 4.0f, .camera_radius_m = 2.0f},
+     .attack = 116, .a_press = APress::move, .a_verb = 13, .a_back = 0,
+     .r_verb = 9, .places = true, .reach_m = 4.0f, .camera_radius_m = 2.0f},
     {.enemy = "Enemy_IronKnuckle_Black", .actor = "CoopForm_IronKnuckle_Black", .age = Age::any, .walk = 1, .run = 4,
-     .attack = 112, .attack_ms = 1800, .a_press = APress::move, .a_verb = 118, .a_back = 0, .a_ms = 1800,
-     .r_verb = 0, .r_ms = 0, .places = true, .reach_m = 2.5f, .camera_radius_m = 3.8f},
+     .attack = 112, .a_press = APress::move, .a_verb = 118, .a_back = 0,
+     .r_verb = 0, .places = true, .reach_m = 2.5f, .camera_radius_m = 3.8f},
     {.enemy = "Enemy_LikeLike", .actor = "CoopForm_LikeLike", .age = Age::any, .walk = 1, .run = 0,
-     .attack = 112, .attack_ms = 1500, .a_press = APress::move, .a_verb = 0, .a_back = 0, .a_ms = 0,
-     .r_verb = 0, .r_ms = 0, .places = true, .reach_m = 2.0f, .camera_radius_m = 2.5f},
+     .attack = 112, .a_press = APress::move, .a_verb = 0, .a_back = 0,
+     .r_verb = 0, .places = true, .reach_m = 2.0f, .camera_radius_m = 2.5f},
     {.enemy = "Enemy_TorchSlug", .actor = "CoopForm_TorchSlug", .age = Age::any, .walk = 1, .run = 4,
-     .attack = 112, .attack_ms = 1000, .a_press = APress::move, .a_verb = 0, .a_back = 0, .a_ms = 0,
-     .r_verb = 0, .r_ms = 0, .places = true, .reach_m = 1.5f, .camera_radius_m = 1.4f},
+     .attack = 112, .a_press = APress::move, .a_verb = 0, .a_back = 0,
+     .r_verb = 0, .places = true, .reach_m = 1.5f, .camera_radius_m = 1.4f},
     {.enemy = "Enemy_ReDead", .actor = "CoopForm_ReDead", .age = Age::any, .walk = 1, .run = 0,
-     .attack = 112, .attack_ms = 1500, .a_press = APress::move, .a_verb = 0, .a_back = 0, .a_ms = 0,
-     .r_verb = 0, .r_ms = 0, .places = true, .reach_m = 1.5f, .camera_radius_m = 2.0f},
+     .attack = 112, .a_press = APress::move, .a_verb = 0, .a_back = 0,
+     .r_verb = 0, .places = true, .reach_m = 1.5f, .camera_radius_m = 2.0f},
     {.enemy = "Enemy_Gibdo", .actor = "CoopForm_Gibdo", .age = Age::any, .walk = 1, .run = 0,
-     .attack = 112, .attack_ms = 1500, .a_press = APress::move, .a_verb = 0, .a_back = 0, .a_ms = 0,
-     .r_verb = 0, .r_ms = 0, .places = true, .reach_m = 1.5f, .camera_radius_m = 2.0f},
-    // P5 (forms-kinds-p5). Busy times are choices (NOT proven: no game run); camera radius as P4.
+     .attack = 112, .a_press = APress::move, .a_verb = 0, .a_back = 0,
+     .r_verb = 0, .places = true, .reach_m = 1.5f, .camera_radius_m = 2.0f},
+    // P5 (forms-kinds-p5). (Move times: the game's own, P2.) Camera radius as P4.
     {.enemy = "Enemy_IronKnuckle_Silver", .actor = "CoopForm_IronKnuckle_Silver", .age = Age::any, .walk = 1, .run = 4,
-     .attack = 112, .attack_ms = 1800, .a_press = APress::move, .a_verb = 118, .a_back = 0, .a_ms = 1800,
-     .r_verb = 0, .r_ms = 0, .places = true, .reach_m = 2.5f, .camera_radius_m = 2.8f},
+     .attack = 112, .a_press = APress::move, .a_verb = 118, .a_back = 0,
+     .r_verb = 0, .places = true, .reach_m = 2.5f, .camera_radius_m = 2.8f},
     {.enemy = "Enemy_IronKnuckle_White", .actor = "CoopForm_IronKnuckle_White", .age = Age::any, .walk = 1, .run = 4,
-     .attack = 112, .attack_ms = 1800, .a_press = APress::move, .a_verb = 118, .a_back = 0, .a_ms = 1800,
-     .r_verb = 0, .r_ms = 0, .places = true, .reach_m = 2.5f, .camera_radius_m = 3.5f},
+     .attack = 112, .a_press = APress::move, .a_verb = 118, .a_back = 0,
+     .r_verb = 0, .places = true, .reach_m = 2.5f, .camera_radius_m = 3.5f},
     {.enemy = "Enemy_Wolfos_White", .actor = "CoopForm_Wolfos_White", .age = Age::any, .walk = 1, .run = 4,
-     .attack = 112, .attack_ms = 1000, .a_press = APress::move, .a_verb = 13, .a_back = 0, .a_ms = 1200,
-     .r_verb = 10, .r_ms = 900, .places = true, .reach_m = 2.0f, .camera_radius_m = 2.2f},
+     .attack = 112, .a_press = APress::move, .a_verb = 13, .a_back = 0,
+     .r_verb = 10, .places = true, .reach_m = 2.0f, .camera_radius_m = 2.2f},
     {.enemy = "Enemy_Dodongo", .actor = "CoopForm_Dodongo", .age = Age::any, .walk = 1, .run = 0,
-     .attack = 112, .attack_ms = 1800, .a_press = APress::move, .a_verb = 117, .a_back = 0, .a_ms = 1500,
-     .r_verb = 0, .r_ms = 0, .places = true, .reach_m = 3.0f, .camera_radius_m = 2.2f},
+     .attack = 112, .a_press = APress::move, .a_verb = 117, .a_back = 0,
+     .r_verb = 0, .places = true, .reach_m = 3.0f, .camera_radius_m = 2.2f},
     // A burrower: A sinks (Dive) and, sunk, rises (Appear), as P1's Stalchild; B is asked with a place.
     {.enemy = "Enemy_BabyDodongo", .actor = "CoopForm_BabyDodongo", .age = Age::any, .walk = 1, .run = 0,
-     .attack = 112, .attack_ms = 1000, .a_press = APress::hide, .a_verb = 93, .a_back = 95, .a_ms = 1200,
-     .r_verb = 0, .r_ms = 0, .places = true, .reach_m = 1.5f, .camera_radius_m = 1.4f},
-    // P6 (forms-kinds-p6). Busy times are choices (NOT proven: no game run); camera radius as P4.
+     .attack = 112, .a_press = APress::hide, .a_verb = 93, .a_back = 95,
+     .r_verb = 0, .places = true, .reach_m = 1.5f, .camera_radius_m = 1.4f},
+    // P6 (forms-kinds-p6). (Move times: the game's own, P2.) Camera radius as P4.
     // Freezard: no Walk asked, the stick runs; A sinks (Disappear) and, sunk, rises (Appear); B is the breath.
     {.enemy = "Enemy_Freezard", .actor = "CoopForm_Freezard", .age = Age::any, .walk = 4, .run = 0,
-     .attack = 112, .attack_ms = 1500, .a_press = APress::hide, .a_verb = 96, .a_back = 95, .a_ms = 1200,
-     .r_verb = 0, .r_ms = 0, .places = true, .reach_m = 2.0f, .camera_radius_m = 1.6f},
+     .attack = 112, .a_press = APress::hide, .a_verb = 96, .a_back = 95,
+     .r_verb = 0, .places = true, .reach_m = 2.0f, .camera_radius_m = 1.6f},
     {.enemy = "Enemy_MiddleBoss_Lizalfos", .actor = "CoopForm_MiddleBoss_Lizalfos", .age = Age::any, .walk = 1,
-     .run = 4, .attack = 112, .attack_ms = 1200, .a_press = APress::move, .a_verb = 13, .a_back = 0, .a_ms = 1200,
-     .r_verb = 0, .r_ms = 0, .places = true, .reach_m = 2.0f, .camera_radius_m = 2.3f},
+     .run = 4, .attack = 112, .a_press = APress::move, .a_verb = 13, .a_back = 0,
+     .r_verb = 0, .places = true, .reach_m = 2.0f, .camera_radius_m = 2.3f},
     // Tektites: no attack asked; B asks the jump (toward the place ahead), A does nothing.
     {.enemy = "Enemy_Tektite_Blue", .actor = "CoopForm_Tektite_Blue", .age = Age::any, .walk = 1, .run = 4,
-     .attack = 13, .attack_ms = 1200, .a_press = APress::move, .a_verb = 0, .a_back = 0, .a_ms = 0,
-     .r_verb = 0, .r_ms = 0, .places = true, .reach_m = 3.0f, .camera_radius_m = 1.7f},
+     .attack = 13, .a_press = APress::move, .a_verb = 0, .a_back = 0,
+     .r_verb = 0, .places = true, .reach_m = 3.0f, .camera_radius_m = 1.7f},
     {.enemy = "Enemy_Tektite_Red", .actor = "CoopForm_Tektite_Red", .age = Age::any, .walk = 1, .run = 4,
-     .attack = 13, .attack_ms = 1200, .a_press = APress::move, .a_verb = 0, .a_back = 0, .a_ms = 0,
-     .r_verb = 0, .r_ms = 0, .places = true, .reach_m = 3.0f, .camera_radius_m = 1.75f},
-    // P7 (forms-kinds-p7). Busy times are choices (NOT proven: no game run); camera radius as P4.
+     .attack = 13, .a_press = APress::move, .a_verb = 0, .a_back = 0,
+     .r_verb = 0, .places = true, .reach_m = 3.0f, .camera_radius_m = 1.75f},
+    // P7 (forms-kinds-p7). (Move times: the game's own, P2.) Camera radius as P4.
     // Big Octo: no Run asked, the stick walks; B spins (SpinAttack), A jumps.
     {.enemy = "Enemy_MiddleBoss_BigOcto", .actor = "CoopForm_MiddleBoss_BigOcto", .age = Age::any, .walk = 1,
-     .run = 0, .attack = 117, .attack_ms = 1800, .a_press = APress::move, .a_verb = 13, .a_back = 0, .a_ms = 1500,
-     .r_verb = 0, .r_ms = 0, .places = true, .reach_m = 4.0f, .camera_radius_m = 5.5f},
+     .run = 0, .attack = 117, .a_press = APress::move, .a_verb = 13, .a_back = 0,
+     .r_verb = 0, .places = true, .reach_m = 4.0f, .camera_radius_m = 5.5f},
 }};
 
 // The row of form actor `actor` (none: not a kind).

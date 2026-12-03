@@ -182,6 +182,8 @@ struct Pad {
     // The camera's own forward on the ground (as camera_yaw), also with the stick let go: where a kind's move is
     // aimed when the stick is out and no walk was taken yet (Kind::places). None: no camera.
     std::optional<float> face_yaw;
+    // The form's own ground speed (m/s), measured by the caller over its last frames (Driver: a walk's place).
+    float speed = 0;
 };
 // One move for the form's main action slot.
 struct Move {
@@ -191,45 +193,80 @@ struct Move {
     bool start_over = false;  // CoopBossNative::addr::kReqStartOver: a repeated press of the same move
     bool operator==(const Move&) const = default;
 };
+// The form's main action slot as the game holds it this frame (coop_boss_native.h ActionVerbAt(bsa, 0)).
+struct Slot {
+    std::int32_t verb = verb::kWait;
+    // A move the game asks itself on the form: a hit reaction, Fall, Land (CoopEnemyFormsGame::WorldVerb).
+    bool world = false;
+};
 
-// The pad to the form's moves. Called once a frame the form is live; gives the move to ask, or none when the slot
-// is left as it is (the same walk on, an attack still playing).
+// The pad to the form's moves (design-forms-control-452 P2). Called once a frame the form is live; gives the move to
+// ask, or none when the slot is left as it is (the same walk on, a move still playing). Time is counted in game
+// frames, never wall-clock: a move the pad asked plays until the GAME moves the slot on (its verb seen in the slot,
+// then another), so a slow game never cuts a move.
 class Driver {
 public:
     // The kind's verb map (coop_enemy_forms_kinds.h); the default is row 0, P1's Stalchild.
     explicit Driver(const Kind& kind = kKinds[0]) : kind_(&kind) {}
     const Kind& kind() const { return *kind_; }
     static constexpr float kDeadZone = 0.2f;
-    static constexpr float kRunAt = 0.8f;    // stick past this: Run, else Walk
-    static constexpr float kStrideM = 2.0f;  // the walk's place: this far ahead along the stick
-    // A move the game answered "busy" (CoopBossNative::addr::kActionSlotBusy) is asked again the next frame.
-    std::optional<Move> Step(const Pad& pad, const std::array<float, 3>& form_position, std::uint64_t now_ms);
+    static constexpr float kRunAt = 0.8f;  // stick past this: Run, else Walk
+    // A move never seen ending in the slot is over after this many frames (N1; review A1: 120 until the
+    // "form move" log line sets the value from the owner's play).
+    static constexpr std::uint64_t kMoveCapFrames = 120;
+    // A press made while a move plays is asked when it ends, if it is at most this old.
+    static constexpr std::uint64_t kPressKeepFrames = 20;
+    // A held walk is asked again this often (its place is ahead of where the form gets by then), or at once on a
+    // turn past kReaskTurnRad or a change between Walk and Run.
+    static constexpr std::uint64_t kReaskFrames = 6;
+    static constexpr float kReaskTurnRad = 0.05f;
+    // The walk's place: this far ahead plus a second at the form's own speed.
+    static constexpr float kStrideM = 2.0f;
+    // `frame`: the caller's count, raised once a frame. `slot`: the main slot now (none: unread, the cap alone ends
+    // a move). A move the game answered "busy" (CoopBossNative::addr::kActionSlotBusy) is asked again next frame.
+    std::optional<Move> Step(const Pad& pad, const std::array<float, 3>& form_position, std::uint64_t frame,
+                             std::optional<Slot> slot = std::nullopt);
     // The game's answer to the last asked move (taken, or busy: asked again next frame), in the frame it was asked.
-    // A taken attack or sink keeps the stick out for kAttackMs / kSinkMs from then.
-    void Answer(bool taken, std::uint64_t now_ms);
+    void Answer(bool taken, std::uint64_t frame);
     bool Sunk() const { return sunk_; }
+    bool Playing() const { return playing_.has_value(); }
     void Reset() { *this = Driver{*kind_}; }
-    // An attack plays this long before the stick moves the form again (the Stalchild's swing; the game's own
-    // BasicAttack ends its verb by itself, this only keeps a walk from cutting it).
-    static constexpr std::uint64_t kAttackMs = 900;
-    static constexpr std::uint64_t kSinkMs = 1200;
-    // The same walk (or run) is asked again only when the stick turned more than kReaskTurnRad or kReaskMs went
-    // by (its place is kStrideM ahead: asked again before the form gets there), not every frame.
-    static constexpr std::uint64_t kReaskMs = 300;
-    static constexpr float kReaskTurnRad = 0.17f;  // about 10 degrees
+    // A move that ended (for the caller's "form move" log line), taken once.
+    struct Ended {
+        std::int32_t verb = 0;
+        std::uint64_t frames = 0;
+        std::optional<std::int32_t> by;  // the slot's verb that ended it; none: the cap
+        bool seen = false;               // its verb was seen in the slot
+    };
+    std::optional<Ended> TakeEnded() { return std::exchange(ended_, std::nullopt); }
 
 private:
+    enum class Button : std::uint8_t { attack, sink, second };
     std::optional<Move> Press(std::int32_t verb, bool start_over, const std::array<float, 3>& at, const Pad& pad);
+    std::optional<Move> PressFor(Button b, const std::array<float, 3>& at, const Pad& pad);
+    bool Walking() const;
     const Kind* kind_;
-    std::optional<float> last_yaw_;       // the last taken walk's yaw (where an idle form faces)
-    std::optional<Move> asked_;     // last asked, not answered yet
-    std::optional<Move> retry_;     // busy: asked again
-    std::int32_t moving_ = verb::kWait;  // what the slot plays now (our last taken move)
-    std::uint64_t busy_until_ms_ = 0;
+    std::optional<float> last_yaw_;   // the last taken walk's yaw (where an idle form faces)
+    std::optional<Move> asked_;       // last asked, not answered yet
+    std::optional<Move> retry_;       // busy: asked again
+    std::int32_t moving_ = verb::kWait;  // our last taken move
+    struct Play {
+        std::int32_t verb = 0;
+        std::uint64_t from = 0;  // the frame it was taken
+        bool seen = false;       // its verb was seen in the slot since
+    };
+    std::optional<Play> playing_;
+    std::optional<Ended> ended_;
+    struct Kept {
+        Button button = Button::attack;
+        std::uint64_t frame = 0;
+    };
+    std::optional<Kept> kept_;            // the newest press made while a move played
     bool sunk_ = false;
     float asked_yaw_ = 0;                 // the asked walk's yaw (with asked_)
     std::optional<float> walk_yaw_;       // the taken walk's yaw
-    std::uint64_t walk_at_ms_ = 0;        // ... and when it was taken
+    std::uint64_t walk_at_ = 0;           // ... and the frame it was taken
+    std::uint64_t wait_at_ = 0;           // the frame Wait was last asked
 };
 
 // The stick on the ground as the game's camera sees it: the world yaw (atan2(x, z), as Pad::camera_yaw) the stick
@@ -251,7 +288,7 @@ enum class Leave : std::uint8_t {
     button,       // the D-pad Down hold again
     link_dead,    // Link's life 0 (his own death and game over play)
     form_gone,    // the form actor went (deleted by the game, fell out of the world)
-    do_action,    // a door, a ladder or ivy, a crawlspace, a talk (SendsBackToLink)
+    do_action,    // A pressed at a door, a ladder or ivy, a crawlspace, a talk (SendsBackToLink)
     event,        // an event or cutscene started
     scene,        // a loading zone or any scene change
     void_out,     // Link's own void respawn
@@ -263,6 +300,9 @@ struct World {
     std::optional<std::int32_t> link_life;
     bool form_live = true;
     std::uint32_t do_action = action::kNone;
+    // A pressed this frame: a do-action prompt alone never ends the form (design-forms-control-452 P2 (8): the
+    // Moblin ended by itself walking past Market people), only A at it, as Link's own A would act.
+    bool a_pressed = false;
     bool event = false;
     bool scene_changed = false;
     bool void_out = false;
@@ -375,6 +415,7 @@ public:
         bool form_live = false;         // the director made the form and it is on the actor list
         bool node = false;              // a node of the form's own AI is known
         std::uint32_t do_action = action::kNone;
+        bool a_pressed = false;         // A pressed since the last Step (World::a_pressed)
     };
     struct Out {
         bool want = false;              // the form copy is wanted (keep it / make it)

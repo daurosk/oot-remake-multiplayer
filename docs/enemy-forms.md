@@ -72,7 +72,7 @@ keyboard gets a matching key).
   commands in another order: the Stalchild's starts BasicAttack, Appear, Disappear; that order is not the verb.)
 - **What A would do** (the player work's do action, `kWorkDoAction`) is the attention ActionType enum, whose names
   follow in the same main: Talk 1, OpenDoor 4, OpenShutter 5, Crawl 14 (issue 337's proven value), OpenForEvent 20,
-  TalkOnRide 29, Climb 30, Open 33. While Link is carried under the form, any of these sends the player back to Link.
+  TalkOnRide 29, Climb 30, Open 33. While Link is carried under the form, A pressed at any of these sends the player back to Link (the prompt alone does not: design-forms-control-452 P2).
 - **D-pad Down** is the hold (0.5 s) that turns into the form and back. The game's HUD has a bottom slot in its d-pad
   guide (`Pa_GuideCross_00`, `N_Down_00`), so the button is the game's too. Without the swap strip (P1, no native
   banner) every press reaches the game at once and only the rest of a hold that turned into the form is kept from it.
@@ -118,7 +118,7 @@ alike (nothing needs Host or Join).
   buttons and the camera stick), and put on the form's place each frame by the physics-aware setter, so the camera,
   loading zones and his do action follow the form.
 - **Back to Link** (Link shown again where the form was): the hold again, a loading zone, an event, Link's death, a
-  door/ladder/crawlspace/talk under Link, the form gone, and every missing part: no form actor in the pack, the
+  A at a door/ladder/crawlspace/talk prompt under Link, the form gone, and every missing part: no form actor in the pack, the
   create not done in 4 s, no node from its AI within 3 s more. Each is one `coop: enemy form:` log line.
 - **Link's hearts** (owner): the form's own Life takes the game's hits (its reactions play); each frame what it lost is
   taken off Link (in a session as the game's own hit on Link, `HurtOurLink`, so down but not out and PvP see it; solo
@@ -226,3 +226,11 @@ camera distance setter is cited). Leave rules are the same for every kind.
   with `the form's AI named no node`).
 - P3: that the enemy's own attack moves run on an actor without `SensorHitRef` (the copy) with no fault (the puppets
   have none, but run no enemy attack); and that the copy's fight AI asks a move, as our own form's (it names the node).
+
+## Moves end when the game says (design-forms-control-452 P2)
+- A move the pad asks (attack, A, R) plays until the game moves the form's main action slot on: its verb is seen in
+  the slot, then another (Wait, a hit reaction, Fall). Nothing is asked meanwhile, so a slow frame rate never cuts a
+  move. A move never seen ending is over after 120 game frames. A press made in the last 20 frames of a move plays
+  right after it; a hit reaction plays whole. Each end is one `form move: verb V played F frames, ended by ...` line.
+- A held walk is asked again every 6 frames (or at once on a turn), its place 2 m plus a second at the form's own
+  speed ahead, so it never stops and goes.

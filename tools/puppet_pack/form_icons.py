@@ -247,6 +247,24 @@ def colour_texture(material, variant=None):
     return ((variant or {}).get(material.name) or {}).get(COLOUR_SAMPLER) or material.texture_of(COLOUR_SAMPLER)
 
 
+TINT_SAMPLER = "_a1"
+TINT_MARK = "HairColor"
+TINT_UV = "_u1"
+
+
+def tint_texture(material, variant=None):
+    """The hair colour map a material's _a1 samples ( for none), the colour variant's when it names one. Only a
+    texture the game names a hair colour (TINT_MARK): every other _a1 of the form kinds is another layer, not a colour
+    over _a0 (dump romfs: Enemy_Moblin Mt_Fur Mt_Fur_Enemy_Moblin_2_Alb, Enemy_Gibdo Mt_Eye_Inner its sclera, Enemy_Freezard
+    Mt_Body_Inside_Enemy_Freezard_Alb, Enemy_MiddleBoss_BigOcto Mt_Softcheek Mt_Body_Enemy_Octorok_2_Alb). The one hair
+    colour, Enemy_Wolfos Mt_Hair: _a0 Mt_Hair_Enemy_Wolfos_Alb is the strand pattern, near white (RGB 203-255, its
+    alpha the cut-out), tiled on _u0 (u up to 2.29); _a1 Mt_HairColor_Enemy_Wolfos_Alb is opaque and laid out once on
+    _u1 (0-1; 81.5% of the mane's vertices fall on its painted islands, 59% by _u0), so the mane's colour is the
+    strand pattern times the hair colour at _u1 (Enemy_Wolfos_Color at Frame 1: the _White pair)."""
+    name = ((variant or {}).get(material.name) or {}).get(TINT_SAMPLER) or material.texture_of(TINT_SAMPLER)
+    return name if TINT_MARK in name else ""
+
+
 # ---- drawing ----
 
 def _view(lat, lng):
@@ -275,7 +293,7 @@ def render(parts, lat, lng, size=ICON_SIZE):
     np = __import__("numpy")
     rot = _view(lat, lng)
     full = size * SUPERSAMPLE
-    parts = [x if len(x) == 7 else tuple(x) + ("mask", ()) for x in parts]
+    parts = [tuple(x) + (("mask", ()) if len(x) == 5 else ()) + ((None,) if len(x) < 8 else ()) for x in parts]
     parts = [x for x in parts if x[5] != "translucent"] + [x for x in parts if x[5] == "translucent"]
     views = [(p @ rot.T, n @ rot.T) for p, n, *_rest in parts]
     allp = np.concatenate([v[0] for v in views]) if views else np.zeros((0, 3))
@@ -289,7 +307,7 @@ def render(parts, lat, lng, size=ICON_SIZE):
     depth = np.full((full, full), -np.inf)
     light = np.array([-0.35, 0.55, 0.75])
     light /= np.linalg.norm(light)
-    for (vp, vn), (_p, _n, uv, tris, tex, state, blend) in zip(views, parts):
+    for (vp, vn), (_p, _n, uv, tris, tex, state, blend, tint) in zip(views, parts):
         sx = (vp[:, 0] - centre[0]) * scale + full / 2
         sy = full / 2 - (vp[:, 1] - centre[1]) * scale
         shade = 0.55 + 0.45 * np.clip(vn @ light / np.maximum(np.linalg.norm(vn, axis=1), 1e-9), 0, 1)
@@ -321,6 +339,14 @@ def render(parts, lat, lng, size=ICON_SIZE):
                 tx = (np.floor((u % 1.0) * tw).astype(int)) % tw
                 ty = (np.floor((v % 1.0) * th).astype(int)) % th
                 texel = tex[ty, tx].astype(float)
+                if tint is not None:   # (tint texture, its uvs): the colour times the tint there (tint_texture)
+                    ttex, tuv = tint
+                    th, tw = ttex.shape[:2]
+                    u = w0 * tuv[i0, 0] + w1 * tuv[i1, 0] + w2 * tuv[i2, 0]
+                    v = w0 * tuv[i0, 1] + w1 * tuv[i1, 1] + w2 * tuv[i2, 1]
+                    tx = (np.floor((u % 1.0) * tw).astype(int)) % tw
+                    ty = (np.floor((v % 1.0) * th).astype(int)) % th
+                    texel[..., :3] *= ttex[ty, tx, :3] / 255.0
             else:
                 texel = np.full(gx.shape + (4,), 200.0)
                 texel[..., 3] = 255.0
@@ -374,8 +400,16 @@ def model_parts(model, entry, poses, read_texture, variant=None):
         name = colour_texture(material, variant)
         if name and name not in textures:
             textures[name] = read_texture(name)
+        tint = None
+        tint_name = tint_texture(material, variant)
+        uv1 = model.attribute(shape, TINT_UV) if tint_name else None
+        if tint_name and uv1 is not None:
+            if tint_name not in textures:
+                textures[tint_name] = read_texture(tint_name)
+            if textures[tint_name] is not None:
+                tint = (textures[tint_name], np.array(uv1, dtype=float)[:, :2])
         tris = model.triangles(shape, lods=(0,))
-        parts.append((p, n, uv, tris, textures.get(name), material.render_state or "mask", material.blend))
+        parts.append((p, n, uv, tris, textures.get(name), material.render_state or "mask", material.blend, tint))
     return parts
 
 

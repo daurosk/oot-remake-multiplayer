@@ -274,9 +274,6 @@ class Posing(unittest.TestCase):
         self.assertEqual(out[20, 16, 3], 255)    # the middle is drawn
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class BuildWiring(unittest.TestCase):
     """build.write_form_icons: the icons land in the pack, each with a size-table entry; any trouble leaves them out."""
@@ -355,3 +352,39 @@ class BuildWiring(unittest.TestCase):
         got, _, logs = self.run_with(broken)
         self.assertEqual((got, os.path.isdir(self.out)), ([], False))
         self.assertIn("cut short", logs[-1])
+
+
+class HairColour(unittest.TestCase):
+    """form_icons.tint_texture: only a hair colour map (Enemy_Wolfos Mt_Hair _a1) tints; another _a1 is a layer."""
+
+    def test_which_a1_tints(self):
+        hair = bfres.Material("Mt_Hair", ["Mt_Hair_Enemy_Wolfos_Alb", "Mt_HairColor_Enemy_Wolfos_Alb"], ["_a0", "_a1"])
+        fur = bfres.Material("Mt_Fur", ["Mt_Fur_Enemy_Moblin_Alb", "Mt_Fur_Enemy_Moblin_2_Alb"], ["_a0", "_a1"])
+        self.assertEqual(form_icons.tint_texture(hair), "Mt_HairColor_Enemy_Wolfos_Alb")
+        self.assertEqual(form_icons.tint_texture(fur), "")
+        white = {"Mt_Hair": {"_a0": "Mt_Hair_Enemy_Wolfos_White_Alb", "_a1": "Mt_HairColor_Enemy_Wolfos_White_Alb"}}
+        self.assertEqual(form_icons.tint_texture(hair, white), "Mt_HairColor_Enemy_Wolfos_White_Alb")
+        self.assertEqual(form_icons.colour_texture(hair, white), "Mt_Hair_Enemy_Wolfos_White_Alb")
+
+    @unittest.skipUnless(HAVE_NUMPY, "numpy")
+    def test_tint_multiplies_at_its_own_uvs(self):
+        import numpy as np
+        p = np.array([[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 1.0, 0.0]])
+        n = np.tile([0.0, 0.0, 1.0], (3, 1))
+        white = np.full((2, 2, 4), 255, dtype=np.uint8)
+        tint = np.zeros((2, 2, 4), dtype=np.uint8)
+        tint[:, 0] = (0, 0, 200, 255)   # left half blue, right half black
+        uv0 = np.full((3, 2), 0.25)
+        plain = form_icons.render([(p, n, uv0, [(0, 1, 2)], white, "opaque", ())], 0.0, 0.0, size=32)
+        tinted = form_icons.render([(p, n, uv0, [(0, 1, 2)], white, "opaque", (), (tint, np.full((3, 2), 0.25)))],
+                                   0.0, 0.0, size=32)
+        self.assertGreater(plain[20, 16, 0], 100)
+        self.assertEqual((tinted[20, 16, 0], tinted[20, 16, 1]), (0, 0))
+        self.assertGreater(tinted[20, 16, 2], 100)
+        black = form_icons.render([(p, n, uv0, [(0, 1, 2)], white, "opaque", (), (tint, np.full((3, 2), 0.75)))],
+                                  0.0, 0.0, size=32)
+        self.assertEqual(int(black[20, 16, :3].max()), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -563,13 +563,14 @@ function Write-KitLocalInstances([string]$Game, [string[]]$Folders) {
 # beside the game: "on <views>" (split screen; local co-op then starts by itself in play, a controller each) or
 # "failed: <why>". Failed, no answer in $WaitSeconds (a module that was not loaded yet when the world was set up), or
 # the game closed: that game is closed and $null comes back, so the caller starts one window per player as before
-# (said once). On by default; coop-options.ini local_split = off: $null at once (one window per player). $Launch and
+# (said once). Off unless coop-options.ini says local_split = on (row 439: never seen working in a player's game; after a
+# local co-op start that went to it, players said nothing happened): $null at once (one window per player). $Launch and
 # $Close: tests (a scriptblock starting the game: the process; one closing it). Returns the game's process when it is on.
 $script:KitLocalSplitFile = 'coop-local-split.txt'
 function Get-KitLocalSplitWanted([string]$Kit) {
     $text = ''
     try { $text = [System.IO.File]::ReadAllText((Join-Path $Kit 'coop-options.ini')) } catch { }
-    return ((Get-KitLocalIniValue $text 'local_split') -ne 'off')   # (on by default: only local_split = off turns it off)
+    return ((Get-KitLocalIniValue $text 'local_split') -eq 'on')   # (row 439: off by default, a window per player; only local_split = on tries it)
 }
 # What the game's answer file says: @{ State = 'on' | 'failed' | 'none'; Views; Why }.
 function Read-KitLocalSplitAnswer([string]$Path) {

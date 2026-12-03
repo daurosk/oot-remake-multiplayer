@@ -550,6 +550,10 @@ inline bool PlayersOwn(const TitleMenuRow* row) {
 int RowOf(const TitleMenuLook& look, TitleDo action);
 // The line under Multiplayer's rows for the focused one (the title's hint line, Coop_Live_Hint); nullptr: none.
 const char* MenuHint(TitleDo action);
+// Row 439: the sentence after MenuHint's on Join, Host and Back: where local co-op is (Multiplayer's four rows have no room
+// for it, and Minus does nothing on the pack's title). nullptr: none (Settings, the title's own rows).
+inline constexpr const char* kLocalWayHint = "2-4 players on this PC: in the game, - menu, Local co-op.";
+const char* MenuHintMore(TitleDo action);
 // The pack's labels: 0100 Host, 0101 Join, 0102 Co-op Settings (the older packs' rows too), 0103 Start,
 // 0104 Multiplayer, 0105 Options, 0106 Back. (Continue and New Game rows use the game's own 0001 and 0000.)
 inline constexpr std::array<std::pair<const char*, const char*>, 7> kMenuLabels{{{"0100", "Host"},

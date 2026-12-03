@@ -1188,9 +1188,10 @@ void StepMenu(void* ctx, std::uint64_t screen) {
     {   // (the game's own buttons; on Multiplayer's rows a line under them says what the focused one does)
         if (layout != 0 && g_column.layout != layout) FindColumn(ctx, screen, layout);
         const int f = FocusedIndex(screen);
-        const char* words = sub && f >= 0 && static_cast<std::size_t>(f) < look.count
-                                ? CoopTitleMenu::MenuHint(look.rows[static_cast<std::size_t>(f)].action)
-                                : nullptr;
+        const bool on_row = sub && f >= 0 && static_cast<std::size_t>(f) < look.count;
+        const char* words = on_row ? CoopTitleMenu::MenuHint(look.rows[static_cast<std::size_t>(f)].action) : nullptr;
+        // (row 439: then where local co-op is; its own lookup, so the hint before it keeps its translation)
+        const char* more = on_row ? CoopTitleMenu::MenuHintMore(look.rows[static_cast<std::size_t>(f)].action) : nullptr;
         if (words == nullptr && !sub && CoopPackNotice::DirectOn()) words = CoopPackNotice::kDirectHint;   // (player report 225: solo has no chat box)
         std::string host_line;   // (in a session: who hosts, so the player knows whose save Continue loads)
         if (words == nullptr && !sub && wait_line.empty()) {
@@ -1203,7 +1204,7 @@ void StepMenu(void* ctx, std::uint64_t screen) {
         }
         // (the host's save on its way after a Join here comes first: "Loading Saria's save...", the name is data)
         const std::string said = !wait_line.empty() ? CoopI18n::Tr(wait_line)
-                                 : words != nullptr  ? CoopI18n::Tr(words)
+                                 : words != nullptr  ? CoopI18n::Tr(words) + (more != nullptr ? " " + CoopI18n::Tr(more) : std::string())
                                  : !host_line.empty() ? host_line
                                                       : std::string();
         const bool hint = !said.empty() && layout != 0 && g_column.hint != 0 && SetLiveText(ctx, layout, kHintSlot, said);

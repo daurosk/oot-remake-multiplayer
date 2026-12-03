@@ -1440,3 +1440,21 @@ TEST_CASE("title menu: a player's own settings over the shared kit's, and back i
     CHECK(IniGet(again, "auto_rejoin") == "off");
     CHECK(IniGet(again, "color") == "blue");
 }
+
+TEST_CASE("title menu: Multiplayer's Join, Host and Back hints say where local co-op is (row 439)") {
+    using namespace CoopTitleMenu;
+    // (Multiplayer's four rows have no room for a Local co-op row, and Minus does nothing on the pack's title: a player
+    // looking there for it found only Join and Host)
+    for (TitleDo d : {TitleDo::kJoin, TitleDo::kHost, TitleDo::kBack}) {
+        REQUIRE(MenuHint(d) != nullptr);
+        REQUIRE(MenuHintMore(d) != nullptr);
+        CHECK(std::string(MenuHintMore(d)).find("Local co-op") != std::string::npos);
+        // The whole line on the title's hint pane: within its live text's 160 (title_menu.py LIVE), and no longer than
+        // the Multiplayer page's Host help line (135).
+        const std::size_t whole = std::string(MenuHint(d)).size() + 1 + std::string(MenuHintMore(d)).size();
+        CHECK(whole <= 135);
+    }
+    CHECK(MenuHintMore(TitleDo::kSettings) == nullptr);
+    CHECK(MenuHintMore(TitleDo::kGame) == nullptr);
+    CHECK(MenuHintMore(TitleDo::kMultiplayer) == nullptr);
+}

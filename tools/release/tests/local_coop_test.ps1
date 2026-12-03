@@ -451,9 +451,15 @@ try {
     $global:splitLaunches = 0
     Check ($null -eq (Start-KitLocalSplit $kit $exe1 2 -Launch (& $launchWith "on 2`n") -Close $close)) 'split screen: off with coop-options.ini local_split = off'
     Check ($global:splitLaunches -eq 0) 'split screen off: the game is not started for it'
-    Write-File (Join-Path $kit 'coop-options.ini') "color = red`r`n"   # (no line: on by default, DONE MEANS ON)
-    Check (Get-KitLocalSplitWanted $kit) 'split screen: on by default (no local_split line)'
-    Check ((Read-File (Join-Path $release 'kit\coop-options.ini')) -notmatch '(?m)^local_split') 'the shipped coop-options.ini does not turn split screen off'
+    # Row 439: off by default (a local co-op start opens a window per player; the one-game split was never seen working in a
+    # player's game, and players who pressed 2 said nothing happened). Only local_split = on tries it.
+    Write-File (Join-Path $kit 'coop-options.ini') "color = red`r`n"
+    Check (-not (Get-KitLocalSplitWanted $kit)) 'row 439: split screen off by default (no local_split line): a window per player'
+    $global:splitLaunches = 0
+    Check ($null -eq (Start-KitLocalSplit $kit $exe1 2 -Launch (& $launchWith "on 2`n") -Close $close) -and $global:splitLaunches -eq 0) 'row 439: no local_split line: no split game is started'
+    Check ((Read-File (Join-Path $release 'kit\coop-options.ini')) -notmatch '(?m)^\s*local_split\s*=\s*on') 'row 439: the shipped coop-options.ini does not turn split screen on'
+    Write-File (Join-Path $kit 'coop-options.ini') "color = red`r`nlocal_split = on`r`n"   # (the tests below: split screen asked for)
+    Check (Get-KitLocalSplitWanted $kit) 'split screen: on with coop-options.ini local_split = on'
     Check ($null -eq (Start-KitLocalSplit $kit $exe1 1 -Launch (& $launchWith "on 2`n") -Close $close)) 'split screen: never for one player'
     Write-File $answerFile "failed: an old answer`n"
     $env:LICHII_COOP_PAD = 'kept'

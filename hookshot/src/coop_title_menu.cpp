@@ -1176,6 +1176,16 @@ const char* MenuHint(TitleDo action) {
     return nullptr;
 }
 
+const char* MenuHintMore(TitleDo action) {
+    switch (action) {
+    case TitleDo::kJoin:
+    case TitleDo::kHost:
+    case TitleDo::kBack: return kLocalWayHint;
+    default: break;
+    }
+    return nullptr;
+}
+
 int RowOf(const TitleMenuLook& look, TitleDo action) {
     for (std::size_t i = 0; i < look.count; ++i) {
         if (look.rows[i].action == action) return static_cast<int>(i);

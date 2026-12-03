@@ -1,6 +1,5 @@
 @echo off
-rem "Start Squadala Local Co-op.bat": local co-op on this PC (2 to 4 players: split screen in one game, a controller each;
-rem a window each when the game cannot split) without
+rem "Start Squadala Local Co-op.bat": local co-op on this PC (2 to 4 players: a game window and a controller each) without
 rem pressing a digit while "Start Squadala.bat" starts. It asks once how many players (2 if no key in 10 s), sets
 rem OOT_COOP_LOCAL_PLAYERS (scripts\local-coop.ps1 Read-KitLocalPlayers takes it as the answer) and runs
 rem "Start Squadala.bat", so the update, the game build and every check stay the same. "Start Squadala Local Co-op.bat 3"

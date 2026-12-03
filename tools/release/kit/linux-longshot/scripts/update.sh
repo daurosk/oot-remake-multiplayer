@@ -167,6 +167,21 @@ game_change_text() {
     esac
 }
 
+# 0.13.2 (row 438, as update.ps1's Merge-KitOptions 'options_native_on = 0132'): the native player is turned on again,
+# once. 0.13.0/0.13.1 updates forced 'LICHII_COOP_NATIVE_PLAYER=0'; carrying players needs it on. When the player's
+# data/coop-options.ini has no 'options_native_on = 0132' line, a '=0' / '=off' line becomes '=1' and the marker is
+# added, so a 0 written afterwards stays. A file without the line stays without it (the module's default is on).
+# Runs on every start (start.sh: update.sh --tidy, before the game starts) and after an update: an older kit's
+# updater does not know it.
+native_on_once() {
+    local f=$KIT/data/coop-options.ini
+    local marker='^[[:space:]]*options_native_on[[:space:]]*=[[:space:]]*0132[[:space:]]*$'
+    [[ -f $f ]] || return 0
+    grep -qE "$marker" "$f" && return 0
+    sed -i -E 's/^[[:space:]]*LICHII_COOP_NATIVE_PLAYER[[:space:]]*=[[:space:]]*(0|off)[[:space:]]*$/LICHII_COOP_NATIVE_PLAYER=1/' "$f" || return 1
+    printf '\n# Which one-time changes Update made to this file (0132: the native player turned on again once for 0.13.2;\n# a 0 you write afterwards stays). Leave it as it is.\noptions_native_on = 0132\n' >>"$f"
+}
+
 # Every way in to this kit follows its start file (update.ps1 Update-KitStartLinks on Windows). A menu or desktop entry
 # (*.desktop) or a Steam entry (userdata/<id>/config/shortcuts.vdf) that starts the kit's other start file when that one
 # is gone, or start-oot-coop.sh (the name up to v0.11.3) once this version's MANIFEST.txt no longer has it, now starts
@@ -229,7 +244,7 @@ tidy_start_links() {
 }
 
 if [[ $action == tidy ]]; then
-    [[ -f $KIT/$MARKER ]] || tidy_start_links
+    [[ -f $KIT/$MARKER ]] || { native_on_once || true; tidy_start_links; }
     exit 0
 fi
 
@@ -412,22 +427,8 @@ for rel in "${files[@]}"; do
              { note = "" }
              END { if (add != "") printf "\n%s", add }' "$KIT/$rel" "$new/$rel" >"$work/options.add" || restore
         cat "$work/options.add" >>"$KIT/$rel" || restore
-        # native-off-0130 (as update.ps1's Merge-KitOptions): once, when the new file names 'options_migrated_native =
-        # 0130' and the player's does not, the native player is turned off: an on line ('=1' / '=on') or a line behind
-        # '#' (the module reads none of those, so it was on) becomes 'LICHII_COOP_NATIVE_PLAYER=0', a file without one
-        # gets it; the marker is added, so a 1 written afterwards stays.
-        marker='^[[:space:]]*options_migrated_native[[:space:]]*=[[:space:]]*0130[[:space:]]*$'
-        if grep -qE "$marker" "$new/$rel" && ! grep -qE "$marker" "$KIT/$rel"; then
-            sed -i -E -e 's/^[[:space:]]*LICHII_COOP_NATIVE_PLAYER[[:space:]]*=[[:space:]]*(1|on)[[:space:]]*$/LICHII_COOP_NATIVE_PLAYER=0/'                 -e 's/^[[:space:]]*#[[:space:]]*LICHII_COOP_NATIVE_PLAYER[[:space:]]*=.*$/LICHII_COOP_NATIVE_PLAYER=0/' "$KIT/$rel" || restore
-            grep -qE '^[[:space:]]*LICHII_COOP_NATIVE_PLAYER[[:space:]]*=' "$KIT/$rel" ||
-                printf 'LICHII_COOP_NATIVE_PLAYER=0
-' >>"$KIT/$rel" || restore
-            printf '
-# Which one-time changes Update made to this file (0130: the native player turned off once for 0.13.0).
-# Leave it as it is.
-options_migrated_native = 0130
-' >>"$KIT/$rel" || restore
-        fi
+        # The native player on again once (0.13.2): native_on_once, also run at every start.
+        native_on_once || restore
         continue
     fi
     keep_old "$rel" || restore

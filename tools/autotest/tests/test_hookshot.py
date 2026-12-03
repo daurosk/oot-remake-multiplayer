@@ -2028,7 +2028,7 @@ class LaneFilesTest(unittest.TestCase):
         with open(self.lf.KIT_OPTIONS, "rb") as f:
             active = self.lf._active(f.read())
         keys = [ln.split("=")[0].strip() for ln in active]
-        self.assertEqual(sorted(keys), sorted(["auto_update", "pvp", "options_migrated", "options_migrated_native", "LICHII_COOP_PUPPET", "LICHII_COOP_OBJECTS",
+        self.assertEqual(sorted(keys), sorted(["auto_update", "pvp", "options_migrated", "options_native_on", "LICHII_COOP_PUPPET", "LICHII_COOP_OBJECTS",
                                                "LICHII_COOP_SPAWN", "LICHII_COOP_BOMB_SHARE", "LICHII_COOP_NATIVE_PLAYER"]))
 
     def test_run_says_it_per_game(self):

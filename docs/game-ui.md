@@ -740,6 +740,7 @@ keyboard of its own. These layouts of `Common` can frame one (pane names, kind 1
   has no animations. A part whose root pane is only shown stays closed and is not seen (row 300, 0.12.0). The step
   also shows the screen's own root pane (`f_80229650(layout+0x40)`, layout at `screen+0x28`) only while one of its
   NPC balloons is in front of the camera, and leaves it as it was with none. (checked: disassembly of `f_8022b900`)
+- The step moves (`f_8022a3e0`) and scales (`f_80b49b20`, clamp(16 / distance, 0.75, 1.0)) a part's root pane only while the part is not closed (`0x8022d054` state, `cbz` to `0x8022d3a4`); on the frame it opens a closed part the root keeps its last place and scale. Patch 0069 places it on that frame too. (checked: disassembly)
 - Still to find: the part's own fields (entries `0x88` apart from `+0xc60` / `+0xe60`, an actor handle at `+0x10` /
   `+0x18`), or the request path of the AI node `OneShotRequestBalloonMessage` (`0x84a45f98`, checked). (notes)
 

@@ -1,0 +1,112 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: coop-fetch <coop-fetch@localhost>
+Date: Wed, 2 Dec 2026 23:51:23 -0900
+Subject: [PATCH] Co-op balloon first frame: a speech bubble placed on the
+ frame it opens
+
+The balloon screen's step f_8022b900 moves a balloon part's root pane
+to its speaker (f_8022a3e0) and scales it by distance (f_80b49b20) only
+for a part that is already open; on the frame it opens a closed part
+(main+0x20d058 cbz to main+0x20d3a4: text set, part opened) the root
+pane keeps its last place and scale, for a never-used part the middle
+of the canvas at scale 1. The owner saw the text flash enlarged in the
+middle of the screen as an NPC's bubble came up (local co-op).
+
+nx2/coop_balloon_first.py: C after main+0x20d054 (ldrb w9 = the part's
+state) sends a closed part through the game's own move and scale, and
+C after main+0x20d0ac (the first instruction after the scale call)
+goes on to main+0x20d3a4, the closed part's own path, as shipped. Build
+e0f3ccfa only, words checked. Called from nx2/coop_hooks.py install().
+---
+ nx2/coop_balloon_first.py | 70 +++++++++++++++++++++++++++++++++++++++
+ nx2/coop_hooks.py         |  2 ++
+ 2 files changed, 72 insertions(+)
+ create mode 100644 nx2/coop_balloon_first.py
+
+diff --git a/nx2/coop_balloon_first.py b/nx2/coop_balloon_first.py
+new file mode 100644
+index 00000000..e8ae424a
+--- /dev/null
++++ b/nx2/coop_balloon_first.py
+@@ -0,0 +1,70 @@
++"""Co-op's speech bubbles placed from their first frame (oot-remake-multiplayer's patch 0069, its docs/game-ui.md "The
++balloons").
++
++The balloons over talking actors (BalloonMessage_00, UIBalloonMessageScreen) are 16 parts, each a layout with its own
++open state (part+0x3a: 0 closed, 1 opening, 2 open, 3 closing). The screen's step f_8022b900 walks its balloons (x20, a
++balloon record; x24 its part's record, the part object at [x24]) and, at main+0x20d054, reads the part's state:
++- not closed (main+0x20d05c..0x20d0a8): the part's root pane is moved to the balloon's anchor ([x20+0x20], the speaker's
++  place, x 1920 / y 1080; Longshot's BUBBLE site divides it for the picture's shape) by f_8022a3e0, and scaled by the
++  speaker's distance (clamp(16 / [x20+0x28], 0.75, 1.0)) by f_80b49b20;
++- closed (cbz w9 at main+0x20d058 to main+0x20d3a4): the bubble's text is set (f_8045b970, "T_Text_00") and the part is
++  opened (f_80020d00), but its root pane is neither moved nor scaled.
++So on the frame a bubble opens its root pane is drawn where it last was, at the scale it last had: a part never used
++yet at its layout's place, the middle of the canvas (Pa_BalloonMessage_00 at (0, 0), scale 1: BalloonMessage_00.buil).
++The owner saw it in local co-op (8:9 halves, patch 0047): "the text just appears in the
++middle of the screen really enlarged" for a moment as an NPC's bubble comes up over its head (npc-text-0130).
++
++The fix runs the game's own move and scale for a closed part too, then goes on as the game does for it:
++- C after `ldrb w9, [x8, #0x3a]` (main+0x20d054): a closed part (w9 == 0) gets w9 = 1, so the cbz after it falls
++  through to the move and scale (main+0x20d05c..0x20d0a8: x20 and x24 only, the part read again from [x24]);
++- C after `ldp s0, s1, [x20, #0x50]` (main+0x20d0ac, the first instruction after the scale call): when the part is
++  still closed ([[x24]+0x3a] == 0: the move and the scale do not open it), go to main+0x20d3a4, the cbz's own target,
++  whose first instruction is the same ldp: the closed part's path runs as shipped (its checks, the text, the open).
++The closed path does not read w9, s8 or s9 before setting them (main+0x20d3a4..0x20d830), the only registers the move
++and scale set. A part that is not opened after all (its checks fail) keeps the new place and scale: a closed part is not
++seen. A part that is open runs as shipped. At 16:9 the same: a bubble's first frame is now at its speaker there too.
++
++The words are checked and the build id; another game version leaves both out.
++"""
++
++MAIN = 0x80020000
++BUILD_ID = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348"
++STATE = 0x20d054          # ldrb w9, [x8, #0x3a]: the part's open state
++RESUME = 0x20d0ac         # ldp s0, s1, [x20, #0x50]: right after the scale call
++CLOSED = 0x20d3a4         # the cbz's target: the closed part's path (the same ldp)
++WORDS = ((0x20d050, 0xf9400308),   # ldr x8, [x24]: the part object
++         (0x20d054, 0x3940e909),   # ldrb w9, [x8, #0x3a]
++         (0x20d058, 0x34001a69),   # cbz w9, main+0x20d3a4
++         (0x20d05c, 0x2d442688),   # ldp s8, s9, [x20, #0x20]: the anchor
++         (0x20d074, 0x97fff4db),   # bl main+0x20a3e0 (f_8022a3e0): the root pane moved there
++         (0x20d084, 0x1e201940),   # fdiv s0, s10, s0: 16 / distance
++         (0x20d0a8, 0x9424729e),   # bl main+0xb29b20 (f_80b49b20): the root pane's scale
++         (0x20d0ac, 0x2d4a0680),   # ldp s0, s1, [x20, #0x50]
++         (0x20d3a4, 0x2d4a0680))   # ldp s0, s1, [x20, #0x50]: the closed path's first
++TEXT_STATE = ("{ if ((uint32_t)c->x[9] == 0) c->x[9] = 1; }"
++              "   /* (nx2/coop_balloon_first.py: a closed part is placed too) */")
++TEXT_RESUME = ("{ const uint64_t coop_part = *(uint64_t *)A64_PTR(c->x[24]); "
++               "if (coop_part && *(uint8_t *)A64_PTR(coop_part + 0x3a) == 0) goto L_%08x; }"
++               "   /* (nx2/coop_balloon_first.py: then the closed part's own path) */") % (MAIN + CLOSED)
++
++
++def install(lifter, img, build_id):
++    """Both sites into lifter.after; nothing when the build or a word differs. Returns 1 when they went in."""
++    if build_id != BUILD_ID:
++        print("co-op balloon first frame: build %s is not %s: left out" % (build_id or "?", BUILD_ID))
++        return 0
++    for off, want in WORDS:
++        try:
++            have = img.word(MAIN + off)
++        except Exception:
++            have = None
++        if have != want:
++            print("co-op balloon first frame: main+%#x holds %s, not %08x: left out" % (
++                off, "?" if have is None else "%08x" % have, want))
++            return 0
++    for off, text in ((STATE, TEXT_STATE), (RESUME, TEXT_RESUME)):
++        pc = MAIN + off
++        lifter.after[pc] = (lifter.after[pc] + "\n" if pc in lifter.after else "") + text
++    print("co-op balloon first frame: at main+%#x and main+%#x (a bubble's part placed on the frame it opens)" % (
++        STATE, RESUME))
++    return 1
+diff --git a/nx2/coop_hooks.py b/nx2/coop_hooks.py
+index b54d3307..4869ef43 100644
+--- a/nx2/coop_hooks.py
++++ b/nx2/coop_hooks.py
+@@ -85,4 +85,6 @@ def install(lifter, img, build_id):
+     coop_copy_prompt.install(lifter, img, build_id)
+     import coop_copy_guide   # (patch 0063: another player's real Player leaves the control guide to our Link)
+     coop_copy_guide.install(lifter, img, build_id)
++    import coop_balloon_first   # (patch 0069: a speech bubble placed from the frame it opens)
++    coop_balloon_first.install(lifter, img, build_id)
+     return len(FRAME_SITES) + 1

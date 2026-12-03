@@ -230,6 +230,8 @@ jobs:
         run: python tools/hookshot/tests/test_exefs_patches.py -v
       - name: Puppet bow guard (Longshot patch 0038) tests
         run: python tools/hookshot/tests/test_puppet_bow_guard.py -v
+      - name: Speech bubble placed on its first frame (Longshot patch 0069) tests
+        run: python tools/hookshot/tests/test_balloon_first.py -v
       - name: This PC's pad numbers (Longshot patch 0050) tests
         run: python tools/hookshot/tests/test_pad_numbers.py -v
       - name: Native copies' contact guard (Longshot patch 0053) tests

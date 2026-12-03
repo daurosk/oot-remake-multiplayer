@@ -123,6 +123,21 @@ try {
     [System.IO.File]::WriteAllText($opt, "# server_allow = 9.9.9.9`r`n")
     $a = Read-KitServerAccess $opt
     Check ($a.Allow -eq '' -and $a.Bind -eq '') 'server_allow behind # is off'
+    # 0.13.2 (row 438): Update-KitNativeOnce turns a forced '=0' on once at the start; a later 0 stays.
+    [System.IO.File]::WriteAllText($opt, "LICHII_COOP_PUPPET=1`r`nLICHII_COOP_NATIVE_PLAYER=0`r`noptions_migrated_native = 0130`r`n")
+    $said = Update-KitNativeOnce $opt
+    $o = Read-KitOptions $opt 6>$null
+    $txt = [System.IO.File]::ReadAllText($opt)
+    Check ($o['LICHII_COOP_NATIVE_PLAYER'] -eq '1' -and $txt -match '(?m)^options_native_on = 0132\r$' -and $said -match 'on again' -and
+        -not ($txt -match "[^\r]`n")) "native once: a forced =0 becomes =1, the marker added, CRLF kept [$said]"
+    [System.IO.File]::WriteAllText($opt, ($txt -replace 'LICHII_COOP_NATIVE_PLAYER=1', 'LICHII_COOP_NATIVE_PLAYER=0'))
+    $said = Update-KitNativeOnce $opt
+    Check ((Read-KitOptions $opt 6>$null)['LICHII_COOP_NATIVE_PLAYER'] -eq '0' -and -not $said) 'native once: once only (a later 0 stays 0)'
+    [System.IO.File]::WriteAllText($opt, "LICHII_COOP_PUPPET=1`r`n")
+    $said = Update-KitNativeOnce $opt
+    $txt = [System.IO.File]::ReadAllText($opt)
+    Check (-not $said -and $txt -notmatch 'NATIVE_PLAYER' -and $txt -match 'options_native_on = 0132') 'native once: no line stays without one (the module default is on), the marker added'
+    Check ((Update-KitNativeOnce (Join-Path $env:TEMP 'no-such-coop-options.ini')) -eq '') 'native once: no file, nothing'
     Check ($a.Pvp) 'no pvp line: PvP is on (row 309: on by default)'
     # pvp (the host's server only): read for the server, never set for the emulator.
     [System.IO.File]::WriteAllText($opt, "pvp = on`r`nLICHII_COOP_PUPPET=1`r`n")

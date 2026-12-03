@@ -335,6 +335,8 @@ public static class KitNoActivate {
 # (LICHII_COOP_COLOR, which the pack step below puts on your own Link) among them. A file of the kit is passed
 # by its full path.
 function Set-KitOptionVariables {
+    $nativeOnce = Update-KitNativeOnce (Join-Path $kit 'coop-options.ini')   # (kit-paths.ps1: 0.13.2, once)
+    if ($nativeOnce) { Write-Host $nativeOnce }
     $options = Read-KitOptions (Join-Path $kit 'coop-options.ini')
     foreach ($key in $options.Keys) {
         $value = $options[$key]

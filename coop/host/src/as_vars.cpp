@@ -29,11 +29,11 @@ struct Layout {
   std::uint64_t bound;     // B = [AS + bound]
   std::uint64_t own;       // [AS + own]: u32 count, then the values
   std::uint64_t stride;    // bytes a value
-  bool source = true;      // row 324: the s32 lookup (0x37b82b0) has no source step
 };
 constexpr Layout kF32{as_addr::kVtF32Address, as_addr::kF32Address, 0xd8, 0xe0, 0xc8, 0xd0, 0x88, 0xb8, 0x28, 4};
 constexpr Layout kBool{as_addr::kVtBoolAddress, as_addr::kBoolAddress, 0x108, 0x110, 0xf8, 0x100, 0x90, 0xc0, 0x30, 1};
-constexpr Layout kS32{as_addr::kVtS32Address, as_addr::kS32Address, 0, 0, 0, 0, 0x80, 0xb0, 0x20, 4, false};
+// hold-c: the s32 group's own lookup (0x37ba5e0), the same steps as the two above, each field one group earlier.
+constexpr Layout kS32{as_addr::kVtS32Address, as_addr::kS32Address, 0x78, 0x80, 0x68, 0x70, 0x78, 0xa8, 0x18, 4};
 constexpr std::uint64_t kSource = 0xf8;
 constexpr std::uint64_t kLinkedAs = 0xd0;  // 4 linked AS pointers
 constexpr int kMaxLinks = 8;               // the game follows links without a limit; a loop gives nothing here
@@ -43,7 +43,7 @@ std::optional<std::uint64_t> value_address(GameMemory& memory, std::uint64_t as,
                                            const Layout& l) {
   for (int hop = 0; hop <= kMaxLinks; ++hop) {
     if (!vt_is(memory, as, l.vt_slot, l.function)) return std::nullopt;
-    const auto source = l.source ? read_u64(memory, as + kSource) : std::optional<std::uint64_t>(0);
+    const auto source = read_u64(memory, as + kSource);
     if (!source) return std::nullopt;
     if (*source != 0) {
       const auto n = read_u32(memory, *source + l.source_flag_count);
@@ -105,14 +105,15 @@ std::optional<std::int32_t> as_var_handle(GameMemory& memory, std::uint64_t as, 
 }
 
 std::optional<std::int32_t> as_var_handle(GameMemory& memory, std::uint64_t as, std::string_view name, AsVarKind kind) {
-  // 0x37b9e80 (floats) / 0x37ba140 (bools) / 0x37b9b70 (s32, row 324).
+  // 0x37b9e80 (floats) / 0x37ba140 (bools) / 0x37b98e0 (s32, row 324, hold-c).
   struct Kind {
     std::uint64_t vt_slot, function, resource_slot, resource_function, count_at;
   };
   const Kind k = kind == AsVarKind::boolean ? Kind{as_addr::kVtBoolHandle, as_addr::kBoolHandle,
                                                    as_addr::kResourceVtBoolTable, as_addr::kBoolHandleTable, 0x20}
                  : kind == AsVarKind::s32   ? Kind{as_addr::kVtS32Handle, as_addr::kS32Handle,
-                                                 as_addr::kResourceVtS32Table, as_addr::kS32HandleTable, 0x10}
+                                                 as_addr::kResourceVtS32Table, as_addr::kS32HandleTable,
+                                                 as_addr::kS32NameGroup}
                                             : Kind{as_addr::kVtF32Handle, as_addr::kF32Handle,
                                                    as_addr::kResourceVtF32Table, as_addr::kF32HandleTable, 0x18};
   if (!vt_is(memory, as, k.vt_slot, k.function)) return std::nullopt;

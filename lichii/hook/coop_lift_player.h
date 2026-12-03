@@ -427,6 +427,26 @@ public:
 private:
     std::uint8_t step_ = 0;
 };
+// throw-up-fable-2 (owner rc0130-cand cd044db67: "throwing just sends straight up"). The game's throw of a Liftable is
+// ONE rigid-body velocity (its thrown state, main+0x2f9a490 -> main+0x12dbe0: reports/throw-up-fable.md section 2). A
+// Player keeps that speed only while its own action AI is in the air: on the ground its controller's wanted speed
+// (0 with the sticks off) is put over the flat part. A held Link sits on the head of the carrier's real Player (A
+// 11119: 4 cm flat, 1.14 m above it), and that body stayed there through the throw, so the released Link stood on it
+// at once: B shows 'Land' before any 'Fall' at every release, and A 13020 names the landing 0.52 m ABOVE the hands
+// with our Liftable still in its thrown state 6: the up part flew, the flat part was gone. So the frame the carrier's
+// Lifter lets go of our thrown Link, that real Player is taken out from under it (the park every real Player has:
+// above its place, its look donor stands in, whose body is never our carrier's floor: row 399) and kept there until
+// the throw is over. `was`: kept clear last frame; `carrier_thrown`: it is our carrier and our carry is thrown;
+// `released_now`: its Lifter let go of our Link in this throw, this frame.
+inline bool ThrownClear(bool was, bool carrier_thrown, bool released_now) {
+    return carrier_thrown && (was || released_now);
+}
+// The calls of one throw of our Link (the game's throw, kind, set-up, note, reset, then the setter of the park above):
+// it starts only on a director frame with room for all of them, so the let-go and the park are never a frame apart.
+inline constexpr int kThrowCalls = 6;
+inline bool ThrowFits(int calls_made, int calls_a_frame) { return calls_made + kThrowCalls <= calls_a_frame; }
+// The log-only trace of a throw (reports/throw-up-fable.md section 4): lines said after each release, one a frame.
+inline constexpr std::uint32_t kThrowTraceFrames = 45;
 // carry-hold-rc13 (row 430): frames a real Player is live on its place after an unpark before its Lifter is asked to
 // lift (the unpark's put and its landing first: rc13 B 7210 -> 7214 'was Land', the game's drop at 7219).
 inline constexpr std::uint32_t kCarrierReadyFrames = 12;

@@ -3168,6 +3168,25 @@ TEST_CASE("third_hold::ThrowVector: the game's throw sizes are kept, only the he
     CHECK(block.find("th::ThrowVector(game, measured)") != std::string::npos);
 }
 
+TEST_CASE("third_hold::ThrownClear: the carrier's real Player is out from under our thrown Link until the throw ends") {
+    using CoopLiftPlayer::third_hold::ThrownClear;
+    // Not before the release: held, or thrown with its Lifter still holding.
+    CHECK_FALSE(ThrownClear(false, true, false));
+    // The frame its Lifter lets go of our thrown Link: clear, and kept every frame of the flight.
+    CHECK(ThrownClear(false, true, true));
+    CHECK(ThrownClear(true, true, false));
+    // The throw is over (landed, blocked, freed, another carrier, disconnected): back, also on a release frame.
+    CHECK_FALSE(ThrownClear(true, false, false));
+    CHECK_FALSE(ThrownClear(false, false, true));
+    CHECK(CoopLiftPlayer::third_hold::kThrowTraceFrames == 45);
+    // A throw starts only on a frame with room for all of its calls (8 a frame: after at most 2 others).
+    using CoopLiftPlayer::third_hold::ThrowFits;
+    CHECK(ThrowFits(0, 8));
+    CHECK(ThrowFits(2, 8));
+    CHECK_FALSE(ThrowFits(3, 8));
+    CHECK_FALSE(ThrowFits(8, 8));
+}
+
 TEST_CASE("third_hold::SelfThrow: the game's throw, then its own steps while still held") {
     using T = CoopLiftPlayer::third_hold::SelfThrow;
     T t;

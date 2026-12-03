@@ -5633,9 +5633,73 @@ TEST_CASE("native moves: the real Player is kept and parked while their puppet s
     // up on others screens"): the game stops running the real Player (its state is no longer 'present', not a delete's)
     // while their target wants it shown (a pick-up). Their donor stands in from the next frame on, the real Player is
     // not drawn, and nothing is created or deleted; once the game runs it again it settles, then is drawn.
-    g.guest.Set(kActor + addr::kActorState, std::uint32_t{6});
+    // pickup-invis-fable-2 (owner cd044db67, game-out-A 12129-12207): a suspend of a frame or two (the game's own,
+    // right after its Lifter takes a thing; it wakes by itself) changes nothing: still the body drawn, no stand-in.
+    g.guest.Set(kActor + addr::kActorState, std::uint32_t{5});
+    for (std::uint32_t i = 0; i + 1 < Director::kNativeSuspendFrames; ++i) {
+        take(FrameBlocks(d, g, now += 33, heaps));
+        CHECK(drawn());
+        CHECK(player().phase == Phase::live);
+    }
+    g.guest.Set(kActor + addr::kActorState, std::uint32_t{addr::kStatePresent});
+    for (int i = 0; i < 3; ++i) {
+        take(FrameBlocks(d, g, now += 33, heaps));
+        CHECK(drawn());
+        CHECK(d.LiveMask() == (1u << 1));
+    }
+    CHECK(std::count_if(log.begin(), log.end(), [](const std::string& l) {
+              return l.find("is not run by the game") != std::string::npos;
+          }) == 0);
+    CHECK(std::count_if(log.begin(), log.end(), [](const std::string& l) {
+              return l.find("P1 real Player was suspended by the game for 9 frame(s) and runs again: left as it was "
+                            "(on its first suspended frame: state 5, request word ") != std::string::npos;
+          }) == 1);
+    // One frame: nothing either. And frames with the game's own wake pending (no reason, request 0x200000) do not
+    // count: kNativeSuspendFrames + 5 of them change nothing.
+    g.guest.Set(kActor + addr::kActorState, std::uint32_t{5});
+    take(FrameBlocks(d, g, now += 33, heaps));
+    CHECK(drawn());
+    g.guest.Set(kActor + addr::kActorRequest, std::uint32_t{addr::kRequestWake});
+    for (std::uint32_t i = 0; i < Director::kNativeSuspendFrames + 5; ++i) {
+        take(FrameBlocks(d, g, now += 33, heaps));
+        CHECK(drawn());
+    }
+    g.guest.Set(kActor + addr::kActorRequest, std::uint32_t{0});
+    g.guest.Set(kActor + addr::kActorState, std::uint32_t{addr::kStatePresent});
+    take(FrameBlocks(d, g, now += 33, heaps));
+    CHECK(drawn());
+    CHECK(std::count_if(log.begin(), log.end(), [](const std::string& l) {
+              return l.find("is not run by the game") != std::string::npos;
+          }) == 0);
+    // (pickup-invis-fable-3) The rule itself: the wake-pending case is state 5 + no reason + the wake bit, nothing
+    // else; it ends at kNativeWakeFrames; any other state than 5 is the reaction at once.
+    CHECK(Director::NativeWaking(5, true, addr::kRequestWake));
+    CHECK_FALSE(Director::NativeWaking(5, true, addr::kRequestWake | 0x400));
+    CHECK_FALSE(Director::NativeWaking(5, true, 0));
+    CHECK_FALSE(Director::NativeWaking(5, false, addr::kRequestWake));
+    CHECK_FALSE(Director::NativeWaking(6, true, addr::kRequestWake));
+    CHECK_FALSE(Director::NativeOffLong(5, 1, Director::kNativeWakeFrames - 1));
+    CHECK(Director::NativeOffLong(5, 1, Director::kNativeWakeFrames));
+    CHECK_FALSE(Director::NativeOffLong(5, Director::kNativeSuspendFrames - 1, Director::kNativeSuspendFrames - 1));
+    CHECK(Director::NativeOffLong(5, Director::kNativeSuspendFrames, Director::kNativeSuspendFrames));
+    CHECK(Director::NativeOffLong(6, 1, 1));
+    CHECK_FALSE(Director::NativeOffLong(addr::kStatePresent, 0, 0));
+    // A long one with a reason set: 9 frames nothing, from frame kNativeSuspendFrames on their donor stands in (the
+    // whole reaction, once; 11 frames and more: still once).
+    g.guest.Set(kActor + addr::kActorRequest, std::uint32_t{0x400});
+    g.guest.Set(kActor + addr::kActorState, std::uint32_t{5});
+    for (std::uint32_t i = 0; i + 1 < Director::kNativeSuspendFrames; ++i) {
+        take(FrameBlocks(d, g, now += 33, heaps));
+        CHECK(drawn());
+    }
+    CHECK(std::count_if(log.begin(), log.end(), [](const std::string& l) {
+              return l.find("is not run by the game") != std::string::npos;
+          }) == 0);
     take(FrameBlocks(d, g, now += 33, heaps));
     CHECK_FALSE(drawn());
+    take(FrameBlocks(d, g, now += 33, heaps));
+    CHECK_FALSE(drawn());
+    g.guest.Set(kActor + addr::kActorState, std::uint32_t{6});
     for (int i = 0; i < 30; ++i, now += 33) {   // (a whole pick-up: their donor, every frame)
         take(FrameBlocks(d, g, now, heaps));
         CHECK_FALSE(drawn());
@@ -5643,7 +5707,12 @@ TEST_CASE("native moves: the real Player is kept and parked while their puppet s
         CHECK(player().phase == Phase::live);
     }
     CHECK(std::count_if(log.begin(), log.end(), [](const std::string& l) {
-              return l.find("P1 real Player is not run by the game (state 6, shown") != std::string::npos;
+              return l.find("is not run by the game") != std::string::npos;
+          }) == 1);
+    CHECK(std::count_if(log.begin(), log.end(), [](const std::string& l) {
+              return l.find("P1 real Player is not run by the game (state 5, request word 0x400, suspend reasons 0x1") !=
+                         std::string::npos &&
+                     l.find(", shown; frame 10 of it, on its first: state 5, request word 0x400") != std::string::npos;
           }) == 1);
     g.guest.Set(kActor + addr::kActorState, std::uint32_t{addr::kStatePresent});
     take(FrameBlocks(d, g, now += 33, heaps));
@@ -5656,6 +5725,29 @@ TEST_CASE("native moves: the real Player is kept and parked while their puppet s
     CHECK(std::count_if(log.begin(), log.end(), [](const std::string& l) {
               return l.find("P1 real Player is run by the game again") != std::string::npos;
           }) == 1);
+    // Another state than the suspend (6): the reaction on its first frame, as before.
+    g.guest.Set(kActor + addr::kActorRequest, std::uint32_t{0});
+    g.guest.Set(kActor + addr::kActorState, std::uint32_t{6});
+    take(FrameBlocks(d, g, now += 33, heaps));
+    CHECK_FALSE(drawn());
+    CHECK(std::count_if(log.begin(), log.end(), [](const std::string& l) {
+              return l.find("P1 real Player is not run by the game (state 6, ") != std::string::npos;
+          }) == 1);
+    // (rca-review-fable) Their donor stands in; the state then turns 5 with low counts: still not run, no 'run
+    // again' line and not drawn, until it is 'present'.
+    g.guest.Set(kActor + addr::kActorState, std::uint32_t{5});
+    for (int i = 0; i < 3; ++i) {
+        take(FrameBlocks(d, g, now += 33, heaps));
+        CHECK_FALSE(drawn());
+    }
+    CHECK(std::count_if(log.begin(), log.end(), [](const std::string& l) {
+              return l.find("P1 real Player is run by the game again") != std::string::npos;
+          }) == 1);
+    g.guest.Set(kActor + addr::kActorState, std::uint32_t{addr::kStatePresent});
+    take(FrameBlocks(d, g, now += 33, heaps));
+    CHECK(std::count_if(log.begin(), log.end(), [](const std::string& l) {
+              return l.find("P1 real Player is run by the game again (state 4)") != std::string::npos;
+          }) == 2);
 }
 
 TEST_CASE("row 381: a real Player settles while its own command is not a stand-and-move one") {

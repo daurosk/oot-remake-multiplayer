@@ -174,11 +174,30 @@ struct Plan {
 };
 Plan PlanHearts(const std::vector<int>& quarters);
 
-// HeartGauge's frame for 1..4 quarters on an animation with this last frame. The game's damage path gives 0..3 (a
-// fill up to 1/4 -> 0, up to 1/2 -> 1, up to 3/4 -> 2, more -> 3); the HUD probe's first run read a last frame of 100
-// on the part heart's own layout, quarters at 25, 50, 75, 100. Both are kept: a short animation takes the game's
-// 0..3, a long one the fraction of its length.
+// HeartGauge's frame for 1..4 quarters on an animation with this last frame. The animation runs from a FULL heart at
+// frame 0 to an EMPTY one at its last frame (PaHeartGaugeChildGauge_00's keys: 1.0 at 0, 0.0 at 100, a straight line;
+// GlowGauge is its mirror), and the game rests its own part heart at last - GlowGauge's frame, GlowGauge at fraction x
+// last (main+0x33bc8f0 and main+0x33bc830): last x (1 - quarters / 4), so 75, 50, 25, 0 of 100. (It was last x
+// quarters / 4, a guess from the length alone: 3/4 drew as 1/4 and 1/4 as 3/4, the owner's rc0130-cand shot.) 0 with
+// no last frame read. GlowGauge stands at the real life's fraction x its last frame, at rest too (main+0x1011760 from
+// the draw's rest branch 0x2d7e6c): GlowGaugeFrame.
 float GaugeFrame(int quarters, std::int32_t last_frame);
+float GlowGaugeFrame(int quarters, std::int32_t last_frame);
+
+// A hit as the game shows it (reports/hearts-fable-2.md section 3; the gauge's step main+0x17de20, its draw 0x2d7070):
+// on a drop the SHOWN life (float quarters, gauge+0x750) is set to the OLD life (0x17e38c: w21, read from +0x754 at
+// 0x17de60 before 0x17e37c stores the new life there), held kHitHoldMs (+0x764 = 30 frames, 0x17e304-0x17e328), then
+// eased down to the real life (0x17e1f0-0x17e298): t = 1 - 0.85^frames, shown + t x (real - shown) - frames x 0.001,
+// never below real. While it is above, the part heart stands at the shown life's heart with HeartGauge at the shown
+// fraction, GlowGauge at the REAL fraction in that heart (0 when the real life is in an earlier heart), GlowState 1 and
+// Glow stopped at 0 (0x2d77f8-0x2d78c8, 0x2d7c04-0x2d7c74, vtable +0x60 = 0x2d5eb0).
+inline constexpr std::uint64_t kHitHoldMs = 1000;   // 30 frames at 30 a second
+inline constexpr float kHitGlowState = 1.0f;        // GlowState while the shown life is above the real (0x2d5eb0, w1 = 1)
+float EaseShown(float shown, int real, float frames);
+// The heart a (shown) life in quarters stands on: its last heart with anything in it (0 for none); and that life's fill
+// of heart `heart` (0..1).
+int ShownHeart(float life);
+float FillOf(float life, int heart);
 
 // Low life, as the game's own pinching hearts start (the original game's rule, Health_IsCritical: at most 1 heart left
 // with up to 5, 1 1/2 with up to 10, 2 with up to 15, 2 3/4 above; not read from this game yet). Nothing left (0) is
@@ -190,7 +209,10 @@ int GlowHeart(int was_quarters, int now_quarters, int hearts);
 // round again (`loop`).
 float PlayedFrame(std::uint64_t ms, std::int32_t last, bool loop);
 inline constexpr std::uint64_t kGlowMs = 600;     // a glow's time when its animation has no last frame we could read
-inline constexpr float kGlowState = 3.0f;         // GlowState while glowing (f_833dc830)
+// GlowState while a RISE glows: main+0x33bc830 (vtable 0x4be1298 +0x68) sets GlowState 3, plays HeartNoticeLoop and
+// stops Glow at 0; the game calls it only for the item heal preview (0x17e90c-0x17eb34), never on a hit. Ours keeps
+// GlowState 3 with Glow played for a rise only (the game's heal side is not read); a drop uses kHitGlowState.
+inline constexpr float kGlowState = 3.0f;
 
 // Row 379 (one-frame flash): every show and hide of our panes goes through NextShow (coop_show_step.h: own alpha 0
 // while still visible, hidden at the next step, so a re-shown pane's one stale frame draws nothing).
@@ -252,6 +274,9 @@ private:
         std::uint64_t pane = 0;
         std::uint64_t base = 0, heart = 0, gauge = 0;   // its animations
         std::int32_t gauge_last = 0;
+        std::uint64_t glow_gauge = 0;                   // the part heart's GlowGauge (0: not there or a whole heart)
+        std::int32_t glow_gauge_last = 0;
+        float glow_gauge_at = -1.0f;
         std::uint64_t glow_state = 0, glow = 0, pinch = 0;   // the glow and pinch animations (0: not there)
         std::int32_t glow_last = -1, pinch_last = -1;
         float glow_state_at = -1.0f, glow_at = -1.0f, pinch_at = -1.0f;
@@ -284,8 +309,9 @@ private:
     // Row 379: a pane shown or hidden as NextShow says, `shown` and its own `alpha` kept with it.
     static void ShowPane(Game& game, std::uint64_t pane, int& shown, float& alpha, bool want);
     void Set(Game& game, Pane& p, int state, float frame, const std::array<float, 2>& at, float alpha);
+    // `hit`: the shown life is above the real one (kHitGlowState, Glow at 0), over `glowing`.
     void Effects(Game& game, Pane& p, bool glowing, std::uint64_t glow_ms, bool pinch, std::uint64_t now_ms,
-                 bool defence);
+                 bool defence, bool hit = false);
     static void StopAt(Game& game, std::uint64_t anim, float& had, float frame);
     // A line at height `y` (its middle), left-aligned at kLabelLeft and fitted to kLabelRoom.
     void SetLabel(Game& game, std::size_t index, const std::string& text, float y, float alpha,
@@ -307,8 +333,11 @@ private:
     struct Glow {
         std::string who;          // whose life it was (another player in the slot: no glow for the move)
         int life = -1;            // their last life in quarters, -1 none
-        int heart = -1;           // glowing on this heart since `since`
+        int heart = -1;           // glowing on this heart since `since` (a rise only)
         std::uint64_t since = 0;
+        float shown = -1.0f;      // a drop: the shown life in quarters while above `life` (EaseShown), -1 none
+        std::uint64_t hold_until = 0, eased_at = 0;
+        std::string said;         // the part heart's last log line (one per change)
     };
     std::array<Glow, kSlots> glows_{};
     std::array<Label, kSlots + 2> labels_{};   // then "+N", then our own line

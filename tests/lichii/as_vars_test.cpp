@@ -109,8 +109,9 @@ TEST_CASE("as-vars writer: a character's AS gets each name's handle once, then t
     m.Word(vt + 0x88, 0xb00500);
     m.Word(vt + 0x2f8, 0xf32400);
     m.Word(vt + 0x300, 0xb00400);
-    m.Word(vt + 0x78, 0x532500);   // row 324: s32 set
-    m.Word(vt + 0x2f0, 0x532400);  // row 324: s32 name lookup
+    m.Word(vt + 0x70, 0x532500);   // row 324: s32 set (hold-c: the s32 group's slots, not vt+0x78 / vt+0x2f0)
+    m.Word(vt + 0x2e8, 0x532400);  // row 324: s32 name lookup
+    static_assert(CoopAsVars::kVtS32Set == 0x70 && CoopAsVars::kVtS32Handle == 0x2e8);
     m.Word(block, 0);
     const auto read = m.Reader();
     const CoopAsVars::Writer::Write write = [&m](std::uint64_t at, const void* in, std::size_t size) {
@@ -197,7 +198,7 @@ TEST_CASE("as-vars writer: a character's AS gets each name's handle once, then t
     CHECK(look->x0 == as + 0x800);
 }
 
-TEST_CASE("as-vars writer: WaitServiceType (the idle fidget's pick) is written by vt+0x78 when sent (row 324)") {
+TEST_CASE("as-vars writer: WaitServiceType (the idle fidget's pick) is written by the s32 setter when sent (row 324)") {
     Memory m;
     constexpr std::uint64_t actor = 0x10000, comps = 0x11000, comp = 0x12000, inner = 0x13000, ctl = 0x14000;
     constexpr std::uint64_t as = 0x15000, vt = 0x16000, block = 0x17000;
@@ -209,10 +210,10 @@ TEST_CASE("as-vars writer: WaitServiceType (the idle fidget's pick) is written b
     m.Word(as, vt);
     m.Word(vt + 0x80, 0xf32500);
     m.Word(vt + 0x88, 0xb00500);
-    m.Word(vt + 0x78, 0x532500);
+    m.Word(vt + 0x70, 0x532500);
     m.Word(vt + 0x2f8, 0xf32400);
     m.Word(vt + 0x300, 0xb00400);
-    m.Word(vt + 0x2f0, 0x532400);
+    m.Word(vt + 0x2e8, 0x532400);
     m.Word(block, 0);
     const auto read = m.Reader();
     const CoopAsVars::Writer::Write write = [&m](std::uint64_t at, const void* in, std::size_t size) {
@@ -304,10 +305,10 @@ TEST_CASE("as-vars writer: Move's other variables (the full-stick run's rate, ro
     m.Word(as, vt);
     m.Word(vt + 0x80, 0xf32500);
     m.Word(vt + 0x88, 0xb00500);
-    m.Word(vt + 0x78, 0x532500);
+    m.Word(vt + 0x70, 0x532500);
     m.Word(vt + 0x2f8, 0xf32400);
     m.Word(vt + 0x300, 0xb00400);
-    m.Word(vt + 0x2f0, 0x532400);
+    m.Word(vt + 0x2e8, 0x532400);
     m.Word(block, 0);
     const auto read = m.Reader();
     const CoopAsVars::Writer::Write write = [&m](std::uint64_t at, const void* in, std::size_t size) {

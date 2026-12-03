@@ -147,7 +147,7 @@ TEST_CASE("as vars: a name the AS does not have sends 0, no AS gives nothing") {
   CHECK_FALSE(read_as_vars(m, 0, memo));
 }
 
-TEST_CASE("as vars: WaitServiceType, the idle fidget's pick, by the game's s32 lookup (row 324)") {
+TEST_CASE("as vars: the s32 ones by the game's s32 group, LiftableType and WeaponType (row 324, hold-c)") {
   FakeMemory m;
   make_as(m);
   AsVarsMemo none;
@@ -156,44 +156,73 @@ TEST_CASE("as vars: WaitServiceType, the idle fidget's pick, by the game's s32 l
   CHECK(none.s32[0] == -2);         // no s32 lookup in this AS's vtable: nothing sent, never a guessed 0
   CHECK_FALSE(before->ints);
   const std::uint64_t b = FakeMemory::kBase;
+  // hold-c: the s32 group is the name table's second (+0x08), with its own slots; the slots one group on
+  // (vt+0x2f0 ..., table +0x10: no names in the Player's AS) were asked before and gave -1 for every name.
+  static_assert(as_addr::kVtS32Handle == 0x2e8 && as_addr::kVtS32Address == 0x128 && as_addr::kVtS32Get == 0x1d0 &&
+                as_addr::kVtS32Set == 0x70 && as_addr::kResourceVtS32Table == 0xb0 && as_addr::kS32NameGroup == 0x08);
+  static_assert(as_addr::kS32Handle == 0x37b98e0 && as_addr::kS32HandleTable == 0x37bd4e0 &&
+                as_addr::kS32Address == 0x37ba5e0 && as_addr::kS32Get == 0x37bb2c0);
   m.put_u64(kVt + as_addr::kVtS32Handle, b + as_addr::kS32Handle);
   m.put_u64(kVt + as_addr::kVtS32Address, b + as_addr::kS32Address);
   m.put_u64(kVt + as_addr::kVtS32Get, b + as_addr::kS32Get);
   m.put_u64(kResVt + as_addr::kResourceVtS32Table, b + as_addr::kS32HandleTable);
-  m.put_u16(kTable + 0x10, 2);  // s32 count
-  m.put_u16(kTable + 0x12, 8);  // s32 names from entry 8
+  m.put_u16(kTable + 0x00, 1);  // the 8-byte group: WaitServiceType is one of these in the game, not an s32
+  m.put_u16(kTable + 0x02, 7);
+  m.put_u16(kTable + 0x08, 2);  // s32 count
+  m.put_u16(kTable + 0x0a, 8);  // s32 names from entry 8
+  m.put_u16(kTable + 0x10, 0);  // the next 4-byte group: no names
+  m.put_u16(kTable + 0x12, 10);
   std::uint32_t at = 0x200;
-  for (const char* s : {"CutComboPattern", "WaitServiceType"}) {
+  int entry = 7;
+  for (const char* s : {"WaitServiceType", "WeaponType", "LiftableType"}) {
     const std::string name = s;
     m.put(kStrings + at, name.c_str(), name.size() + 1);
-    m.put_u32(kTable + 0x38 + 4 * (8 + (name == "WaitServiceType" ? 1 : 0)), at);
+    m.put_u32(kTable + 0x38 + 4 * static_cast<std::uint64_t>(entry++), at);
     at += static_cast<std::uint32_t>(name.size() + 1);
   }
-  for (const std::uint64_t off : {0x80ull, 0xb0ull}) m.put_u64(kAs + off, 0);
+  for (const std::uint64_t off : {0x78ull, 0xa8ull, 0xf8ull}) m.put_u64(kAs + off, 0);
   constexpr std::uint64_t kInts = 0x900e0000;
-  m.put_u64(kAs + 0x20, kInts);
+  m.put_u64(kAs + 0x18, kInts);
   m.put_u32(kInts, 2);
-  m.put_u32(kInts + 4, 7);   // CutComboPattern
-  m.put_u32(kInts + 8, 3);   // WaitServiceType
-  CHECK(as_var_handle(m, kAs, "WaitServiceType", AsVarKind::s32) == 1);
+  m.put_u32(kInts + 4, 7);   // WeaponType
+  m.put_u32(kInts + 8, 3);   // LiftableType
+  CHECK(as_var_handle(m, kAs, "LiftableType", AsVarKind::s32) == 1);
+  CHECK(as_var_handle(m, kAs, "WeaponType", AsVarKind::s32) == 0);
+  CHECK(as_var_handle(m, kAs, "WaitServiceType", AsVarKind::s32) == -1);  // in the 8-byte group
   CHECK(as_var_handle(m, kAs, "XZSpeed", AsVarKind::s32) == -1);  // a float's name is not in the s32 group
   CHECK(as_s32(m, kAs, 1) == 3);
   AsVarsMemo memo;
   const auto v = read_as_vars(m, kAs, memo);
   REQUIRE(v);
   REQUIRE(v->ints);
-  CHECK((*v->ints)[0] == 3);
-  CHECK(memo.s32[0] == 1);
-  // A bound value ([AS + 0xb0], the s32 one; no source step at [AS + 0xf8]).
+  static_assert(coop::protocol::kAsVarIntNames[1] == "LiftableType" &&
+                coop::protocol::kAsVarIntNames[3] == "WeaponType");
+  CHECK((*v->ints)[1] == 3);
+  CHECK((*v->ints)[3] == 7);
+  CHECK(memo.s32[1] == 1);
+  CHECK(memo.s32[0] == -1);
+  // A bound value ([AS + 0xa8], the s32 one).
   constexpr std::uint64_t kBound = 0x900f0000;
-  m.put_u64(kAs + 0xb0, kBound);
+  m.put_u64(kAs + 0xa8, kBound);
   m.put_u32(kBound, 2);
   m.put_u64(kBound + 8, 0);
   m.put_u64(kBound + 16, 0x90100000);
   m.put_u32(0x90100000, 0xffffffffu);
   CHECK(as_s32(m, kAs, 1) == -1);
-  m.put_u64(kAs + 0xf8, 0x1);  // a float/bool source: the s32 lookup never reads it
-  CHECK(as_s32(m, kAs, 1) == -1);
+  CHECK(as_s32(m, kAs, 0) == 7);  // (no bound pointer for handle 0: its own value)
+  // A source ([AS + 0xf8]) that has the value (flag 1) wins over both, as for the floats.
+  constexpr std::uint64_t kSource = 0x90110000, kFlags = 0x90120000, kSourceInts = 0x90130000;
+  m.put_u64(kAs + 0xf8, kSource);
+  m.put_u32(kSource + 0x78, 2);
+  m.put_u64(kSource + 0x80, kFlags);
+  const std::uint8_t flags[2] = {0, 1};
+  m.put(kFlags, flags, 2);
+  m.put_u32(kSource + 0x68, 2);
+  m.put_u64(kSource + 0x70, kSourceInts);
+  m.put_u32(kSourceInts, 40);
+  m.put_u32(kSourceInts + 4, 41);
+  CHECK(as_s32(m, kAs, 1) == 41);
+  CHECK(as_s32(m, kAs, 0) == 7);  // flag 0: not the source's
   // An override of the s32 getter: nothing.
   m.put_u64(kVt + as_addr::kVtS32Get, 0x1234);
   CHECK_FALSE(as_s32(m, kAs, 1));

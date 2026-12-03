@@ -281,9 +281,11 @@ inline constexpr std::uint64_t kVtF32Set = 0x80;
 inline constexpr std::uint64_t kVtBoolSet = 0x88;
 inline constexpr std::uint64_t kVtF32Handle = 0x2f8;
 inline constexpr std::uint64_t kVtBoolHandle = 0x300;
-// Row 324: the s32 ones (coop/host/as_vars.hpp as_addr: vt+0x78 set w1 handle w2 value, vt+0x2f0 name lookup).
-inline constexpr std::uint64_t kVtS32Set = 0x78;
-inline constexpr std::uint64_t kVtS32Handle = 0x2f0;
+// Row 324: the s32 ones (coop/host/as_vars.hpp as_addr: vt+0x70 set w1 handle w2 value, vt+0x2e8 name lookup).
+// hold-c: these were vt+0x78 / vt+0x2f0, the slots of a variable kind the Player's AS has no names of, so every
+// lookup gave -1 ('LiftableType handle -1 (not in this AS: skipped)') and a carrier's carry values were never written.
+inline constexpr std::uint64_t kVtS32Set = 0x70;
+inline constexpr std::uint64_t kVtS32Handle = 0x2e8;
 // Variable i: the floats first, then the bools, then the s32 ones (row 324), then Move's other floats and bools
 // (row 380) (coop::protocol::kAsVarFloatNames, kAsVarBools, kAsVarIntNames, kAsVarMoveFloatNames and
 // kAsVarMoveBools, the one table).

@@ -86,12 +86,16 @@ inline constexpr std::uint64_t kActorRotation = 0x328;
 inline constexpr std::uint64_t kActorPositionRequest = 0x358;
 inline constexpr std::uint64_t kActorRotationRequest = 0x364;
 inline constexpr std::uint32_t kStatePresent = 4;
+// The game's suspend: off the run list while one of its suspend reasons is set (main+0x1a6608 -> 0x1a67a8: +0x2c = 5).
+inline constexpr std::uint32_t kStateSuspended = 5;
 // The actor's request word (u32, its step main+0x1a64ac reads it): bits 10-15 are the game's suspend reasons. One set
 // on a present actor asks state 5 (main+0x1a6608 -> 0x1a67a8 writes 5 and calls vtable +0xc8); state 5 goes back
 // to 4 only once all six are clear (main+0x1a66f0). The only setters are in main+0xadbe0 (0xafe84 and 0xb00a4:
 // 0x400 << reason). Read for the log only (pickup-invis-fable-2), never written.
 inline constexpr std::uint64_t kActorRequest = 0x30;
 inline constexpr std::uint32_t kRequestSuspendReasons = 0xfc00;
+// The game's own wake request for a state-5 actor with no reason left (main+0x1a66f0..0x1a6704: orr #0x200000).
+inline constexpr std::uint32_t kRequestWake = 0x200000;
 inline constexpr std::uint64_t kLinkHolder = 0x08;
 inline constexpr std::uint64_t kLinkId = 0x10;
 inline constexpr std::uint64_t kHolderActor = 0x40;
@@ -774,6 +778,16 @@ public:
     // Not read: no settle (as before row 381). Returns whether it settles after this frame.
     static bool NativeSettle(bool& settling, std::uint32_t& frames, const std::optional<std::string>& own);
     static constexpr std::uint32_t kNativeSettleFrames = 4;
+    // pickup-invis-fable-2/-3: a SUSPENDED real Player (state 5) with a reason still set is left as it is for fewer
+    // director frames in a row than this. Ours, not a game value, and only an upper bound: the short suspend the
+    // owner's log shows (cd044db67 A 12129-12207) is recognised by NativeWaking, not by a count. About a third of a
+    // second at 30 frames a second.
+    static constexpr std::uint32_t kNativeSuspendFrames = 10;
+    // Frames with the game's own wake pending are not counted, up to this many frames off in all (ours: 2 s at 30),
+    // so a wake the game never serves still ends in the stand-in.
+    static constexpr std::uint32_t kNativeWakeFrames = 60;
+    static bool NativeWaking(std::uint32_t state, bool have_request, std::uint32_t request);
+    static bool NativeOffLong(std::uint32_t state, std::uint32_t counted, std::uint32_t all);
     static constexpr std::uint32_t kCarrierReadyFrames = CoopLiftPlayer::third_hold::kCarrierReadyFrames;
     // A create the game refuses (it returns 0: the scene is still being
     // unloaded or loaded) made nothing; it is asked again after this, not
@@ -930,6 +944,12 @@ private:
         // pickup-invis-fable: the game does not run this real Player (its actor state is not 'present', and not a
         // delete's): never the body shown (NativeReady), their donor stands in.
         bool native_asleep = false;
+        // pickup-invis-fable-2: its frames in a row not 'present'. A short suspend (Director::kNativeSuspendFrames)
+        // changes nothing: it stays the body shown and its Lifter keeps what it holds.
+        std::uint32_t native_off_frames = 0;
+        std::uint32_t native_off_all = 0;  // all its frames in a row not 'present' (those with its wake pending too)
+        std::uint32_t native_short_said = 0;  // short suspends logged so far (the first few, then one in 200)
+        std::string native_off_first;  // NativeOffWords on its first frame not 'present' (for the log)
         std::vector<std::string> native_own_said;  // its own commands that made it settle, logged once each
         // Row 11 animations: the gravity scale last given to the real Player's character controller (NativeGravity):
         // 0 while parked (it stays where it is put), 1 shown (the value the game's own resets give it); a new actor
@@ -1042,6 +1062,12 @@ private:
         CoopLiftPlayer::third_hold::SelfThrow self_throw;
         std::uint32_t self_throw_kind = 0;  // the Lifter's throw kind, as the game's reader answered (Pending::throw_kind)
         bool self_velocity_owed = false;  // throw-fable: thrown; the carrier game's velocity is given at the release
+        // throw-up-fable-2 (third_hold::ThrownClear): this real Player threw our Link and is kept out from under it
+        // (parked, its donor stands in) until the throw is over; throw_trace: trace lines still to say (ThrowTrace).
+        bool throw_clear = false;
+        std::uint32_t throw_trace = 0;
+        std::uint32_t throw_trace_number = 0;
+        std::optional<Vec3> throw_trace_at;  // our Link's place on the trace's last frame (its step)
         // carry-fable S2 (a copy only, CoopLiftPlayer::SeatRide): our real Link rides this copy's seat while its
         // player carries us (SeatRideCall); seat_velocity_owed: thrown and off the seat, the velocity call is owed.
         CoopLiftPlayer::SeatRide seat_ride;
@@ -1253,6 +1279,8 @@ private:
     bool LetGoFirst(Slot& slot, Guest& guest, bool kept, const char* what);
     // lift-hot-model-b step 2: the carrier's real Player's Lifter holds the carried player's donor (third games).
     std::optional<Call> ThirdHoldCall(Slot& slot, Guest& guest, bool ending);
+    void ThrowTrace(Slot& slot, Guest& guest);  // throw-up-fable-2: log only
+    bool ThrowClear(Slot& slot, Guest& guest);  // throw-up-fable-2: kept out from under our thrown Link
     // carry-fable S2: our real Link rides the seat on the copy of the player carrying it (CoopLiftPlayer::SeatRide).
     std::optional<Call> SeatRideCall(Slot& slot, Guest& guest, bool ending);
     std::optional<Call> ObjectHoldCall(Slot& slot, Guest& guest, const Target* target, bool ending);  // row 414
@@ -1348,6 +1376,7 @@ private:
     Input input_;
     CoopFollow::Cadence cadence_;  // jitter-2: the game frames' time made even (coop_follow.h)
     std::vector<Slot> slots_;
+    std::string NativeOffWords(const Slot& slot, Guest& guest, std::uint32_t state) const;
     CoopLinkSound::Budget sound_budget_;  // every puppet's sound starts together
     CoopLinkSound::Budget effect_budget_;  // every puppet's effect starts together (row 310)
     std::uint64_t our_user_named_ = 0;    // debug: our Link's sound user last logged (row 319)

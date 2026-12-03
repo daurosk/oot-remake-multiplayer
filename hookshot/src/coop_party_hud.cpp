@@ -76,9 +76,29 @@ Plan PlanHearts(const std::vector<int>& quarters) {
 }
 
 float GaugeFrame(int quarters, std::int32_t last_frame) {
+    if (last_frame <= 0) return 0.0f;
     const int q = std::clamp(quarters, 1, 4);
-    if (last_frame <= 3) return static_cast<float>(std::min<std::int32_t>(q - 1, std::max<std::int32_t>(last_frame, 0)));
-    return static_cast<float>(last_frame) * static_cast<float>(q) / 4.0f;
+    return static_cast<float>(last_frame) * static_cast<float>(4 - q) / 4.0f;
+}
+
+float GlowGaugeFrame(int quarters, std::int32_t last_frame) {
+    if (last_frame <= 0) return 0.0f;
+    return static_cast<float>(last_frame) * static_cast<float>(std::clamp(quarters, 0, 4)) / 4.0f;
+}
+
+float EaseShown(float shown, int real, float frames) {
+    const float r = static_cast<float>(real);
+    if (shown <= r || frames <= 0.0f) return std::max(shown, r);
+    const float t = 1.0f - std::pow(0.85f, frames);   // (0.15 = [0x3e408e4], 0x17e244-0x17e254)
+    return std::max(shown + t * (r - shown) - frames * 0.001f, r);   // (0.001: [0x3c83768 + 4]; 0x17e260-0x17e298)
+}
+
+int ShownHeart(float life) {
+    return life > 0.0f ? std::max(static_cast<int>(std::ceil(life / 4.0f)) - 1, 0) : 0;
+}
+
+float FillOf(float life, int heart) {
+    return std::clamp((life - 4.0f * static_cast<float>(heart)) / 4.0f, 0.0f, 1.0f);
 }
 
 bool LowLife(int life, int max) {
@@ -346,6 +366,7 @@ bool Hud::Find(Game& game, std::uint64_t layout, std::vector<std::string>* log) 
             p.base = anim(name + "/BaseState");
             p.heart = anim(name + "/HeartState");
             if (part) p.gauge = anim(name + "/HeartGauge", &p.gauge_last);
+            if (part) p.glow_gauge = anim(name + "/GlowGauge", &p.glow_gauge_last);   // (not needed to show)
             // (glow and pinch: played when there; the hearts show without them)
             p.glow_state = anim(name + "/GlowState");
             p.glow = anim(name + "/Glow", &p.glow_last);
@@ -663,17 +684,19 @@ void Hud::StopAt(Game& game, std::uint64_t anim, float& had, float frame) {
     if (game.CallFloat(game.At(addr::kAnimStopAt), anim, frame)) had = frame;
 }
 
-// The glow (f_833dc830: GlowState 3, Glow played; ended as f_833dc8f0, GlowState 0) and the pinch (Pinch played round
-// while life is low), set frame by frame: no game object plays our copies.
+// The rise glow (GlowState 3 = main+0x33bc830's, which the game uses for the item heal preview only; ours plays Glow
+// with it; ended as f_833dc8f0, GlowState 0), the hit look (`hit`: GlowState 1, Glow stopped at 0, as 0x2d5eb0 from the
+// draw while the shown life is above the real one) and the pinch (Pinch played round while life is low), set frame by
+// frame: no game object plays our copies.
 // Double defence: DefenceBorn (the heart's white rim coming) held at its end with it, at 0 without (the game's heart
 // layouts have no IsDoubleDefense: row 396, the owner's rc4 log).
 void Hud::Effects(Game& game, Pane& p, bool glowing, std::uint64_t glow_ms, bool pinch, std::uint64_t now_ms,
-                  bool defence) {
+                  bool defence, bool hit) {
     StopAt(game, p.defence, p.defence_at,
            defence ? static_cast<float>(std::max<std::int32_t>(p.defence_last, 0)) : 0.0f);
     if (p.glow != 0 && p.glow_state != 0) {
-        StopAt(game, p.glow_state, p.glow_state_at, glowing ? kGlowState : 0.0f);
-        StopAt(game, p.glow, p.glow_at, glowing ? PlayedFrame(glow_ms, p.glow_last, false) : 0.0f);
+        StopAt(game, p.glow_state, p.glow_state_at, hit ? kHitGlowState : glowing ? kGlowState : 0.0f);
+        StopAt(game, p.glow, p.glow_at, !hit && glowing ? PlayedFrame(glow_ms, p.glow_last, false) : 0.0f);
     }
     StopAt(game, p.pinch, p.pinch_at, pinch ? PlayedFrame(now_ms, p.pinch_last, true) : 0.0f);
 }
@@ -858,9 +881,34 @@ bool Hud::Step(Game& game, const std::vector<Block>& blocks, std::optional<doubl
         int life = 0;
         for (int i = 0; i < plan.hearts; ++i) life += std::clamp(b.hearts[static_cast<std::size_t>(i)], 0, 4);
         const std::string who = b.text.substr(0, b.text.find("  "));   // (the name: the place may change)
-        if (glow.who != who) glow = Glow{who};
-        if (const int h = GlowHeart(glow.life, life, plan.hearts); h >= 0) glow.heart = h, glow.since = now_ms;
+        if (glow.who != who) glow = Glow{}, glow.who = who;   // (another player in the slot: none of the last one's state)
+        if (glow.life >= 0 && life < glow.life) {
+            // A drop, as the game's step (reports/hearts-fable-2.md section 3): the shown life := the OLD life (w21 at
+            // main+0x17e38c is [gauge+0x754] read at 0x17de60, before 0x17e37c stores the new life there; so a second
+            // hit restarts from the life before it, not from the shown one), held 30 frames, then eased. No glow on a
+            // drop: the game's GlowState 3 (and its whole hearts' 0x33bcb60/0x33bcb70) is the heal preview's only.
+            glow.shown = static_cast<float>(glow.life);
+            glow.hold_until = glow.eased_at = now_ms + kHitHoldMs;
+            glow.heart = -1;
+        } else if (const int h = GlowHeart(glow.life, life, plan.hearts); h >= 0) {   // a rise: glows as before
+            glow.heart = h, glow.since = now_ms;
+            glow.shown = -1.0f;
+        }
         glow.life = life;
+        if (glow.shown >= 0.0f && now_ms > glow.eased_at) {   // (after the hold: eased by the time gone, in frames)
+            glow.shown = EaseShown(glow.shown, life, static_cast<float>(now_ms - glow.eased_at) * 30.0f / 1000.0f);
+            glow.eased_at = now_ms;
+        }
+        if (glow.shown >= 0.0f && glow.shown <= static_cast<float>(life)) glow.shown = -1.0f;   // (reached: at rest)
+        // (rca-review-fable 03:11: one gauge pane a row. When the real life's part heart is in an EARLIER heart than the
+        // shown life's, the game draws it with its second part heart (0x2d792c-0x2d7a14), which ours does not copy: the
+        // hit look would leave that heart drawn empty by its whole-heart pane for the hold and ease. Until the second part
+        // heart is copied, such a drop goes straight to rest.)
+        if (glow.shown >= 0.0f && plan.part_at >= 0 &&
+            std::min(ShownHeart(glow.shown), plan.hearts - 1) != plan.part_at) {
+            glow.shown = -1.0f;
+        }
+        const bool hit = glow.shown >= 0.0f;
         const std::uint64_t glow_ms = now_ms - glow.since;
         const std::int32_t glow_last = hearts[0].glow_last;
         const std::uint64_t glow_for = glow_last > 0 ? static_cast<std::uint64_t>(glow_last) * 1000 / 30 + 1 : kGlowMs;
@@ -886,9 +934,40 @@ bool Hud::Step(Game& game, const std::vector<Block>& blocks, std::optional<doubl
             }
         }
         CoverHearts(plan.hearts);
-        if (plan.part_at >= 0) {
-            Set(game, gauge, 2, GaugeFrame(plan.part_quarters, gauge.gauge_last), HeartAt(top, plan.part_at), alpha);
-            Effects(game, gauge, glow.heart == plan.part_at, glow_ms, pinch, now_ms, b.double_defence);
+        // The part heart: at rest on the real life's part heart; after a drop on the shown life's heart, which is the real
+        // part heart's or the real life has none (above; the whole hearts keep their state from the real life).
+        const int part_at = hit ? std::min(ShownHeart(glow.shown), plan.hearts - 1) : plan.part_at;
+        if (part_at >= 0) {
+            const float frame = hit ? std::round(static_cast<float>(std::max(gauge.gauge_last, 0)) *
+                                                  (1.0f - FillOf(glow.shown, part_at)))
+                                    : GaugeFrame(plan.part_quarters, gauge.gauge_last);
+            // GlowGauge always at the REAL life's fraction in that heart (0x2d785c-0x2d78a0; at rest 0x1011760)
+            const float glow_frame = hit ? std::round(static_cast<float>(std::max(gauge.glow_gauge_last, 0)) *
+                                                       FillOf(static_cast<float>(life), part_at))
+                                         : GlowGaugeFrame(plan.part_quarters, gauge.glow_gauge_last);
+            const float glow_state = hit ? kHitGlowState : glow.heart == part_at ? kGlowState : 0.0f;
+            if (log) {   // (once a change: what the next shot of this row is read against; a hit's ease once, not each frame)
+                char said[260];
+                if (hit) {
+                    std::snprintf(said, sizeof said, "%s's part heart: hit, life %d shown from %.2f (%s) on heart %d: HeartGauge "
+                                  "frame %.0f of %d, GlowGauge %.0f of %d, GlowState %.0f",
+                                  who.c_str(), life, static_cast<double>(glow.shown), now_ms < glow.hold_until ? "held" : "easing",
+                                  part_at + 1, static_cast<double>(frame), gauge.gauge_last, static_cast<double>(glow_frame),
+                                  gauge.glow_gauge_last, static_cast<double>(glow_state));
+                } else {
+                    std::snprintf(said, sizeof said, "%s's part heart: heart %d, %d of 4 quarters (life %d): HeartGauge frame %.0f "
+                                  "of %d, GlowGauge %.0f of %d, GlowState %.0f",
+                                  who.c_str(), part_at + 1, plan.part_quarters, life, static_cast<double>(frame), gauge.gauge_last,
+                                  static_cast<double>(glow_frame), gauge.glow_gauge_last, static_cast<double>(glow_state));
+                }
+                const std::string key = hit ? std::string(said).substr(0, std::string(said).find(" shown from")) +
+                                                  (now_ms < glow.hold_until ? " held" : " easing")
+                                            : std::string(said);
+                if (glow.said != key) glow.said = key, log->push_back(std::string(kSay) + said);
+            }
+            Set(game, gauge, 2, frame, HeartAt(top, part_at), alpha);
+            StopAt(game, gauge.glow_gauge, gauge.glow_gauge_at, glow_frame);
+            Effects(game, gauge, glow.heart == part_at, glow_ms, pinch, now_ms, b.double_defence, hit);
         } else {
             Show(game, gauge, false);
         }

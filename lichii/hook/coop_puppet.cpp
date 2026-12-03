@@ -579,6 +579,67 @@ void Director::AsVarsProbeFrame(Guest& guest, std::uint64_t now_ms) {
     Say(line);
 }
 
+// pickup-invis-fable-3: the game's own wake of a suspended actor is pending (state 5, no suspend reason left, its
+// request word asks addr::kRequestWake: main+0x1a66f0).
+bool Director::NativeWaking(std::uint32_t state, bool have_request, std::uint32_t request) {
+    return state == addr::kStateSuspended && have_request && (request & addr::kRequestSuspendReasons) == 0 &&
+           (request & addr::kRequestWake) != 0;
+}
+
+// Whether a real Player that is not 'present' is taken as not run (their donor stands in). `counted`: its frames in
+// a row off without the game's wake pending; `all`: all its frames in a row off.
+bool Director::NativeOffLong(std::uint32_t state, std::uint32_t counted, std::uint32_t all) {
+    if (state == addr::kStatePresent) return false;
+    if (state != addr::kStateSuspended) return true;
+    return counted >= kNativeSuspendFrames || all >= kNativeWakeFrames;
+}
+
+// Read only, for the log: a real Player's state, request word and suspend reasons, its Lifter's state and held id,
+// and the same three words of the actor that Lifter holds (the object copy it took, else the actor of ours with that
+// id). The only proof path for who suspends it (rca-review-fable).
+std::string Director::NativeOffWords(const Slot& slot, Guest& guest, std::uint32_t state) const {
+    const auto words = [&guest](std::uint64_t actor, std::uint32_t st, bool have_st) {
+        std::uint32_t request = 0;
+        std::string out = have_st ? "state " + std::to_string(st) : std::string("state not read");
+        if (ReadValue(guest, actor + addr::kActorRequest, request)) {
+            out += ", request word " + Hex(request) + ", suspend reasons " +
+                   Hex((request & addr::kRequestSuspendReasons) >> 10);
+        } else {
+            out += ", request word not read";
+        }
+        return out;
+    };
+    std::string out = words(slot.actor, state, true);
+    std::uint64_t table = 0;
+    std::uint64_t lifter = 0;
+    CoopLiftPlayer::GameHeld g;
+    if (!(ReadValue(guest, slot.actor + CoopBossNative::addr::kActorComponents, table) && table != 0 &&
+          ReadValue(guest, table + CoopLiftPlayer::held::kComponentLifter, lifter) && lifter != 0 &&
+          ReadValue(guest, lifter + CoopLiftPlayer::held::kLifterState, g.state) &&
+          ReadValue(guest, lifter + CoopLiftPlayer::held::kLifterHeldId, g.id))) {
+        return out + ", its Lifter not read";
+    }
+    out += ", its Lifter state " + std::to_string(g.state) + " held id " + Hex(g.id);
+    if (g.id == CoopLiftPlayer::held::kNoId) return out;
+    const auto has_id = [&](std::uint64_t actor) {
+        std::uint32_t id = CoopLiftPlayer::held::kNoId;
+        return actor != 0 && actor != slot.actor && ReadValue(guest, actor + CoopLiftPlayer::held::kActorId, id) &&
+               id == g.id;
+    };
+    std::uint64_t held = has_id(slot.object_actor) ? slot.object_actor : 0;
+    if (held == 0) {
+        const std::uint64_t link = CoopPose::FindPlayer(guest, input_.main_base);
+        if (has_id(link)) held = link;
+    }
+    for (const auto& s : slots_) {
+        if (held == 0 && has_id(s.actor)) held = s.actor;
+    }
+    if (held == 0) return out + ", the held actor not found";
+    std::uint32_t held_state = 0;
+    const bool have = ReadValue(guest, held + addr::kActorState, held_state);
+    return out + ", the held actor " + Hex(held) + ": " + words(held, held_state, have);
+}
+
 void Director::NewFrame(Guest& guest, std::uint64_t now_ms) {
     ++frames_;
     calls_ = 0;
@@ -927,29 +988,39 @@ void Director::NewFrame(Guest& guest, std::uint64_t now_ms) {
                 // while this slot stayed live, so every later pick-up hid their donor for a real Player that nothing
                 // showed. A real Player whose state is not 'present' is not the body shown (NativeReady): their
                 // donor stands in, it is not drawn, and it lifts nothing, until the game runs it again.
+                // pickup-invis-fable-2/-3 (owner rc0130-cand cd044db67, game-out-A 12129/12166/12200: "state 5, shown,
+                // request word 0x200000, suspend reasons 0, its Lifter state 3 held id 0x298", each a few lines after
+                // 'P2's Lifter takes object' and each followed by 'is run by the game again'): the game suspends a
+                // real Player for a frame or two while its Lifter holds a thing and wakes it itself. Treating that
+                // frame as 'not run' took the thing out of its hands again (native_live_frames 0 -> let-go), so the
+                // carry never held: take, let go, take ... The WHOLE reaction waits (carry-design-a):
+                // - state 5 with no reason left and the game's own wake request pending (addr::kRequestWake, what
+                //   main+0x1a66f0 asks for such an actor; all three samples): on its way back, left as it is and not
+                //   counted. Bounded by kNativeWakeFrames (ours) so a wake the game never serves ends in the stand-in.
+                // - state 5 with a reason still set (or its request word not read): left as it is for fewer than
+                //   kNativeSuspendFrames frames in a row (ours, an upper bound only).
+                // - any other state (6: another request, main+0x1a6c90): the reaction at once, as before.
+                // Who sets the reason is NOT known: the first suspended frame's words go to the log (NativeOffWords).
+                bool off_long = false;
                 if (state != addr::kStatePresent) {
+                    std::uint32_t request = 0;
+                    const bool have_request = ReadValue(guest, slot.actor + addr::kActorRequest, request);
+                    const bool waking = NativeWaking(state, have_request, request);
+                    if (slot.native_off_all == 0) slot.native_off_first = NativeOffWords(slot, guest, state);
+                    ++slot.native_off_all;
+                    if (!waking) ++slot.native_off_frames;
+                    // (rca-review-fable: once their donor stands in it stays so until the game runs it again; a
+                    // change to state 5 with low counts is not 'run again'.)
+                    off_long = slot.native_asleep ||
+                               NativeOffLong(state, slot.native_off_frames, slot.native_off_all);
+                }
+                if (off_long) {
                     if (!slot.native_asleep) {
                         slot.native_asleep = true;
-                        // pickup-invis-fable-2: which of the game's suspend reasons holds it (addr::kActorRequest;
-                        // state 5 = suspended while one of bits 10-15 is set), and what its Lifter held then.
-                        std::uint32_t request = 0;
-                        const bool have_request = ReadValue(guest, slot.actor + addr::kActorRequest, request);
-                        std::uint64_t table = 0;
-                        std::uint64_t lifter = 0;
-                        CoopLiftPlayer::GameHeld g;
-                        const bool have_lifter =
-                            ReadValue(guest, slot.actor + CoopBossNative::addr::kActorComponents, table) && table != 0 &&
-                            ReadValue(guest, table + CoopLiftPlayer::held::kComponentLifter, lifter) && lifter != 0 &&
-                            ReadValue(guest, lifter + CoopLiftPlayer::held::kLifterState, g.state) &&
-                            ReadValue(guest, lifter + CoopLiftPlayer::held::kLifterHeldId, g.id);
-                        Say("P" + std::to_string(slot.number) + " real Player is not run by the game (state " +
-                            std::to_string(state) + (slot.native_parked ? ", parked" : ", shown") +
-                            (have_request ? ", request word " + Hex(request) + ", suspend reasons " +
-                                                Hex((request & addr::kRequestSuspendReasons) >> 10)
-                                          : std::string(", request word not read")) +
-                            (have_lifter ? ", its Lifter state " + std::to_string(g.state) + " held id " + Hex(g.id)
-                                         : std::string(", its Lifter not read")) +
-                            "): their donor stands in until it runs again");
+                        Say("P" + std::to_string(slot.number) + " real Player is not run by the game (" +
+                            NativeOffWords(slot, guest, state) + (slot.native_parked ? ", parked" : ", shown") +
+                            "; frame " + std::to_string(slot.native_off_all) + " of it, on its first: " +
+                            slot.native_off_first + "): their donor stands in until it runs again");
                     }
                     slot.native_live_frames = 0;  // (CarrierReady: its Lifter takes nothing)
                     slot.native_keep_ms = 0;
@@ -962,7 +1033,15 @@ void Director::NewFrame(Guest& guest, std::uint64_t now_ms) {
                     slot.native_settle_frames = 0;
                     Say("P" + std::to_string(slot.number) + " real Player is run by the game again (state " +
                         std::to_string(state) + ")");
+                } else if (state == addr::kStatePresent && slot.native_off_all != 0) {
+                    if (++slot.native_short_said <= 16 || slot.native_short_said % 200 == 0) {
+                        Say("P" + std::to_string(slot.number) + " real Player was suspended by the game for " +
+                            std::to_string(slot.native_off_all) + " frame(s) and runs again: left as it was (on its " +
+                            "first suspended frame: " + slot.native_off_first + "; " +
+                            std::to_string(slot.native_short_said) + " so far)");
+                    }
                 }
+                if (state == addr::kStatePresent) slot.native_off_frames = slot.native_off_all = 0;
                 if (state == addr::kStatePresent) {
                     const auto read = [&guest](std::uint64_t a, void* out, std::size_t size) {
                         return guest.Read(a, out, size);
@@ -1023,7 +1102,9 @@ void Director::NewFrame(Guest& guest, std::uint64_t now_ms) {
                         NativeFails(slot, slot.probe.Failed());
                     } else if (slot.vtable != input_.main_base + addr::kActorVtable) {
                         NativeFails(slot, "is not of the actor class the game's setter is known for");
-                    } else if (const Target* t = Wanted(slot.number); t != nullptr && NativeParked(*t)) {
+                    } else if (const Target* t = Wanted(slot.number);
+                               t != nullptr && (NativeParked(*t) || ThrowClear(slot, guest))) {
+                        // (throw-up-fable-2: or it threw our Link and the throw is not over: ThrowClear)
                         // Row 11 animations: parked out of sight above their place while their donor stands in
                         // (no input: CoopPlayerInput::Wraps::SetParked), put back there by the setter only when
                         // it has moved off it (once a park, then as rarely as a stray). Row 353: above, not under
@@ -1040,7 +1121,8 @@ void Director::NewFrame(Guest& guest, std::uint64_t now_ms) {
                             const bool drifted = slot.native_parked && slot.native_park_at &&
                                                  CoopNativePlayer::Distance(at, *slot.native_park_at) > kNativeFarM;
                             if (!slot.native_parked) {
-                                Say("P" + std::to_string(slot.number) + " real Player parked (" + t->why + ")");
+                                Say("P" + std::to_string(slot.number) + " real Player parked (" +
+                                    (slot.throw_clear ? std::string("clear of our thrown Link") : t->why) + ")");
                                 slot.native_drift_said = false;
                             } else if (drifted) {
                                 // review-c123-27 nit: moved although parked (the game may have set its own scale
@@ -2056,6 +2138,7 @@ std::optional<Call> Director::Create(Slot& slot, const Target& target, Guest& gu
     slot.native_settle_frames = 0;
     slot.native_hidden = false;
     slot.native_asleep = false;  // pickup-invis-fable: a new actor is run by the game
+    slot.native_off_frames = slot.native_off_all = 0;
     slot.native_own_said.clear();
     slot.native_gravity = 1.0f;
     slot.native_gravity_said = Slot::kGravityUnknown;
@@ -3812,6 +3895,99 @@ std::optional<Call> Director::CarrierPoseCall(Slot& slot, const Target* target, 
     return c;
 }
 
+// throw-up-fable-2 (third_hold::ThrownClear): whether this real Player, which threw our Link, is still kept out from
+// under it: until our carry is no longer thrown (the Victim's landing, a block, any end) or it is not our carrier.
+// Said when it ends; the trace line of this frame is said here too (once a director frame, NewFrame).
+bool Director::ThrowClear(Slot& slot, Guest& guest) {
+    if (slot.throw_trace > 0) ThrowTrace(slot, guest);
+    if (!slot.throw_clear) return false;
+    const std::uint8_t a = PlayerOf(slot.number);
+    const bool carrier_thrown = a != 0 && g_our_carrier.load(std::memory_order_relaxed) == a &&
+                                static_cast<OurCarry>(g_our_carry.load(std::memory_order_relaxed)) == OurCarry::thrown;
+    slot.throw_clear = CoopLiftPlayer::third_hold::ThrownClear(true, carrier_thrown, false);
+    if (!slot.throw_clear) {
+        Say("P" + std::to_string(a) + "'s real Player is no longer kept clear of our thrown Link (the throw is over)");
+    }
+    return slot.throw_clear;
+}
+
+// throw-up-fable-2 (reports/throw-up-fable.md section 4), LOG ONLY, plain reads: one line a director frame for
+// kThrowTraceFrames after a release, on the thrown player's game. Our Link's place and step, its action verbs, its
+// Liftable's state (+0x2c; 6 thrown), the throw vector it took (+0x128) and the speed it made of it (+0x17c), the
+// thrown state's step ([Liftable+0x70]+0x28), whether our Link has the rigid body the throw writes
+// ([[[actor+0x270]+0x50]+0x20]+0x190) and how many bodies its list holds, its controller's wanted direction and speed
+// ([ctrl+0x28]+0x1c0 / +0x1d8), and where the carrier's real Player is from our Link (parked: far above).
+void Director::ThrowTrace(Slot& slot, Guest& guest) {
+    --slot.throw_trace;
+    namespace bn = CoopBossNative::addr;
+    const std::uint64_t ours = CoopPose::FindPlayer(guest, input_.main_base);
+    Vec3 at{}, theirs{};
+    std::uint64_t table = 0;
+    if (ours == 0 || !ReadValue(guest, ours + addr::kActorPosition, at) ||
+        !ReadValue(guest, ours + bn::kActorComponents, table) || table == 0) {
+        Say("throw trace f" + std::to_string(slot.throw_trace_number++) + ": our Link not read");
+        return;
+    }
+    const Vec3 step = slot.throw_trace_at ? Vec3{at[0] - (*slot.throw_trace_at)[0], at[1] - (*slot.throw_trace_at)[1],
+                                                 at[2] - (*slot.throw_trace_at)[2]}
+                                          : Vec3{};
+    slot.throw_trace_at = at;
+    std::int32_t main_verb = -1, sub_verb = -1;
+    std::uint64_t bsa = 0;
+    if (ReadValue(guest, table + bn::kComponentBsa, bsa) && bsa != 0) {
+        ReadValue(guest, bn::ActionVerbAt(bsa, CoopLiftPlayer::kMainSlot), main_verb);
+        ReadValue(guest, bn::ActionVerbAt(bsa, CoopLiftPlayer::kSubSlot), sub_verb);
+    }
+    std::uint64_t liftable = 0, state_object = 0;
+    std::uint32_t liftable_state = 0xffffffffu, thrown_step = 0xffffffffu;
+    Vec3 v128{}, v17c{};
+    if (ReadValue(guest, table + 0x2c0, liftable) && liftable != 0) {
+        ReadValue(guest, liftable + 0x2c, liftable_state);
+        ReadValue(guest, liftable + 0x128, v128);
+        ReadValue(guest, liftable + 0x17c, v17c);
+        if (ReadValue(guest, liftable + 0x70, state_object) && state_object != 0) {
+            ReadValue(guest, state_object + 0x28, thrown_step);
+        }
+    }
+    std::uint64_t physics = 0, inner = 0, body = 0, list = 0, list_data = 0, holder = 0, cct = 0, cct_data = 0;
+    std::int32_t bodies = -1;
+    Vec3 direction{};
+    float speed = 0.0f;
+    if (ReadValue(guest, table + 0x50, physics) && physics != 0 && ReadValue(guest, physics + 0x20, inner) &&
+        inner != 0) {
+        ReadValue(guest, inner + 0x190, body);
+        if (ReadValue(guest, inner + 0x10, holder) && holder != 0 && ReadValue(guest, holder + 8, cct) && cct != 0 &&
+            ReadValue(guest, cct + 0x28, cct_data) && cct_data != 0) {
+            ReadValue(guest, cct_data + 0x1c0, direction);
+            ReadValue(guest, cct_data + 0x1d8, speed);
+        }
+    }
+    if (ReadValue(guest, table + 0x268, list) && list != 0 && ReadValue(guest, list + 0x20, list_data) &&
+        list_data != 0) {
+        ReadValue(guest, list_data + 0x40, bodies);
+    }
+    const bool theirs_read = slot.actor != 0 && ReadValue(guest, slot.actor + addr::kActorPosition, theirs);
+    const double flat = theirs_read ? std::sqrt(static_cast<double>((at[0] - theirs[0]) * (at[0] - theirs[0]) +
+                                                                    (at[2] - theirs[2]) * (at[2] - theirs[2])))
+                                    : -1.0;
+    char buf[640];
+    std::snprintf(buf, sizeof buf,
+                  "throw trace f%u: pos %.2f %.2f %.2f, step %.3f %.3f %.3f m, verb %d/%d, Liftable state %d v128 "
+                  "(%.1f %.1f %.1f) v17c (%.2f %.2f %.2f), thrown step %d, rigid body %s, bodies %d, ctrl dir "
+                  "(%.2f %.2f %.2f) speed %.2f; carrier real Player %s, dy %.2f m flat %.2f m",
+                  slot.throw_trace_number++, static_cast<double>(at[0]), static_cast<double>(at[1]),
+                  static_cast<double>(at[2]), static_cast<double>(step[0]), static_cast<double>(step[1]),
+                  static_cast<double>(step[2]), main_verb, sub_verb, static_cast<int>(liftable_state),
+                  static_cast<double>(v128[0]), static_cast<double>(v128[1]), static_cast<double>(v128[2]),
+                  static_cast<double>(v17c[0]), static_cast<double>(v17c[1]), static_cast<double>(v17c[2]),
+                  static_cast<int>(thrown_step), body != 0 ? "yes" : "NONE", bodies,
+                  static_cast<double>(direction[0]), static_cast<double>(direction[1]),
+                  static_cast<double>(direction[2]), static_cast<double>(speed),
+                  slot.native_parked ? "parked" : "NOT parked",
+                  theirs_read ? static_cast<double>(at[1] - theirs[1]) : 0.0, flat);
+    Say(buf);
+}
+
 // lift-hot-model-b step 2 (CoopLiftPlayer::ThirdHold, namespace third_hold for each address): on a third game, the
 // carrier's real Player (this slot) holds the carried player's liftable donor with its own Lifter for as long as the
 // carry is held (SetThirdHolders), by the game's own way into a carry; every end (set down, thrown, freed, a refusal,
@@ -3983,6 +4159,7 @@ std::optional<Call> Director::ThirdHoldCall(Slot& slot, Guest& guest, bool endin
     // The evidence ThirdHeld reads (CarrierHolds): what this Lifter held when last read.
     if (lifter_read) slot.third_last_held = held;
     if (self) g_our_lifter_holds.store(lifter_read && held, std::memory_order_relaxed);
+    if (self && our_carry == OurCarry::held) slot.throw_clear = false;  // throw-up-fable-2: a new carry, a new throw
     // Row 419: thrown, while this Lifter still holds our Link: the game's own throw (its arc, its walls), once a carry;
     // if it is still held the frame after, the let-go below drops it (every end path leaves nothing held).
     // carry-fable-5: the game's throw answers false for our real Link nearly every time (owner 7c3cbe93f B: 'throws'
@@ -3991,6 +4168,14 @@ std::optional<Call> Director::ThirdHoldCall(Slot& slot, Guest& guest, bool endin
     if (self && our_carrier && our_carry == OurCarry::thrown && lifter_read && !slot.third_hold.Bound()) {
         std::uint64_t params = 0;
         ReadValue(guest, lifter + th::kLifterParams, params);
+        // throw-up-fable-2: a throw is up to 6 calls (the game's throw, its 4 own steps, then the setter that takes
+        // this real Player out from under our Link), and all of them must fit in ONE director frame: a throw cut by
+        // the frame's call budget would let go on one frame and park on the next, with our Link on its head between.
+        // So it starts only on a frame with that room left (the slots take turns: at most a few frames later).
+        if (held && !slot.self_throw.Started() &&
+            !CoopLiftPlayer::third_hold::ThrowFits(calls_, kMaxCallsPerFrame)) {
+            return std::nullopt;
+        }
         const bool was_refused = slot.self_throw.Refused();
         using Throw = th::SelfThrow::Do;
         const Throw td = slot.self_throw.Frame(held, params != 0);
@@ -4027,6 +4212,44 @@ std::optional<Call> Director::ThirdHoldCall(Slot& slot, Guest& guest, bool endin
             slot.self_velocity_owed = false;
             Say("our Link released as thrown by " + who + ": the game's own release flies it with its Lifter's throw "
                 "vector (no speed given by us)");
+        }
+        // throw-up-fable-2 (third_hold::ThrownClear): the frame this Lifter let go of our thrown Link, its real Player
+        // is taken out from under it by the park's own put (above its place; gravity 0 and no draw follow from
+        // native_parked: NativeGravity, NewFrame), and the game's setter for it is this frame's next call, before the
+        // game steps our Link's thrown state. Its donor stands in from the next frame (NativeSettling).
+        if (CoopLiftPlayer::third_hold::ThrownClear(slot.throw_clear, true, !held && slot.self_throw.Started()) &&
+            !slot.throw_clear) {
+            slot.throw_clear = true;
+            slot.throw_trace = CoopLiftPlayer::third_hold::kThrowTraceFrames;
+            slot.throw_trace_number = 0;
+            slot.throw_trace_at.reset();
+            Vec3 at{}, ours{};
+            if (ReadValue(guest, slot.actor + addr::kActorPosition, at)) {
+                const bool ours_read = donor_actor != 0 && ReadValue(guest, donor_actor + addr::kActorPosition, ours);
+                Vec3 parked = at;
+                parked[1] += kNativeParkLift;
+                char buf[200];
+                std::snprintf(buf, sizeof buf, " (it stood %.2f m under it, %.2f m flat)",
+                              ours_read ? static_cast<double>(ours[1] - at[1]) : 0.0,
+                              ours_read ? std::sqrt(static_cast<double>((ours[0] - at[0]) * (ours[0] - at[0]) +
+                                                                        (ours[2] - at[2]) * (ours[2] - at[2])))
+                                        : 0.0);
+                Say(who + "'s real Player is taken out from under our thrown Link" + buf +
+                    ": parked until the throw is over, its donor stands in (the game's throw is one speed, lost at "
+                    "once by a Link that stands on something)");
+                Pose(slot, guest, parked, nullptr, slot.pose_log_ms);
+                slot.native_park_at = parked;
+                slot.native_parked = true;
+                slot.native_live_frames = 0;
+                slot.native_far = 0;
+                slot.native_keep_ms = 0;
+                slot.native_air = false;
+                slot.native_settling = true;
+                slot.native_settle_frames = 0;
+                slot.native_still_owed = true;
+                slot.body_move = true;
+                if (auto move = Move(slot, guest)) return move;
+            }
         }
         Call t;
         t.x[0] = lifter;

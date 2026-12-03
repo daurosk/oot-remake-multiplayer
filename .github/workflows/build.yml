@@ -327,6 +327,8 @@ jobs:
         run: python tools/puppet_pack/tests/test_look_cap.py -v
       - name: Native copy pack tests (row 11 G2)
         run: python tools/puppet_pack/tests/test_native_copy.py -v
+      - name: Puppet pack at any folder depth tests (row 437)
+        run: python tools/puppet_pack/tests/test_longpath.py -v
       - name: Look metal tests
         run: python tools/puppet_pack/tests/test_look_metal.py -v
       - name: Presence gate tests

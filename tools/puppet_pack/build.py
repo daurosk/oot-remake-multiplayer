@@ -38,7 +38,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     __package__ = "puppet_pack"  # noqa: A001
 
-from . import ainb, asb_carry, byml, native_copy, charsel_ui, coop_menu, coop_talk, dumpcheck, dungeon_rooms, enemy_forms, hud, look_cap, look_items, look_live, look_metal, map_captures, map_icons, msbt, nup, pause_menu, rstb, sarc, skin, talk_marks, title_menu, tunic, tunic_extra, ui_pack, zs  # noqa: E402
+from . import ainb, asb_carry, byml, longpath, native_copy, charsel_ui, coop_menu, coop_talk, dumpcheck, dungeon_rooms, enemy_forms, hud, look_cap, look_items, look_live, look_metal, map_captures, map_icons, msbt, nup, pause_menu, rstb, sarc, skin, talk_marks, title_menu, tunic, tunic_extra, ui_pack, zs  # noqa: E402
 
 TITLE_ID = "0400486024DEC000"
 DEFAULT_MOD_NAME = "coop-puppet"
@@ -2041,16 +2041,17 @@ def nup_look_files(n, dicts):
 
 
 def read(path):
-    with open(path, "rb") as f:
+    with open(longpath.os_path(path), "rb") as f:
         return f.read()
 
 
 def write(path, data):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
+    """Writes `path` (through `path`.tmp) at any folder depth: longpath.os_path (player row 437, a .tmp at 261)."""
+    os.makedirs(longpath.os_path(os.path.dirname(path)), exist_ok=True)
+    tmp = longpath.os_path(path + ".tmp")
     with open(tmp, "wb") as f:
         f.write(data)
-    os.replace(tmp, path)
+    os.replace(tmp, longpath.os_path(path))
 
 
 def recompress(dicts, original_raw, data, level=16):
@@ -3991,10 +3992,29 @@ def _main_build(a, romfs, hud_reader=None):
     except zs.ZsError as e:  # a romfs file that does not decompress: the dump is damaged, not the tool
         print(f"error: a game file does not decompress ({e}); dump the game again", file=sys.stderr)
         return 1
+    except OSError as e:  # (player row 437: a plain line, not a traceback; with what to do when the folder is too deep)
+        print(f"error: {_os_error_text(e)}", file=sys.stderr)
+        return 1
     if hud_reader is not None and not a.no_hud:
         _build_hud(hud_reader, os.path.join(mod_dir, hud.HUD_DIR), a.hud_lang)
+    deep = longpath.long_files(mod_dir)
+    if deep:
+        # (Longshot reads no mod file past longpath.GAME_MAX: a pack with one would miss it in game. Not done: the kit
+        # keeps the pack from before, and says the line below)
+        print(f"error: {len(deep)} file(s) of the puppet pack cannot be read by the game: "
+              f"{longpath.move_hint(deep[0])}", file=sys.stderr)
+        return 1
     print(f"done: {mod_dir}")
     return 0
+
+
+def _os_error_text(e):
+    """An OSError as a player reads it: what failed on which file, and when the file's path is past what Windows
+    takes (longpath.GAME_MAX), that the Squadala folder is too deep and where to move it."""
+    name = longpath.plain(e.filename) if isinstance(e.filename, str) else None
+    text = f"{e.strerror or e} ({name})" if name else str(e)
+    hint = longpath.move_hint(name, windows=longpath.WINDOWS) if name else ""
+    return f"the puppet pack could not be written: {text}" + (f"; {hint}" if hint else "")
 
 
 def _build_hud(reader, out_dir, lang):

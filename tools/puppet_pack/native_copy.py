@@ -591,8 +591,15 @@ def add_native_copies(romfs, out_romfs, dicts, table, ai_rows, new_ai, new_gai, 
     if not os.path.isfile(table_src):
         log(f"{NATIVE_DEATH_TABLE}: no {PLAYER_DEATH_TABLE} in this romfs; native copies left out")
         return out
+    table_dst = os.path.join(out_romfs, *NATIVE_DEATH_TABLE.split("/"))
+    hint = b.longpath.move_hint(table_dst)
+    if hint:
+        # (player row 437: the longest name of the pack, 42 characters over the next. Longshot cannot read a mod file
+        # past longpath.GAME_MAX, and the copies' DeathParam names this one: none made, as without the table above)
+        log(f"{NATIVE_DEATH_TABLE}: native copies left out: {hint}")
+        return out
     death = byml.dumps(native_death_table(byml.loads(b.read(table_src))))
-    b.write(os.path.join(out_romfs, *NATIVE_DEATH_TABLE.split("/")), death)
+    b.write(table_dst, death)
     table.add_new(NATIVE_DEATH_TABLE, _entry(table, None, [PLAYER_DEATH_TABLE], death, b.PACK_SIZE_MARGIN))
     for age in AGES:
         player = f"Player_{age}"

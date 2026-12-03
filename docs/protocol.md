@@ -487,8 +487,8 @@ The other players see every effect the game itself starts on a player's Link, on
 
 ### Enemy forms (`PLAYER_FORM`, `FORM_MOVES`, row 342 P3)
 
-Not sent in 0.13.0 (enemy forms are out, `CoopEnemyForms::kBuilt` is false): a game drops these three messages unread.
-The numbers stay kept for the redo.
+Not sent in 0.13.x (enemy forms were out); sent again from 0.14.0 (`CoopEnemyForms::kBuilt` is true by default).
+A build with `-DCOOP_ENEMY_FORMS_BUILT=OFF` drops these three messages unread.
 
 A player in an enemy form ([enemy-forms.md](enemy-forms.md)) is shown on the other games as that enemy: each makes
 its own copy of the form (the pack's `CoopFormCopy_<Enemy>`, harmless there) and asks it the moves the form's game

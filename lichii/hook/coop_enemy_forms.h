@@ -36,9 +36,17 @@ namespace CoopEnemyForms {
 // no D-pad Down hold or swap strip (the pad goes to the game as with forms off), no kill gate (no counter read, no
 // unlock line, LICHII_COOP_FORMS_ALL ignored), no PLAYER_FORM/FORM_MOVES/KILL_CREDIT sent, and those messages from a
 // peer on an older build are dropped unread (coop_form_copies_game.cpp OnEvent). No env var or coop-options.ini line
-// turns it back on. The code is kept for the redo (owner row 342: full control, no AI, a proper menu); that redo sets
-// this to true (and puts --enemy-forms back in kit-paths.ps1 Get-KitPackArgs).
-inline constexpr bool kBuilt = false;
+// turns it back on. The code is kept for the redo (owner row 342: full control, no AI, a proper menu,
+// reports/forms-design-342.md) on branch forms-342-next.
+// The redo's builds: the CMake option COOP_ENEMY_FORMS_BUILT (default OFF; lichii/hook/core.cmake for the emulator,
+// hookshot/CMakeLists.txt for the module) defines COOP_ENEMY_FORMS_BUILT=1; a kit made from such a module carries
+// hookshot\ENEMY-FORMS.txt (make_kit_hookshot.ps1, from the build's CMakeCache) and its pack gets --enemy-forms
+// (kit-paths.ps1 Get-KitFormsPackArgs, hookshot-build.ps1). The normal kit has
+// neither. The redo's last phase (P-ON) turns the option ON by default.
+#ifndef COOP_ENEMY_FORMS_BUILT
+#define COOP_ENEMY_FORMS_BUILT 0
+#endif
+inline constexpr bool kBuilt = COOP_ENEMY_FORMS_BUILT != 0;
 
 // With kBuilt: LICHII_COOP_ENEMY_FORMS=0 turns forms off; unset, empty or any other value is on. Without it: off,
 // whatever the variable says. (`built` is for the unit tests of the rule only.)

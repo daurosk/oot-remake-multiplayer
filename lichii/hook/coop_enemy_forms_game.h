@@ -24,18 +24,52 @@
 
 #include "coop_boss_native.h"
 #include "coop_enemy_forms.h"
+#include "coop_enemy_forms_ui.h"
 
 namespace CoopEnemyFormsGame {
 
-// The brain verb the form is held in: LandBattle, the game's BrainVerb enum number 12 (CoopEnemyForms::kFightBrainVerb;
-// its romfs SchedulerParam names it by murmur3, enemy_forms.py FIGHT_BRAIN_VERB 860217336, which the BSA never holds:
-// forcing that number crashed every form, rc17f/rc17j). Its fight AI (Enemy_<X>_LandBattle) asks moves through
-// ExecuteBSAInvokeActionVerbWithArgs, so it names the node our moves are asked with; each of its own asks is answered
-// as taken and never runs. The pack makes a kind only when the enemy's own brain root has this case
-// (enemy_forms.check_form). (Not EventAIAndHidden: its only AI, AI.Global EnemyCommon.Brain.EventAIAndHidden.module,
-// asks no move at all, 0.13.0 rc2.) Set again every kBrainReaskMs until a node is known.
+// Row 342 P-AI: the form has no enemy AI (enemy_forms.py build_form keeps only the action layer), so the pad's moves
+// are asked with no AI node, as the game asks one itself: main+0xc3290 asks each action slot (its loop over slots
+// 0..4, BSA+0x1c0 + 8*slot) through the request function main+0xc08f0 with the request's node (req+0x58) and flags
+// (req+0x50) written 0 (dump c_004.cpp f_71000c3290, the stores to sp+0x90/sp+0x88 of the request at sp+0x38 before
+// the call at 0xc3e4c). The request function only stores the node in the slot (slot+0x58, at 0xc1008); its name check
+// (main+0xbe070) compares the slot's action module's name, never the node's. kFormSlot: the main action slot
+// (BSA+0x1c0, the slot the form's own AI asked on: "asked verb 95 on slot 0", rc17j).
+inline constexpr std::uint64_t kNoNode = 0;
+inline constexpr std::int32_t kFormSlot = 0;
+
+// The others' forms' copies (coop_form_copies_game.cpp, P-SYNC) still set this brain verb until P-SYNC drives a copy
+// with no AI as the form is driven; our own form no longer sets any brain verb (row 342 P-AI). LandBattle, the game's
+// BrainVerb enum number 12 (CoopEnemyForms::kFightBrainVerb; forcing the murmur3 860217336 crashed, rc17f/rc17j).
 inline constexpr std::int32_t kDrivenBrainVerb = CoopEnemyForms::kFightBrainVerb;
 inline constexpr std::uint64_t kBrainReaskMs = 1000;
+
+// The body's own reactions (row 342 P-AI, review-forms-342-2): every action verb whose game name starts with
+// `Interrupt` (the game's ActionVerb names in enum order, decompressed main file offset 0x3eea566 after "None":
+// 282 names = CoopBossNative::addr::kActionVerbCount; InterruptSmallHit 134, InterruptMediumHit 135,
+// InterruptHugeHit 136, InterruptDie 141, InterruptGuard 142, InterruptRepelled 146, InterruptFrozen 148,
+// InterruptParalyze 149, InterruptDown 165 ...). The form keeps the enemy's interrupt root (its SchedulerParam's
+// InterruptSeqParam, tools/puppet_pack/enemy_forms.py), which asks these from the damage/guard tables; they run as
+// on any actor. The same numbers are enemy_forms.INTERRUPT_VERBS (tests/test_enemy_forms.py checks both).
+inline constexpr std::int32_t kInterruptVerbs[] = {
+    44, 45, 47, 53, 63, 81, 123, 127, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148,
+    149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 162, 163, 165, 166, 194, 195, 198, 204, 219, 222,
+    224, 226, 236, 239, 240, 241, 242, 248, 251, 254, 256, 259, 263, 264, 265, 266, 267, 268, 269, 274, 275, 276,
+    277, 278, 279, 280, 281};
+// The asks OnRequest leaves to the game: Land 32, Fall 33 and every kInterruptVerbs verb.
+constexpr bool WorldVerb(std::int32_t v) {
+    if (v == 32 /* Land */ || v == 33 /* Fall */) {
+        return true;
+    }
+    for (const auto i : kInterruptVerbs) {
+        if (i == v) {
+            return true;
+        }
+    }
+    return false;
+}
+static_assert(WorldVerb(CoopEnemyForms::verb::kInterruptSmallHit) && WorldVerb(CoopEnemyForms::verb::kInterruptDie));
+static_assert(!WorldVerb(40 /* Wait */) && !WorldVerb(112 /* BasicAttack */) && !WorldVerb(1 /* Walk */));
 
 // The pad's buttons as the hook gets them (hookshot/src/coop_pause_tab.h kPad*, coop_dbno.h pad::).
 namespace pad {
@@ -72,6 +106,11 @@ using StripFitsFn = bool (*)(std::string_view);
 void StripCanShow(bool can) noexcept;
 std::optional<std::string> StripLine(StripWordFn word = nullptr, std::string_view game_code = {},
                                      StripFitsFn fits = nullptr) noexcept;
+// Row 342 P-MENU: the open strip as the native swap screen shows it (hookshot/src/coop_form_swap_screen.h): every
+// entry's name (as StripLine's words), its form actor, the cursor and the slots' entries; none while it is closed or
+// cannot show.
+std::optional<CoopEnemyFormsUi::SwapView> StripView(StripWordFn word = nullptr,
+                                                    std::string_view game_code = {}) noexcept;
 
 // The pad hook (the game's input thread), after down but not out: what the game gets.
 std::uint64_t OnPad(std::uint64_t buttons, std::int32_t stick[4], std::uint64_t now_ms) noexcept;
@@ -88,18 +127,10 @@ std::string_view ChosenKind() noexcept;
 void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, bool event, bool menu,
            std::optional<bool> adult, std::uint64_t now_ms);
 
-// The action verb wrap (any game thread): true when the request was the form's own AI's and is answered `*answer`
-// without the game (the form is driven by the pad).
 bool IsForm(std::uint64_t bsa) noexcept;
-// `brain`: the BSA's brain verb at the ask (kBsaBrainVerb; none: not read): its node is learnt only from an ask in
-// kDrivenBrainVerb (CoopEnemyForms::LearnsNodeIn: Wolfos' own first verb SpringOutAppear asks Appear 95, rc17j).
-bool OnRequest(std::uint64_t bsa, const CoopBossNative::Request& request, bool own, std::uint64_t* answer,
-               std::optional<std::int32_t> brain);
-// The brain verb wrap (any game thread): true when the change is the form's own brain's (not our caller's) and is
-// refused while the form is in kDrivenBrainVerb (its brain would go to Wait or ReturnToHome: no ask of ours, no
-// node). The form leaves at any event (Leave::event), so the game's event verb is not needed.
-// `now`: the BSA's brain verb before the change (kBsaBrainVerb): its own changes before it is in kDrivenBrainVerb
-// always run (CoopEnemyForms::RefuseOwnBrainVerb, rc17f/rc17j).
-bool OnBrainVerb(std::uint64_t bsa, bool own, std::int32_t now) noexcept;
+// The action verb wrap (any game thread): true when the request is not ours (our caller's, `own`) and is answered
+// `*answer` (taken) without the game: only the pad asks the form's moves (row 342 P-AI), but for the world's verbs
+// (WorldVerb: landing, falling and its body's own reactions, every Interrupt* verb). The form's brain verb is never changed by us and never refused (no AI to hold).
+bool OnRequest(std::uint64_t bsa, const CoopBossNative::Request& request, bool own, std::uint64_t* answer);
 
 }  // namespace CoopEnemyFormsGame

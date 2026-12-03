@@ -14,11 +14,15 @@
 using namespace CoopEnemyForms;
 
 TEST_CASE("enemy forms: out of 0.13.0, no variable turns them on (forms-off-0131)") {
-    static_assert(!kBuilt, "enemy forms are out of 0.13.0 (owner 2026-12-01); the row 342 redo turns this on");
+    // The default build (no -DCOOP_ENEMY_FORMS_BUILT=ON, as the tests and every normal kit are built) has no forms.
+    static_assert(kBuilt == (COOP_ENEMY_FORMS_BUILT != 0));
+#if !COOP_ENEMY_FORMS_BUILT
+    static_assert(!kBuilt, "enemy forms are out of 0.13.0 (owner 2026-12-01); the row 342 redo's P-ON turns this on");
     CHECK_FALSE(SwitchOn(nullptr));
     CHECK_FALSE(SwitchOn(""));
     CHECK_FALSE(SwitchOn("1"));
     CHECK_FALSE(SwitchOn("on"));
+#endif
     CHECK_FALSE(SwitchOn("0"));
 }
 

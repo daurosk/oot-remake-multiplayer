@@ -147,15 +147,7 @@ std::string BannerLine(const std::vector<Entry>& entries, std::size_t cursor,
     if (cursor >= entries.size()) {
         return {};
     }
-    const auto shown = [&](const Entry& e) {
-        if (!e.IsLink()) {
-            if (std::string game = GameName(names, e.actor, game_code); !game.empty()) {
-                return game;  // (the game's own text, already in its language: never through `word`)
-            }
-        }
-        const std::string en = ShownName(e);
-        return word ? word(en) : en;
-    };
+    const auto shown = [&](const Entry& e) { return SlotName(e, word, names, game_code); };
     const std::string left = cursor > 0 ? shown(entries[cursor - 1]) + "  " : std::string();
     const std::string mid = "[ " + shown(entries[cursor]) + " ]";
     const std::string right = cursor + 1 < entries.size() ? "  " + shown(entries[cursor + 1]) : std::string();
@@ -180,6 +172,45 @@ std::size_t IndexOf(const std::vector<Entry>& entries, std::string_view enemy) {
         }
     }
     return 0;
+}
+
+std::string SlotName(const Entry& e, const std::function<std::string(std::string_view)>& word, const FormNames& names,
+                     std::string_view game_code) {
+    if (!e.IsLink()) {
+        if (std::string game = GameName(names, e.actor, game_code); !game.empty()) {
+            return game;  // (the game's own text, already in its language: never through `word`)
+        }
+    }
+    const std::string en = ShownName(e);
+    return word ? word(en) : en;
+}
+
+std::array<int, kSwapSlots> SwapWindow(std::size_t count, std::size_t cursor) {
+    std::array<int, kSwapSlots> out;
+    out.fill(kNoEntry);
+    if (cursor >= count) {
+        return out;
+    }
+    for (std::size_t s = 0; s < kSwapSlots; ++s) {
+        // (slot s shows entry cursor + s - kSwapMiddle, when there is one)
+        if (cursor + s >= kSwapMiddle && cursor + s - kSwapMiddle < count) {
+            out[s] = static_cast<int>(cursor + s - kSwapMiddle);
+        }
+    }
+    return out;
+}
+
+SwapView MakeSwapView(const std::vector<Entry>& entries, std::size_t cursor,
+                      const std::function<std::string(std::string_view)>& word, const FormNames& names,
+                      std::string_view game_code) {
+    SwapView v;
+    v.cursor = cursor;
+    for (const Entry& e : entries) {
+        v.names.push_back(SlotName(e, word, names, game_code));
+        v.actors.emplace_back(e.actor);
+    }
+    v.slots = SwapWindow(entries.size(), cursor);
+    return v;
 }
 
 bool Strip::Move(int step, std::size_t count) {
@@ -216,8 +247,8 @@ Strip::Out Strip::Step(const StripPad& p, std::uint64_t now_ms, bool armed, std:
         }
     }
     // What was kept from the game stays kept while it is held (never a new press for the game at the let go).
-    const std::uint64_t held = (p.cancel ? pad::b : 0) | (p.left ? pad::left : 0) | (p.up ? pad::up : 0) |
-                               (p.right ? pad::right : 0);
+    const std::uint64_t held = (p.select ? pad::a : 0) | (p.cancel ? pad::b : 0) | (p.left ? pad::left : 0) |
+                               (p.up ? pad::up : 0) | (p.right ? pad::right : 0);
     kept_ = (kept_ | (o.eat_mask & pad::kKeptUntilLetGo)) & held;
     o.eat_mask |= kept_;
     return o;
@@ -283,6 +314,7 @@ Strip::Out Strip::Decide(const StripPad& p, std::uint64_t now_ms, bool armed, st
             next_repeat_ms_ = now_ms + kRepeatFirstMs;
             stick_out_ = std::fabs(p.stick_x) >= kStickOn;
             cancel_held_ = p.cancel;
+            select_held_ = p.select;
         } else if (in_form) {
             o.pick = 0;  // in a form with nothing else to take: the hold is back to Link
             ours_ = true;
@@ -290,9 +322,18 @@ Strip::Out Strip::Decide(const StripPad& p, std::uint64_t now_ms, bool armed, st
     }
     const bool cancel_press = p.cancel && !cancel_held_;
     cancel_held_ = p.cancel;
+    const bool select_press = p.select && !select_held_;
+    select_held_ = p.select;
     if (open_ && cancel_press) {
         Close();
         o.closed = true;
+    } else if (open_ && select_press) {
+        // (A: the slot under the cursor now, as letting go of D-pad Down; the rest of the hold stays ours)
+        o.closed = true;
+        if (!is_now(cursor_)) {
+            o.pick = cursor_;
+        }
+        Close();
     } else if (open_) {
         int step = 0;
         const Dir d = p.left != p.right ? (p.left ? Dir::left : Dir::right) : Dir::none;

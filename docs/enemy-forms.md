@@ -1,11 +1,10 @@
 # Enemy forms: play as the enemies you beat
 
-Status: OUT of 0.13.0 (forms-off-0131, owner 2026-12-01 on rc cf2afc107: "Swapping to playable enemies is really
-broken and shouldn't be included. Seems like it has a mind of its own and goes after other players. You don't have
-full control and the menu is bad."). The code stays for a redo (full control, no AI, a proper menu) behind one switch,
-`CoopEnemyForms::kBuilt` in `lichii/hook/coop_enemy_forms.h`, which is `false`: no D-pad Down hold or strip, no kill
-gate, nothing sent, a peer's `PLAYER_FORM`/`FORM_MOVES`/`KILL_CREDIT` dropped, and the kit's pack is made without
-`--enemy-forms`. `LICHII_COOP_ENEMY_FORMS` and `LICHII_COOP_FORMS_ALL` below do nothing until the redo sets it to `true`.
+Status: ON again for 0.14.0 (owner 2026-12-03: "throw in everything you have built for 0.14.0 including playable
+enemies"). Out of 0.13.x (forms-off-0131, owner 2026-12-01). The redo (full control, no enemy AI, the native swap screen,
+icons) is in: the CMake option `COOP_ENEMY_FORMS_BUILT` (lichii/hook/core.cmake, hookshot/CMakeLists.txt) now defaults
+to ON, so `CoopEnemyForms::kBuilt` is `true` and the kit's pack is made with `--enemy-forms`. `LICHII_COOP_ENEMY_FORMS=0`
+turns forms off.
 
 ## The goal
 

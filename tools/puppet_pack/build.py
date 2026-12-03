@@ -38,7 +38,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     __package__ = "puppet_pack"  # noqa: A001
 
-from . import ainb, asb_carry, byml, longpath, native_copy, charsel_ui, coop_menu, coop_talk, dumpcheck, dungeon_rooms, enemy_forms, hud, look_cap, look_items, look_live, look_metal, map_captures, map_icons, msbt, nup, pause_menu, rstb, sarc, skin, talk_marks, title_menu, tunic, tunic_extra, ui_pack, zs  # noqa: E402
+from . import ainb, asb_carry, bfres, byml, longpath, native_copy, charsel_ui, coop_menu, coop_talk, dumpcheck, dungeon_rooms, enemy_forms, form_icons, form_swap_ui, hud, look_cap, look_items, look_live, look_metal, map_captures, map_icons, msbt, nup, pause_menu, rstb, sarc, skin, talk_marks, title_menu, tunic, tunic_extra, ui_pack, zs  # noqa: E402
 
 TITLE_ID = "0400486024DEC000"
 DEFAULT_MOD_NAME = "coop-puppet"
@@ -2000,7 +2000,7 @@ def nup_menu_files(n):
         if lang not in newest or _product(rel) > _product(newest[lang]):
             newest[lang] = rel
     out += [newest[lang] for lang in sorted(newest)]
-    for rel in charsel_ui.sources() + coop_menu.sources() + coop_talk.sources():   # (the Characters tab's and co-op's screen's files)
+    for rel in charsel_ui.sources() + coop_menu.sources() + coop_talk.sources() + form_swap_ui.sources():   # (the Characters tab's and co-op's screens' files)
         if rel not in out and n.glob(rel):
             out.append(rel)
     return out
@@ -2867,6 +2867,69 @@ def write_player_liftable(romfs, out_romfs, dicts, table, lift_param, lift_chain
     return {"pack": dst_rel, "param": lift_path, "size": size}
 
 
+def fetch_from_game(romfs, game_reader, rels):
+    """Owner-0140 (a .nup kit made no enemy form: 'no Enemy_Stalchild in this romfs'): a .nup build extracts only the
+    files extract_nup names, and the forms' sources were not among them. Each of `rels` missing under `romfs` is
+    written there from `game_reader` (hud.NupReader) when the game has it. No reader (a RomFS folder): nothing."""
+    if game_reader is None:
+        return
+    for r in rels:
+        dst = os.path.join(romfs, *r.split("/"))
+        if os.path.isfile(dst):
+            continue
+        try:
+            data = game_reader.read(r)
+        except (nup.NupError, KeyError, OSError, ValueError):
+            continue
+        nup.write_under(romfs, r, data)
+
+
+def forms_game_files(game_reader):
+    """RomFS paths write_enemy_forms reads: each enemy_forms.FORMS enemy's pack and the newest AI.Global pack."""
+    rels = [f"Pack/Actor/{source}.pack.zs" for source, _name in enemy_forms.FORMS]
+    globals_ = sorted(game_reader.glob(f"Pack/{enemy_forms.AI_GLOBAL_GLOB}"),
+                      key=lambda r: enemy_forms._product(r.split("/")[-1]) or 0)
+    return rels + globals_[-1:]
+
+
+def write_form_icons(romfs, out_romfs, dicts, table, forms, log=print, game_reader=None):
+    """Row 342 P-ICONS: each made form's icon (form_icons.make_icons over write_enemy_forms's `forms`, its copies
+    left out: the copy is the same enemy, as write_form_names) into
+    out_romfs, compressed as the game's template icon is, its size-table entry the template's (same texture size and
+    layout: only the pixels and the name change) or its own size. Returns the paths written."""
+    made = [(f["from"], f["actor"]) for f in forms if "copy_of" not in f]
+    if not made:
+        return []
+    template_rel = form_icons.icon_path(form_icons.TEMPLATE_ICON)
+    template_path = os.path.join(romfs, *template_rel.split("/"))
+    fetch_from_game(romfs, game_reader, [template_rel])
+    if not os.path.isfile(template_path):
+        log(f"Form icons: not made (no {template_rel} in the romfs); the swap menu shows names only.")
+        return []
+    template_raw = read(template_path)
+
+    def read_romfs(path):
+        f = os.path.join(romfs, *path.split("/"))
+        fetch_from_game(romfs, game_reader, [path])   # (a .nup build: the compendium models are not extracted)
+        return dicts.decompress(read(f)) if os.path.isfile(f) else None
+
+    try:
+        icons = form_icons.make_icons(made, read_romfs, log)
+    except (form_icons.IconError, bfres.BfresError, OSError, ValueError, KeyError, IndexError, struct.error) as e:
+        log(f"Form icons: not made ({e}); the swap menu shows names only.")
+        return []
+    template_size = table.get(strip_zs(template_rel))
+    written = []
+    for path, data in sorted(icons.items()):
+        write(os.path.join(out_romfs, *path.split("/")), recompress(dicts, template_raw, data))
+        key = strip_zs(path)
+        size = max(template_size or 0, len(data) + PACK_SIZE_MARGIN)
+        table.add_new(key, size)
+        written.append(path)
+    log(f"Form icons: {len(written)} of {len(made)} forms have a picture ({form_icons.ICON_DIR})")
+    return written
+
+
 def write_enemy_forms(romfs, out_romfs, dicts, table, ai_rows, new_ai, new_gai, log=print):
     """Row 342 (`--enemy-forms`): each enemy_forms.FORMS actor, from the enemy's own pack and the child player's
     affiliation. An enemy missing from this romfs is left out with a note. Returns the manifest's "forms"."""
@@ -2885,9 +2948,10 @@ def write_enemy_forms(romfs, out_romfs, dicts, table, ai_rows, new_ai, new_gai, 
             continue
         members = sarc.read(dicts.decompress(read(src)))
         try:
-            asks = enemy_forms.check_form(members, source, name, ai_global, flatten_actor_param, ref_to_member)
+            kept_ai = enemy_forms.check_form(members, source, name, ai_global, flatten_actor_param, ref_to_member)
             files = enemy_forms.build_form(members, source, name, player_members, player_components,
-                                           flatten_actor_param, collect_members, ref_to_member, actor_param_path)
+                                           flatten_actor_param, collect_members, ref_to_member, actor_param_path,
+                                           ai_global)
         except (enemy_forms.FormError, BuildError, byml.BymlError) as e:
             log(f"{name}: left out: {e}")
             continue
@@ -2906,7 +2970,7 @@ def write_enemy_forms(romfs, out_romfs, dicts, table, ai_rows, new_ai, new_gai, 
             table.add_new(path, chain_entry(table, [src_member], files[path], members))
         out.append({"actor": name, "from": source, "pack": dst_rel, "pack_bytes": len(pack),
                     "members": sorted(files)})
-        log(f"{name}: from {source}, {len(files)} files, {len(pack)} bytes -> {dst_rel} ({asks} ask nodes in its fight AI)")
+        log(f"{name}: from {source}, {len(files)} files, {len(pack)} bytes -> {dst_rel} ({kept_ai} AI files of its action layer kept)")
         if enemy_forms.COPY_VARIANT:
             # Row 342 P3: the other games' copy of this form (enemy_forms.make_copy_variant: no hits given or taken).
             try:
@@ -3572,6 +3636,8 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
 
     forms = []
     if enemy_forms_on:
+        if game_reader is not None:
+            fetch_from_game(romfs, game_reader, forms_game_files(game_reader))
         forms = write_enemy_forms(romfs, out_romfs, dicts, table, ai_rows, new_ai, new_gai, log)
     write_form_names(romfs, mod_dir, dicts, forms, log)
 
@@ -3667,6 +3733,23 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
         except (coop_talk.CoopTalkError, ui_pack.UiPackError, sarc.SarcError, OSError, ValueError, KeyError,
                 IndexError, struct.error) as e:
             log(f"co-op's chat window: left out ({e}); chat stays on the banner")
+    # Row 342 P-MENU (form_swap_ui.py): the form swap screen CoopFormSwap_00, the item choice's layout on a screen of the
+    # banner's class, only with forms made (--enemy-forms). Left out on any trouble: the module finds no screen and D-pad
+    # Down keeps P1's hold toggle (coop_enemy_forms_game.h StripCanShow).
+    form_swap = False
+    if pause_tab and forms:
+        try:
+            pause_files += form_swap_ui.build(romfs, out_romfs, dicts, table,
+                                              lambda root, r, data: write(os.path.join(root, r), data), recompress,
+                                              log, run=ui_run)
+            form_swap = True
+        except (form_swap_ui.FormSwapError, ui_pack.UiPackError, sarc.SarcError, OSError, ValueError, KeyError,
+                IndexError, struct.error) as e:
+            log(f"co-op's form swap screen: left out ({e}); D-pad Down keeps the hold toggle")
+    # Row 342 P-ICONS (form_icons.py): each made form's picture, UI/Tex/Icon/<form actor>.bntx.zs, drawn from its
+    # compendium actor in the player's own romfs (only with the swap screen: its slots are where they show). A kind
+    # that cannot be drawn has none and its slot shows its name only.
+    icon_files = write_form_icons(romfs, out_romfs, dicts, table, forms, log, game_reader) if form_swap else []
 
     if characters:
         # The mod's own rows first, the pack's own over them, then the player's own Link's heaps (as the mod alone).
@@ -3764,6 +3847,8 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
         "pause_menu": pause_files,
         "coop_screen": coop_screen,   # (co-op's own - menu screen CoopMenu_00 made: coop_menu.py)
         "talk_window": talk_window,   # (co-op's chat window CoopTalk_00 made: coop_talk.py)
+        "form_swap": form_swap,   # (row 342: the form swap screen CoopFormSwap_00 made: form_swap_ui.py)
+        "form_icons": icon_files,   # (row 342: the forms' pictures UI/Tex/Icon/CoopForm_<X>.bntx.zs: form_icons.py)
         "charsel_native": charsel_files,   # (co-op's own Characters tab: its files; [] with Character Select's own)
         "menu_keys": list(ui_pack.MENU_KEYS),   # (the lists above kept aside together: merge_tables, the kit's start)
         "source_sha256": {rel(romfs, p): hashlib.sha256(read(p)).hexdigest()

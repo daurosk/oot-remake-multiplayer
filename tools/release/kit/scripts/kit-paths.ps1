@@ -3488,8 +3488,17 @@ function Get-KitDownloadFailText([string]$File, [string]$Why, [string]$TestUrl, 
 # (Model/<project>.Skeleton.bfres, now made from Ruto's model). It is now on a twin of its own (<copy>_Carry); the hook
 # goes back to the plain copy (Link's own Eaten) for the session if the game drops a twin. Linux: build.sh's pack line
 # has the same flags.
+# Row 342 redo (forms-342-next, P0): the pack flag for a kit whose hookshot_coop.dll was built with enemy forms in
+# (-DCOOP_ENEMY_FORMS_BUILT=ON). make_kit_hookshot.ps1 writes <kit>\hookshot\ENEMY-FORMS.txt from the build's CMakeCache,
+# so the choice travels with the kit's own module, never with a setting on the player's PC. No file: no flag.
+$script:KitFormsMarker = 'ENEMY-FORMS.txt'
+function Get-KitFormsPackArgs([string]$HookshotDir) {
+    if ($HookshotDir -and (Test-Path -LiteralPath (Join-Path $HookshotDir $script:KitFormsMarker))) { return @('--enemy-forms') }
+    return @()
+}
+
 function Get-KitPackArgs([string]$Tool, [string]$From, [string]$Mod) {
-    return @('-I', '-B', $Tool, '--romfs', $From, '--mod-dir', $Mod, '--title-rows', '--pause-tab', '--puppet-body=auto', '--puppet-liftable=auto', '--puppet-pvp=auto', '--puppet-carry')
+    return @('-I', '-B', $Tool, '--romfs', $From, '--mod-dir', $Mod, '--title-rows', '--pause-tab', '--puppet-body=auto', '--puppet-liftable=auto', '--puppet-pvp=auto', '--enemy-forms', '--puppet-carry')
 }
 
 # Row 235: the no-Python start. The puppet pack's menu files (coop_puppet.json "title_menu" and "pause_menu": larger copies

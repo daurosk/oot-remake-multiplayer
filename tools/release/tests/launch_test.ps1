@@ -241,6 +241,17 @@ try {
     # puppets-missing-0121: 0.13.0 rc1's pack (made with --puppet-liftable) showed no young Link of the others: made again
     # while the kit's command does not ask for lifting; and the kit's command asks for neither body nor lifting.
     Check (@(Get-KitPackArgs '' '' '') -contains '--puppet-carry') 'the kit''s pack command: --puppet-carry (row 7, puppet-carry-0121: the pose on <copy>_Carry twins)'
+    # Row 342 redo P0 (forms-342-next): enemy forms are packed only for a kit whose module carries hookshot\ENEMY-FORMS.txt
+    # (make_kit_hookshot.ps1, from the build's CMakeCache); never from the player's PC's settings.
+    Check (-not (@(Get-KitPackArgs '' '' '') -contains '--enemy-forms')) 'the kit''s pack command has no --enemy-forms (forms out of 0.13.0)'
+    $formsHs = Join-Path $ph 'forms-hookshot'
+    New-Item -ItemType Directory -Force -Path $formsHs | Out-Null
+    $env:COOP_ENEMY_FORMS_BUILT = '1'
+    Check (@(Get-KitFormsPackArgs $formsHs).Count -eq 0) 'a kit without hookshot\ENEMY-FORMS.txt: no --enemy-forms, whatever the PC''s environment says'
+    Remove-Item Env:COOP_ENEMY_FORMS_BUILT
+    Write-File (Join-Path $formsHs 'ENEMY-FORMS.txt') 'test'
+    Check ((@(Get-KitFormsPackArgs $formsHs) -join ' ') -eq '--enemy-forms') 'a kit with hookshot\ENEMY-FORMS.txt (a forms test module): --enemy-forms'
+    Check (@(Get-KitFormsPackArgs '').Count -eq 0) 'no hookshot folder: no --enemy-forms'
     Write-File $man "{`"actors`": [], `"sound`": true, `"tunics`": {`"Red`": [`"x`"]}, `"tool_sha256`": `"$hash`", `"liftable`": true}"
     Check ($null -eq (Get-PuppetPackHint $man $tool)) 'a lifting pack while the kit asks for lifting: nothing said (lift-create-0121)'
     Write-File $man '{"actors": [], "sound": true, "tunics": {"Red": ["x"]}}'

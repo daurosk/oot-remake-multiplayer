@@ -83,6 +83,7 @@
 #include "coop_dbno_game.h"
 #include "coop_pvp_native.h"
 #include "coop_enemy_forms_game.h"
+#include "coop_form_swap_screen.h"
 #include "coop_form_copies_game.h"
 #include "coop_enemy_shots.h"
 #include "coop_mod_api.h"
@@ -2008,6 +2009,12 @@ void NativeStep(void* ctx) {
     NativeGame game(ctx);
     const std::uint64_t now = SteadyMs();
     PartyStep(game, ctx, now);   // (its own memory: on even when the chat's texts got none)
+    {   // row 342 P-MENU: the form swap screen (coop_form_swap_screen.h) shows the open strip; its own memory
+        auto& swap = CoopFormSwapScreen::TheScreen();
+        swap.Step(game, CoopEnemyFormsGame::StripView(+[](std::string_view w) { return CoopI18n::Tr(w); },
+                                                      CoopI18n::GameLanguage()));
+        for (const auto& l : swap.TakeLines()) LOG_INFO(Core, "coop: {}", l);
+    }
     if (g_native.block == Native::Block::kFailed) return;
     if (g_native.block == Native::Block::kNone) {
         const auto block =
@@ -3639,14 +3646,12 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
     if (id == HOS_COOP_WRAP_BRAIN_VERB && phase == 0) {
         // Native boss sync: a boss's brain verb change (x0 BSA, w1 verb, w2 force). A copy's own is skipped
         // once the owner's verbs have come (1: the game's function does not run; x0 0 as a defined result, though
-        // no caller reads one). Row 342: our enemy form's own brain never changes its brain verb (it stays in the
-        // fight whose AI names the node the pad's moves are asked with: coop_enemy_forms_game.h OnBrainVerb).
-        // Refused only while it is in its fight brain verb (rc17f/rc17j crash, CoopEnemyForms::RefuseOwnBrainVerb).
+        // no caller reads one). Row 342 P3: the others' forms' copies' own brain changes are refused while in their
+        // fight brain verb (coop_form_copies_game.h). Our own form has no AI (row 342 P-AI): nothing to refuse.
         std::int32_t brain_was = 0;
         CoopRuntime::Read(x[0] + CoopBossNative::addr::kBsaBrainVerb, &brain_was, sizeof brain_was);
-        if (CoopEnemyFormsGame::OnBrainVerb(x[0], t_own_call, brain_was) ||
-            CoopFormCopiesGame::OnBrainVerb(x[0], t_own_call, brain_was)) {
-            x[0] = 0;  // (row 342 P3: so is the others' forms' copies', coop_form_copies_game.h)
+        if (CoopFormCopiesGame::OnBrainVerb(x[0], t_own_call, brain_was)) {
+            x[0] = 0;
             return 1;
         }
         if (!CoopBossNative::TheTable().OnBrainVerb(x[0], static_cast<std::int32_t>(x[1]), (x[2] & 1) != 0,
@@ -3992,9 +3997,9 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
         const bool brain_read =
             CoopRuntime::Read(x[0] + CoopBossNative::addr::kBsaBrainVerb, &brain_now, sizeof brain_now);
         const std::optional<std::int32_t> brain = brain_read ? std::optional(brain_now) : std::nullopt;
-        // Row 342: our enemy form's own AI (coop_enemy_forms_game.h): its node is learnt (only from an ask in its
-        // fight brain verb, rc17j); driven by the pad, its own other asks are answered as taken.
-        if (std::uint64_t form_answer = 0; CoopEnemyFormsGame::OnRequest(x[0], r, t_own_call, &form_answer, brain) ||
+        // Row 342 P-AI: our enemy form's moves are only the pad's (coop_enemy_forms_game.h OnRequest): any other ask
+        // but the world's is answered as taken.
+        if (std::uint64_t form_answer = 0; CoopEnemyFormsGame::OnRequest(x[0], r, t_own_call, &form_answer) ||
                                            CoopFormCopiesGame::OnRequest(x[0], r, t_own_call, &form_answer, brain)) {
             x[0] = form_answer;  // (row 342 P3: and the others' forms' copies, driven by their players' moves)
             return 1;

@@ -83,6 +83,7 @@
 #include "coop_dbno_game.h"
 #include "coop_pvp_native.h"
 #include "coop_enemy_forms_game.h"
+#include "coop_form_camera.h"
 #include "coop_form_swap_screen.h"
 #include "coop_form_copies_game.h"
 #include "coop_enemy_shots.h"
@@ -5051,6 +5052,23 @@ COOP_HOOKSHOT_EXPORT int hos_coop_view(double eye[3], double target[3]) {
                 target[i] += (*off)[i];
             }
             framed = 1;
+        } else {
+            // Row 458 (coop_form_camera.h): a big form's camera, the game's own view stretched back and up, gliding on
+            // swap in / out; at rest (no form, a Link-sized one) the game's view untouched. An event: the game's at once.
+            const std::uint64_t now = SteadyMs();
+            auto& glide = CoopFormCamera::TheGlide();
+            const auto f = glide.Step(CoopEnemyFormsGame::CameraRadius(), CoopEnemyFormsGame::CameraEvent(), now);
+            CoopFormCamera::Used used;
+            if (CoopFormCamera::Apply(eye, target, f, &used)) {
+                framed = 1;
+            }
+            if (glide.TakeSettled(now)) {
+                const auto to = glide.Target();
+                LOG_INFO(Core, "coop: enemy form: form camera: {} radius {:.2f}, factor {:.2f}, height {:.2f}; game "
+                               "distance {:.2f} m, used factor {:.2f} height {:.2f}",
+                         CoopEnemyFormsGame::CameraKind(), glide.Radius().value_or(0.0f), to.k, to.h,
+                         used.game_distance_m, used.k, used.h);
+            }
         }
         CoopCamera::NoteView(eye, target);
         return framed;

@@ -157,8 +157,13 @@ crashed every form, rc17f/rc17j). The pack makes a kind only when the player's o
 
 A kind that fails is left out of the pack, so the hook never makes it. Row 0 (the Stalchild) is the kind made until a
 kind is chosen (`CoopEnemyFormsGame::ChooseKind`, for the swap strip). A chosen kind for both ages arms D-pad Down
-for adult Link too. The museum's framing radius per kind is kept in the table for the camera, but not used yet (no
-camera distance setter is cited). Leave rules are the same for every kind.
+for adult Link too. The museum's framing radius per kind (`camera_radius_m`) sizes the form camera (row 458,
+`lichii/hook/coop_form_camera.h`): in the gameplay view hook (`hos_coop_view`, patch 0019) the game's own eye and target
+are stretched, target raised by h and eye pushed back by k along the game's own line (k = radius / 2 m, 1 to 2.6;
+h = 0.35 per metre over 2 m, up to 1.2 m), gliding over 0.4 s on swap in and out. Link-sized kinds (2 m and under) and
+Link keep the game's camera exactly; near a wall (the game's own eye under 3.5 m from the target) less is added, none
+at 1.5 m; an event or cutscene gives the game's camera back at once. Each form logs one `form camera:` line (its
+factors and the game's own distance). Leave rules are the same for every kind.
 
 ## The kill gate (P2, `lichii/hook/coop_enemy_forms_unlock.h`)
 
@@ -218,7 +223,8 @@ camera distance setter is cited). Leave rules are the same for every kind.
 - The game's own way to hide Link and take his body away while kept alive (candidates: the AI node
   `ExecutePhysicsSetCharacterMoveStateFree`, our spectate code's model switch).
 - Whether a form far from its home is deleted (`SweepOutRef`, `GameLifeCondition`).
-- The camera distance for a big form; whether a kill by a form counts as the Player's for rewards checked by killer
+- Whether the form camera's wall rule (1.5 m / 2 m) keeps the eye out of walls in tight rooms (row 458 phase 1: from
+  the owner's play and the logged distances); whether a kill by a form counts as the Player's for rewards checked by killer
   (Gold Skulltula tokens, Big Poes: their own AI checks the attacker; the kill counter does not, above).
 - Which item or action the game gives the d-pad's bottom slot (`N_Down_00`); every press reaches it at once, so a hold
   that turns the player also does that once at its start.

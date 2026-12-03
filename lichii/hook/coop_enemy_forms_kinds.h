@@ -108,7 +108,7 @@ struct Kind {
     bool places = true;            // attack, A and R are asked with a place ahead (false: no place, P1's Stalchild)
     float reach_m = 2.0f;          // ... this far ahead along the stick, else the last walk, else the camera
     // The museum's framing radius (the kind's Enemy_*_Dictionary EnemyDictionaryParam CharacterBoundingRadius):
-    // the camera distance the design wants for big forms. NOT used yet: no camera distance setter is cited.
+    // the form camera's size (row 458, coop_form_camera.h FromRadius: big forms stretch the game's view back and up).
     float camera_radius_m = 0;
 };
 

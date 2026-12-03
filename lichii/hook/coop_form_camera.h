@@ -1,0 +1,79 @@
+// The camera while a form is on (row 458, reports/design-forms-camera-458.md phase 1): a big form (Moblin, Iron
+// Knuckle, Big Octo) covers most of the screen, so the game's own camera is stretched back and aimed a little higher.
+//
+// The ONE mechanism: the game's gameplay view hook (hos_coop_view, patch 0019) hands us the game's own eye E and target
+// T after its camera placed itself (follow, right stick, lock-on, walls). We hand back T' = T + (0, h, 0) and
+// E' = T' + (E - T) * k: the direction, turning, lock-on framing and wall avoidance stay the game's; we scale only what
+// it computed. k (distance factor) and h (look height) come from the kind's size (coop_enemy_forms_kinds.h
+// `camera_radius_m`, the game's own museum framing radius) and glide over kGlideMs on swap in / out. At rest (k 1,
+// h 0) Apply leaves the game's view untouched (bit for bit): Link and solo play without a form are the game's camera.
+//
+// Pure: no game memory. Y is up (coop_puppet.cpp parked[1] += kNativeParkLift; coop_fairy.cpp local[1] bob).
+#pragma once
+
+#include <cstdint>
+#include <optional>
+
+namespace CoopFormCamera {
+
+// Tuning values (not addresses), the one place: design-forms-camera-458 section 2.
+inline constexpr float kLinkSizedM = 2.0f;     // the radius of the kinds that are Link's size (Wolfos, ReDead, ...)
+inline constexpr float kMaxFactor = 2.6f;      // Big Octo (5.5 m) capped from 2.75
+inline constexpr float kHeightPerM = 0.35f;    // look height per metre of radius above kLinkSizedM
+inline constexpr float kMaxHeightM = 1.2f;
+inline constexpr std::uint64_t kGlideMs = 400; // swap in / out, smoothstep
+// The wall rule: the game pulls its own eye in near a wall; our extra distance is scaled by how far out the game's own
+// eye is: none at kWallNearM or closer, all of it from kWallNearM + kWallSpanM (N3: set from the logged distance).
+inline constexpr double kWallNearM = 1.5;
+inline constexpr double kWallSpanM = 2.0;
+inline constexpr double kMinDistanceM = 0.1;   // an eye this close to the target: leave the game's view
+
+struct Factors {
+    float k = 1.0f;  // distance factor (>= 1: never closer than the game chose)
+    float h = 0.0f;  // look height in metres (>= 0)
+    bool AtRest() const { return k <= 1.001f && h <= 0.001f; }
+};
+
+// The kind's factors from its size: k = clamp(radius / kLinkSizedM, 1, kMaxFactor),
+// h = clamp((radius - kLinkSizedM) * kHeightPerM, 0, kMaxHeightM). A radius of 0 (not set) or under kLinkSizedM: rest.
+Factors FromRadius(float radius_m);
+
+// How much of the factors the game's own eye distance lets through (0..1, the wall rule).
+double Near(double game_distance_m);
+
+// What Apply used, for the log line.
+struct Used {
+    double game_distance_m = 0;  // |E - T| as the game placed it
+    double k = 1;                // the factors after the wall rule
+    double h = 0;
+};
+
+// The stretch. false = the game's view is left as it is (at rest, the wall rule took it all, non-finite input, or the
+// eye on the target); `used` is filled whenever the input is finite.
+bool Apply(double eye[3], double target[3], Factors f, Used* used = nullptr);
+
+// The glide between "none" (rest) and the current form's factors. One per game; game thread only (hos_coop_view).
+class Glide {
+public:
+    // `radius`: the form's camera radius (none: no form). A new target (form on / off, kind changed) glides over
+    // kGlideMs from the factors it has NOW (form -> form: no return to Link's in between). `event`: an event or
+    // cutscene runs: rest at once, no glide (amendment A1: a cutscene camera is never stretched, also not by a glide
+    // out). Returns the factors for this frame.
+    Factors Step(std::optional<float> radius, bool event, std::uint64_t now_ms);
+    Factors Now(std::uint64_t now_ms) const;
+    Factors Target() const { return to_; }
+    std::optional<float> Radius() const { return want_; }
+    // Once per form: true the first time a glide to a non-rest target has ended (for the log line).
+    bool TakeSettled(std::uint64_t now_ms);
+
+private:
+    std::optional<float> want_;
+    Factors from_;
+    Factors to_;
+    std::uint64_t start_ms_ = 0;
+    bool note_ = false;  // a non-rest target not yet logged
+};
+
+Glide& TheGlide();
+
+}  // namespace CoopFormCamera

@@ -133,4 +133,12 @@ bool IsForm(std::uint64_t bsa) noexcept;
 // (WorldVerb: landing, falling and its body's own reactions, every Interrupt* verb). The form's brain verb is never changed by us and never refused (no AI to hold).
 bool OnRequest(std::uint64_t bsa, const CoopBossNative::Request& request, bool own, std::uint64_t* answer);
 
+// Row 458 (design-forms-camera-458, coop_form_camera.h), any thread (the gameplay view hook): while a form is on, its
+// kind's camera radius (kKinds `camera_radius_m`), else none; its form actor's name (empty: none); and whether an
+// event / cutscene runs (Frame's `event` = PlayerReading::event_running, coop/host/src/player_reader.cpp read():
+// the game's event word or Link bound to an event), which puts the camera back to the game's at once.
+std::optional<float> CameraRadius() noexcept;
+std::string_view CameraKind() noexcept;
+bool CameraEvent() noexcept;
+
 }  // namespace CoopEnemyFormsGame

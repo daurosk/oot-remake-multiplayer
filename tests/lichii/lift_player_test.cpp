@@ -1113,6 +1113,24 @@ TEST_CASE("row 448: no let-go call while our own event (a loading zone, door, wa
     static_assert(release::WaitsForEvent(true, true), "constexpr");
 }
 
+TEST_CASE("row 448 third games: a donor a carrier holds is not let go, parked or deleted inside our own event") {
+    // The director is not built in the unit tests, so its source is checked: ThirdLetGoFirst asks no carrier let-go
+    // (third_going stays false) and waits while our event runs, as LetGoFirst does for our own Link's Lifter.
+    std::ifstream f(std::filesystem::path(COOP_TEST_SOURCE_DIR) / ".." / "lichii" / "hook" / "coop_puppet.cpp",
+                    std::ios::binary);
+    REQUIRE(f);
+    std::stringstream ss;
+    ss << f.rdbuf();
+    const std::string src = ss.str();
+    const auto at = src.find("bool Director::ThirdLetGoFirst(");
+    REQUIRE(at != std::string::npos);
+    const std::string body = src.substr(at, src.find("\n}\n", at) - at);
+    const auto wait = body.find("release::WaitsForEvent(true, input_.local_event)");
+    REQUIRE(wait != std::string::npos);
+    CHECK(body.find("slot.third_going = false;", wait) < body.find("return true;", wait));
+    CHECK(wait < body.find("slot.third_going = true;"));
+}
+
 TEST_CASE("lift-hot-model: a held copy is let go by the game's own drop before it is placed, parked or deleted") {
     // The game's own functions (dump/main.plain, coop_lift_player.h namespace release).
     CHECK(release::kLetGo == 0x2e50d00);

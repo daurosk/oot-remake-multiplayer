@@ -24,6 +24,7 @@
 // glue never calls any of this and D-pad Down stays the game's.
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -96,6 +97,34 @@ std::string BannerLine(const std::vector<Entry>& entries, std::size_t cursor,
                        const std::function<std::string(std::string_view)>& word, const FormNames& names,
                        std::string_view game_code, const std::function<bool(std::string_view)>& fits = nullptr);
 
+// A slot's word as the strip shows it: a kind's GameName in `game_code` when the pack has one (the game's own text,
+// never through `word`), else its ShownName through `word` (none: English); Link: ShownName through `word`.
+std::string SlotName(const Entry& e, const std::function<std::string(std::string_view)>& word, const FormNames& names,
+                     std::string_view game_code);
+
+// Row 342 P-MENU (reports/forms-design-342.md section 4): the native swap screen CoopFormSwap_00
+// (tools/puppet_pack/form_swap_ui.py, hookshot/src/coop_form_swap_screen.h), the game's item choice layout ShortCut_01
+// with kSwapSlots slots of the game's PaItemBtn_00 in a row (form_swap_ui.SLOTS), the middle one under the list's
+// fixed cursor. The list slides under the cursor: each move shows the next entries in the same slots. The name under
+// the cursor goes in the list's T_Text_00 (the game's item choice shows only that one name).
+inline constexpr std::size_t kSwapSlots = 7;
+inline constexpr std::size_t kSwapMiddle = kSwapSlots / 2;
+inline constexpr int kNoEntry = -1;
+// Which entry each slot shows for `count` entries and the cursor at `cursor`: slot kSwapMiddle the cursor's, the
+// others its neighbours in order; kNoEntry past either end (that slot hidden). count 0 or a cursor past it: none.
+std::array<int, kSwapSlots> SwapWindow(std::size_t count, std::size_t cursor);
+// What the open swap screen shows, from the glue (coop_enemy_forms_game.h StripView).
+struct SwapView {
+    std::size_t cursor = 0;
+    std::vector<std::string> names;    // SlotName of every entry, Link first
+    std::vector<std::string> actors;   // each entry's form actor ("" Link): the slot's picture's key (P-ICONS)
+    std::array<int, kSwapSlots> slots{};   // SwapWindow(names.size(), cursor)
+    bool operator==(const SwapView&) const = default;
+};
+SwapView MakeSwapView(const std::vector<Entry>& entries, std::size_t cursor,
+                      const std::function<std::string(std::string_view)>& word, const FormNames& names,
+                      std::string_view game_code);
+
 // The entry the player is now (`enemy` empty or not in the strip: Link, 0).
 std::size_t IndexOf(const std::vector<Entry>& entries, std::string_view enemy);
 
@@ -106,12 +135,14 @@ struct StripPad {
     bool right = false;   // D-pad Right
     bool up = false;      // D-pad Up (forms-strip-fix: kept from the game with the rest of the D-pad)
     bool cancel = false;  // B
+    bool select = false;  // A (P-MENU: a new press while open takes the slot under the cursor, as the guide says)
     float stick_x = 0;    // the left stick, -1 left .. 1 right
 };
 
 // The pad bits the strip takes from the game (the glue clears Out::eat_mask; hookshot's pad bits:
 // coop_pause_tab.h kPadB, kPadLeft, kPadUp, kPadRight, kPadDown, and the left stick's direction bits).
 namespace pad {
+inline constexpr std::uint64_t a = 1ull << 0;   // (hookshot/src/coop_pause_tab.h kPadA)
 inline constexpr std::uint64_t b = 1ull << 1;
 inline constexpr std::uint64_t left = 1ull << 12;
 inline constexpr std::uint64_t up = 1ull << 13;
@@ -120,10 +151,10 @@ inline constexpr std::uint64_t down = 1ull << 15;
 inline constexpr std::uint64_t stick_l_dirs = 0xFull << 16;
 inline constexpr std::uint64_t kDpad = left | up | right | down;
 // While the hold is the strip's (open, or closed by B / a turn back with Down still held).
-inline constexpr std::uint64_t kEatenWhileOpen = b | kDpad | stick_l_dirs;
+inline constexpr std::uint64_t kEatenWhileOpen = a | b | kDpad | stick_l_dirs;
 // The buttons that stay kept from the game after the strip let them go, until each is let go (a D-pad Right still
 // held when D-pad Down is let go must not reach the game as a new press: forms-strip-fix, Navi's talk on rc17).
-inline constexpr std::uint64_t kKeptUntilLetGo = b | left | up | right;
+inline constexpr std::uint64_t kKeptUntilLetGo = a | b | left | up | right;
 }  // namespace pad
 
 // Hold D-pad Down to open, move, let go to take. One Step per pad read.
@@ -145,7 +176,8 @@ inline constexpr std::uint64_t kKeptUntilLetGo = b | left | up | right;
 //   too past kStickOn (back under kStickOff to step again by a new push); it stops at both ends, as the game's list.
 //   A new press of B closes it with no pick and the rest of that hold is ours (a B already held when it opened
 //   must be let go first, review-a105-4). Letting go of D-pad Down takes the slot under the cursor
-//   (a pick only when it is not the current one).
+//   (a pick only when it is not the current one); so does a new press of A (P-MENU: the screen's Select guide shows
+//   the A letter), which closes it, the rest of the hold ours (an A already held when it opened must be let go first).
 class Strip {
 public:
     static constexpr std::uint64_t kOpenMs = 500;  // CoopEnemyForms::HoldToggle::kHoldMs: the hold the owner has
@@ -192,6 +224,7 @@ private:
     std::uint64_t next_repeat_ms_ = 0;
     bool stick_out_ = false;    // the stick is past kStickOn (until back under kStickOff)
     bool cancel_held_ = false;  // B was held at the last read while open (a close needs a new press)
+    bool select_held_ = false;  // A was held at the last read while open (a pick needs a new press)
     std::uint64_t tap_until_ms_ = 0;  // a held-back tap of D-pad Down is the game's until then (its own length)
     std::uint64_t kept_ = 0;          // pad::kKeptUntilLetGo bits kept from the game, until each is let go
 };

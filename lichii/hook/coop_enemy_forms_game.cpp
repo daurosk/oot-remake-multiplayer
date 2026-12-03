@@ -61,11 +61,6 @@ constexpr std::int32_t kMaxBodyList = 64;  // (a sanity bound for the read)
 constexpr std::uint64_t kBlockSize = bn::addr::kRequestSize;
 constexpr std::uint64_t kFindEveryFrames = 30;  // our Link found again on the actor list this often (or when he went)
 
-// The form's own AI's asks the driver leaves to the game (the world's): falling, landing, the hit reactions, death.
-constexpr bool WorldVerb(std::int32_t v) {
-    return v == 32 /* Land */ || v == 33 /* Fall */ || v == ef::verb::kInterruptSmallHit ||
-           v == ef::verb::kInterruptDie;
-}
 
 std::set<std::string> InstalledForms() {
     // Every mod folder's coop_puppet.json under LoadDir/<title id>, as coop_spawn's PackStandIns reads them.
@@ -172,12 +167,6 @@ struct Shared {
     std::atomic<bool> form_live{false};
     std::atomic<std::uint64_t> form_bsa{0};  // the wrap's fast check (0 none)
 
-    // The wrap (any game thread) to the caller.
-    std::mutex node_mutex;
-    std::uint64_t node = 0;             // (node_mutex) the form's own AI node that asked last
-    std::int32_t slot = 0;              // (node_mutex) ... its slot
-    std::uint16_t flags = 0;            // (node_mutex) ... its flags
-    std::atomic<bool> node_known{false};
 };
 
 Shared& TheShared() {
@@ -199,12 +188,6 @@ public:
                 block_ = result;
                 if (block_ == 0) {
                     Say("no memory for the request block from the game: asked again next frame");
-                }
-                break;
-            case Pending::brain:
-                if (brain_sets_++ < 3) {
-                    Say("its fight brain verb (" + std::string(kind_->enemy) +
-                        "'s LandBattle) set: waiting for its own AI to ask a move");
                 }
                 break;
             case Pending::setter:
@@ -259,26 +242,6 @@ public:
             pending_ = Pending::malloc;
             return c;
         }
-        std::int32_t brain_now = 0;
-        if (!s.node_known.load(std::memory_order_acquire) &&
-            (!brain_at_ms_ || now_ms - *brain_at_ms_ >= kBrainReaskMs) &&
-            guest.Read(bsa_ + bn::addr::kBsaBrainVerb, &brain_now, sizeof brain_now) &&
-            ef::SetDrivenBrainVerbNow(brain_now)) {
-            // (the game's LandBattle enum number, a case of its own brain root, only once its own brain chose its
-            // first verb and while not in it: CoopEnemyForms::SetDrivenBrainVerbNow, the rc17f/rc17j crash)
-            // (again each kBrainReaskMs until its fight AI names a node: a set made while the form was still being
-            // set up by the game may not hold)
-            brain_at_ms_ = now_ms;
-            CoopPuppet::Call c;
-            c.function = main + bn::addr::kSetBrainVerb;
-            c.x[0] = bsa_;
-            c.x[1] = static_cast<std::uint64_t>(kDrivenBrainVerb);
-            c.x[2] = 1;  // force
-            c.x[3] = 0;  // (the asking node: not read by the function)
-            c.copy_game = true;
-            pending_ = Pending::brain;
-            return c;
-        }
         if (!frame_.setter_done) {
             frame_.setter_done = true;
             // Our Link on the form's place, through the game's own setter (as ExecuteActorForceSetMtx): he keeps
@@ -292,7 +255,7 @@ public:
                 return c;
             }
         }
-        if (!frame_.move_done && s.node_known.load(std::memory_order_acquire)) {
+        if (!frame_.move_done) {
             frame_.move_done = true;
             return Move(guest, main, now_ms);
         }
@@ -300,7 +263,7 @@ public:
     }
 
 private:
-    enum class Pending : std::uint8_t { none, malloc, brain, setter, no_hit, move };
+    enum class Pending : std::uint8_t { none, malloc, setter, no_hit, move };
     struct Frame {
         bool malloc_tried = false;
         bool setter_done = false;
@@ -377,18 +340,9 @@ private:
             key_ = key;
             kind_ = &ef::kKinds[std::min(s.form_kind.load(std::memory_order_acquire), ef::kKinds.size() - 1)];
             driver_ = ef::Driver(*kind_);
-            brain_at_ms_.reset();
-            brain_sets_ = 0;
             hearts_.Reset();
             refusals_ = 0;
             taken_noted_ = 0;
-            {
-                std::lock_guard lock(s.node_mutex);
-                s.node = 0;
-                s.slot = 0;
-                s.flags = 0;
-            }
-            s.node_known.store(false, std::memory_order_release);
         }
         std::uint64_t bsa = 0;
         if (form != 0) {
@@ -599,18 +553,11 @@ private:
         if (!move) {
             return std::nullopt;
         }
+        // Row 342 P-AI: the form has no AI (enemy_forms.py), so no AI node asks with us: the pad's move is asked with
+        // no node (kNoNode), on the action slot and with the flags the game's own node-less ask uses (kFormSlot, 0).
         coop::protocol::BossAction a;
-        std::uint64_t node = 0;
-        {
-            std::lock_guard lock(s.node_mutex);
-            node = s.node;
-            a.slot = s.slot;
-            a.flags = s.flags;
-        }
-        if (node == 0) {
-            driver_.Answer(false, now_ms);  // (asked again once a node is known)
-            return std::nullopt;
-        }
+        a.slot = kFormSlot;
+        a.flags = 0;
         a.verb = move->verb;
         if (move->start_over) {
             a.flags |= bn::addr::kReqStartOver;
@@ -619,7 +566,7 @@ private:
             a.places[0] = coop::protocol::Vec3{(*move->place)[0], (*move->place)[1], (*move->place)[2]};
         }
         a.changed = true;
-        const bn::Request r = bn::RequestFromAction(a, node);
+        const bn::Request r = bn::RequestFromAction(a, kNoNode);
         if (!guest.Write(block_, r.data(), r.size())) {
             driver_.Answer(false, now_ms);
             return std::nullopt;
@@ -656,8 +603,6 @@ private:
     std::uint64_t form_ = 0;
     std::uint64_t bsa_ = 0;
     std::array<float, 3> form_at_{};
-    std::optional<std::uint64_t> brain_at_ms_;  // our last set of kDrivenBrainVerb (none: not yet for this form)
-    int brain_sets_ = 0;
     ef::Hearts hearts_;
     std::uint64_t link_life_at_ = 0;  // our Link's life word (this frame's read), 0 none
     std::int32_t hurt_noted_ = 0;
@@ -757,6 +702,19 @@ std::optional<std::string> StripLine(StripWordFn word, std::string_view game_cod
     }
 }
 
+std::optional<ui::SwapView> StripView(StripWordFn word, std::string_view game_code) noexcept {
+    try {
+        Shared& s = TheShared();
+        std::lock_guard lock(s.pad_mutex);
+        if (!s.strip_open || !s.can_show.load(std::memory_order_acquire)) {
+            return std::nullopt;
+        }
+        return ui::MakeSwapView(s.entries, s.strip_cursor, word, s.names, game_code);
+    } catch (...) {
+        return std::nullopt;
+    }
+}
+
 std::uint64_t OnPad(std::uint64_t buttons, std::int32_t stick[4], std::uint64_t now_ms) noexcept {
     if (!SwitchOnNow() || stick == nullptr) {
         return buttons;
@@ -772,6 +730,7 @@ std::uint64_t OnPad(std::uint64_t buttons, std::int32_t stick[4], std::uint64_t 
     p.right = (buttons & ui::pad::right) != 0;
     p.up = (buttons & ui::pad::up) != 0;
     p.cancel = (buttons & ui::pad::b) != 0;
+    p.select = (buttons & ui::pad::a) != 0;   // (P-MENU: A picks while the swap screen is open)
     p.stick_x = static_cast<float>(stick[0]) / pad::kStickMax;
     if (s.can_show.load(std::memory_order_acquire)) {
         const auto o = s.strip.Step(p, now_ms, s.strip_armed.load(std::memory_order_acquire), s.entries.size(),
@@ -916,7 +875,7 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, boo
         in.link = s.link_at;
     }
     in.form_live = s.form_live.load(std::memory_order_acquire);
-    in.node = s.node_known.load(std::memory_order_acquire);
+    in.node = in.form_live;  // (row 342 P-AI: no AI node is needed to ask a move, kNoNode)
     in.do_action = s.do_action.load(std::memory_order_acquire);
     std::size_t strip_kinds = 0;
     {
@@ -1013,42 +972,18 @@ bool IsForm(std::uint64_t bsa) noexcept {
     return bsa != 0 && bsa == TheShared().form_bsa.load(std::memory_order_acquire);
 }
 
-bool OnBrainVerb(std::uint64_t bsa, bool own, std::int32_t now) noexcept {
-    return ef::RefuseOwnBrainVerb(IsForm(bsa), own, now);
-}
 
-bool OnRequest(std::uint64_t bsa, const CoopBossNative::Request& request, bool own, std::uint64_t* answer,
-               std::optional<std::int32_t> brain) {
+bool OnRequest(std::uint64_t bsa, const CoopBossNative::Request& request, bool own, std::uint64_t* answer) {
     if (!IsForm(bsa) || own) {
         return false;  // (every other actor's, and our caller's own asks: the game's)
     }
-    Shared& s = TheShared();
     const auto a = bn::ActionFromRequest(request);
-    if (!a) {
-        return false;
+    if (!a || WorldVerb(a->verb)) {
+        return false;  // (the body's own hit reactions run, as on any actor)
     }
-    std::uint64_t node = 0;
-    std::memcpy(&node, request.data() + bn::addr::kReqNode, sizeof node);
-    if (node != 0 && ef::LearnsNodeIn(brain)) {  // (only the fight's node: rc17j learnt SpringOutAppear's)
-        bool first = false;
-        {
-            std::lock_guard lock(s.node_mutex);
-            first = s.node == 0;
-            s.node = node;  // (as the boss copies' own last ask: CoopBossNative AskRule::last)
-            s.slot = a->slot;
-            s.flags = a->flags;
-        }
-        s.node_known.store(true, std::memory_order_release);
-        if (first) {
-            Say("its own AI asked verb " + std::to_string(a->verb) + " on slot " + std::to_string(a->slot) +
-                ": node learnt, the pad drives it now");
-        }
-    }
-    if (WorldVerb(a->verb)) {
-        return false;
-    }
-    // Driven by the pad: its own fight AI's asks are answered as taken and never run (as a boss copy's own are
-    // skipped), from its first ask to its delete, so the form never moves or attacks by itself.
+    // Row 342 P-AI: only our pad asks moves. The form's pack has no AI (enemy_forms.py), so an ask here is a stray
+    // one (an AI the pack missed, or the game's own node-less ask of a slot, main+0xc3290); it is answered as taken
+    // and never runs, from the form's first frame to its delete, so the form never moves or attacks by itself.
     *answer = bn::addr::kActionTaken;
     return true;
 }

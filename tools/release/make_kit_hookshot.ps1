@@ -156,6 +156,19 @@ Copy-Text (Join-Path $src 'hookshot\TOOLS.txt') (Join-Path $hsKit 'TOOLS.txt')
 Copy-Text (Join-Path $src 'hookshot\OOTRR.txt') (Join-Path $hsKit 'OOTRR.txt')   # (the randomizer the build fetches)
 Copy-Text (Join-Path $src 'hookshot\CHARACTER-SELECT.txt') (Join-Path $hsKit 'CHARACTER-SELECT.txt')   # (Snail's mod the start fetches, asked first)
 foreach ($p in $hsPatches) { Copy-Item -LiteralPath $p.FullName -Destination (Join-Path $hsKit "patches\$($p.Name)") }   # (byte for byte)
+# Row 342 redo (forms-342-next, P0): a module built with enemy forms in (CMake COOP_ENEMY_FORMS_BUILT=ON, read from the
+# CMakeCache of the build that made the DLL) gets hookshot\ENEMY-FORMS.txt, which kit-paths.ps1 Get-KitFormsPackArgs
+# turns into the pack's --enemy-forms. A normal build: no file.
+$formsCache = $null
+for ($d = Split-Path -Parent $HookshotDll; $d -and -not $formsCache; $d = Split-Path -Parent $d) {
+    if (Test-Path -LiteralPath (Join-Path $d 'CMakeCache.txt')) { $formsCache = Join-Path $d 'CMakeCache.txt' }
+}
+if ($formsCache -and (Select-String -LiteralPath $formsCache -Pattern '^COOP_ENEMY_FORMS_BUILT:BOOL=(ON|1|TRUE|YES)$' -Quiet)) {
+    [System.IO.File]::WriteAllLines((Join-Path $hsKit 'ENEMY-FORMS.txt'), [string[]]@(
+        'This kit''s hookshot_coop.dll was built with enemy forms in (COOP_ENEMY_FORMS_BUILT=ON): a row 342 test kit.',
+        'Its puppet pack is made with --enemy-forms. Normal kits have no such file.'))
+    Write-Host "Enemy forms: ON in this module ($formsCache): hookshot\ENEMY-FORMS.txt written."
+}
 
 # The puppet pack tool (hookshot-build.ps1 runs it with Hookshot's own Python): its modules, strings and data folders
 # (kit_pack.ps1, which tests\kit_pack_test.ps1 checks on its own in CI).

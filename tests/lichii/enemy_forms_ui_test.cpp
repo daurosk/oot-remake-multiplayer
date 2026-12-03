@@ -1,6 +1,7 @@
 // Tests for the enemy forms strip's pure part (lichii/hook/coop_enemy_forms_ui.cpp, row 342 phase 2).
 #include <doctest/doctest.h>
 
+#include <array>
 #include <set>
 #include <string>
 #include <string_view>
@@ -513,4 +514,75 @@ TEST_CASE("the banner line too wide drops the left neighbour, then the right one
     CHECK(BannerLine(e, 1, nullptr, {}, "", upto(full.size() - 1)) == "[ Stalchild ]  Moblin  2/3");
     CHECK(BannerLine(e, 1, nullptr, {}, "", upto(10)) == "[ Stalchild ]  2/3");
     CHECK(BannerLine(e, 0, nullptr, {}, "", upto(0)) == "[ Link ]  1/3");
+}
+
+TEST_CASE("P-MENU: a new press of A takes the slot under the cursor and closes, an A held at the open does not") {
+    Strip s;
+    StripPad held = Down();
+    held.select = true;  // (A already held when the strip opens)
+    s.Step(held, 0, true, 3, false, 0);
+    auto o = s.Step(held, Strip::kOpenMs, true, 3, false, 0);
+    REQUIRE(o.opened);
+    CHECK((o.eat_mask & pad::a) == pad::a);   // (A is not the game's while open)
+    StripPad right = Down();
+    right.right = true;
+    o = s.Step(right, Strip::kOpenMs + 16, true, 3, false, 0);   // (A let go; the cursor steps to slot 1)
+    CHECK(o.moved);
+    CHECK(o.open);
+    o = s.Step(Down(), Strip::kOpenMs + 32, true, 3, false, 0);
+    StripPad a = Down();
+    a.select = true;
+    o = s.Step(a, Strip::kOpenMs + 48, true, 3, false, 0);
+    CHECK(o.closed);
+    CHECK_FALSE(o.open);
+    REQUIRE(o.pick.has_value());
+    CHECK(*o.pick == 1);
+    CHECK(o.eat);                             // (the rest of the hold is ours)
+    CHECK((o.eat_mask & pad::a) == pad::a);
+    // Down let go after: no second pick; A still held stays kept from the game until let go.
+    StripPad just_a;
+    just_a.select = true;
+    o = s.Step(just_a, Strip::kOpenMs + 64, true, 3, false, 0);
+    CHECK_FALSE(o.pick.has_value());
+    CHECK((o.eat_mask & pad::a) == pad::a);
+    CHECK(s.Step({}, Strip::kOpenMs + 80, true, 3, false, 0).eat_mask == 0);
+}
+
+TEST_CASE("P-MENU: A on the current slot closes with no pick") {
+    Strip s;
+    s.Step(Down(), 0, true, 3, true, 2);
+    auto o = s.Step(Down(), Strip::kOpenMs, true, 3, true, 2);
+    REQUIRE(o.opened);
+    CHECK(o.cursor == 2);
+    StripPad a = Down();
+    a.select = true;
+    o = s.Step(a, Strip::kOpenMs + 16, true, 3, true, 2);
+    CHECK(o.closed);
+    CHECK_FALSE(o.pick.has_value());
+}
+
+TEST_CASE("P-MENU: the swap screen's slots: the cursor's entry in the middle, its neighbours each side") {
+    using A = std::array<int, kSwapSlots>;
+    CHECK(SwapWindow(3, 0) == A{-1, -1, -1, 0, 1, 2, -1});
+    CHECK(SwapWindow(3, 2) == A{-1, 0, 1, 2, -1, -1, -1});
+    CHECK(SwapWindow(21, 10) == A{7, 8, 9, 10, 11, 12, 13});
+    CHECK(SwapWindow(21, 20) == A{17, 18, 19, 20, -1, -1, -1});
+    CHECK(SwapWindow(1, 0) == A{-1, -1, -1, 0, -1, -1, -1});
+    CHECK(SwapWindow(0, 0) == A{-1, -1, -1, -1, -1, -1, -1});
+    CHECK(SwapWindow(3, 3) == A{-1, -1, -1, -1, -1, -1, -1});
+}
+
+TEST_CASE("P-MENU: the swap view: every entry's name as the strip words it, its actor, the cursor and the slots") {
+    const std::vector<Entry> e{Entry{}, kKinds[0], kKinds[2]};
+    FormNames names;
+    names["CoopForm_Stalfos"]["USen"] = "Stalfos";
+    names["CoopForm_Stalfos"]["JPja"] = "\xe3\x82\xb9\xe3\x82\xbf\xe3\x83\xab\xe3\x83\x95\xe3\x82\xa9\xe3\x82\xb9";
+    const auto upper = [](std::string_view w) { return "<" + std::string(w) + ">"; };
+    const SwapView v = MakeSwapView(e, 1, upper, names, "ja");
+    CHECK(v.cursor == 1);
+    CHECK(v.names == std::vector<std::string>{"<Link>", "<Stalchild>", names["CoopForm_Stalfos"]["JPja"]});
+    CHECK(v.actors == std::vector<std::string>{"", "CoopForm_Stalchild", "CoopForm_Stalfos"});
+    CHECK(v.slots == SwapWindow(3, 1));
+    CHECK(SlotName(kKinds[2], nullptr, names, "en-US") == "Stalfos");
+    CHECK(SlotName(kKinds[1], nullptr, names, "en-US") == "Moblin");
 }

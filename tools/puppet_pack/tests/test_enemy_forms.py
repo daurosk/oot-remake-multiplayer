@@ -14,7 +14,7 @@ from puppet_pack.boss_beaten import murmur3  # noqa: E402
 
 LAND = 860217336     # Enemy_Stalchild_LandBattle's brain verb (romfs SchedulerParam)
 EVENT = 1811304898   # EnemyBase_EventAIAndHidden's
-OTHER = 12345        # a brain verb of another container (kept: the scheduler is kept whole)
+OTHER = 12345        # a brain verb of another container (P-AI: no brain verb is kept)
 
 AP = "Actor/Enemy_Stalchild.engine__actor__ActorParam.bgyml"
 BASE = "Actor/EnemyBase.engine__actor__ActorParam.bgyml"
@@ -27,6 +27,9 @@ NO_BGM = PRES_DIR + "EnemyNoBattleBgm" + PRES_SUFFIX
 MID_BOSS = PRES_DIR + "Enemy_IronKnuckle_Pair" + PRES_SUFFIX
 PLAYER_AFF = "Component/AffiliationParam/Player.game__component__AffiliationParam.bgyml"
 PLAYER_BB = "Component/Blackboard/BlackboardParamTable/ComponentAffiliation.engine__component__BlackboardParamTable.bgyml"
+PLAYER_BRAIN = "AI/Player.brain.root.ainb"  # the player's own brain root (enemy_forms.FORM_BRAIN_ROOT)
+ISP = "BSA/InterruptSeqParam/Enemy_Stalchild.game__bsa__InterruptSeqParam.bgyml"
+MCS = "BSA/MovementControlSequnceParameters/Enemy_Stalchild.game__bsa__MovementControlSequnceParameters.bgyml"
 
 
 def enemy_members():
@@ -53,25 +56,38 @@ def enemy_members():
              "BrainVerb": byml.UInt(EVENT), "EnterProcs": [], "LeaveProcs": []},
             {"ActionSeqContainer": "Work/Game/BSA/ActionSeqContainer/EnemyBase_Wander.game__bsa__ActionSeqContainer.gyml",
              "BrainVerb": byml.UInt(OTHER), "EnterProcs": [], "LeaveProcs": []}],
-            "UseCustomScheduler": False}),
+            "UseCustomScheduler": False, "CustomSchedulerAin": "",
+            "InterruptSeqParam": "Work/" + ISP[:-6] + ".gyml",
+            "MovementControlSeqParam": "Work/" + MCS[:-6] + ".gyml"}),
+        ISP: byml.dumps({"InterruptSeqAinPath": "Work/AI/Root/EnemyCommon.interruptseq.root.ain",
+                         "InterruptSeqParam": {"DrownWaterDepth": 1.3}}),
+        MCS: byml.dumps({"MoveControlSeqAinPath": "Work/AI/Root/EnemyBasePathFindingUser.movectrlseq.root.ain",
+                         "RotateStartAngle": 90.0}),
         AI: b"AIB fake",
         "Component/ModelInfo/Enemy_Stalchild.engine__component__ModelInfo.bgyml": byml.dumps({"FmdbName": "x"}),
     }
+
+
+def player_brain(nodes=("ExecuteGenericSetResultSuccess",)):
+    """The player's brain root as the game ships it (Player_Child / Player_Adult: one command `Root`, one node
+    ExecuteGenericSetResultSuccess)."""
+    return fake_ainb(commands=["Root"], nodes=nodes)
 
 
 def player():
     members = {
         PLAYER_AFF: byml.dumps({"BlackboardTableRef": "Work/" + PLAYER_BB[:-6] + ".gyml", "DefaultAffiliation": byml.UInt(1)}),
         PLAYER_BB: byml.dumps({}),
+        PLAYER_BRAIN: player_brain(),
     }
     return members, {"AffiliationRef": "?" + PLAYER_AFF}
 
 
-def form(members=None, player_parts=None):
+def form(members=None, player_parts=None, gai=None):
     pm, pc = player_parts or player()
     return enemy_forms.build_form(members or enemy_members(), "Enemy_Stalchild", "CoopForm_Stalchild", pm, pc,
                                   build.flatten_actor_param, build.collect_members, build.ref_to_member,
-                                  build.actor_param_path)
+                                  build.actor_param_path, gai)
 
 
 def hook_kinds():
@@ -202,37 +218,42 @@ class CheckFormTest(unittest.TestCase):
 
     def test_a_drivable_kind_passes(self):
         m, gai = checked_members()
-        self.assertEqual(check(m, gai), 1)
+        self.assertEqual(check(m, gai), 1)  # (it keeps one AI file: its action root)
 
-    def test_a_fight_ai_without_an_ask_node_is_left_out(self):
-        # (0.13.0 rc2's 7 s drop back: a container whose AI asks no move names no node)
+    def test_no_ask_node_is_needed(self):
+        # P-AI (forms-ai-off-342-3: the pad asks with no node, as the game does at main+0xc3290): a fight AI with no
+        # ask node no longer leaves a kind out; the form keeps none of it.
         m, gai = checked_members(fight_nodes=())
-        with self.assertRaisesRegex(enemy_forms.FormError, "names no node"):
-            check(m, gai)
+        self.assertEqual(check(m, gai), 1)
 
     def test_a_fight_ai_in_ai_global_counts_only_with_it(self):
         m, gai = checked_members(fight_in_pack=False)
         self.assertEqual(check(m, gai), 1)
-        with self.assertRaises(enemy_forms.FormError):
-            check(m, {BRAIN: gai[BRAIN]})
+        with self.assertRaisesRegex(enemy_forms.FormError, "asks Walk"):
+            check(m, {BRAIN: gai[BRAIN]})  # (its asks are read from it)
 
     def test_a_move_the_action_root_lacks_is_left_out(self):
         m, gai = checked_members(commands=["Walk", "Run", "BasicAttack", "Disappear", "Appear:Fast", "Wait"])
         with self.assertRaisesRegex(enemy_forms.FormError, "no Appear command"):
             check(m, gai)  # (a variation is not the plain command the hook asks)
 
-    def test_no_fight_container_or_unknown_kind(self):
+    def test_no_fight_verb_needed_or_unknown_kind(self):
         m, gai = checked_members()
         sched = byml.loads(m[SCHED])
         sched["BrainVerbs"] = [v for v in sched["BrainVerbs"] if enemy_forms._num(v["BrainVerb"]) != LAND]
         m[SCHED] = byml.dumps(sched)
-        with self.assertRaisesRegex(enemy_forms.FormError, "no LandBattle"):
-            check(m, gai)
+        self.assertEqual(check(m, gai), 1)  # (P-AI: no brain verb is held)
         with self.assertRaisesRegex(enemy_forms.FormError, "not a kind"):
             check(*checked_members(), name="CoopForm_Nothing")
         m, gai = checked_members()
         del m[CONT]
-        with self.assertRaises(enemy_forms.FormError):
+        with self.assertRaisesRegex(enemy_forms.FormError, "asks Appear"):
+            check(m, gai)  # (its Simple container's verb was the only ask of Appear)
+        m, gai = checked_members()
+        sched = byml.loads(m[SCHED])
+        sched["UseCustomScheduler"] = True
+        m[SCHED] = byml.dumps(sched)
+        with self.assertRaisesRegex(enemy_forms.FormError, "custom scheduler"):
             check(m, gai)
 
     def test_every_move_must_be_one_its_own_ai_asks(self):
@@ -249,53 +270,65 @@ class CheckFormTest(unittest.TestCase):
         self.assertEqual(enemy_forms.asked_verbs(m, gai, byml.loads(m[BSA]), build.ref_to_member, {"Appear": 95}),
                          {1, 40, 95, 96, 112})
 
-    def test_a_kind_whose_ai_starts_an_event_or_writes_gamedata_is_left_out(self):
+    def test_a_kind_whose_kept_ai_starts_an_event_or_writes_gamedata_is_left_out(self):
         # P7 (review-a105-6): Nabooru's Iron Knuckle and the Gerudo Thief start their fight event from the brain root
         # (BossCommon.StartEvent.module); the Thief's InterruptDie writes its GameData (a save write). A form must not.
+        # P-AI: the brain root and the fight AI are not the form's (dropped), so only its action layer counts.
         self.assertEqual(enemy_forms.FORM_REFUSED_NODES, ("StartEvent", "SetNonStructGameData", "SetGameData"))
         for node in ("BossCommon.StartEvent.module", "OneShotSetNonStructGameDataBool"):
             with self.subTest(node=node):
                 m, gai = checked_members()
                 m[BRAIN] = fake_brain_root(extra=(node,))
-                with self.assertRaisesRegex(enemy_forms.FormError, "starts an event or writes GameData"):
-                    check(m, gai)
-                # ... also in a file only AI.Global holds (a container's fight AI)
+                self.assertEqual(check(m, gai), 1)  # (the brain root is dropped with it)
                 m, gai = checked_members(fight_in_pack=False,
                                          fight_nodes=("ExecuteBSAInvokeActionVerbWithArgs", node))
-                with self.assertRaisesRegex(enemy_forms.FormError, FIGHT_AI):
+                self.assertEqual(check(m, gai), 1)  # (the fight AI too)
+                # ... but in the action root, or in a module of it (pack or AI.Global), it is the form's
+                m, gai = checked_members()
+                m[AI] = fake_ainb(commands=STALCHILD_MOVES, nodes=("ExecuteGenericDummyAction", node))
+                with self.assertRaisesRegex(enemy_forms.FormError, "kept AI starts an event or writes GameData"):
                     check(m, gai)
         m, gai = checked_members()
-        self.assertEqual(enemy_forms.refused_nodes(m, gai, byml.loads(m[BSA])), [])
-        self.assertEqual(check(m, gai), 1)  # a plain query or dummy node is fine
+        bsa = byml.loads(m[BSA])
+        sched = byml.loads(m[SCHED])
+        self.assertEqual(enemy_forms.refused_nodes(m, gai, bsa, sched, build.ref_to_member), [])
 
     def test_the_refused_nodes_are_looked_for_in_every_kept_ai_file(self):
-        # review-a105-6 (dbe8b3668): every BSAParam root (ActionSlotSubAin, PostSensorUtilityAinPath ... in AI.Global)
-        # and every module a node runs (`<X>.module`, followed recursively: pack first, then AI.Global).
+        # review-a105-6 (dbe8b3668): every root the form keeps (each action slot: ActionSlotSubAin, ActionSlotSPAin ...
+        # in AI.Global; the hit reactions' interrupt root) and every module a node runs (`<X>.module`, followed
+        # recursively: pack first, then AI.Global). The roots P-AI drops (utility, post-sensor, no-calc-skip) do not.
         bad = "OneShotSetNonStructGameDataBool"
-        for key in ("ActionSlotSubAin", "PostSensorUtilityAinPath", "NoCalcSkipUtilityAin", "ActionSlotSPAin"):
+        for key, kept in (("ActionSlotSubAin", True), ("ActionSlotSPAin", True), ("PostSensorUtilityAinPath", False),
+                          ("NoCalcSkipUtilityAin", False), ("UtilityAinPath", False)):
             with self.subTest(root=key):
                 m, gai = checked_members()
                 bsa = byml.loads(m[BSA])
                 bsa[key] = "Work/AI/Root/Enemy/Enemy_Other.sub.action.root.ain"
                 m[BSA] = byml.dumps(bsa)
                 gai["AI/Enemy_Other.sub.action.root.ainb"] = fake_ainb(nodes=(bad,))
-                with self.assertRaisesRegex(enemy_forms.FormError, "Enemy_Other.sub.action.root.ainb " + bad):
-                    check(m, gai)
-        # A module in AI.Global, run from the pack's brain root, which runs another module that writes GameData.
+                if kept:
+                    with self.assertRaisesRegex(enemy_forms.FormError, "Enemy_Other.sub.action.root.ainb " + bad):
+                        check(m, gai)
+                else:
+                    self.assertEqual(check(m, gai), 1)
+        # The interrupt root (kept: the hit reactions), in AI.Global, runs a module that runs one that writes GameData.
         m, gai = checked_members()
-        m[BRAIN] = fake_brain_root(extra=("EnemyCommon.Die.module",))
+        gai["AI/EnemyCommon.interruptseq.root.ainb"] = fake_ainb(nodes=("EnemyCommon.Die.module",))
         gai["AI/EnemyCommon.Die.module.ainb"] = fake_ainb(nodes=("ExecuteGenericDummyAction", "Inner.Record.module"))
         gai["AI/Inner.Record.module.ainb"] = fake_ainb(nodes=(bad,))
         with self.assertRaisesRegex(enemy_forms.FormError, "Inner.Record.module.ainb " + bad):
             check(m, gai)
-        kept = enemy_forms.kept_ai_files(m, gai, byml.loads(m[BSA]))
+        kept = enemy_forms.kept_ai_files(m, gai, byml.loads(m[BSA]), byml.loads(m[SCHED]), build.ref_to_member)
+        self.assertIn("AI/EnemyCommon.interruptseq.root.ainb", kept)
         self.assertIn("AI/EnemyCommon.Die.module.ainb", kept)
         self.assertIn("AI/Inner.Record.module.ainb", kept)
+        self.assertNotIn(BRAIN, kept)
+        self.assertNotIn(FIGHT_AI, kept)
         # The pack's own copy of a module is the one read (pack first); a module in neither is skipped.
         m["AI/Inner.Record.module.ainb"] = fake_ainb(nodes=("ExecuteGenericDummyAction",))
-        self.assertEqual(check(m, gai), 1)
+        self.assertEqual(check(m, gai), 4)
         m, gai = checked_members()
-        m[BRAIN] = fake_brain_root(extra=("Missing.Thing.module",))
+        m[AI] = fake_ainb(commands=STALCHILD_MOVES, nodes=("Missing.Thing.module",))
         self.assertEqual(check(m, gai), 1)
         # Only P2-P6's files count for asked moves: a verb a shared module asks is not the enemy's own ask.
         m, gai = checked_members(asks=(40, 96, 112))
@@ -314,30 +347,20 @@ class CheckFormTest(unittest.TestCase):
         with self.assertRaisesRegex(enemy_forms.FormError, "no Run command"):
             check(m, gai)  # (still checked against the action root)
 
-    def test_a_brain_root_without_the_fight_verb_is_left_out(self):
-        # rc17f/rc17j (every form crashed): a brain verb outside the brain root's selector cases takes its
-        # __CHILD_ENUM_OTHER Alert child, a node a release game never builds. Each kind's own brain root must handle
-        # LandBattle (the enum number, 12), in every selector it has.
-        self.assertEqual(check(*checked_members(brain=fake_brain_root(((1, 18, 12, 16, 44, 62, 56),)))), 1)  # Wolfos'
-        m, gai = checked_members(brain=fake_brain_root(((1, 18, 16, 44, 62, 56),)))
-        with self.assertRaisesRegex(enemy_forms.FormError, "does not handle LandBattle"):
-            check(m, gai)
-        m, gai = checked_members(brain=fake_brain_root(((12, 44), (1, 62))))
-        with self.assertRaisesRegex(enemy_forms.FormError, "selector node 1"):
-            check(m, gai)
-        m, gai = checked_members(brain=fake_brain_root(((enemy_forms.FIGHT_BRAIN_VERB,),)))
-        with self.assertRaisesRegex(enemy_forms.FormError, "does not handle LandBattle"):
-            check(m, gai)  # (the murmur3 is the bgyml's number, never a case: the crash's verb)
-        m, gai = checked_members(brain=fake_brain_root(()))
-        with self.assertRaisesRegex(enemy_forms.FormError, "no brain verb selector"):
-            check(m, gai)
-        m, gai = checked_members()
-        del gai[BRAIN]
-        with self.assertRaisesRegex(enemy_forms.FormError, "brain root is in neither"):
-            check(m, gai)
-        m, gai = checked_members(brain=b"AIB fake")
+    def test_the_form_brain_root_sets_no_brain_verb(self):
+        # P-AI: the form's brain root is the player's one-node root; it must set and select no brain verb (so the
+        # form stays in verb 0 and the copies' caller, which waits for a verb the brain chose, never sets one).
+        enemy_forms.check_form_brain(player_brain())
+        for nodes in (("OneShotBSABrainVerbSetter", "ExecuteGenericSetResultNone"), ("SelectorBSABrainVerbUpdater",)):
+            with self.subTest(nodes=nodes):
+                with self.assertRaisesRegex(enemy_forms.FormError, "sets or selects a brain verb"):
+                    enemy_forms.check_form_brain(player_brain(nodes))
+        with self.assertRaisesRegex(enemy_forms.FormError, "no node"):
+            enemy_forms.check_form_brain(player_brain(()))
         with self.assertRaisesRegex(enemy_forms.FormError, "brain root"):
-            check(m, gai)
+            enemy_forms.check_form_brain(b"AIB fake")
+        with self.assertRaisesRegex(enemy_forms.FormError, "brain root"):
+            enemy_forms.check_form_brain(fake_brain_root())  # (an enemy's: a brain verb selector)
 
     def test_brain_verb_cases_reads_the_selectors(self):
         from puppet_pack import ainb
@@ -371,25 +394,66 @@ class CheckFormTest(unittest.TestCase):
 
 
 class EnemyFormTest(unittest.TestCase):
-    def test_the_form_keeps_its_fight_and_event_containers(self):
-        files = form()
+    def test_the_form_keeps_only_its_action_layer(self):
+        # Row 342 P-AI (forms-design-342 section 3): no brain, perception, utility or fight AI of the enemy's own.
+        m, gai = checked_members()
+        gai["AI/Enemy_Stalchild.utility.root.ainb"] = fake_ainb(nodes=("Stalchild.utility.Color.module",))
+        m["AI/Stalchild.utility.Color.module.ainb"] = fake_ainb(nodes=("ExecuteGenericDummyAction",))
+        m["AI/Stalchild.action.Walk.module.ainb"] = fake_ainb(nodes=("ExecuteGenericDummyAction",))
+        m[AI] = fake_ainb(commands=STALCHILD_MOVES, nodes=("Stalchild.action.Walk.module",))
+        m["AI/Unnamed.event.root.ainb"] = fake_ainb(nodes=("ExecuteGenericDummyAction",))  # (named by no root)
+        bsa = byml.loads(m[BSA])
+        bsa.update({"UtilityAinPath": "Work/AI/Root/Enemy_Stalchild.utility.root.ain",
+                    "PostSensorUtilityAinPath": "Work/AI/Root/Enemy_Stalchild.utility.postsensor.root.ain",
+                    "NoCalcSkipUtilityAin": "", "ActionSlotSubAin": ""})
+        m[BSA] = byml.dumps(bsa)
+        base = byml.loads(m[BASE])
+        base["Components"].update({
+            "PerceptionReceiverRef": "?Component/PerceptionReceiverParam/Enemy.game__component__PerceptionReceiverParam.bgyml",
+            "PerceptionEmitterRef": "?Component/PerceptionEmitterParam/Enemy.game__component__PerceptionEmitterParam.bgyml",
+            "AttentionSenderRef": "?Component/AttentionSenderParam/EnemyCommon_LockOn.game__component__AttentionSenderParam.bgyml"})
+        m[BASE] = byml.dumps(base)
+        files = form(m, gai=gai)
         comps = byml.loads(files["Actor/CoopForm_Stalchild.engine__actor__ActorParam.bgyml"])["Components"]
-        # Flat (no $parent), the enemy's own components, the player's affiliation, no save and no drops.
+        # Flat (no $parent), the enemy's own components, the player's affiliation, no save and no drops, no sight
+        # and no lock-on (the player's own ActorParam has neither), its perception emitter kept (enemies see it).
         self.assertEqual(comps["ModelInfoRef"], "?Component/ModelInfo/Enemy_Stalchild.engine__component__ModelInfo.bgyml")
         self.assertEqual(comps["AffiliationRef"], "?" + PLAYER_AFF)
-        self.assertNotIn("ActorGameDataSetting", comps)
-        self.assertNotIn("DropRef", comps)
+        for k in ("ActorGameDataSetting", "DropRef", "PerceptionReceiverRef", "AttentionSenderRef"):
+            self.assertNotIn(k, comps)
+        self.assertIn("PerceptionEmitterRef", comps)
         own_bsa = "Component/BSAParam/CoopForm_Stalchild.game__component__BSAParam.bgyml"
         self.assertEqual(comps["BSARef"], "?" + own_bsa)
         bsa = byml.loads(files[own_bsa])
         self.assertEqual(bsa["SchedulerParamPath"],
                          "Work/BSA/SchedulerParam/CoopForm_Stalchild.game__bsa__SchedulerParam.gyml")
         self.assertEqual(bsa["ActionSlotMainAin"], "Work/AI/Root/Enemy_Stalchild.action.root.ain")  # its own moves
+        self.assertEqual(bsa["ActionSlotSubAin"], "")
+        self.assertEqual(bsa["BrainAinPath"], "Work/AI/Root/Player.brain.root.ain")
+        self.assertEqual(bsa["BrainAinPath"], enemy_forms.FORM_BRAIN_ROOT)
+        for key in ("UtilityAinPath", "PostSensorUtilityAinPath", "NoCalcSkipUtilityAin"):
+            self.assertEqual(bsa[key], "", key)
+        self.assertEqual(files[PLAYER_BRAIN], player_brain())  # the player's own file, verbatim
         sched = byml.loads(files["BSA/SchedulerParam/CoopForm_Stalchild.game__bsa__SchedulerParam.bgyml"])
-        # The whole scheduler (row 342 rc17f): every verb keeps the enemy's own container, none left without one.
-        self.assertEqual(sched, byml.loads(enemy_members()[SCHED]))
-        self.assertEqual([enemy_forms._num(v["BrainVerb"]) for v in sched["BrainVerbs"]], [LAND, EVENT, OTHER])
+        enemy = byml.loads(enemy_members()[SCHED])
+        self.assertEqual(sched["BrainVerbs"], [])  # no container: no fight, wander or event AI
+        self.assertEqual(sched["MovementControlSeqParam"], "")  # no pathfinding movement control
+        self.assertEqual(sched["InterruptSeqParam"], enemy["InterruptSeqParam"])  # its own hit reactions
         self.assertIs(sched["UseCustomScheduler"], False)
+        # Its AI files: the action root and its modules; the fight AI, the utility root's module and the containers
+        # are gone; a root no param names stays (nothing proves it is the enemy's AI).
+        self.assertIn(AI, files)
+        self.assertIn("AI/Stalchild.action.Walk.module.ainb", files)
+        self.assertIn("AI/Unnamed.event.root.ainb", files)
+        for gone in (FIGHT_AI, "AI/Stalchild.utility.Color.module.ainb", CONT, AP):
+            self.assertNotIn(gone, files)
+        self.assertFalse([k for k in files if enemy_forms._is_container(k)])
+        self.assertEqual(enemy_forms.dropped_ai_files(m, gai, byml.loads(m[BSA]), byml.loads(m[SCHED]),
+                                                      build.ref_to_member),
+                         [FIGHT_AI, "AI/Stalchild.utility.Color.module.ainb"])
+        # A module the action layer runs as well is kept, though a dropped root runs it too.
+        m["AI/Enemy_Stalchild_LandBattle.actionseq.root.ainb"] = fake_ainb(nodes=("Stalchild.action.Walk.module",))
+        self.assertIn("AI/Stalchild.action.Walk.module.ainb", form(m, gai=gai))
 
     def test_every_form_gets_the_no_battle_presentation(self):
         # review-a105-6 13: a mid-boss enemy's presentation (its BGM, its battle group) is never the form's.
@@ -416,9 +480,9 @@ class EnemyFormTest(unittest.TestCase):
         with self.assertRaises(enemy_forms.FormError):
             form(m)
 
-    def test_every_enemy_file_is_kept_but_its_actor_param(self):
+    def test_every_other_enemy_file_is_kept(self):
         files = form()
-        for k in (BASE, BSA, SCHED, AI):  # the AI roots load from the actor's own pack
+        for k in (BASE, BSA, SCHED, AI, ISP, MCS):  # the AI roots load from the actor's own pack
             self.assertIn(k, files)
         self.assertNotIn(AP, files)
         self.assertEqual(files[AI], b"AIB fake")
@@ -439,8 +503,13 @@ class EnemyFormTest(unittest.TestCase):
             form(player_parts=({}, {}))
         with self.assertRaises(enemy_forms.FormError):
             enemy_forms.form_scheduler({"UseCustomScheduler": False})
-        with self.assertRaisesRegex(enemy_forms.FormError, "no LandBattle"):  # the verb the hook holds the form in
-            enemy_forms.form_scheduler({"BrainVerbs": [{"BrainVerb": byml.UInt(EVENT)}]})
+        with self.assertRaisesRegex(enemy_forms.FormError, "custom scheduler"):  # (an AI root: the player's kind)
+            enemy_forms.form_scheduler({"BrainVerbs": [], "UseCustomScheduler": True,
+                                        "CustomSchedulerAin": "Work/AI/Root/Player.scheduler.root.ain"})
+        pm, pc = player()
+        del pm[PLAYER_BRAIN]
+        with self.assertRaisesRegex(enemy_forms.FormError, "player's pack has no AI/Player.brain.root.ainb"):
+            form(player_parts=(pm, pc))
 
     def test_row(self):
         row = enemy_forms.form_row({"__RowId": "Enemy_Stalchild", "ELinkUserName": "Enemy_Stalchild",
@@ -461,30 +530,60 @@ class EnemyFormTest(unittest.TestCase):
                 self.assertEqual(actor, "CoopForm_" + enemy[len("Enemy_"):])
                 self.assertEqual(verbs, {v for _, v in enemy_forms.MOVES[actor]})
 
-    def test_every_kind_is_held_in_the_fight_verb_the_pack_keeps(self):
-        self.assertEqual(enemy_forms.FIGHT_BRAIN_VERB, LAND)
-        sched = {"BrainVerbs": [{"BrainVerb": byml.UInt(LAND)}, {"BrainVerb": byml.UInt(OTHER)}]}
-        self.assertEqual(enemy_forms.form_scheduler(sched), sched)  # kept whole, the fight verb in it
+    def test_the_scheduler_keeps_no_brain_verb(self):
+        sched = {"BrainVerbs": [{"BrainVerb": byml.UInt(LAND)}, {"BrainVerb": byml.UInt(OTHER)}],
+                 "InterruptSeqParam": "Work/BSA/InterruptSeqParam/X.game__bsa__InterruptSeqParam.gyml",
+                 "MovementControlSeqParam": "Work/BSA/MovementControlSequnceParameters/X.gyml",
+                 "UseCustomScheduler": False, "CustomSchedulerAin": ""}
+        out = enemy_forms.form_scheduler(sched)
+        self.assertEqual(out, dict(sched, BrainVerbs=[], MovementControlSeqParam=""))
+        self.assertEqual(len(sched["BrainVerbs"]), 2)  # (the enemy's own is not changed)
+        self.assertEqual(enemy_forms.form_scheduler({"BrainVerbs": []}), {"BrainVerbs": []})
 
-    def test_the_hook_holds_the_form_in_a_kept_brain_verb(self):
-        # 0.13.0 rc2's "back to Link after ~7 s": the hook set a brain verb whose container asks no move (no node).
-        # The verb the hook holds the form in must be one the pack keeps, and the fight's (its AI asks moves).
-        # It is the fight's as the game runs it: the BrainVerb enum number (12) that check_form proves each brain
-        # root handles. rc17f/rc17j: the hook set the bgyml's murmur3 (860217336), which no brain root handles, and
-        # every form crashed.
+    def test_the_hook_lets_every_interrupt_verb_run(self):
+        # review-forms-342-2: the kept interrupt root asks the body's reactions (guard, repelled, huge hit, frozen ...),
+        # not only SmallHit/Die; the hook (OnRequest's WorldVerb) must let each run. One table, both sides.
+        import re
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+        with open(os.path.join(root, "lichii", "hook", "coop_enemy_forms_game.h"), encoding="utf-8") as f:
+            game = f.read()
+        body = game[game.index("kInterruptVerbs[] = {"):]
+        body = body[:body.index("};")]
+        hook = [int(n) for n in re.findall(r"\b(\d+)\b", body.split("{", 1)[1])]
+        self.assertEqual(hook, sorted(enemy_forms.INTERRUPT_VERBS.values()))
+        self.assertEqual(len(hook), len(set(hook)))
+        self.assertTrue(all(n.startswith("Interrupt") for n in enemy_forms.INTERRUPT_VERBS))
+        for name, number in (("InterruptSmallHit", 134), ("InterruptMediumHit", 135), ("InterruptHugeHit", 136),
+                             ("InterruptDie", 141), ("InterruptGuard", 142), ("InterruptRepelled", 146),
+                             ("InterruptFrozen", 148), ("InterruptDown", 165)):
+            self.assertEqual(enemy_forms.INTERRUPT_VERBS[name], number)
+        self.assertTrue(all(0 < n < 282 for n in hook))  # (CoopBossNative::addr::kActionVerbCount)
+        for v in (1, 4, 40, 112):  # Walk, Run, Wait, BasicAttack: never the world's
+            self.assertNotIn(v, hook)
+        self.assertIn("WorldVerb(a->verb)", open(os.path.join(root, "lichii", "hook", "coop_enemy_forms_game.cpp"),
+                                                 encoding="utf-8").read())
+
+    def test_a_reaction_the_hook_does_not_know_is_left_out(self):
+        m, gai = checked_members(commands=STALCHILD_MOVES + ["InterruptSmallHit", "InterruptGuard:Front"])
+        self.assertEqual(check(m, gai), 1)
+        m, gai = checked_members(commands=STALCHILD_MOVES + ["InterruptMadeUp"])
+        with self.assertRaisesRegex(enemy_forms.FormError, "reaction the hook does not know: InterruptMadeUp"):
+            check(m, gai)
+
+    def test_the_copies_never_set_a_brain_verb_on_a_form_with_none(self):
+        # The form keeps no brain verb (P-AI) and its brain root sets none (check_form_brain). The copies' caller
+        # (coop_form_copies_game.cpp, P-SYNC's file) still sets the fight verb, but only once the copy's own brain
+        # chose a first verb (SetDrivenBrainVerbNow: `now` != 0), which a form's brain never does.
         import re
         root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
         hook = os.path.join(root, "lichii", "hook")
-        with open(os.path.join(hook, "coop_enemy_forms_game.h"), encoding="utf-8") as f:
-            game = f.read()
         with open(os.path.join(hook, "coop_enemy_forms.h"), encoding="utf-8") as f:
             rules = f.read()
-        self.assertRegex(game, r"kDrivenBrainVerb = CoopEnemyForms::kFightBrainVerb;")
-        m = re.search(r"kFightBrainVerb = (\d+);", rules)
-        self.assertIsNotNone(m)
-        self.assertEqual(int(m.group(1)), enemy_forms.FIGHT_BRAIN_VERB_ENUM)
-        self.assertEqual(enemy_forms.FIGHT_BRAIN_VERB_ENUM, 12)
-        self.assertEqual(enemy_forms.FIGHT_BRAIN_VERB, LAND)  # (the scheduler's number, kept: form_scheduler)
+        self.assertRegex(rules, r"inline bool SetDrivenBrainVerbNow\(std::int32_t now\) \{\s*return now != 0 &&")
+        with open(os.path.join(hook, "coop_form_copies_game.cpp"), encoding="utf-8") as f:
+            copies = f.read()
+        for m in re.finditer(r"bn::addr::kSetBrainVerb", copies):
+            self.assertIn("CoopEnemyForms::SetDrivenBrainVerbNow(brain_now)", copies[max(0, m.start() - 900):m.start()])
 
     def test_write_leaves_out_a_missing_enemy(self):
         with tempfile.TemporaryDirectory() as romfs:
@@ -607,6 +706,22 @@ class FormCopyTest(unittest.TestCase):
         for k, v in files.items():  # every other file is the form's own (its BSA, scheduler, AI, model)
             if k != "Actor/CoopForm_Stalchild.engine__actor__ActorParam.bgyml":
                 self.assertEqual(copy[k], v)
+        self.assertEqual(set(copy) - {"Actor/CoopFormCopy_Stalchild.engine__actor__ActorParam.bgyml"},
+                         set(files) - {"Actor/CoopForm_Stalchild.engine__actor__ActorParam.bgyml"})
+
+    def test_the_copy_keeps_only_the_action_layer_too(self):
+        # P-AI: the copy is made from the form's files, so it has the form's brain root, scheduler and AI files.
+        m, gai = checked_members()
+        files = form(m, gai=gai)
+        _, copy = enemy_forms.make_copy_variant(files, "CoopForm_Stalchild", build.actor_param_path)
+        comps = byml.loads(copy["Actor/CoopFormCopy_Stalchild.engine__actor__ActorParam.bgyml"])["Components"]
+        bsa = byml.loads(copy[build.ref_to_member(comps["BSARef"])])
+        self.assertEqual(bsa["BrainAinPath"], enemy_forms.FORM_BRAIN_ROOT)
+        self.assertEqual(byml.loads(copy[build.ref_to_member(bsa["SchedulerParamPath"])])["BrainVerbs"], [])
+        self.assertNotIn(FIGHT_AI, copy)
+        self.assertNotIn(CONT, copy)
+        for k in ("PerceptionReceiverRef", "AttentionSenderRef"):
+            self.assertNotIn(k, comps)
 
     def test_copy_name_errors(self):
         with self.assertRaises(enemy_forms.FormError):

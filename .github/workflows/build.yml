@@ -134,10 +134,14 @@ jobs:
         run: python tools/puppet_pack/tests/test_coop_menu.py -v
       - name: Co-op's chat window (CoopTalk_00) tests
         run: python tools/puppet_pack/tests/test_coop_talk.py -v
+      - name: Form swap screen (CoopFormSwap_00) tests
+        run: python tools/puppet_pack/tests/test_form_swap_ui.py -v
       - name: Difficulty designed enemies tests
         run: python tools/puppet_pack/tests/test_designed_enemies.py -v
       - name: Enemy forms' actors (row 342) tests
         run: python tools/puppet_pack/tests/test_enemy_forms.py -v
+      - name: Enemy forms' swap-menu icons (row 342 P-ICONS) tests
+        run: python tools/puppet_pack/tests/test_form_icons.py -v
       - name: Pack size-table guard (every new pack actor's entries vs the game's) tests
         run: python tools/puppet_pack/tests/test_size_guard.py -v
       - name: Enemy kill counters table (row 342 kill gate) tests

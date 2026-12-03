@@ -35,6 +35,7 @@ target_sources(core PRIVATE
     "${_coop_hook}/coop_enemy_forms_ui.cpp"
     "${_coop_hook}/coop_form_copies.cpp"
     "${_coop_hook}/coop_form_copies_game.cpp"
+    "${_coop_hook}/coop_form_anchor.cpp"
     "${_coop_hook}/coop_pvp_game.cpp"
     "${_coop_hook}/coop_lift_player_game.cpp"
     "${_coop_hook}/coop_lift_prompt.cpp"
@@ -126,6 +127,12 @@ target_sources(core PRIVATE
 # vk_rasterizer.cpp includes coop_camera_track.h under LICHII_COOP.
 target_include_directories(core PUBLIC "${_coop_hook}")
 target_compile_definitions(core PUBLIC LICHII_COOP)
+# Row 342's enemy forms (coop_enemy_forms.h kBuilt): OFF = out of 0.13.0; -DCOOP_ENEMY_FORMS_BUILT=ON for the redo's
+# test builds (hookshot/CMakeLists.txt has the same option). PUBLIC: every target that includes the header sees one value.
+option(COOP_ENEMY_FORMS_BUILT "Build row 342's enemy forms in (the redo's test builds only, until P-ON)" OFF)
+if(COOP_ENEMY_FORMS_BUILT)
+  target_compile_definitions(core PUBLIC COOP_ENEMY_FORMS_BUILT=1)
+endif()
 target_link_libraries(core PRIVATE coop coop_net coop_host coop_presence coop_overlay coop_voice)
 # Which co-op commit is built in, for the log ("coop: build ..."). git describe runs on
 # every build (cmake/coop_version.cmake), not once at configure: a cached configure-time

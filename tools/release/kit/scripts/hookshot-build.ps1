@@ -352,6 +352,10 @@ function Invoke-PuppetPackStep([string]$exeDir) {
         # The kit's pack command (kit-paths.ps1 Get-KitPackArgs: with the title's rows and the pause menu's tab), the
         # same one the test kits run. As the Linux kit's build.sh.
         $packArgs = Get-KitPackArgs $packTool $packFrom $mod
+        # Row 342 redo (forms-342-next): a kit whose module was built with -DCOOP_ENEMY_FORMS_BUILT=ON carries
+        # hookshot\ENEMY-FORMS.txt (make_kit_hookshot.ps1, from the build's CMakeCache) and packs the form actors. The
+        # normal kit has no such file (forms are out of 0.13.0); Get-KitPackArgs stays the one list the lanes read.
+        $packArgs = @($packArgs) + @(Get-KitFormsPackArgs $hs)
         & $python @packArgs 2>&1 | ForEach-Object { Write-Host "    $_" }
         $code = $LASTEXITCODE
         $made = $true

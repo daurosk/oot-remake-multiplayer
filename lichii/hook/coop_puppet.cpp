@@ -3670,7 +3670,22 @@ std::optional<Call> Director::CarrierPoseCall(Slot& slot, const Target* target, 
     // go on playing ''; end-B.png): with slot 0 freed before that, the carrier's arms were down on the held game, and
     // its Lifter holds at the hands: the carried player's own Link lay at its waist, not on its head. Until the
     // upper slots show the carry, the pinned lift-up clip is what keeps the arms (and the held Link) up.
-    const bool legs = holds_object && walk.Shows() && !sample.empty() && !CoopCarriedPose::CarrierCommand(sample);
+    // One more case follows the sample: a STAND ('Wait') while this AS has its player's own carry variables. Every
+    // 'Wait' path to a carry pose passes UsingItem 3 and a LiftableType switch (coord reports/asb-walk/lt.out.txt),
+    // so with both written as sampled, and UsingItem sampled as 3, slot 0's own 'Wait' is the carry stand, arms up.
+    // ('Move' has no arms of its own: Move root 2607 reaches only the legs' LiftableType selector 2637; its arms are
+    // the upper slots' 'CommonUpper'.)
+    const auto Sampled = [&](std::size_t i) {
+        return target != nullptr && target->as_vars && target->as_vars->ints
+                   ? (*target->as_vars->ints)[i - CoopAsVars::kIntsAt]
+                   : coop::protocol::kAsVarIntUnsent;
+    };
+    const bool stand_vars = sample == "Wait" && slot.as_vars.Handle(CoopAsVars::kLiftableTypeVar) >= 0 &&
+                            slot.as_vars.Handle(CoopAsVars::kUsingItemVar) >= 0 &&
+                            Sampled(CoopAsVars::kUsingItemVar) == CoopCarriedPose::kUsingItemCarry &&
+                            Sampled(CoopAsVars::kLiftableTypeVar) != coop::protocol::kAsVarIntUnsent;
+    const bool legs = holds_object && (walk.Shows() || stand_vars) && !sample.empty() &&
+                      !CoopCarriedPose::CarrierCommand(sample);
     if (!legs) command = std::string(
         CoopCarriedPose::HeldObjectCommand(command, holds_object));
     // Row 414: an object its Lifter holds for its player is a carry too (arms up, as on its player's screen).
@@ -3840,6 +3855,27 @@ std::optional<Call> Director::CarrierPoseCall(Slot& slot, const Target* target, 
             if (guest.Write(text, name.data(), name.size()) && guest.Write(at, request.data(), request.size())) {
                 slot.anim_buffer ^= 1;
                 if (walk.Asks() <= CoopCarriedPose::kUpperSlots) {
+                    // What the game's slot play (main+0x2028f0) will test for this slot, read before the call, so
+                    // the log names which of its early-outs refuses a play above slot 0 (988aa6111: every one was):
+                    // the slot count (0x202918-0x20292c), the controller's +0x60 (0x202950: the 0x9e9d00 name
+                    // lookup instead of the slot's own), and the slot object's +0xcc bit 0 (0x202a24, 0x739e50).
+                    std::uint64_t comp = 0, a = 0, b = 0, ctrl = 0, slots = 0, obj = 0, c60 = 0;
+                    std::uint32_t count = 0, flags = 0;
+                    if (ReadValue(guest, slot.actor + 0x270, comp) && comp != 0 && ReadValue(guest, comp + 0x40, a) &&
+                        a != 0 && ReadValue(guest, a + 0x18, b) && b != 0 && ReadValue(guest, b + 0x18, ctrl) &&
+                        ctrl != 0 && ReadValue(guest, ctrl + 0x18, count) && ReadValue(guest, ctrl + 0x20, slots) &&
+                        ReadValue(guest, ctrl + 0x60, c60) && ask_slot >= 0 &&
+                        static_cast<std::uint32_t>(ask_slot) < count &&
+                        ReadValue(guest, slots + 0x48 * static_cast<std::uint64_t>(ask_slot), obj) && obj != 0 &&
+                        ReadValue(guest, obj + 0xcc, flags)) {
+                        Say(who + " carry walk layer: before the ask its AS has " + std::to_string(count) +
+                            " slots, controller +0x60 " + (c60 != 0 ? "set" : "0") + ", slot " +
+                            std::to_string(ask_slot) + " flags " + std::to_string(flags) +
+                            (flags & 1 ? " (bit 0: the game refuses a play on it)" : " (bit 0 clear)"));
+                    } else {
+                        Say(who + " carry walk layer: its AS slot " + std::to_string(ask_slot) +
+                            " could not be read before the ask (" + std::to_string(count) + " slots)");
+                    }
                     Say(who + " carry walk layer: '" + std::string(lift) + "' asked on its real Player's AS slot " +
                         std::to_string(ask_slot) + " (slots " + std::to_string(upper) + "-" +
                         std::to_string(upper + CoopCarriedPose::kUpperSlots - 1) + " play " + upper_all +

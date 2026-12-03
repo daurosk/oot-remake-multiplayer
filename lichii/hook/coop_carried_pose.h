@@ -243,6 +243,9 @@ inline UnderPoseCopy UnderPose(std::string_view told, std::string_view now, bool
 // slots, LiftableType written, and slot 0 follows its player's sampled stand or move from the first frame (no
 // pinned 'LiftUp', which was the glide: b1965401a).
 inline constexpr std::string_view kWalkCommand = "CommonUpper";
+// UsingItem's value under every 'Wait' path to a carry pose (coord reports/asb-walk/lt.out.txt: the UsingItem
+// switches 201, 299, 710, 812, 909, 1714, case 3).
+inline constexpr std::int32_t kUsingItemCarry = 3;
 inline constexpr std::int32_t kUpperSlots = 3;  // kUpperSlot and the two after it (the game's mask 0xe)
 // carry-walk-fable-2 (owner rc0130 3d547c248: "Walking around while carrying still glides"): U was looked for only on
 // our own Link, as the slot playing 'LiftWait' or an '...Upper' command. The held player's Link never carries, so on

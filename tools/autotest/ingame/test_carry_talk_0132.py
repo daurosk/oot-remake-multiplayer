@@ -9,13 +9,14 @@ Steps (A lifts, B is carried, as in the owner's 0.13.0 rc carry):
 1. Both child in Kokiri Forest at FrontDekuTree (test_lift_317 OPEN: open ground), A placed NEAR_M beside B, facing B.
 2. A presses A: A's log 'our Link lifted P2's copy: asking' then 'P2 answered our lift N: yes' (coop_lift_player_game.cpp
    :409 / :302), B's 'P1 lifts our Link (lift N): yes' (:460). Held HOLD_FRAMES (> kNoHoldUs 2 s, carry-edge-0121):
-   no 'our Link freed itself' on B (:580; the 0.13.0/0.13.1 bug: freed after 2 s). Shots of both games.
+   no 'our Link freed itself' on B (:580; the 0.13.0/0.13.1 bug: freed after 2 s), B's input 'off' and not 'back'
+   (:560), B's own Link within CARRY_M of A's and ABOVE_M above A's feet (both games' state). Shots of both games.
 3. A presses A again (the game's throw / put down): B's input back (:560). Shots of both games.
 4. B talks to the nearest NPC, then reads Kokiri Forest's sign (SIGN_AT, cited); A talks to an NPC too (the copy of B is in A's game):
-   each talk's event begins (state `event` true) and ends by pressing A (test_ux_sweep talk_until_over). 0.13.0 with
+   each talk's event begins (state `event` true) and must end (`event` false again) by pressing A (test_ux_sweep talk_until_over). 0.13.0 with
    native ON: the event never began (design-native-veto s1). Shots: B at its talk, B at the sign.
-5. Both to InsideTheDekuTree Entrance (coop_start_points.inc:79); B to the nearest chest in its world list and opens
-   it: the event begins. Shot: B at the chest.
+5. Both to InsideTheDekuTree Entrance (coop_start_points.inc:79); B to the nearest chest of its world list that offers
+   an A prompt (an opened chest offers none: the save's opened chests are skipped) and opens it: the event begins and ends. Shot: B at the chest.
 Places come from the world list (actor `pos`, `kind` npc/chest) of the game that acts, the sign's from a scenario; nothing is guessed.
 """
 import math
@@ -28,6 +29,7 @@ import pytest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import test_dbno_crawl as dc   # noqa: E402  (to_place, dist)
+import playtest_helpers as ph   # noqa: E402  (no_prompt)
 
 OPEN = ("KokiriForest_Child", "FrontDekuTree")        # test_lift_317.py OPEN (test_downed_move.py open ground)
 DEKU = ("InsideTheDekuTree", "Entrance")              # lichii/hook/coop_start_points.inc:79
@@ -49,6 +51,10 @@ TAKEN = r"coop: lift: P1 lifts our Link \(lift (\d+)\): (.*)"                   
 CANNOT = r"coop: lift: our Link cannot be carried in this game"                    # :464 (native off: refused)
 FREED = r"coop: lift: our Link freed itself from P1"                               # :580
 INPUT = r"coop: lift: our Link's input (off|back) \(held by P1\)"                  # :560
+VETO = r"coop: native player: the Player's event veto vote wrapped"               # hookshot/src/coop_hookshot.cpp:2933
+CARRY_M = 1.5         # carried: B's own Link this close to A's own Link across the ground (reviewer's bound; NEAR_M 0.8 at the lift)
+ABOVE_M = 0.3         # and its feet this far above A's feet (held overhead; a Link stands ~1 m tall)
+CHESTS = 4            # the nearest chests tried for one the save has not opened (an opened chest offers no A prompt)
 
 
 def found(pair, x, pattern, pos=0):
@@ -57,18 +63,18 @@ def found(pair, x, pattern, pos=0):
     return [m for m in hits if m]
 
 
-def nearest(pair, x, kind, within=60.0):
-    """The nearest actor of `kind` in game x's world list (docs/playtest.md world: id, name, kind, pos, dist)."""
+def by_distance(pair, x, kind, within=60.0):
+    """Game x's world-list actors of `kind` within `within` m, nearest first (docs/playtest.md world: id, name, kind,
+    pos, dist)."""
     acts = (pair.c[x].world().get("world") or {}).get("actors") or []
     me = pair.state(x)["pos"]
-    best = None
-    for a in acts:
-        if a.get("kind") != kind or not a.get("pos"):
-            continue
-        d = dc.dist(me, a["pos"])
-        if d <= within and (best is None or d < best[0]):
-            best = (d, a)
-    return best[1] if best else None
+    near = [(dc.dist(me, a["pos"]), i, a) for i, a in enumerate(acts) if a.get("kind") == kind and a.get("pos")]
+    return [a for d, i, a in sorted(near) if d <= within]
+
+
+def nearest(pair, x, kind, within=60.0):
+    near = by_distance(pair, x, kind, within)
+    return near[0] if near else None
 
 
 def stand_by(pair, x, a):
@@ -99,6 +105,7 @@ def event_runs(pair, x, what, start_frames=240, end_frames=1800):
         pair.press(x, ["A"], frames=4)
         pair.step_both(16)
         spent += 20
+    assert not pair.state(x).get("event"), "%s: %s began but never ended in %d frames (stuck event)" % (x, what, end_frames)
     return prompt
 
 
@@ -115,8 +122,8 @@ def test_carry_then_talk_sign_chest(pair):
         pair.act("A", "place %.2f %.2f %.2f" % (b[0] + NEAR_M, b[1], b[2]))
         pair.act("A", "face %.2f %.2f" % (b[0], b[2]))
         pair.step_both(SETTLE)
-    native = found(pair, "A", r"native player")
-    notes["A_native_lines"] = len(native)
+    for x in ("A", "B"):        # patch 0069's wrap is in this game and the module uses it (native-veto)
+        assert found(pair, x, VETO), "%s: no '%s' line: the event veto wrap (patch 0069) is not in this game" % (x, VETO)
     a0, b0 = pair.log["A"].mark(), pair.log["B"].mark()
     # 2. lift and hold
     notes["prompt_near"] = pair.state("A").get("prompt")
@@ -135,6 +142,12 @@ def test_carry_then_talk_sign_chest(pair):
     pair.step_both(HOLD_FRAMES)
     freed = found(pair, "B", FREED, b0)
     assert not freed, "B: our Link freed itself while carried (the 0.13.0/0.13.1 drop): %s" % freed[-1].group(0)
+    held = [m.group(1) for m in found(pair, "B", INPUT, b0)]
+    assert held and held[0] == "off" and "back" not in held, "B: input lines while carried %s (want 'off', no 'back')" % held
+    pa, pb = pair.state("A")["pos"], pair.state("B")["pos"]      # each game's own Link
+    notes["held_apart_m"], notes["held_above_m"] = round(dc.dist(pa, pb), 2), round(pb[1] - pa[1], 2)
+    assert notes["held_apart_m"] <= CARRY_M and notes["held_above_m"] >= ABOVE_M,         "carried: B's Link %.2f m from A's across, %.2f m above A's feet (want <= %.1f and >= %.1f): not held" % (
+            notes["held_apart_m"], notes["held_above_m"], CARRY_M, ABOVE_M)
     notes["held_frames"] = HOLD_FRAMES
     for x in ("A", "B"):
         pair.check_shot(x, "carry0132-held", tolerance=0.80)
@@ -169,9 +182,16 @@ def test_carry_then_talk_sign_chest(pair):
     with pair.setup():
         pair.warp_both(*DEKU)
         pair.step_both(60)
-    chest = nearest(pair, "B", "chest", within=80.0)
-    assert chest is not None, "B: no chest in the world list in %s" % (DEKU,)
-    stand_by(pair, "B", chest)
+    chests = by_distance(pair, "B", "chest", within=80.0)[:CHESTS]
+    assert chests, "B: no chest in the world list in %s" % (DEKU,)
+    chest = None
+    for c in chests:            # one the save has not opened: an opened chest offers no A prompt (ph.no_prompt)
+        stand_by(pair, "B", c)
+        if not ph.no_prompt(pair.state("B").get("prompt")):
+            chest = c
+            break
+    assert chest is not None, "B: none of the %d nearest chests %s offers an A prompt (all opened in the save?)" % (
+        len(chests), [c.get("name") for c in chests])
     notes["B_chest"] = chest.get("name")
     notes["B_chest_prompt"] = event_runs(pair, "B", "opening %s" % chest.get("name"))
     pair.check_shot("B", "carry0132-chest", tolerance=0.80)

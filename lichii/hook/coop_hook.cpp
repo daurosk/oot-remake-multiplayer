@@ -1953,6 +1953,14 @@ public:
                 for (auto& s : shown) {
                     const auto* player = p.player(s.number);
                     s.head = HeadHeight(player ? player->age() : std::nullopt);
+                    // Row 449: a carrier's tag over the player it holds up (not on the carried Link).
+                    if (const std::uint8_t carried = CoopPuppet::CarriedForTag(s.number)) {
+                        const auto* held = carried == CoopPuppet::kTagCarriesUs ? nullptr : p.player(carried);
+                        const std::optional<coop::protocol::Age> held_age =
+                            carried == CoopPuppet::kTagCarriesUs ? (reading ? reading->age : std::nullopt)
+                                                                 : (held ? held->age() : std::nullopt);
+                        s.head = CoopPuppet::CarrierTagHead(s.head, carried, HeadHeight(held_age));
+                    }
                 }
                 // The same rule as the puppet: no marker for a player in
                 // another scene or while our own cutscene runs; and none while

@@ -7518,6 +7518,18 @@ void SetThirdHolders(const std::array<std::uint8_t, 32>& held_by) {
     }
 }
 
+std::uint8_t CarriedForTag(std::uint8_t carrier) {
+    if (carrier == 0 || carrier >= g_third_held_by.size()) return 0;
+    if (g_our_carrier.load(std::memory_order_relaxed) == carrier &&
+        static_cast<OurCarry>(g_our_carry.load(std::memory_order_relaxed)) == OurCarry::held) {
+        return kTagCarriesUs;
+    }
+    for (std::size_t n = 1; n < g_third_held_by.size(); ++n) {
+        if (g_third_held_by[n].load(std::memory_order_relaxed) == carrier + 1) return static_cast<std::uint8_t>(n);
+    }
+    return 0;
+}
+
 namespace {
 std::atomic<std::uint32_t> g_pvp_copies{0};
 }  // namespace

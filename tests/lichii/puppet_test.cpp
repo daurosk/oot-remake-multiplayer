@@ -352,6 +352,40 @@ TEST_CASE("row 430: a name tag takes the drawn copy's place only while that copy
     CHECK_FALSE(CoopPuppet::ShownPlace(200).has_value());
 }
 
+TEST_CASE("row 449: a carrier's name tag goes over the player it holds up, not on them") {
+    // Owner (owner-0140): "Player two has player one's name tag above their character." P2's game, P1's real Player
+    // holds P2's real Link up over its head (row 419), and P1's tag sat just over P1's head: on P2's Link.
+    using CoopPuppet::CarrierTagHead;
+    using CoopPuppet::kTagCarriesUs;
+    CHECK(CarrierTagHead(1.35f, 0, 1.9f) == 1.35f);                       // carries nobody: their own head
+    CHECK(CarrierTagHead(1.35f, kTagCarriesUs, 1.35f) == 1.35f + 1.35f);  // our Link (no tag of its own here)
+    CHECK(CarrierTagHead(1.9f, 3, 1.35f) == 1.9f + 1.35f + CoopPuppet::kTagLineRise);  // a copy: over its tag too
+    // Who: nothing outside a connected session (co-op idle, solo); our carrier while it HOLDS our Link (not thrown:
+    // our Link has flown off); a third game's held carry by its holder.
+    CoopPuppet::WatchGamePlaces(false);
+    CoopPuppet::SetOurCarrier(1);
+    CoopPuppet::SetOurCarry(CoopPuppet::OurCarry::held);
+    CHECK(CoopPuppet::CarriedForTag(1) == 0);
+    CoopPuppet::WatchGamePlaces(true);
+    CoopPuppet::SetOurCarrier(1);
+    CoopPuppet::SetOurCarry(CoopPuppet::OurCarry::held);
+    CHECK(CoopPuppet::CarriedForTag(1) == kTagCarriesUs);
+    CHECK(CoopPuppet::CarriedForTag(2) == 0);
+    CHECK(CoopPuppet::CarriedForTag(0) == 0);
+    CoopPuppet::SetOurCarry(CoopPuppet::OurCarry::thrown);
+    CHECK(CoopPuppet::CarriedForTag(1) == 0);
+    CoopPuppet::SetOurCarry(CoopPuppet::OurCarry::none);
+    CoopPuppet::SetOurCarrier(0);
+    std::array<std::uint8_t, 32> held_by{};
+    held_by[3] = 2 + 1;  // player 2 holds player 3
+    CoopPuppet::SetThirdHolders(held_by);
+    CHECK(CoopPuppet::CarriedForTag(2) == 3);
+    CHECK(CoopPuppet::CarriedForTag(3) == 0);
+    CoopPuppet::SetThirdHolders({});
+    CHECK(CoopPuppet::CarriedForTag(2) == 0);
+    CoopPuppet::WatchGamePlaces(false);
+}
+
 TEST_CASE("row 423: a copy wanted hidden is made where it is parked, not beside their drawn copy") {
     // rc11 owner A: row 408's hidden spare P194 was made at its player's place and drawn there, unposed, until its first
     // park: a second puppet beside the moving one. Hidden: made kHideDrop under their place; shown: at their place; a

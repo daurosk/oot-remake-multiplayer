@@ -1859,6 +1859,22 @@ std::uint32_t ThirdLifted();
 // lift-hot-model-b step 2: `held_by[n]`: the number + 1 of the player carrying player n in our scene while that carry
 // is held (not thrown), 0 none (set each frame by the lift glue). Any thread.
 void SetThirdHolders(const std::array<std::uint8_t, 32>& held_by);
+// Row 449 (owner: "Player two has player one's name tag above their character"): a name tag sits just over its
+// player's head (coop::overlay Shown::head), and a carrier holds the carried Link up over that head, so the carrier's
+// tag was drawn on the carried Link (the carried player's own game: their carrier's tag on their own Link). The player
+// `carrier` holds now in our scene, for its tag: 0 nobody; kTagCarriesUs our real Link (they carry us: SetOurCarrier,
+// OurCarry::held); else that player's number (SetThirdHolders: held, not thrown). Any thread.
+inline constexpr std::uint8_t kTagCarriesUs = 0xFF;
+std::uint8_t CarriedForTag(std::uint8_t carrier);
+// Row 449: the head height (world units over the feet) a player's name tag is drawn at: their own, or, while they
+// hold another player up, over the carried one's head (`carried_head`); one tag line more (kTagLineRise) when the
+// carried one shows a tag of its own there (another player's copy; our own Link has none), so the two do not cover
+// each other.
+inline constexpr float kTagLineRise = 0.45f;
+inline float CarrierTagHead(float own_head, std::uint8_t carried, float carried_head) {
+    if (carried == 0) return own_head;
+    return own_head + carried_head + (carried == kTagCarriesUs ? 0.0f : kTagLineRise);
+}
 // Row 414 (CoopLiftPlayer::object_hold): `held[n]`: our actor that player n holds on its own screen (a cucco or Ruto
 // copy, a pot or rock it carries; 0 none), set each pose round by the objects' pose paths. Any thread.
 void SetObjectHolders(const std::array<std::uint64_t, 32>& held);

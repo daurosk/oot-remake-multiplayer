@@ -715,6 +715,19 @@ std::optional<ui::SwapView> StripView(StripWordFn word, std::string_view game_co
     }
 }
 
+// forms-p0-452 (row 452): one line when the swap menu opens or closes, so the owner's log shows it stays open after
+// the let go and what closed it.
+void SayStrip(const ui::Strip::Out& o) {
+    if (o.opened) {
+        Say("swap menu: opened on slot " + std::to_string(o.cursor) +
+            " (stays open after the let go; left stick or D-pad Left/Right move it, A takes, B closes)");
+    }
+    if (o.closed) {
+        Say(std::string("swap menu: closed by ") + o.closed_by +
+            (o.pick ? ", takes slot " + std::to_string(*o.pick) : std::string(", no change")));
+    }
+}
+
 std::uint64_t OnPad(std::uint64_t buttons, std::int32_t stick[4], std::uint64_t now_ms) noexcept {
     if (!SwitchOnNow() || stick == nullptr) {
         return buttons;
@@ -738,6 +751,7 @@ std::uint64_t OnPad(std::uint64_t buttons, std::int32_t stick[4], std::uint64_t 
         if (o.pick && *o.pick < s.entries.size()) {
             s.pick = s.entries[*o.pick];
         }
+        SayStrip(o);
         s.strip_open = o.open;
         s.strip_cursor = o.cursor;
         down = o.down_to_game;
@@ -759,7 +773,9 @@ std::uint64_t OnPad(std::uint64_t buttons, std::int32_t stick[4], std::uint64_t 
         down = d.down;
         // The strip unarmed the same way: an open strip closes with no pick, and a hold under way when the banner
         // comes back does not open it (review-a105-4 b).
-        buttons &= ~s.strip.Step(p, now_ms, false, s.entries.size(), s.in_form, s.current).eat_mask;
+        const auto o = s.strip.Step(p, now_ms, false, s.entries.size(), s.in_form, s.current);
+        SayStrip(o);
+        buttons &= ~o.eat_mask;
         s.strip_open = false;
     }
     buttons = down ? (buttons | pad::down) : (buttons & ~pad::down);

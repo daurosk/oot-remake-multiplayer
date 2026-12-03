@@ -157,7 +157,8 @@ inline constexpr std::uint64_t kEatenWhileOpen = a | b | kDpad | stick_l_dirs;
 inline constexpr std::uint64_t kKeptUntilLetGo = a | b | left | up | right;
 }  // namespace pad
 
-// Hold D-pad Down to open, move, let go to take. One Step per pad read.
+// Hold D-pad Down to open; it stays open after the let go (forms-p0-452, row 452: the thumb goes to the stick); move
+// with the stick or the D-pad; A takes, B closes. One Step per pad read.
 //
 // - Not armed (CoopEnemyForms::DownArmed false: a menu, an event, adult Link, forms off, nothing to take): D-pad
 //   Down is the game's as it comes, an open strip closes with no pick.
@@ -172,12 +173,13 @@ inline constexpr std::uint64_t kKeptUntilLetGo = a | b | left | up | right;
 //   kept until each is let go (pad::kKeptUntilLetGo), so a button still held at the let go is never a new press.
 // - In a form (in_form): the pad is the form's (the glue keeps it from Link), so D-pad Down is never the
 //   game's; a tap (let go before kOpenMs) is back to Link, a hold opens the strip on the current form.
-// - Open: D-pad Left / Right step the cursor (held: again after kRepeatFirstMs, then every kRepeatMs), the stick
-//   too past kStickOn (back under kStickOff to step again by a new push); it stops at both ends, as the game's list.
-//   A new press of B closes it with no pick and the rest of that hold is ours (a B already held when it opened
-//   must be let go first, review-a105-4). Letting go of D-pad Down takes the slot under the cursor
-//   (a pick only when it is not the current one); so does a new press of A (P-MENU: the screen's Select guide shows
-//   the A letter), which closes it, the rest of the hold ours (an A already held when it opened must be let go first).
+// - Open: D-pad Left / Right or the stick past kStickOn (back under kStickOff = centred) step the cursor; held, again
+//   after kRepeatFirstMs, then every kRepeatMs (the D-pad first when both); it stops at both ends, as the game's list.
+//   Letting go of D-pad Down does nothing: it stays open, and A, B, the D-pad and the left stick stay ours the whole
+//   time it is open. A new press of A takes the slot under the cursor (a pick only when it is not the current one;
+//   P-MENU: the screen's Select guide shows the A letter) and closes it; a new press of B closes it with no pick; a
+//   new hold of D-pad Down for kOpenMs closes it with no pick (a B / A already held when it opened must be let go
+//   first, review-a105-4); the rest of a hold that closed it is ours.
 class Strip {
 public:
     static constexpr std::uint64_t kOpenMs = 500;  // CoopEnemyForms::HoldToggle::kHoldMs: the hold the owner has
@@ -196,6 +198,7 @@ public:
         bool open = false;          // the strip shows
         bool opened = false;        // it opened this read
         bool closed = false;        // it closed this read (with or without a pick)
+        const char* closed_by = ""; // why, for the log (forms-p0-452): "A", "B", "a new D-pad Down hold", "not armed"
         bool moved = false;         // the cursor moved this read (the game's cursor sound)
         std::size_t cursor = 0;     // the slot under the cursor (open only)
         std::optional<std::size_t> pick;  // take entries[*pick] now
@@ -217,7 +220,7 @@ private:
 
     std::optional<std::uint64_t> since_ms_;  // D-pad Down held since (armed)
     bool spent_ = false;     // this hold opened, closed or began unarmed: not counted again until let go
-    bool ours_ = false;      // this hold is the strip's (it opened, or turned a form back): not the game's
+    bool ours_ = false;      // the strip's (open, or this hold opened / closed it, or turned a form back): not the game's
     bool open_ = false;
     std::size_t cursor_ = 0;
     Dir held_dir_ = Dir::none;  // the D-pad direction held, for the repeat

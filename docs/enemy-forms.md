@@ -79,7 +79,11 @@ keyboard gets a matching key).
   With the strip (a form unlocked, plain Link) a press is held back while it may still open the strip (under
   `Strip::kOpenMs`, with the rest of the D-pad); let go before that, it is a tap and the game gets the whole press from
   the let go, as long as it was held and at least `Strip::kTapMs` (give-revive-0130: it was a fixed 100 ms, which cut a
-  longer press short), after reads without it, so the game sees a new press. A hold of `kOpenMs` is the strip's.
+  longer press short), after reads without it, so the game sees a new press. A hold of `kOpenMs` is the strip's. The
+  strip then stays open after the let go (forms-p0-452, row 452: the thumb goes from D-pad Down to the left stick):
+  the left stick or D-pad Left/Right move the cursor (held: repeats after 400 ms, then every 150 ms), A takes, B or a
+  new 0.5 s hold of D-pad Down closes it; while it is open A, B, the D-pad and the left stick reach neither Link nor
+  the form.
 - The pure part (switch, numbers, hold, pad-to-move, back-to-Link rules) is `lichii/hook/coop_enemy_forms.h`, tested
   in `tests/lichii/enemy_forms_test.cpp`. Forms are ON by default (`LICHII_COOP_ENEMY_FORMS=0`
   turns them off); a pack without the form actor keeps plain Link.

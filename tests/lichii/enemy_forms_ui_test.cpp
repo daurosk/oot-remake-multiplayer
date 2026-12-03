@@ -100,12 +100,23 @@ TEST_CASE("plain Link: a tap of D-pad Down is the game's on the let go, a hold o
     CHECK(o.eat);
     CHECK(o.cursor == 0);
     CHECK_FALSE(o.down_to_game);
-    // Let go on Link: closed, no pick (Link is what the player is).
+    // forms-p0-452: let go, it stays open and stays ours; A on Link closes it, no pick (Link is what the player is).
     o = s.Step({}, 1700, true, 3, false, 0);
+    CHECK_FALSE(o.closed);
+    CHECK_FALSE(o.pick);
+    CHECK(o.open);
+    CHECK(o.eat);
+    CHECK_FALSE(o.down_to_game);
+    StripPad a;
+    a.select = true;
+    o = s.Step(a, 1716, true, 3, false, 0);
     CHECK(o.closed);
+    CHECK(std::string(o.closed_by) == "A");
     CHECK_FALSE(o.pick);
     CHECK_FALSE(o.open);
+    o = s.Step({}, 1732, true, 3, false, 0);
     CHECK_FALSE(o.eat);
+    CHECK(o.eat_mask == 0);
 }
 
 TEST_CASE("forms-strip-fix: no D-pad press reaches the game under the strip, before it opens or after it closes") {
@@ -128,13 +139,14 @@ TEST_CASE("forms-strip-fix: no D-pad press reaches the game under the strip, bef
     o = s.Step(Down(), Strip::kOpenMs, true, 4, false, 0);
     REQUIRE(o.open);
     CHECK((o.eat_mask & kEatenWhileOpen) == kEatenWhileOpen);
-    // D-pad Right steps to the Stalchild; D-pad Down let go with Right still held: the pick, and Right stays kept
-    // from the game until it is let go (no new press for the game: Navi's talk).
+    // D-pad Right steps to the Stalchild; D-pad Down let go and A pressed with Right still held: the pick, and Right
+    // stays kept from the game until it is let go (no new press for the game: Navi's talk).
     p = Down();
     p.right = true;
     o = s.Step(p, Strip::kOpenMs + 16, true, 4, false, 0);
     CHECK(o.cursor == 1);
     p.down = false;
+    p.select = true;
     o = s.Step(p, Strip::kOpenMs + 32, true, 4, false, 0);
     REQUIRE(o.pick);
     CHECK(*o.pick == 1);
@@ -210,7 +222,7 @@ TEST_CASE("forms-strip-fix: a B held through a closed strip stays kept until let
     CHECK(s.Step({}, 5300, true, 3, false, 0).eat_mask == 0);
 }
 
-TEST_CASE("open: D-pad Right / Left and the stick move the cursor, stopping at the ends, letting go takes it") {
+TEST_CASE("open: D-pad Right / Left and the stick move the cursor, stopping at the ends, A takes it") {
     Strip s;
     s.Step(Down(), 0, true, 3, false, 0);
     REQUIRE(s.Step(Down(), Strip::kOpenMs, true, 3, false, 0).open);
@@ -258,7 +270,14 @@ TEST_CASE("open: D-pad Right / Left and the stick move the cursor, stopping at t
     o = s.Step(p, t += 16, true, 3, false, 0);
     CHECK(o.cursor == 1);
 
+    // forms-p0-452: letting go of Down keeps it open on the slot; A takes it.
     o = s.Step({}, t += 16, true, 3, false, 0);
+    CHECK_FALSE(o.closed);
+    CHECK_FALSE(o.pick);
+    CHECK(o.open);
+    StripPad a;
+    a.select = true;
+    o = s.Step(a, t += 16, true, 3, false, 0);
     CHECK(o.closed);
     REQUIRE(o.pick);
     CHECK(*o.pick == 1);
@@ -306,8 +325,13 @@ TEST_CASE("in a form: a tap is back to Link, a hold opens on the form, the D-pad
     o = s.Step(Down(), 1000 + Strip::kOpenMs, true, 3, true, 2);
     REQUIRE(o.open);
     CHECK(o.cursor == 2);
-    // Let go on the form it is: no pick.
+    // Let go: still open (no tap back to Link); A on the form it is: no pick.
     o = s.Step({}, 1600, true, 3, true, 2);
+    CHECK(o.open);
+    CHECK_FALSE(o.pick);
+    StripPad a;
+    a.select = true;
+    o = s.Step(a, 1616, true, 3, true, 2);
     CHECK(o.closed);
     CHECK_FALSE(o.pick);
 }
@@ -362,6 +386,8 @@ TEST_CASE("the strip shrinking while open keeps the cursor on a slot, a bad curr
     CHECK(o.cursor == 1);
     o = s.Step({}, Strip::kOpenMs + 32, true, 2, true, 1);
     CHECK_FALSE(o.pick);
+    CHECK(o.open);
+    CHECK(o.cursor == 1);
 
     Strip t;
     t.Step(Down(), 0, true, 2, true, 9);
@@ -370,7 +396,7 @@ TEST_CASE("the strip shrinking while open keeps the cursor on a slot, a bad curr
     CHECK(t.Step(Down(), 0, true, 0, false, 0).open);  // (a count of 0 is Link alone: still open, cursor 0)
 }
 
-TEST_CASE("a form that is not listed (its unlock went away): the strip opens on Link and letting go there is a pick") {
+TEST_CASE("a form that is not listed (its unlock went away): the strip opens on Link and A there is a pick") {
     Strip s;
     s.Step(Down(), 0, true, 3, true, 0);
     auto o = s.Step(Down(), Strip::kOpenMs, true, 3, true, 0);
@@ -378,6 +404,10 @@ TEST_CASE("a form that is not listed (its unlock went away): the strip opens on 
     CHECK(o.cursor == 0);
     CHECK_FALSE(o.down_to_game);
     o = s.Step({}, Strip::kOpenMs + 16, true, 3, true, 0);
+    CHECK_FALSE(o.pick);
+    StripPad a;
+    a.select = true;
+    o = s.Step(a, Strip::kOpenMs + 32, true, 3, true, 0);
     REQUIRE(o.pick);
     CHECK(*o.pick == 0);
 }
@@ -398,6 +428,156 @@ TEST_CASE("open: a B already held when the strip opens does not close it, a new 
     o = s.Step(p, Strip::kOpenMs + 48, true, 3, false, 0);
     CHECK(o.closed);
     CHECK_FALSE(o.open);
+}
+
+TEST_CASE("forms-p0-452 (row 452): the strip stays open after the let go, the stick moves it and repeats when held") {
+    using namespace CoopEnemyFormsUi::pad;
+    Strip s;
+    s.Step(Down(), 0, true, 4, false, 0);
+    REQUIRE(s.Step(Down(), Strip::kOpenMs, true, 4, false, 0).opened);
+    // Let go: still open, no pick, A / B / the D-pad / the stick stay the strip's (the glue zeroes the stick on eat).
+    std::uint64_t t = Strip::kOpenMs + 16;
+    auto o = s.Step({}, t, true, 4, false, 0);
+    CHECK(o.open);
+    CHECK_FALSE(o.closed);
+    CHECK_FALSE(o.pick);
+    CHECK(o.eat);
+    CHECK((o.eat_mask & kEatenWhileOpen) == kEatenWhileOpen);
+    CHECK_FALSE(o.down_to_game);
+    // Still open long after, every read eaten.
+    for (t += 16; t < Strip::kOpenMs + 5000; t += 16) {
+        o = s.Step({}, t, true, 4, false, 0);
+        CHECK(o.open);
+        CHECK(o.eat);
+        CHECK((o.eat_mask & kEatenWhileOpen) == kEatenWhileOpen);
+    }
+    // The stick right past kStickOn: +1 at once; held: +1 after kRepeatFirstMs, then every kRepeatMs; it stops at the end.
+    StripPad st;
+    st.stick_x = 0.6f;
+    const std::uint64_t t0 = t;
+    o = s.Step(st, t0, true, 4, false, 0);
+    CHECK(o.moved);
+    CHECK(o.cursor == 1);
+    CHECK(o.eat);
+    o = s.Step(st, t0 + Strip::kRepeatFirstMs - 1, true, 4, false, 0);
+    CHECK_FALSE(o.moved);
+    CHECK(o.cursor == 1);
+    o = s.Step(st, t0 + Strip::kRepeatFirstMs, true, 4, false, 0);
+    CHECK(o.moved);
+    CHECK(o.cursor == 2);
+    st.stick_x = 0.4f;  // (between kStickOff and kStickOn: still held)
+    o = s.Step(st, t0 + Strip::kRepeatFirstMs + Strip::kRepeatMs - 1, true, 4, false, 0);
+    CHECK_FALSE(o.moved);
+    o = s.Step(st, t0 + Strip::kRepeatFirstMs + Strip::kRepeatMs, true, 4, false, 0);
+    CHECK(o.moved);
+    CHECK(o.cursor == 3);
+    o = s.Step(st, t0 + Strip::kRepeatFirstMs + 2 * Strip::kRepeatMs, true, 4, false, 0);
+    CHECK_FALSE(o.moved);  // (the last slot)
+    CHECK(o.cursor == 3);
+    // Back to the centre, then left: -1.
+    t = t0 + 2000;
+    st.stick_x = 0.1f;
+    o = s.Step(st, t, true, 4, false, 0);
+    CHECK_FALSE(o.moved);
+    st.stick_x = -0.9f;
+    o = s.Step(st, t += 16, true, 4, false, 0);
+    CHECK(o.moved);
+    CHECK(o.cursor == 2);
+    st.stick_x = 0;
+    s.Step(st, t += 16, true, 4, false, 0);
+    // A short tap of D-pad Down while open: nothing (not a close, not back to Link, not the game's).
+    o = s.Step(Down(), t += 16, true, 4, false, 0);
+    CHECK(o.open);
+    CHECK_FALSE(o.down_to_game);
+    o = s.Step({}, t += 100, true, 4, false, 0);
+    CHECK(o.open);
+    CHECK_FALSE(o.pick);
+    CHECK_FALSE(o.down_to_game);
+    // A takes the slot under the cursor.
+    StripPad a;
+    a.select = true;
+    o = s.Step(a, t += 16, true, 4, false, 0);
+    CHECK(o.closed);
+    CHECK(std::string(o.closed_by) == "A");
+    REQUIRE(o.pick);
+    CHECK(*o.pick == 2);
+    CHECK((o.eat_mask & pad::a) != 0);  // (A kept from the game until let go)
+    o = s.Step(a, t += 16, true, 4, false, 0);
+    CHECK((o.eat_mask & pad::a) != 0);
+    CHECK(s.Step({}, t += 16, true, 4, false, 0).eat_mask == 0);
+}
+
+TEST_CASE("forms-p0-452: open after the let go, B closes with no pick, a second Down hold closes with no change") {
+    Strip s;
+    s.Step(Down(), 0, true, 3, false, 0);
+    REQUIRE(s.Step(Down(), Strip::kOpenMs, true, 3, false, 0).open);
+    REQUIRE(s.Step({}, Strip::kOpenMs + 16, true, 3, false, 0).open);
+    StripPad b;
+    b.cancel = true;
+    auto o = s.Step(b, Strip::kOpenMs + 32, true, 3, false, 0);
+    CHECK(o.closed);
+    CHECK(std::string(o.closed_by) == "B");
+    CHECK_FALSE(o.pick);
+    CHECK_FALSE(o.open);
+    CHECK((o.eat_mask & pad::b) != 0);
+    CHECK(s.Step({}, Strip::kOpenMs + 48, true, 3, false, 0).eat_mask == 0);
+
+    // Open again (in a form), move, let go; a new hold of D-pad Down for kOpenMs closes it, no pick, the hold ours.
+    s.Step(Down(), 2000, true, 3, true, 1);
+    REQUIRE(s.Step(Down(), 2000 + Strip::kOpenMs, true, 3, true, 1).open);
+    StripPad r;
+    r.right = true;
+    CHECK(s.Step(r, 2600, true, 3, true, 1).cursor == 2);
+    REQUIRE(s.Step({}, 2616, true, 3, true, 1).open);
+    o = s.Step(Down(), 3000, true, 3, true, 1);
+    CHECK(o.open);
+    o = s.Step(Down(), 3000 + Strip::kOpenMs - 1, true, 3, true, 1);
+    CHECK(o.open);
+    o = s.Step(Down(), 3000 + Strip::kOpenMs, true, 3, true, 1);
+    CHECK(o.closed);
+    CHECK(std::string(o.closed_by) == "a new D-pad Down hold");
+    CHECK_FALSE(o.pick);
+    CHECK(o.eat);
+    CHECK_FALSE(o.down_to_game);
+    o = s.Step(Down(), 3000 + Strip::kOpenMs + 600, true, 3, true, 1);
+    CHECK_FALSE(o.open);  // (not again in the same hold)
+    o = s.Step({}, 3000 + Strip::kOpenMs + 616, true, 3, true, 1);
+    CHECK_FALSE(o.pick);  // (the let go of that hold is not a tap back to Link)
+    CHECK_FALSE(o.open);
+    // Then a tap in the form is back to Link again, as before.
+    s.Step(Down(), 6000, true, 3, true, 1);
+    o = s.Step({}, 6100, true, 3, true, 1);
+    REQUIRE(o.pick);
+    CHECK(*o.pick == 0);
+}
+
+TEST_CASE("forms-p0-452: unarmed while open after the let go closes it with no pick, the D-pad and stick repeat as one") {
+    Strip s;
+    s.Step(Down(), 0, true, 4, false, 0);
+    REQUIRE(s.Step(Down(), Strip::kOpenMs, true, 4, false, 0).open);
+    REQUIRE(s.Step({}, Strip::kOpenMs + 16, true, 4, false, 0).open);
+    auto o = s.Step({}, Strip::kOpenMs + 32, false, 4, false, 0);
+    CHECK(o.closed);
+    CHECK(std::string(o.closed_by) == "not armed");
+    CHECK_FALSE(o.pick);
+    CHECK_FALSE(o.eat);
+
+    // The stick held right, then the D-pad Right pressed too: one direction, no extra step.
+    s.Step(Down(), 2000, true, 4, false, 0);
+    REQUIRE(s.Step(Down(), 2000 + Strip::kOpenMs, true, 4, false, 0).open);
+    StripPad p;
+    p.stick_x = 1.0f;
+    o = s.Step(p, 2600, true, 4, false, 0);
+    CHECK(o.cursor == 1);
+    p.right = true;
+    o = s.Step(p, 2616, true, 4, false, 0);
+    CHECK_FALSE(o.moved);
+    CHECK(o.cursor == 1);
+    // The D-pad Left wins over the stick held right: a new direction, -1.
+    p.right = false;
+    p.left = true;
+    o = s.Step(p, 2632, true, 4, false, 0);
+    CHECK(o.cursor == 0);
 }
 
 TEST_CASE("the banner line: the cursor's slot in brackets with its neighbours and where it is") {

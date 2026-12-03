@@ -270,6 +270,7 @@ Strip::Out Strip::Decide(const StripPad& p, std::uint64_t now_ms, bool armed, st
         if (open_) {
             Close();
             o.closed = true;
+            o.closed_by = "not armed";
         }
         since_ms_.reset();
         spent_ = p.down;  // a hold that began (or went on) unarmed is never counted
@@ -277,14 +278,22 @@ Strip::Out Strip::Decide(const StripPad& p, std::uint64_t now_ms, bool armed, st
         o.down_to_game = p.down;
         return o;
     }
-    if (!p.down) {
-        if (open_) {
-            o.closed = true;
-            if (!is_now(cursor_)) {
-                o.pick = cursor_;
-            }
-            Close();
-        } else if (since_ms_ && !spent_ && in_form) {
+    // The stick past kStickOn left / right (until back under kStickOff) is a direction, as the D-pad's.
+    if (std::fabs(p.stick_x) >= kStickOn) {
+        stick_out_ = true;
+    } else if (std::fabs(p.stick_x) < kStickOff) {
+        stick_out_ = false;
+    }
+    const Dir stick_dir = stick_out_ ? (p.stick_x < 0 ? Dir::left : Dir::right) : Dir::none;
+    const Dir pad_dir = p.left != p.right ? (p.left ? Dir::left : Dir::right) : Dir::none;
+    const Dir dir = pad_dir != Dir::none ? pad_dir : stick_dir;
+    if (!p.down && open_) {
+        // forms-p0-452 (row 452): open, letting go of D-pad Down does nothing (the thumb goes to the stick); the
+        // hold is over, so a new hold of kOpenMs closes it. The strip stays ours while it is open.
+        since_ms_.reset();
+        spent_ = false;
+    } else if (!p.down) {
+        if (since_ms_ && !spent_ && in_form) {
             o.pick = 0;  // a tap in a form: back to Link
         } else if (since_ms_ && !spent_ && !ours_) {
             // A tap held back from the game: the game's from now (Step), as long as the player held it (give-revive-0130:
@@ -295,14 +304,19 @@ Strip::Out Strip::Decide(const StripPad& p, std::uint64_t now_ms, bool armed, st
         spent_ = false;
         ours_ = false;
         return o;
-    }
-    if (!since_ms_) {
+    } else if (!since_ms_) {
         since_ms_ = now_ms;
         if (!in_form && count < 2) {
             spent_ = true;  // nothing to take: the whole hold is the game's from its first read
         }
     }
-    if (!open_ && !spent_ && now_ms - *since_ms_ >= kOpenMs) {
+    if (open_ && since_ms_ && !spent_ && now_ms - *since_ms_ >= kOpenMs) {
+        // A new hold of D-pad Down while open: closed with no change; the rest of this hold stays ours.
+        spent_ = true;
+        Close();
+        o.closed = true;
+        o.closed_by = "a new D-pad Down hold";
+    } else if (!open_ && since_ms_ && !spent_ && now_ms - *since_ms_ >= kOpenMs) {
         spent_ = true;
         if (count >= 2) {
             open_ = true;
@@ -310,9 +324,8 @@ Strip::Out Strip::Decide(const StripPad& p, std::uint64_t now_ms, bool armed, st
             o.opened = true;
             cursor_ = current;
             // What is already held when it opens does not step: a new press does.
-            held_dir_ = p.left != p.right ? (p.left ? Dir::left : Dir::right) : Dir::none;
+            held_dir_ = dir;
             next_repeat_ms_ = now_ms + kRepeatFirstMs;
-            stick_out_ = std::fabs(p.stick_x) >= kStickOn;
             cancel_held_ = p.cancel;
             select_held_ = p.select;
         } else if (in_form) {
@@ -327,16 +340,20 @@ Strip::Out Strip::Decide(const StripPad& p, std::uint64_t now_ms, bool armed, st
     if (open_ && cancel_press) {
         Close();
         o.closed = true;
+        o.closed_by = "B";
     } else if (open_ && select_press) {
-        // (A: the slot under the cursor now, as letting go of D-pad Down; the rest of the hold stays ours)
+        // (A: the slot under the cursor now; the rest of the hold stays ours)
         o.closed = true;
+        o.closed_by = "A";
         if (!is_now(cursor_)) {
             o.pick = cursor_;
         }
         Close();
     } else if (open_) {
+        // The D-pad or the stick (the D-pad first when both): one step per new push, held again after kRepeatFirstMs,
+        // then every kRepeatMs (forms-p0-452: the stick repeats as the D-pad).
         int step = 0;
-        const Dir d = p.left != p.right ? (p.left ? Dir::left : Dir::right) : Dir::none;
+        const Dir d = dir;
         if (d != held_dir_) {
             held_dir_ = d;
             if (d != Dir::none) {
@@ -346,15 +363,6 @@ Strip::Out Strip::Decide(const StripPad& p, std::uint64_t now_ms, bool armed, st
         } else if (d != Dir::none && now_ms >= next_repeat_ms_) {
             step = d == Dir::left ? -1 : 1;
             next_repeat_ms_ = now_ms + kRepeatMs;
-        }
-        const float x = std::fabs(p.stick_x);
-        if (!stick_out_ && x >= kStickOn) {
-            stick_out_ = true;
-            if (step == 0) {
-                step = p.stick_x < 0 ? -1 : 1;
-            }
-        } else if (stick_out_ && x < kStickOff) {
-            stick_out_ = false;
         }
         if (step != 0) {
             o.moved = Move(step, count);

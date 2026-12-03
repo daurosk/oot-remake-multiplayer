@@ -537,6 +537,9 @@ inline constexpr std::uint8_t PoseNumberOf(std::uint8_t slot_number, bool drawn)
 struct Input {
     std::uint64_t main_base = 0;  // 0: no game, nothing is done
     std::string scene;            // the local scene; "" not known
+    // Row 448: our own cutscene runs (Plan's `local_event`: a loading zone, door, song warp, ...). The game's event
+    // owns what our Link's Lifter carries then: no let-go call of ours (Director::LetGoFirst).
+    bool local_event = false;
     std::vector<Target> targets;
     // When the targets were worked out (steady ms; 0 not known): the director takes
     // each place forward from then to its own game frame (coop_follow.h).
@@ -1116,6 +1119,7 @@ private:
         bool object_gate_said = false;
         bool object_last_held = false;  // its Lifter held object_actor when last read
         bool let_go_owed = false;
+        bool let_go_event_said = false;  // row 448: 'the game's event keeps the carry' logged for this hold
         std::uint64_t let_go_frame = 0;  // the director frame LetGoFirst last judged (once a frame) ...
         bool let_go_now = false;         // ... and its word then
         bool body_move = false;             // the game's setter is owed for the place last written

@@ -1123,6 +1123,7 @@ private:
         bool seat_velocity_owed = false;
         bool third_going = false;      // (a donor) to be deleted or parked while held: the carrier lets go first
         bool third_event_said = false;  // row 448: 'no let-go until our event ends' logged for this hold
+        bool third_hold_event_said = false;  // row 448: 'no carrier call until it ends' logged (ThirdHoldCall)
         // Row 414 (a real Player only, CoopLiftPlayer::object_hold): its Lifter holds our copy of what its player holds
         // (ObjectHoldCall, the same steps as third_hold); `object_actor`: that actor while held or let go (0 none).
         CoopLiftPlayer::ThirdHold object_hold;

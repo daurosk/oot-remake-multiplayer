@@ -1127,8 +1127,21 @@ TEST_CASE("row 448 third games: a donor a carrier holds is not let go, parked or
     const std::string body = src.substr(at, src.find("\n}\n", at) - at);
     const auto wait = body.find("release::WaitsForEvent(true, input_.local_event)");
     REQUIRE(wait != std::string::npos);
-    CHECK(body.find("slot.third_going = false;", wait) < body.find("return true;", wait));
     CHECK(wait < body.find("slot.third_going = true;"));
+    // A drop already asked is left as it is (review: reset, the carry was wanted again inside the event).
+    CHECK(body.substr(wait, body.find("return true;", wait) - wait).find("third_going = false") == std::string::npos);
+    // ThirdHoldCall makes no carrier call (take, let-go, throw) in our event, before any of them is built.
+    const auto hold = src.find("std::optional<Call> Director::ThirdHoldCall(");
+    REQUIRE(hold != std::string::npos);
+    const std::string hold_body = src.substr(hold, src.find("\n}\n", hold) - hold);
+    const auto gate = hold_body.find("if (input_.local_event) {");
+    REQUIRE(gate != std::string::npos);
+    CHECK(gate < hold_body.find("SelfThrow::Do"));
+    CHECK(gate < hold_body.find("third_hold.Frame("));
+    // A carrier deleted in our event waits (no ending let-go call inside it).
+    const auto del = src.find("if (input_.local_event) return std::nullopt;");
+    REQUIRE(del != std::string::npos);
+    CHECK(del < src.find("ThirdHoldCall(slot, guest, true)"));
 }
 
 TEST_CASE("lift-hot-model: a held copy is let go by the game's own drop before it is placed, parked or deleted") {

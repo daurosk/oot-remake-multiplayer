@@ -304,6 +304,7 @@ private:
         bool said_live = false;
         bool said_node = false;
         int refusals = 0;
+        std::uint32_t asks_noted = 0;
     };
 
     void Answer(std::uint64_t result) {
@@ -426,10 +427,18 @@ private:
             st.said_node = true;
             Say("player " + std::to_string(st.player) + "'s copy: its own AI named its node, their moves drive it now");
         }
-        if (next.moves.empty()) {
+        const auto pick = fc::Copies::ToAsk(next.moves, st.done);
+        if (!pick) {
             return std::nullopt;
         }
-        const proto::FormMove& move = next.moves.front();
+        const proto::FormMove& move = *pick;
+        if (st.asks_noted < 12 || st.asks_noted % 50 == 0) {
+            std::int32_t slot = -1;
+            guest.Read(bn::addr::ActionVerbAt(st.bsa, 0), &slot, sizeof slot);
+            Say("form copy: player " + std::to_string(st.player) + " verb " + std::to_string(move.action.verb) +
+                " seq " + std::to_string(move.seq) + " asked (slot was " + std::to_string(slot) + ")");
+        }
+        ++st.asks_noted;
         const bn::Request r = bn::RequestFromAction(move.action, node.node);
         if (!guest.Write(block_, r.data(), r.size())) {
             return std::nullopt;
@@ -517,6 +526,11 @@ void OurMoveTaken(const coop::protocol::BossAction& action) {
     std::lock_guard lock(s.mutex);
     if (s.ours_on) {
         s.sender.Taken(s.ours_epoch, action);
+        // design-forms-control-452 P4: each move the others' copies get (first 12 a form, then every 50th).
+        const std::uint32_t seq = s.sender.Seq();
+        if (seq <= 12 || seq % 50 == 0) {
+            Say("form copy: our verb " + std::to_string(action.verb) + " seq " + std::to_string(seq) + " sent");
+        }
     }
 }
 

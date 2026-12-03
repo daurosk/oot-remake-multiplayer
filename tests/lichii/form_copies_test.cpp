@@ -331,3 +331,33 @@ TEST_CASE("form copies: a kill credit is ours only when we are the killer, then 
     CHECK_FALSE(CreditFor({3, 2, "Npc_Talon"}, 2, table));        // no counter for it
     CHECK_FALSE(CreditFor({3, 2, "Enemy_Stalchild"}, 2, nullptr));
 }
+
+// design-forms-control-452 P4: the copy plays each move whole, never a late walk over a newer attack.
+TEST_CASE("form copies P4: the move a copy asks now") {
+    using CoopFormCopies::Copies;
+    auto move = [](std::uint32_t seq, std::int32_t verb) {
+        coop::protocol::FormMove m;
+        m.seq = seq;
+        m.action.verb = verb;
+        return m;
+    };
+    // An attack seq 5 asked, then a late Walk seq 4: not asked.
+    CHECK_FALSE(Copies::ToAsk({move(4, 1)}, 5));
+    // The attack's end: the Wait seq 6 is asked.
+    auto m = Copies::ToAsk({move(6, 40)}, 5);
+    REQUIRE(m);
+    CHECK(m->seq == 6u);
+    // Walks before a newer attack: the attack goes now (the walks would only cut it).
+    m = Copies::ToAsk({move(6, 1), move(7, 4), move(8, 112), move(9, 1)}, 5);
+    REQUIRE(m);
+    CHECK(m->seq == 8u);
+    // Moves that play go in order: the older attack first.
+    m = Copies::ToAsk({move(6, 112), move(7, 13)}, 5);
+    REQUIRE(m);
+    CHECK(m->seq == 6u);
+    // Plain walks in order.
+    m = Copies::ToAsk({move(6, 1), move(7, 1)}, 5);
+    REQUIRE(m);
+    CHECK(m->seq == 6u);
+    CHECK_FALSE(Copies::ToAsk({}, 0));
+}

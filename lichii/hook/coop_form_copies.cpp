@@ -226,4 +226,24 @@ Copies::Next Copies::After(std::uint8_t player, std::uint32_t epoch, std::uint32
     return next;
 }
 
+std::optional<proto::FormMove> Copies::ToAsk(const std::vector<proto::FormMove>& moves, std::uint32_t done) {
+    // (The game's verb enum, coop_enemy_forms.h verb: Walk 1, Run 4, Wait 40: the stick's and the idle moves.)
+    const auto plain = [](std::int32_t v) { return v == 1 || v == 4 || v == 40; };
+    std::optional<proto::FormMove> pick;
+    for (const proto::FormMove& m : moves) {
+        if (m.seq <= done) {
+            continue;
+        }
+        if (!pick) {
+            pick = m;
+        } else if (plain(pick->action.verb) && !plain(m.action.verb)) {
+            pick = m;  // (the older walk / wait skipped: the newer move goes now)
+        }
+        if (!plain(pick->action.verb)) {
+            break;  // (a move that plays: asked in order, the next ones after it)
+        }
+    }
+    return pick;
+}
+
 }  // namespace CoopFormCopies

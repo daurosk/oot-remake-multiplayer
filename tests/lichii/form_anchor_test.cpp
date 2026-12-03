@@ -2,6 +2,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <map>
 #include <optional>
@@ -402,4 +403,36 @@ TEST_CASE("form anchor: the lock-on target for the form's aim, never our own for
     g.Put<std::uint32_t>(kManager + addr::kLockLink + addr::kLockLinkId, 0x77);
     Frame(g, a, 0, {});
     CHECK_FALSE(a.LockTarget());  // no form: not read
+}
+
+TEST_CASE("form anchor: Link takes the form's rotation rows with its place (P3 facing), never non-finite ones") {
+    Mem g;
+    Lay(g);
+    Anchor a([](const std::string&) {});
+    std::array<float, 9> rows{0, 0, 1, 0, 1, 0, -1, 0, 0};
+    a.Begin(g, kMain, kLink, kForm, {1, 2, 3}, rows);
+    bool placed = false;
+    for (int i = 0; i < 32; ++i) {
+        const auto c = a.Next(g);
+        if (!c) break;
+        if (c->function == kMain + CoopPuppet::addr::kSetMatrix) {
+            placed = true;
+            for (int k = 0; k < 9; ++k) {  // written before the setter call
+                CHECK(g.Get<float>(kLink + CoopPuppet::addr::kActorRotation + 4 * k) == rows[k]);
+            }
+        }
+        a.Answer(c->function == kMain + CoopBossNative::addr::kMalloc ? kBlock : 0);
+    }
+    CHECK(placed);
+    // NaN rows: the place only, the rotation left as it is.
+    std::array<float, 9> bad = rows;
+    bad[4] = std::nanf("");
+    g.Put<float>(kLink + CoopPuppet::addr::kActorRotation + 16, 0.5f);
+    a.Begin(g, kMain, kLink, kForm, {1, 2, 3}, bad);
+    for (int i = 0; i < 32; ++i) {
+        const auto c = a.Next(g);
+        if (!c) break;
+        a.Answer(0);
+    }
+    CHECK(g.Get<float>(kLink + CoopPuppet::addr::kActorRotation + 16) == 0.5f);
 }

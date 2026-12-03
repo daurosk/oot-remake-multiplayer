@@ -165,6 +165,13 @@ std::optional<Move> Driver::Step(const Pad& pad, const std::array<float, 3>& at,
         return asked_;
     }
     const Kind& k = *kind_;
+    if (appear_due_) {
+        appear_due_ = false;  // (a busy answer asks it again through retry_)
+        Move m;
+        m.verb = k.appear;
+        asked_ = m;
+        return asked_;
+    }
     // This frame's press (A first for a sinking kind: sunk, only A brings it up).
     std::optional<Button> press;
     if (k.a_press == APress::hide && k.a_verb != 0 && pad.sink) {

@@ -2,6 +2,7 @@
 #include "coop_form_anchor.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 
@@ -89,7 +90,7 @@ std::array<std::uint8_t, FakeNode::kSize> FakeNode::Build(std::uint64_t at, std:
 }
 
 void Anchor::Begin(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t link, std::uint64_t form,
-                   const std::array<float, 3>& form_at) {
+                   const std::array<float, 3>& form_at, const std::optional<std::array<float, 9>>& form_rows) {
     pending_ = Pending::none;
     calls_.clear();
     lock_.reset();
@@ -111,6 +112,10 @@ void Anchor::Begin(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t l
     link_ = main == 0 ? 0 : link;
     form_ = link_ == 0 ? 0 : form;
     form_at_ = form_at;
+    form_rows_.reset();
+    if (form_rows && std::all_of(form_rows->begin(), form_rows->end(), [](float v) { return std::isfinite(v); })) {
+        form_rows_ = form_rows;
+    }
     if (link_ == 0) {
         return;
     }
@@ -197,6 +202,11 @@ std::optional<CoopPuppet::Call> Anchor::Next(CoopPuppet::Guest& guest) {
         // Our Link on the form's place (its actor place: its ground point, no height added), through the game's own
         // setter (as ExecuteActorForceSetMtx): he keeps the camera, the loading zones and the attention there.
         if (guest.Write(link_ + kActorPosition, form_at_.data(), sizeof form_at_)) {
+            if (form_rows_) {
+                // The form's rotation rows as read (no maths of ours): Link faces as the form does, so the camera's
+                // re-centre (a ZL tap with no target) goes behind the form.
+                guest.Write(link_ + CoopPuppet::addr::kActorRotation, form_rows_->data(), sizeof *form_rows_);
+            }
             CoopPuppet::Call c;
             c.function = main_ + CoopPuppet::addr::kSetMatrix;
             c.x[0] = link_;

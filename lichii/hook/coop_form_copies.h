@@ -89,6 +89,7 @@ public:
     };
     // A move our form's game took (the request action verb's answer kActionTaken) in `epoch`.
     void Taken(std::uint32_t epoch, const proto::BossAction& action);
+    std::uint32_t Seq() const { return moves_.seq; }  // the newest taken move's seq (0 none this epoch)
     // Once a frame in a session. `resend`: a player joined (they hear our form now).
     Out Tick(const Ours& ours, bool resend, std::uint64_t now_ms);
     void Reset();
@@ -133,6 +134,11 @@ public:
     };
     // The moves `player`'s copy of `epoch` asks after `done` (the seq of its newest asked move, 0 none).
     Next After(std::uint8_t player, std::uint32_t epoch, std::uint32_t done) const;
+    // design-forms-control-452 P4: of After's moves (in order), the one the copy asks now. Nothing older than (or as
+    // old as) the newest move it asked (`done`), and a Walk / Run / Wait is skipped when a newer move that is not one
+    // follows: a late walk never cuts a newer attack, and the copy plays each move the form's game played whole (that
+    // game asks nothing while its move plays, then its Wait or walk comes as the next seq).
+    static std::optional<proto::FormMove> ToAsk(const std::vector<proto::FormMove>& moves, std::uint32_t done);
 
 private:
     struct Player {

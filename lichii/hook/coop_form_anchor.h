@@ -166,9 +166,11 @@ public:
 
     // A new frame. `main` 0: no game (all ours dropped). `link`: our Link's actor (0 none: his bodies went with him,
     // nothing of ours is called on them). `form`: the live form's actor (0: none, Link given back), `form_at` its
-    // place (actor +0x31c).
+    // place (actor +0x31c). `form_rows`: the form's 3x3 rotation rows (actor +0x328, CoopPuppet::addr::kActorRotation),
+    // copied onto Link with the place so he faces as the form does (design-forms-control-452 P3 facing, 12-03: the
+    // setter takes the whole +0x31c..+0x34b transform); none or not finite: the place only.
     void Begin(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t link, std::uint64_t form,
-               const std::array<float, 3>& form_at);
+               const std::array<float, 3>& form_at, const std::optional<std::array<float, 9>>& form_rows = std::nullopt);
     // The next game call this frame (none: nothing more this frame).
     std::optional<CoopPuppet::Call> Next(CoopPuppet::Guest& guest);
     void Answer(std::uint64_t result);
@@ -199,6 +201,7 @@ private:
     SayFn say_;
     std::uint64_t main_ = 0, link_ = 0, form_ = 0;
     std::array<float, 3> form_at_{};
+    std::optional<std::array<float, 9>> form_rows_;
     std::uint64_t block_ = 0;  // the fake node's game block (kept: freed with the game; dropped when main_ changes)
     Pending pending_ = Pending::none;
     bool malloc_tried_ = false, placed_ = false, state_done_ = false;

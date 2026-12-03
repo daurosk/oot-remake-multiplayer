@@ -194,7 +194,11 @@ public:
                 break;
             case Pending::move: {
                 const bool taken = result == bn::addr::kActionTaken;
-                driver_.Answer(taken, frame_no_);
+                if (taken || result == bn::addr::kActionSlotBusy) {
+                    driver_.Answer(taken, frame_no_);  // (busy: asked again next frame)
+                } else {
+                    driver_.Refused();  // (any other answer: dropped, the pad goes on; review-0140-d)
+                }
                 if (taken) {
                     CoopFormCopiesGame::OurMoveTaken(asked_);  // row 342 P3: the others' copies ask it too
                 }
@@ -321,6 +325,7 @@ private:
             brain_noted_ = false;
             moves_noted_ = 0;
             lock_noted_ = 0;
+            started_ = false;
             trail_.clear();
         }
         std::uint64_t bsa = 0;
@@ -336,6 +341,11 @@ private:
         if (form != form_) {
             if (form != 0) {
                 Say(std::string(kind_->actor) + " is live (actor " + Hex(form) + ", BSA " + Hex(bsa) + ")");
+                if (!started_) {
+                    // P4: its first ask is the kind's Appear, this same frame the Anchor hides Link (Begin below).
+                    started_ = true;
+                    driver_.Start();
+                }
             }
             form_ = form;
         }
@@ -354,7 +364,14 @@ private:
         }
         s.form_bsa.store(bsa, std::memory_order_release);
         s.form_live.store(form != 0, std::memory_order_release);
-        anchor_.Begin(guest, main, link_, form, form_at_);
+        std::optional<std::array<float, 9>> rows;
+        if (form != 0) {
+            std::array<float, 9> r{};
+            if (guest.Read(form + CoopPuppet::addr::kActorRotation, r.data(), sizeof r)) {
+                rows = r;
+            }
+        }
+        anchor_.Begin(guest, main, link_, form, form_at_, rows);
         lock_at_.reset();
         if (form != 0) {
             TakeHits(guest, form);
@@ -514,6 +531,16 @@ private:
                     "; next " + (move ? std::to_string(move->verb) : std::string("none")));
             }
             ++moves_noted_;
+            if (!move && slot_ && slot_->verb == ef::verb::kWait) {
+                // P4: the game fell to Wait by itself, so nothing is asked here; the others' copies still get that
+                // Wait, so a copy leaves its last pose as this form did (CoopFormCopies::Sender seq order).
+                coop::protocol::BossAction w;
+                w.slot = kFormSlot;
+                w.flags = 0;
+                w.verb = ef::verb::kWait;
+                w.changed = true;
+                CoopFormCopiesGame::OurMoveTaken(w);
+            }
         }
         if (!move) {
             return std::nullopt;
@@ -583,6 +610,7 @@ private:
     std::uint64_t lock_actor_ = 0;
     std::uint32_t lock_id_ = 0;
     int lock_noted_ = 0;
+    bool started_ = false;  // this form's Driver::Start was given (once a form)
 };
 
 Caller& TheCaller() {

@@ -1273,3 +1273,77 @@ TEST_CASE("enemy forms P3: a lock-on target is where the move goes, before the s
     REQUIRE(m);
     CHECK_FALSE(m->place);
 }
+
+// design-forms-control-452 P4: a form made asks its kind's Appear first, and it plays whole.
+TEST_CASE("enemy forms P4: the first ask of a made form is its Appear, then the pad") {
+    const Kind& k = Row("CoopForm_Wolfos");
+    REQUIRE(k.appear == verb::kAppear);
+    Driver d(k);
+    d.Start();
+    const std::array<float, 3> at{0, 0, 0};
+    Pad p;
+    p.stick_y = 1;
+    auto m = d.Step(p, at, 0, Slot{verb::kWait, false});
+    REQUIRE(m);
+    CHECK(m->verb == verb::kAppear);
+    d.Answer(false, 0);  // busy: asked again
+    m = d.Step(p, at, 1, Slot{verb::kWait, false});
+    REQUIRE(m);
+    CHECK(m->verb == verb::kAppear);
+    d.Answer(true, 1);
+    CHECK_FALSE(d.Step(p, at, 2, Slot{verb::kAppear, false}));  // it plays
+    m = d.Step(p, at, 30, Slot{verb::kWait, false});
+    REQUIRE(m);
+    CHECK(m->verb == verb::kRun);
+    // A kind without Appear asks the pad's move at once.
+    Driver r(Row("CoopForm_ReDead"));
+    r.Start();
+    m = r.Step(p, at, 0, Slot{verb::kWait, false});
+    REQUIRE(m);
+    CHECK(m->verb == verb::kWalk);
+    // Every kind's Appear is 95 or nothing.
+    for (const Kind& each : kKinds) {
+        CHECK((each.appear == 0 || each.appear == verb::kAppear));
+    }
+}
+
+TEST_CASE("enemy forms P4: leaving, the Session stops wanting the form in the same Step") {
+    Session s;
+    Session::In i;
+    i.start.form_in_pack = true;
+    i.start.link_life = 12;
+    i.link_known = true;
+    i.toggle = true;
+    REQUIRE(s.Step(i, 0).want);
+    i.toggle = false;
+    i.form_live = i.node = true;
+    REQUIRE(s.Step(i, 10).want);
+    i.toggle = true;  // the hold again
+    const auto out = s.Step(i, 20);
+    CHECK(out.left == Leave::button);
+    CHECK_FALSE(out.want);  // the form is deleted the frame Link is given back (the Anchor's Show, Begin(form 0))
+}
+
+TEST_CASE("enemy forms P4: a refused Appear is dropped, the next Step follows the pad") {
+    Driver d(Row("CoopForm_Wolfos"));
+    d.Start();
+    const std::array<float, 3> at{0, 0, 0};
+    Pad p;
+    p.stick_y = 1;
+    auto m = d.Step(p, at, 0, Slot{verb::kWait, false});
+    REQUIRE(m);
+    CHECK(m->verb == verb::kAppear);
+    d.Refused();  // the game refused it (not busy)
+    m = d.Step(p, at, 1, Slot{verb::kWait, false});
+    REQUIRE(m);
+    CHECK(m->verb == verb::kRun);
+    CHECK_FALSE(d.Playing());
+    // A refused attack is not asked again either.
+    Driver e(Row("CoopForm_Wolfos"));
+    Pad q;
+    q.attack = true;
+    REQUIRE(e.Step(q, at, 0, Slot{verb::kWait, false}));
+    e.Refused();
+    q.attack = false;
+    CHECK_FALSE(e.Step(q, at, 1, Slot{verb::kWait, false}));
+}

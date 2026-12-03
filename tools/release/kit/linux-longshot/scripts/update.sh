@@ -428,6 +428,22 @@ for rel in "${files[@]}"; do
 options_migrated_native = 0130
 ' >>"$KIT/$rel" || restore
         fi
+        # Row 438 (as update.ps1's Merge-KitOptions): once, when the new file names 'options_migrated_native_on = 0140'
+        # and the player's does not, the native player is turned ON for 0.14.0 (carrying players needs it): its line
+        # (=0 / =off / =1, or behind '#') becomes 'LICHII_COOP_NATIVE_PLAYER=1', a file without one gets it; the marker
+        # is added, so a 0 written afterwards stays.
+        marker='^[[:space:]]*options_migrated_native_on[[:space:]]*=[[:space:]]*0140[[:space:]]*$'
+        if grep -qE "$marker" "$new/$rel" && ! grep -qE "$marker" "$KIT/$rel"; then
+            sed -i -E -e 's/^[[:space:]]*#?[[:space:]]*LICHII_COOP_NATIVE_PLAYER[[:space:]]*=.*$/LICHII_COOP_NATIVE_PLAYER=1/' "$KIT/$rel" || restore
+            grep -qE '^[[:space:]]*LICHII_COOP_NATIVE_PLAYER[[:space:]]*=' "$KIT/$rel" ||
+                printf 'LICHII_COOP_NATIVE_PLAYER=1
+' >>"$KIT/$rel" || restore
+            printf '
+# Which one-time changes Update made to this file (0140: the native player turned on once for 0.14.0).
+# Leave it as it is.
+options_migrated_native_on = 0140
+' >>"$KIT/$rel" || restore
+        fi
         continue
     fi
     keep_old "$rel" || restore

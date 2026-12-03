@@ -338,7 +338,10 @@ function Get-KitAutoUpdate([string]$KitDir) {
 # 'LICHII_COOP_NATIVE_PLAYER=1' / '=on' line (the old 0121 migration's, or the player's own) or one behind '#' / ';'
 # (the module reads none of those, so it was on) becomes '=0', once; the
 # marker is then added like any new key, so a player who turns it on afterwards stays on. A kit without the line
-# gets the template's '=0'.
+# gets the template's line. Row 438 (owner, Coordinator #250: 0.14.0 ships the native player ON, carrying players
+# needs it): when the new template names 'options_migrated_native_on = 0140' and the player's file does not have it
+# yet, the player's native player line (=0 / =off / =1 / behind '#' or ';') becomes '=1', once (this wins over the
+# 0130 rule); the marker is then added like any new key, so a player who turns it off afterwards stays off.
 function Merge-KitOptions([string[]]$Mine, [string[]]$New, [string]$Version) {
     $have = Get-KitOptionNames $Mine
     $out = New-Object System.Collections.Generic.List[string]
@@ -346,8 +349,11 @@ function Merge-KitOptions([string[]]$Mine, [string[]]$New, [string]$Version) {
     $migrate = @($New | Where-Object { $_ -match $marker }).Count -gt 0 -and -not @($Mine | Where-Object { $_ -match $marker }).Count
     $markerN = '^\s*options_migrated_native\s*=\s*0130\s*$'   # (a literal, as $marker)
     $migrateN = @($New | Where-Object { $_ -match $markerN }).Count -gt 0 -and -not @($Mine | Where-Object { $_ -match $markerN }).Count
+    $markerOn = '^\s*options_migrated_native_on\s*=\s*0140\s*$'   # (a literal, as $marker)
+    $migrateOn = @($New | Where-Object { $_ -match $markerOn }).Count -gt 0 -and -not @($Mine | Where-Object { $_ -match $markerOn }).Count
     foreach ($l in $Mine) {
         if ($migrate -and $l -match '^\s*pvp\s*=\s*off\s*$') { $out.Add('pvp = on'); continue }
+        if ($migrateOn -and $l -match '^\s*[#;]?\s*LICHII_COOP_NATIVE_PLAYER\s*=.*$') { $out.Add('LICHII_COOP_NATIVE_PLAYER=1'); continue }
         if ($migrateN -and $l -match '^\s*(LICHII_COOP_NATIVE_PLAYER\s*=\s*(1|on)|[#;]\s*LICHII_COOP_NATIVE_PLAYER\s*=.*)\s*$') { $out.Add('LICHII_COOP_NATIVE_PLAYER=0'); continue }
         $out.Add($l)
     }

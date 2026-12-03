@@ -2782,6 +2782,12 @@ def write_enemy_forms(romfs, out_romfs, dicts, table, ai_rows, new_ai, new_gai, 
         except (enemy_forms.FormError, BuildError, byml.BymlError) as e:
             log(f"{name}: left out: {e}")
             continue
+        probe_seat = None
+        if name == enemy_forms.PROBE_FORM and enemy_forms.probe_on():
+            # design-342-forms F0 (COOP_FORMS_PROBE=1, probe kit only): the seat the hook's probe rides.
+            probe_seat = enemy_forms.probe_seat(files, name, actor_param_path)
+            log(f"{name}: F0 probe seat {probe_seat} (types {enemy_forms.PROBE_SEAT_TYPES} on bone "
+                f"{enemy_forms.PROBE_SEAT_BONE})")
         pack = sarc.write(files)
         dst_rel = f"Pack/Actor/{name}.pack.zs"
         write(os.path.join(out_romfs, dst_rel), dicts.compress(pack, PACK_DICT))
@@ -2792,6 +2798,8 @@ def write_enemy_forms(romfs, out_romfs, dicts, table, ai_rows, new_ai, new_gai, 
         # files it is made from, plus room for any growth (chain_entry; enemy_forms.param_sources).
         ap_chain = [path for path, _ in actor_param_chain(members, source)]
         table.add_new(actor_param_path(name), chain_entry(table, ap_chain, files[actor_param_path(name)], members))
+        if probe_seat:
+            table.add_new(probe_seat, ((len(files[probe_seat]) + 0x1F) & ~0x1F) + PACK_SIZE_MARGIN)
         for path, src_member in enemy_forms.param_sources(members, source, name, flatten_actor_param,
                                                           ref_to_member).items():
             table.add_new(path, chain_entry(table, [src_member], files[path], members))
@@ -2816,6 +2824,25 @@ def write_enemy_forms(romfs, out_romfs, dicts, table, ai_rows, new_ai, new_gai, 
             out.append({"actor": copy, "from": source, "copy_of": name, "pack": copy_rel,
                         "pack_bytes": len(copy_pack), "members": sorted(copy_files)})
             log(f"{copy}: the others' copy of {name}, {len(copy_pack)} bytes -> {copy_rel}")
+            if probe_seat:
+                # F0 item 8: the copy's PvP twin with the enemy's own affiliation and SensorHit (probe kit only).
+                try:
+                    twin, twin_files = enemy_forms.make_pvp_twin(copy_files, copy, flatten_actor_param(members, source),
+                                                                 actor_param_path)
+                except (enemy_forms.FormError, byml.BymlError) as e:
+                    log(f"{copy}: no F0 PvP twin: {e}")
+                    continue
+                twin_pack = sarc.write(twin_files)
+                twin_rel = f"Pack/Actor/{twin}.pack.zs"
+                write(os.path.join(out_romfs, twin_rel), dicts.compress(twin_pack, PACK_DICT))
+                new_ai.append(enemy_forms.form_row(ai_rows[source], twin, INFO_OVERRIDES))
+                new_gai.append({"__RowId": twin})
+                table.add_new(strip_zs(twin_rel), ((len(twin_pack) + 0x1F) & ~0x1F) + PACK_SIZE_MARGIN)
+                table.add_new(actor_param_path(twin),
+                              chain_entry(table, ap_chain, twin_files[actor_param_path(twin)], members))
+                out.append({"actor": twin, "from": source, "copy_of": name, "probe": "F0 pvp twin",
+                            "pack": twin_rel, "pack_bytes": len(twin_pack), "members": sorted(twin_files)})
+                log(f"{twin}: F0 PvP twin of {copy}, {len(twin_pack)} bytes -> {twin_rel}")
     return out
 
 

@@ -683,6 +683,47 @@ class FormSizeTableTest(unittest.TestCase):
         self.assertGreaterEqual(assert_guarded(self, game, game_table, new, table, want=own), 3)
 
 
+class FormProbeTest(unittest.TestCase):
+    """design-342-forms F0: the probe pack's seat and PvP twin (COOP_FORMS_PROBE=1 only)."""
+
+    AP = "Actor/CoopForm_Stalchild.engine__actor__ActorParam.bgyml"
+
+    def test_probe_is_off_unless_its_env_says_1(self):
+        self.assertFalse(enemy_forms.probe_on({}))
+        self.assertFalse(enemy_forms.probe_on({"COOP_FORMS_PROBE": "0"}))
+        self.assertTrue(enemy_forms.probe_on({"COOP_FORMS_PROBE": "1"}))
+
+    def test_seat_three_types_on_the_root_bone(self):
+        files = form(FormCopyTest.with_sensor(None))
+        before = byml.loads(files[self.AP])["Components"]
+        path = enemy_forms.probe_seat(files, "CoopForm_Stalchild", build.actor_param_path)
+        comps = byml.loads(files[self.AP])["Components"]
+        self.assertEqual(comps.pop("RidableRef"), "?" + path)
+        self.assertEqual(comps, before)  # nothing else changes
+        seat = byml.loads(files[path])
+        self.assertTrue(seat["IsCheckSafeGetOff"])
+        self.assertTrue(seat["IsWarpWhenNoSafe"])
+        self.assertEqual([s["RidableType"] for s in seat["Seats"]], [byml.UInt(4045965626), byml.UInt(2067386005), byml.UInt(1659278454)])
+        self.assertEqual({s["SaddleBoneName"] for s in seat["Seats"]}, {"Root"})
+
+    def test_pvp_twin_has_the_enemys_affiliation_and_sensor(self):
+        m = FormCopyTest.with_sensor(None)
+        files = form(m)
+        copy, copy_files = enemy_forms.make_copy_variant(files, "CoopForm_Stalchild", build.actor_param_path)
+        enemy = build.flatten_actor_param(m, "Enemy_Stalchild")
+        name, twin = enemy_forms.make_pvp_twin(copy_files, copy, enemy, build.actor_param_path)
+        self.assertEqual(name, "CoopFormCopy_Stalchild_Pvp")
+        comps = byml.loads(twin[build.actor_param_path(name)])["Components"]
+        copy_comps = byml.loads(copy_files[build.actor_param_path(copy)])["Components"]
+        self.assertEqual(comps["AffiliationRef"], enemy["AffiliationRef"])
+        self.assertEqual(comps["SensorHitRef"], enemy["SensorHitRef"])
+        self.assertEqual({k: v for k, v in comps.items() if k not in ("AffiliationRef", "SensorHitRef")},
+                         {k: v for k, v in copy_comps.items() if k != "AffiliationRef"})
+        self.assertNotIn(build.actor_param_path(copy), twin)
+        with self.assertRaises(enemy_forms.FormError):
+            enemy_forms.make_pvp_twin(copy_files, copy, {"AffiliationRef": "?x"}, build.actor_param_path)
+
+
 class FormCopyTest(unittest.TestCase):
     """Row 342 P3: the other games' copy of a form (enemy_forms.make_copy_variant)."""
 

@@ -617,6 +617,70 @@ def copy_name(form_name):
     return "CoopFormCopy_" + form_name[len(prefix):]
 
 
+#
+# design-342-forms F0 probe (reports/design-342-forms-appendix.md A, items 1 and 8): PROBE KIT ONLY. Off unless the pack
+# is built with COOP_FORMS_PROBE=1 in its environment; the normal kit never has it. Then PROBE_FORM gets:
+# - a seat of its own (RidableRef) on its root bone, one seat per candidate type in appendix A item 1's order; the hook's
+#   probe (LICHII_COOP_FORM_PROBE=<seat>) rides one of them. Root: bone 0 of romfs Model/Enemy_Stalchild.Enemy_Stalchild
+#   .bfres (read with bfres.Bfres 2026-12-03: 'Root', 96 bones). The types: Morpha's tentacle group 4045965626 and the
+#   Like Like 1659278454 as the carry probe's pack (build.py CARRY_SEAT_TYPES, carry-seat-p0), the horse 2067386005
+#   (Animal_Horse.RidableParam, design-342-forms section 2). IsCheckSafeGetOff / IsWarpWhenNoSafe: both enemies' keys.
+# - its PvP twin `<copy>_Pvp` (make_pvp_twin): the plain copy's files with the ENEMY's own AffiliationRef and SensorHitRef.
+PROBE_ENV = "COOP_FORMS_PROBE"
+PROBE_FORM = "CoopForm_Stalchild"
+PROBE_SEAT_BONE = "Root"
+PROBE_SEAT_TYPES = (4045965626, 2067386005, 1659278454)  # seat 0 Morpha group, 1 horse, 2 Like Like
+PVP_SUFFIX = "_Pvp"
+PVP_TWIN_KEYS = ("AffiliationRef", "SensorHitRef")
+
+
+def probe_on(environ=None):
+    """The F0 probe pack (COOP_FORMS_PROBE=1): only then probe_seat / make_pvp_twin are used."""
+    environ = os.environ if environ is None else environ
+    return environ.get(PROBE_ENV) == "1"
+
+
+def probe_seat_param():
+    return {
+        "IsCheckSafeGetOff": True,
+        "IsWarpWhenNoSafe": True,
+        "Seats": [{"RidableType": byml.UInt(t), "SaddleBoneName": PROBE_SEAT_BONE,
+                   "SaddleOffset": {"X": 0.0, "Y": 0.0, "Z": 0.0}} for t in PROBE_SEAT_TYPES],
+    }
+
+
+def probe_seat(files, form_name, actor_param_path):
+    """Adds the probe seat (probe_seat_param) to form `form_name`'s ActorParam in `files` (in place). Returns the
+    RidableParam member path."""
+    ap = actor_param_path(form_name)
+    if ap not in files:
+        raise FormError(f"{form_name} has no ActorParam")
+    doc = byml.loads(files[ap])
+    comps = dict(doc.get("Components") or {})
+    path = f"Component/RidableParam/{form_name}.game__component__RidableParam.bgyml"
+    files[path] = byml.dumps(probe_seat_param())
+    comps["RidableRef"] = "?" + path
+    files[ap] = byml.dumps({"Components": comps})
+    return path
+
+
+def make_pvp_twin(copy_files, copy, enemy_components, actor_param_path):
+    """(name, {member: bytes}) of `<copy>_Pvp`: the plain copy's files (make_copy_variant's answer) under the twin's
+    name, its ActorParam with the enemy's own PVP_TWIN_KEYS (`enemy_components`: the enemy's flat ActorParam)."""
+    name = copy + PVP_SUFFIX
+    ap = actor_param_path(copy)
+    if ap not in copy_files:
+        raise FormError(f"{copy} has no ActorParam")
+    comps = dict(byml.loads(copy_files[ap]).get("Components") or {})
+    for k in PVP_TWIN_KEYS:
+        if not enemy_components.get(k):
+            raise FormError(f"the enemy's ActorParam has no {k}")
+        comps[k] = enemy_components[k]
+    out = {k: v for k, v in copy_files.items() if k != ap}
+    out[actor_param_path(name)] = byml.dumps({"Components": comps})
+    return name, out
+
+
 def make_copy_variant(files, form_name, actor_param_path):
     """{member path: bytes} of the copy of form `form_name` from the form's own pack `files` (build_form's
     answer): the same files, its ActorParam under the copy's name, without COPY_DROP_COMPONENTS."""

@@ -2867,7 +2867,32 @@ def write_player_liftable(romfs, out_romfs, dicts, table, lift_param, lift_chain
     return {"pack": dst_rel, "param": lift_path, "size": size}
 
 
-def write_form_icons(romfs, out_romfs, dicts, table, forms, log=print):
+def fetch_from_game(romfs, game_reader, rels):
+    """Owner-0140 (a .nup kit made no enemy form: 'no Enemy_Stalchild in this romfs'): a .nup build extracts only the
+    files extract_nup names, and the forms' sources were not among them. Each of `rels` missing under `romfs` is
+    written there from `game_reader` (hud.NupReader) when the game has it. No reader (a RomFS folder): nothing."""
+    if game_reader is None:
+        return
+    for r in rels:
+        dst = os.path.join(romfs, *r.split("/"))
+        if os.path.isfile(dst):
+            continue
+        try:
+            data = game_reader.read(r)
+        except (nup.NupError, KeyError, OSError, ValueError):
+            continue
+        nup.write_under(romfs, r, data)
+
+
+def forms_game_files(game_reader):
+    """RomFS paths write_enemy_forms reads: each enemy_forms.FORMS enemy's pack and the newest AI.Global pack."""
+    rels = [f"Pack/Actor/{source}.pack.zs" for source, _name in enemy_forms.FORMS]
+    globals_ = sorted(game_reader.glob(f"Pack/{enemy_forms.AI_GLOBAL_GLOB}"),
+                      key=lambda r: enemy_forms._product(r.split("/")[-1]) or 0)
+    return rels + globals_[-1:]
+
+
+def write_form_icons(romfs, out_romfs, dicts, table, forms, log=print, game_reader=None):
     """Row 342 P-ICONS: each made form's icon (form_icons.make_icons over write_enemy_forms's `forms`, its copies
     left out: the copy is the same enemy, as write_form_names) into
     out_romfs, compressed as the game's template icon is, its size-table entry the template's (same texture size and
@@ -2877,6 +2902,7 @@ def write_form_icons(romfs, out_romfs, dicts, table, forms, log=print):
         return []
     template_rel = form_icons.icon_path(form_icons.TEMPLATE_ICON)
     template_path = os.path.join(romfs, *template_rel.split("/"))
+    fetch_from_game(romfs, game_reader, [template_rel])
     if not os.path.isfile(template_path):
         log(f"Form icons: not made (no {template_rel} in the romfs); the swap menu shows names only.")
         return []
@@ -2884,6 +2910,7 @@ def write_form_icons(romfs, out_romfs, dicts, table, forms, log=print):
 
     def read_romfs(path):
         f = os.path.join(romfs, *path.split("/"))
+        fetch_from_game(romfs, game_reader, [path])   # (a .nup build: the compendium models are not extracted)
         return dicts.decompress(read(f)) if os.path.isfile(f) else None
 
     try:
@@ -3609,6 +3636,8 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
 
     forms = []
     if enemy_forms_on:
+        if game_reader is not None:
+            fetch_from_game(romfs, game_reader, forms_game_files(game_reader))
         forms = write_enemy_forms(romfs, out_romfs, dicts, table, ai_rows, new_ai, new_gai, log)
     write_form_names(romfs, mod_dir, dicts, forms, log)
 
@@ -3720,7 +3749,7 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
     # Row 342 P-ICONS (form_icons.py): each made form's picture, UI/Tex/Icon/<form actor>.bntx.zs, drawn from its
     # compendium actor in the player's own romfs (only with the swap screen: its slots are where they show). A kind
     # that cannot be drawn has none and its slot shows its name only.
-    icon_files = write_form_icons(romfs, out_romfs, dicts, table, forms, log) if form_swap else []
+    icon_files = write_form_icons(romfs, out_romfs, dicts, table, forms, log, game_reader) if form_swap else []
 
     if characters:
         # The mod's own rows first, the pack's own over them, then the player's own Link's heaps (as the mod alone).

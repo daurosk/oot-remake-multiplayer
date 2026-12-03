@@ -3970,6 +3970,19 @@ def _main_build(a, romfs, hud_reader=None):
             print(f"error: --skin {sk}: want ID=FOLDER", file=sys.stderr)
             return 2
         skins.append((sid, folder))
+    # On any failure (an error line, or an exception) every pack file the game cannot read is removed again
+    # (longpath.drop_long): PowerShell 5.1 cannot, and the kit then puts the pack from before back (review-fix-longpath-437).
+    done = False
+    try:
+        code = _main_build_run(a, romfs, hud_reader, mod_dir, heaps, skins)
+        done = code == 0
+        return code
+    finally:
+        if not done:
+            longpath.drop_long(mod_dir)
+
+
+def _main_build_run(a, romfs, hud_reader, mod_dir, heaps, skins):
     try:
         tunics = [] if a.tunics.strip().lower() == "none" else [c.strip() for c in a.tunics.split(",") if c.strip()]
         build(romfs, mod_dir, heaps=heaps, sound=not a.no_sound, effects=not a.no_effects,

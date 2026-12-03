@@ -70,6 +70,57 @@ class WriteAnyDepthTest(unittest.TestCase):
         self.assertFalse(found[0].startswith("\\\\?\\"))
 
 
+@unittest.skipUnless(os.name == "nt", "the game's and PowerShell's limits are Windows'")
+class FailedPackLeavesNothingLongTest(unittest.TestCase):
+    # review-fix-longpath-437: a pack that failed must leave no file past GAME_MAX (nor folder past DIR_MAX): the kit's
+    # PowerShell 5.1 Remove-Item cannot remove them, the partial pack stayed and the kept pack was moved inside it.
+    def _run(self, result):
+        import types
+        base, deep = deep_dir(longpath.GAME_MAX - 60)
+        self.addCleanup(remove, base)
+        short = os.path.join(deep, "romfs", "a.bin")
+        long_file = os.path.join(deep, "romfs", "Model", "x" * 40, "a_name_past_the_games_limit.bfres.zs")
+
+        def run(*_args):
+            build.write(short, b"1")
+            build.write(long_file, b"2")
+            if isinstance(result, Exception):
+                raise result
+            return result
+        a = types.SimpleNamespace(mod_dir=deep, heap=[], skin=[])
+        with mock.patch.object(build, "_main_build_run", run):
+            if isinstance(result, Exception):
+                with self.assertRaises(type(result)):
+                    build._main_build(a, "romfs")
+                code = None
+            else:
+                code = build._main_build(a, "romfs")
+        return deep, short, long_file, code
+
+    def _left_long(self, deep):
+        left = []
+        for d, _dirs, names in os.walk(longpath.os_path(deep, always=True)):
+            if longpath.full_length(d) > longpath.DIR_MAX:
+                left.append(d)
+            left += [os.path.join(d, n) for n in names if longpath.too_long(os.path.join(d, n))]
+        return left
+
+    def test_error_exit_removes_long_files(self):
+        deep, short, long_file, code = self._run(1)
+        self.assertEqual(code, 1)
+        self.assertEqual(self._left_long(deep), [])
+        self.assertTrue(os.path.isfile(short))   # (short ones: the kit's Remove-Item takes them)
+
+    def test_exception_removes_long_files(self):
+        deep, _short, _long, _code = self._run(RuntimeError("boom"))
+        self.assertEqual(self._left_long(deep), [])
+
+    def test_success_keeps_everything(self):
+        deep, short, long_file, code = self._run(0)
+        self.assertEqual(code, 0)
+        self.assertTrue(os.path.isfile(longpath.os_path(long_file)))
+
+
 class TooDeepTest(unittest.TestCase):
     def test_hint(self):
         fits = os.path.abspath(os.sep + "a" * 100)

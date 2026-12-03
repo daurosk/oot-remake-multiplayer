@@ -15,6 +15,7 @@ native_copy.NATIVE_DEATH_TABLE, at 257 characters and its `.tmp` at 261: the pac
 """
 import os
 
+DIR_MAX = 247      # (a folder: CreateDirectory takes at most 248 with its 0; PowerShell 5.1 removes none past it either)
 GAME_MAX = 259     # (MAX_PATH 260 with its 0: Longshot host/mods.c index_romfs `char host[MAX_PATH]`)
 EXTEND_AT = 240    # (os.makedirs' folders may be at most 248; the extended form from here on, as Longshot's nn_fs.c)
 PREFIX = "\\\\?\\"
@@ -79,3 +80,26 @@ def long_files(root, windows=None):
             if too_long(p, windows):
                 out.append(p)
     return sorted(out, key=lambda p: (-len(p), p))
+
+
+def drop_long(root, windows=None):
+    """Removes every file under `root` past GAME_MAX and then every folder past DIR_MAX left empty: a failed pack leaves
+    nothing the kit's PowerShell 5.1 (Remove-Item, no long paths) cannot remove (review-fix-longpath-437: the partial
+    pack stayed and the kept pack was moved inside it). Returns how many files went."""
+    if not (WINDOWS if windows is None else windows) or not os.path.isdir(os_path(root, windows, always=True)):
+        return 0
+    gone = 0
+    for d, _dirs, names in os.walk(os_path(root, windows, always=True), topdown=False):
+        for n in names:
+            if too_long(os.path.join(d, n), windows):
+                try:
+                    os.remove(os.path.join(d, n))
+                    gone += 1
+                except OSError:
+                    pass
+        if full_length(d) > DIR_MAX:
+            try:
+                os.rmdir(d)   # (only when empty)
+            except OSError:
+                pass
+    return gone

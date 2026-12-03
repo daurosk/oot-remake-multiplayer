@@ -495,3 +495,27 @@ TEST_CASE("pvp: gap 10: no PvP hit while down or dead, hittable at once after ge
     REQUIRE(e);
     CHECK(e->take == 2);
 }
+
+TEST_CASE("pvp: row 445: a downed or revived player's copy swaps its PvP mode with no frame undrawn") {
+    // Owner log 12-03 (v0.13.1): "P2 is down" -> P2's copy deleted, CoopPuppet_Child_Red_Carry spawned 101 ms later
+    // (and back to _Pvp on "P2 is up"): no copy drawn in between. Only the mode differs: swapped, not re-made.
+    using namespace CoopPvpNative;
+    CHECK(OnlyPvpDiffers("CoopPuppet_Child_Red_Carry_Pvp", "CoopPuppet_Child_Red_Carry"));
+    CHECK(OnlyPvpDiffers("CoopPuppet_Child_Red_Carry", "CoopPuppet_Child_Red_Carry_Pvp"));
+    CHECK(KindSwapNow(true, true, false, false, false));
+    // A new look (another colour or age) is a real re-make; so is a copy another scene's, or not live.
+    CHECK_FALSE(OnlyPvpDiffers("CoopPuppet_Child_Red_Carry", "CoopPuppet_Child_Blue_Carry_Pvp"));
+    CHECK_FALSE(KindSwapNow(false, true, false, false, false));
+    CHECK_FALSE(KindSwapNow(true, false, false, false, false));
+    // A real Player is re-made as before (its look donor stands in, and the donor itself swaps).
+    CHECK_FALSE(KindSwapNow(true, true, true, false, false));
+    // Lifted or holding: kept as it is until that ends (RemakeNow's hold).
+    CHECK_FALSE(KindSwapNow(true, true, false, true, false));
+    // A spare that never came: re-made the old way, never left in the wrong mode.
+    CHECK_FALSE(KindSwapNow(true, true, false, false, true));
+    CHECK_FALSE(KindSwapGivesUp(0));
+    CHECK_FALSE(KindSwapGivesUp(kKindSwapMaxFrames - 1));
+    CHECK(KindSwapGivesUp(kKindSwapMaxFrames));
+    // The spare's longest normal wait (made, kFreshParkedFrames parked, up to kFreshDressMaxFrames dressing) fits.
+    CHECK(kKindSwapMaxFrames > 10u + 120u + 60u);
+}

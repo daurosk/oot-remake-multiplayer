@@ -1004,6 +1004,14 @@ private:
         bool lift_fresh = false;
         std::uint32_t fresh_frames = 0;
         bool fresh_old = false;  // on a spare after the swap: the old actor, parked out of sight, then deleted (row 423)
+        // Row 445 (owner 0.13.1: "when a player dies they go invisible for a second on the other players screen"): a
+        // PvP mode change of a live copy (its player downed or up again: the _Pvp copy <-> the plain one) is made as
+        // a lift's fresh copy is (FreshCopies): the wanted actor made hidden, swapped in on one frame, the old one
+        // drawn until then. `kind_fresh`: that swap is under way; `kind_frames`: its frames (CoopPvpNative::
+        // KindSwapGivesUp); `kind_gave_up`: the spare never came, so the copy is re-made the old way (delete, create).
+        bool kind_fresh = false;
+        std::uint32_t kind_frames = 0;
+        bool kind_gave_up = false;
         std::uint64_t pose_log_ms = 0;      // last read-back line (debug anim)
         std::array<std::string, kGearCount> worn;    // equipped on it, by gear index
         std::size_t equip_index = 0;        // the equip being made
@@ -1323,6 +1331,8 @@ private:
     std::optional<Call> CarrierPoseCall(Slot& slot, const Target* target, Guest& guest);
     void AfterLiftFrame(Slot& slot, const Target* t, std::uint64_t now_ms);  // row 408: lift over -> lift_fresh
     void FreshCopies();  // row 408: the spare copies' targets, and the one-frame swap (NewFrame)
+    // Row 445: this live copy's PvP mode swap is under way (kind_fresh, made by FreshCopies): its actor stays drawn.
+    bool KindSwapping(const Slot& slot) const { return after_lift_ && slot.kind_fresh; }
     bool ThirdHeld(const Slot& slot) const;  // a donor slot a carrier's Lifter holds (no place, park or setter of ours)
     bool ThirdLetGoFirst(Slot& slot, const char* what);  // a held donor to be deleted or parked: let go first
     std::optional<Call> LetGoCall(Slot& slot);

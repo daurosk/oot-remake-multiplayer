@@ -82,19 +82,21 @@ TEST_CASE("puppet config: actor, test puppet and animation log switches") {
     CHECK_FALSE(From({{"LICHII_COOP_TEST_PUPPET", "0"}}, false).debug);
 }
 
-TEST_CASE("puppet config: the native player is off unless turned on (row 11, native-off-0130)") {
+TEST_CASE("puppet config: the native player is on unless turned off (row 438, 0.13.2)") {
     std::vector<std::string> log;
-    CHECK_FALSE(From({}, false, &log).native_player);   // unset (also a '#' line: the kit passes none) is off
-    CHECK(log.back().find("native player:") == std::string::npos);
+    CHECK(From({}, false, &log).native_player);   // unset (also a '#' line: the kit passes none) is on
+    CHECK(log.back().find("native player:") != std::string::npos);
     std::vector<std::string> on_log;
-    for (const char* on : {"1", "on", "ON", "On"}) {
+    for (const char* on : {"1", "on", "ON", "On", "", "yes", "2"}) {
         INFO(on);
         CHECK(From({{"LICHII_COOP_NATIVE_PLAYER", on}}, false, &on_log).native_player);
         CHECK(on_log.back().find("native player:") != std::string::npos);
     }
-    for (const char* off : {"0", "off", "OFF", "Off", "", "yes", "2"}) {
+    std::vector<std::string> off_log;
+    for (const char* off : {"0", "off", "OFF", "Off"}) {
         INFO(off);
-        CHECK_FALSE(From({{"LICHII_COOP_NATIVE_PLAYER", off}}, false).native_player);
+        CHECK_FALSE(From({{"LICHII_COOP_NATIVE_PLAYER", off}}, false, &off_log).native_player);
+        CHECK(off_log.back().find("native player:") == std::string::npos);
     }
 }
 

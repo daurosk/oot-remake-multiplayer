@@ -51,10 +51,12 @@ Glue& TheGlue() {
 
 bool Switch() {
     static const bool on = [] {
+        // Row 438 (owner, Coordinator #250): ON by default from 0.13.2 (carrying players needs it; native-veto keeps
+        // co-op talk and chests working); 0/off turns it off. (0.13.0/0.13.1: off unless 1/on, native-off-0130.)
         const char* v = std::getenv("LICHII_COOP_NATIVE_PLAYER");
-        if (v == nullptr) return false;  // row 11, native-off-0130: off by default (co-op talk/chest), 1/on turns it on
+        if (v == nullptr) return true;
         const std::string_view s(v);
-        return s == "1" || s == "on" || s == "ON" || s == "On";
+        return !(s == "0" || s == "off" || s == "OFF" || s == "Off");
     }();
     return on;
 }

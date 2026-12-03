@@ -320,6 +320,7 @@ private:
             taken_noted_ = 0;
             brain_noted_ = false;
             moves_noted_ = 0;
+            lock_noted_ = 0;
             trail_.clear();
         }
         std::uint64_t bsa = 0;
@@ -354,10 +355,43 @@ private:
         s.form_bsa.store(bsa, std::memory_order_release);
         s.form_live.store(form != 0, std::memory_order_release);
         anchor_.Begin(guest, main, link_, form, form_at_);
+        lock_at_.reset();
         if (form != 0) {
             TakeHits(guest, form);
             NoteBrain(guest);
+            if (const auto id = anchor_.LockTarget()) {
+                lock_at_ = LockPlace(guest, main, *id);
+            }
         }
+    }
+
+    // Link's lock-on target's place (design-forms-control-452 P3): the id the lock-on manager's link holds (read by
+    // the Anchor as coop_objects.cpp's lock hand-over reads it, CoopPvpNative kCursorManagerSlot..kActorId) found on
+    // the game's actor list (CoopFairy::WalkActors, [actor + 0x18] = the id ActorLink::Set stores). The walk runs once
+    // per new target (or every kFindEveryFrames while not found), the actor is kept and checked each frame.
+    std::optional<std::array<float, 3>> LockPlace(CoopPuppet::Guest& guest, std::uint64_t main, std::uint32_t id) {
+        std::uint32_t now = CoopFormAnchor::addr::kNoLock;
+        if (lock_actor_ != 0 && lock_id_ == id && CoopFairy::ActorPresent(guest, lock_actor_) &&
+            guest.Read(lock_actor_ + CoopFormAnchor::addr::kActorId, &now, sizeof now) && now == id) {
+            // (kept)
+        } else if (lock_id_ != id || lock_actor_ != 0 || frames_ % kFindEveryFrames == 0) {
+            lock_id_ = id;
+            lock_actor_ = CoopFairy::WalkActors(guest, main, [&guest, id](std::uint64_t a) {
+                std::uint32_t v = CoopFormAnchor::addr::kNoLock;
+                return guest.Read(a + CoopFormAnchor::addr::kActorId, &v, sizeof v) && v == id;
+            });
+            if (lock_noted_ < 4) {
+                ++lock_noted_;
+                Say("our lock-on as a form: target id " + Hex(id) +
+                    (lock_actor_ != 0 ? " is actor " + Hex(lock_actor_) + ": moves aim at it"
+                                      : std::string(" not on the actor list")));
+            }
+        }
+        std::array<float, 3> at{};
+        if (lock_actor_ == 0 || !guest.Read(lock_actor_ + kActorPosition, at.data(), sizeof at)) {
+            return std::nullopt;
+        }
+        return at;
     }
 
     // Row 455's proof (design-forms-control-452 P1): once a form, the brain verb and the five action slots' verbs the
@@ -445,6 +479,7 @@ private:
         Shared& s = TheShared();
         ef::Pad p;
         p.speed = Speed();
+        p.lock_at = lock_at_;
         {
             std::lock_guard lock(s.pad_mutex);
             // The presses go to the Driver every frame: one made while a move plays is kept there for its end.
@@ -544,6 +579,10 @@ private:
     std::optional<ef::Slot> slot_;        // the form's main action slot this frame (none: unread)
     std::vector<std::pair<std::array<float, 3>, std::uint64_t>> trail_;  // the form's places, last frames
     std::uint64_t moves_noted_ = 0;
+    std::optional<std::array<float, 3>> lock_at_;  // Link's lock-on target's place this frame (P3)
+    std::uint64_t lock_actor_ = 0;
+    std::uint32_t lock_id_ = 0;
+    int lock_noted_ = 0;
 };
 
 Caller& TheCaller() {
@@ -719,7 +758,7 @@ std::uint64_t OnPad(std::uint64_t buttons, std::int32_t stick[4], std::uint64_t 
         s.second_held = (buttons & pad::r) != 0;
         return buttons;
     }
-    // A form is on: the pad is the form's. Link gets only the pause buttons and the camera stick.
+    // A form is on: the pad is the form's. Link gets only the pause buttons, the camera stick and ZL (pad::LinkInForm).
     s.stick_x = static_cast<float>(stick[0]) / pad::kStickMax;
     s.stick_y = static_cast<float>(stick[1]) / pad::kStickMax;
     const bool attack = (buttons & (pad::b | pad::y)) != 0;
@@ -735,7 +774,7 @@ std::uint64_t OnPad(std::uint64_t buttons, std::int32_t stick[4], std::uint64_t 
     s.sink_held = sink;
     s.second_held = second;
     stick[0] = stick[1] = 0;
-    return buttons & (pad::plus | pad::minus | pad::stick_r_dirs);
+    return pad::LinkInForm(buttons);
 }
 
 void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, bool event, bool menu,

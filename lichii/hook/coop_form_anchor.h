@@ -173,6 +173,9 @@ public:
     std::optional<CoopPuppet::Call> Next(CoopPuppet::Guest& guest);
     void Answer(std::uint64_t result);
     bool Hidden() const { return hidden_; }
+    // Our Link's lock-on target this frame (read in Begin while a form is on): the target actor's id; none when no
+    // lock, unread, or the lock names our own form (case B, logged). design-forms-control-452 P3.
+    std::optional<std::uint32_t> LockTarget() const { return lock_; }
 
 private:
     enum class Pending : std::uint8_t { none, malloc, call };
@@ -201,8 +204,9 @@ private:
     bool malloc_tried_ = false, placed_ = false, state_done_ = false;
     bool hidden_ = false;
     int frees_ = 0;  // Free asks made (logged: the first few; more than one a spell = the game set it back)
-    int self_locks_ = 0;
-    std::uint32_t failed_ = 0;  // kFail* bits already logged this spell  // frames our lock-on named our own form this spell (logged: the first and every 600th)
+    int self_locks_ = 0;  // frames our lock-on named our own form this spell (logged: the first and every 600th)
+    std::uint32_t failed_ = 0;  // kFail* bits already logged this spell
+    std::optional<std::uint32_t> lock_;  // LockTarget
     CoopEnemyForms::BodyHide body_;
     CoopEnemyForms::NoHit no_hit_;
     EntityOff entities_;

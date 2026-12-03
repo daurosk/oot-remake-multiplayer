@@ -9,6 +9,7 @@
 #include <string>
 
 #include "coop_enemy_forms.h"
+#include "coop_enemy_forms_game.h"
 #include "coop_puppet.h"
 
 using namespace CoopEnemyForms;
@@ -262,6 +263,11 @@ TEST_CASE("enemy forms: a held walk is asked again every kReaskFrames or at once
     CHECK(reach > p.speed * 1.0f);
     CHECK_FALSE(m->start_over);
     d.Answer(true, 2 + Driver::kReaskFrames);
+    p.speed = 500.0f;  // a push or placement read as a dash: clamped (review-0140-d)
+    m = d.Step(p, at, 2 + 2 * Driver::kReaskFrames);
+    REQUIRE(m);
+    CHECK(std::hypot((*m->place)[0], (*m->place)[2]) == doctest::Approx(Driver::kStrideM + Driver::kMaxSpeed));
+    d.Answer(true, 2 + 2 * Driver::kReaskFrames);
     // A walk the game answered busy is asked again the next frame, throttle or not.
     Driver e;
     p = Pad{};
@@ -1231,4 +1237,39 @@ TEST_CASE("enemy forms P2: a do-action prompt ends the form only with A") {
     CHECK(LeaveFor(w) == Leave::do_action);
     w.do_action = action::kNone;
     CHECK(LeaveFor(w) == Leave::none);  // A with no prompt: the form's own A move
+}
+
+// design-forms-control-452 P3 (row 456): ZL is Link's, moves aim at his lock-on target.
+TEST_CASE("enemy forms P3: in a form Link keeps ZL, the pause buttons and the camera stick only") {
+    namespace gp = CoopEnemyFormsGame::pad;
+    CHECK(gp::zl == (1ull << 8));  // hookshot/src/coop_pause_tab.h kPadZL
+    const std::uint64_t all = gp::a | gp::b | gp::y | gp::r | gp::zl | gp::plus | gp::minus | gp::down |
+                              gp::stick_l_dirs | gp::stick_r_dirs;
+    CHECK(gp::LinkInForm(all) == (gp::zl | gp::plus | gp::minus | gp::stick_r_dirs));
+    CHECK(gp::LinkInForm(gp::a | gp::b | gp::r) == 0);
+}
+
+TEST_CASE("enemy forms P3: a lock-on target is where the move goes, before the stick") {
+    Driver d(Row("CoopForm_Wolfos"));
+    const std::array<float, 3> at{0, 0, 0};
+    Pad p;
+    p.attack = true;
+    p.stick_x = 1;  // the stick points +X ...
+    p.lock_at = std::array<float, 3>{-3, 0, 7};  // ... the target is elsewhere: it wins
+    auto m = d.Step(p, at, 0);
+    REQUIRE(m);
+    REQUIRE(m->place);
+    CHECK(*m->place == std::array<float, 3>{-3, 0, 7});
+    // No lock: the stick as before.
+    Driver e(Row("CoopForm_Wolfos"));
+    p.lock_at.reset();
+    m = e.Step(p, at, 0);
+    REQUIRE(m);
+    CHECK((*m->place)[0] == doctest::Approx(Row("CoopForm_Wolfos").reach_m));
+    // A kind asked with no place (P1's Stalchild) stays so.
+    Driver s;
+    p.lock_at = std::array<float, 3>{1, 2, 3};
+    m = s.Step(p, at, 0);
+    REQUIRE(m);
+    CHECK_FALSE(m->place);
 }

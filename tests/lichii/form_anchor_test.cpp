@@ -382,3 +382,24 @@ TEST_CASE("form anchor: a failed read is named once a spell") {
     CHECK(named("entity bodies") == 1);
     CHECK(named("move state") == 1);
 }
+
+TEST_CASE("form anchor: the lock-on target for the form's aim, never our own form") {
+    Mem g;
+    Lay(g);
+    Anchor a([](const std::string&) {});
+    constexpr std::uint64_t kManager = 0xd000;
+    g.Put<std::uint64_t>(kMain + addr::kLockManagerSlot, kManager);
+    g.Put<std::uint32_t>(kForm + addr::kActorId, 0x42);
+    g.Put<std::uint32_t>(kManager + addr::kLockLink + addr::kLockLinkId, addr::kNoLock);
+    Frame(g, a, kForm, {});
+    CHECK_FALSE(a.LockTarget());  // no lock
+    g.Put<std::uint32_t>(kManager + addr::kLockLink + addr::kLockLinkId, 0x77);
+    Frame(g, a, kForm, {});
+    CHECK(a.LockTarget() == 0x77u);
+    g.Put<std::uint32_t>(kManager + addr::kLockLink + addr::kLockLinkId, 0x42);
+    Frame(g, a, kForm, {});
+    CHECK_FALSE(a.LockTarget());  // our own form: ignored
+    g.Put<std::uint32_t>(kManager + addr::kLockLink + addr::kLockLinkId, 0x77);
+    Frame(g, a, 0, {});
+    CHECK_FALSE(a.LockTarget());  // no form: not read
+}

@@ -92,6 +92,7 @@ void Anchor::Begin(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t l
                    const std::array<float, 3>& form_at) {
     pending_ = Pending::none;
     calls_.clear();
+    lock_.reset();
     malloc_tried_ = placed_ = state_done_ = false;
     if (main != main_) {
         // A new game (or none): the node block was the old game's heap, never written or called again
@@ -127,7 +128,11 @@ void Anchor::CheckSelfLock(CoopPuppet::Guest& guest) {
     std::uint32_t lock_id = addr::kNoLock, form_id = addr::kNoLock;
     if (!guest.Read(main_ + addr::kLockManagerSlot, &manager, sizeof manager) || manager == 0 ||
         !guest.Read(manager + addr::kLockLink + addr::kLockLinkId, &lock_id, sizeof lock_id) ||
-        !guest.Read(form_ + addr::kActorId, &form_id, sizeof form_id) || !SelfLock(lock_id, form_id)) {
+        lock_id == addr::kNoLock || !guest.Read(form_ + addr::kActorId, &form_id, sizeof form_id)) {
+        return;
+    }
+    if (!SelfLock(lock_id, form_id)) {
+        lock_ = lock_id;
         return;
     }
     if (self_locks_++ % 600 == 0) {

@@ -184,6 +184,8 @@ struct Pad {
     std::optional<float> face_yaw;
     // The form's own ground speed (m/s), measured by the caller over its last frames (Driver: a walk's place).
     float speed = 0;
+    // Link's lock-on target's place (design-forms-control-452 P3): an attack, A or R move goes at it.
+    std::optional<std::array<float, 3>> lock_at;
 };
 // One move for the form's main action slot.
 struct Move {
@@ -222,6 +224,9 @@ public:
     static constexpr float kReaskTurnRad = 0.05f;
     // The walk's place: this far ahead plus a second at the form's own speed.
     static constexpr float kStrideM = 2.0f;
+    // The measured speed counts up to this (review-0140-d: a push or a placement inside the caller's 30-frame trail
+    // would read as a dash and put the walk's place far ahead).
+    static constexpr float kMaxSpeed = 10.0f;
     // `frame`: the caller's count, raised once a frame. `slot`: the main slot now (none: unread, the cap alone ends
     // a move). A move the game answered "busy" (CoopBossNative::addr::kActionSlotBusy) is asked again next frame.
     std::optional<Move> Step(const Pad& pad, const std::array<float, 3>& form_position, std::uint64_t frame,

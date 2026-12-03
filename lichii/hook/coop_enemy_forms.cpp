@@ -98,7 +98,10 @@ std::optional<Move> Driver::Press(std::int32_t v, bool start_over, const std::ar
     Move m;
     m.verb = v;
     m.start_over = start_over;
-    if (kind_->places) {
+    if (kind_->places && pad.lock_at) {
+        // Link locked on (ZL): the move goes at the target, as the enemy's own AI puts its foe there.
+        m.place = *pad.lock_at;
+    } else if (kind_->places) {
         // Where the enemy's own AI puts its foe (every ask node's TargetPos): ahead along the stick, else the way
         // the last walk went, else the camera's forward; none known: its own place (it stays facing as it is).
         const float length = std::sqrt(pad.stick_x * pad.stick_x + pad.stick_y * pad.stick_y);
@@ -244,7 +247,7 @@ std::optional<Move> Driver::Step(const Pad& pad, const std::array<float, 3>& at,
         }
     }
     // Ahead of where the form gets in a second at its own speed: it never arrives (and stops) before the next ask.
-    const float reach = kStrideM + std::max(pad.speed, 0.0f);
+    const float reach = kStrideM + std::clamp(pad.speed, 0.0f, kMaxSpeed);
     m.place = std::array<float, 3>{at[0] + reach * std::sin(yaw), at[1], at[2] + reach * std::cos(yaw)};
     asked_ = m;
     asked_yaw_ = yaw;

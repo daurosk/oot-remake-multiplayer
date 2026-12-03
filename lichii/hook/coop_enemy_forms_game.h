@@ -77,12 +77,20 @@ inline constexpr std::uint64_t a = 1ull << 0;
 inline constexpr std::uint64_t b = 1ull << 1;
 inline constexpr std::uint64_t y = 1ull << 3;      // the sword (coop_dbno.h pad::revive's note)
 inline constexpr std::uint64_t r = 1ull << 7;      // (hookshot/src/coop_pause_tab.h kPadR)
+// The game's lock-on (Z-targeting): hookshot/src/coop_pause_tab.h kPadZL (bit 8); the in-game boss runs lock on with
+// a real ZL press (coord reports/boss-autotest-b.md "ZL lock-on", tools/autotest/ingame/test_bosses.py 'press ZL').
+inline constexpr std::uint64_t zl = 1ull << 8;
 inline constexpr std::uint64_t plus = 1ull << 10;
 inline constexpr std::uint64_t minus = 1ull << 11;
 inline constexpr std::uint64_t down = 1ull << 15;  // D-pad Down
 inline constexpr std::uint64_t stick_l_dirs = 0xFull << 16;
 inline constexpr std::uint64_t stick_r_dirs = 0xFull << 20;
 inline constexpr float kStickMax = 32767.0f;       // (the play-test bridge's MoveHold::Apply scale)
+// While a form is on Link gets only these (design-forms-control-452 P3, row 456): the pause buttons, the camera
+// stick and ZL, so he keeps locking on (the camera, Navi and the form's aim follow his lock-on).
+constexpr std::uint64_t LinkInForm(std::uint64_t buttons) {
+    return buttons & (plus | minus | stick_r_dirs | zl);
+}
 }  // namespace pad
 
 // LICHII_COOP_ENEMY_FORMS as the forms read it (on unless "0"; read once). Always false while CoopEnemyForms::kBuilt

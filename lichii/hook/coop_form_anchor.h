@@ -187,6 +187,9 @@ private:
     void Hide(CoopPuppet::Guest& guest);
     void Show(CoopPuppet::Guest& guest);
     void Drop();
+    // A read the anchor needs failed: logged once a spell by name (design-forms-control-452 P1, N2's check).
+    void Failed(std::uint32_t bit, const char* what);
+    static constexpr std::uint32_t kFailFlags = 1, kFailSensors = 2, kFailEntities = 4, kFailState = 8;
     CoopCharColours::Game GameOf(CoopPuppet::Guest& guest) const;
     std::optional<CoopPuppet::Call> FreeCall(CoopPuppet::Guest& guest, std::uint64_t function);
 
@@ -198,13 +201,41 @@ private:
     bool malloc_tried_ = false, placed_ = false, state_done_ = false;
     bool hidden_ = false;
     int frees_ = 0;  // Free asks made (logged: the first few; more than one a spell = the game set it back)
-    int self_locks_ = 0;  // frames our lock-on named our own form this spell (logged: the first and every 600th)
+    int self_locks_ = 0;
+    std::uint32_t failed_ = 0;  // kFail* bits already logged this spell  // frames our lock-on named our own form this spell (logged: the first and every 600th)
     CoopEnemyForms::BodyHide body_;
     CoopEnemyForms::NoHit no_hit_;
     EntityOff entities_;
     MoveState state_;
     std::vector<CoopCharColours::GearPiece> gear_;
     std::vector<CoopPuppet::Call> calls_;  // the setter calls still to make this frame
+};
+
+// The forms caller's order in a frame (design-forms-control-452 P1): every call the Anchor has first, then the
+// caller's own (its request block, the move). It remembers whether the call the game is making is the Anchor's, so
+// the answer goes back to the right one. The Anchor is the only owner of our Link while a form is on: the caller
+// never hides, no-hits or places him itself.
+class FirstAnchor {
+public:
+    explicit FirstAnchor(Anchor& anchor) : anchor_(anchor) {}
+    // After a game call: true when it was the Anchor's (its answer given to it).
+    bool Answered(std::uint64_t result) {
+        if (!std::exchange(waiting_, false)) {
+            return false;
+        }
+        anchor_.Answer(result);
+        return true;
+    }
+    // The Anchor's next call this frame (none: the caller's own may follow).
+    std::optional<CoopPuppet::Call> Next(CoopPuppet::Guest& guest) {
+        auto c = anchor_.Next(guest);
+        waiting_ = c.has_value();
+        return c;
+    }
+
+private:
+    Anchor& anchor_;
+    bool waiting_ = false;
 };
 
 }  // namespace CoopFormAnchor

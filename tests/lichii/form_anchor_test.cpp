@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstring>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -299,4 +300,85 @@ TEST_CASE("form anchor: our lock-on on our own form is seen and logged (case B),
     }
     CHECK(g.Get<std::uint32_t>(kManager + addr::kLockLink + addr::kLockLinkId) == 0x42u);
     (void)calls;
+}
+
+// design-forms-control-452 P1: the forms caller drives the Anchor through FirstAnchor, as Caller::Next does: every
+// Anchor call of the frame first (its answers back to it), then the caller's own; the caller never places Link.
+namespace {
+constexpr std::uint64_t kOwnCall = kMain + 0x777000;  // (stands for the caller's request block / move)
+
+std::vector<CoopPuppet::Call> CallerFrame(Mem& g, Anchor& a, FirstAnchor& first, std::uint64_t form) {
+    a.Begin(g, kMain, kLink, form, {7.0f, 8.0f, 9.0f});
+    std::vector<CoopPuppet::Call> out;
+    bool own_done = false;
+    for (int i = 0; i < 32; ++i) {
+        std::optional<CoopPuppet::Call> c = first.Next(g);
+        if (!c && form != 0 && !own_done) {
+            own_done = true;
+            CoopPuppet::Call own;
+            own.function = kOwnCall;
+            c = own;
+        }
+        if (!c) {
+            break;
+        }
+        out.push_back(*c);
+        const std::uint64_t result = c->function == kMain + CoopBossNative::addr::kMalloc ? kBlock : 0;
+        const bool anchors = first.Answered(result);
+        CHECK(anchors == (c->function != kOwnCall));
+    }
+    return out;
+}
+}  // namespace
+
+TEST_CASE("form anchor: the forms caller's order (the Anchor's calls first, then the move, and Back first on leaving)") {
+    Mem g;
+    Lay(g);
+    std::vector<std::string> said;
+    Anchor a([&](const std::string& s) { said.push_back(s); });
+    FirstAnchor first(a);
+
+    auto calls = CallerFrame(g, a, first, kForm);
+    REQUIRE(calls.size() == 6);
+    CHECK(calls[0].function == kMain + addr::kNoHitSetter);
+    CHECK(calls[1].function == kMain + addr::kLayerMaskSetter);
+    CHECK(calls[2].function == kMain + CoopBossNative::addr::kMalloc);
+    CHECK(calls[3].function == kMain + addr::kFreeEnter);
+    CHECK(calls[3].x[0] == kBlock);  // (the malloc's answer went to the Anchor)
+    CHECK(calls[4].function == kMain + CoopPuppet::addr::kSetMatrix);
+    CHECK(calls[5].function == kOwnCall);  // the move last
+    // Exactly one placement a frame, and it is the Anchor's.
+    CHECK(std::count_if(calls.begin(), calls.end(), [](const CoopPuppet::Call& c) {
+              return c.function == kMain + CoopPuppet::addr::kSetMatrix;
+          }) == 1);
+    CHECK(std::count_if(said.begin(), said.end(),
+                        [](const std::string& s) { return s.rfind("anchor: on (1 entity bodies", 0) == 0; }) == 1);
+
+    // The form ends: the Anchor's Back calls, nothing of the caller's.
+    g.Put<std::uint64_t>(kEntity + addr::kBodyMask, kDefaultMask & ~addr::kCharacterBit);
+    g.Put<std::int32_t>(kMachine + addr::kStateNow, addr::kStateFree);
+    calls = CallerFrame(g, a, first, 0);
+    REQUIRE(calls.size() == 3);
+    CHECK(calls[0].function == kMain + addr::kNoHitSetter);
+    CHECK(calls[1].function == kMain + addr::kLayerMaskSetter);
+    CHECK(calls[2].function == kMain + addr::kFreeLeave);
+    CHECK(std::count_if(said.begin(), said.end(), [](const std::string& s) {
+              return s.rfind("anchor: off (1 of 1 masks given back, move state back to the ground next", 0) == 0;
+          }) == 1);
+}
+
+TEST_CASE("form anchor: a failed read is named once a spell") {
+    Mem g;  // (nothing laid out: no bodies, no controller)
+    std::vector<std::string> said;
+    Anchor a([&](const std::string& s) { said.push_back(s); });
+    Frame(g, a, kForm, {});
+    Frame(g, a, kForm, {});
+    auto named = [&](const char* what) {
+        return std::count_if(said.begin(), said.end(), [&](const std::string& s) {
+            return s.rfind("anchor: could not read our Link's ", 0) == 0 && s.find(what) != s.npos;
+        });
+    };
+    CHECK(named("sensor bodies") == 1);
+    CHECK(named("entity bodies") == 1);
+    CHECK(named("move state") == 1);
 }

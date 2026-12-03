@@ -166,20 +166,24 @@ std::optional<CoopPuppet::Call> Anchor::Next(CoopPuppet::Guest& guest) {
             switch (state_.Step(form_ != 0, StateNow(guest))) {
             case MoveState::Do::free:
                 if (frees_++ < 4) {
-                    say_("our Link's controller to the game's Free move state (" + std::to_string(frees_) + ")");
+                    say_("anchor: our Link's controller to the game's Free move state (" + std::to_string(frees_) +
+                         ")");
                 }
                 if (auto c = FreeCall(guest, addr::kFreeEnter)) {
                     return c;
                 }
                 break;
             case MoveState::Do::back:
-                say_("our Link's controller back on the ground move state");
+                say_("anchor: our Link's controller back on the ground move state");
                 if (auto c = FreeCall(guest, addr::kFreeLeave)) {
                     return c;
                 }
                 break;
             case MoveState::Do::none:
                 break;
+            }
+            if (form_ != 0 && !StateNow(guest)) {
+                Failed(kFailState, "his move state (no Free asked)");
             }
         }
     }
@@ -234,10 +238,15 @@ CoopCharColours::Game Anchor::GameOf(CoopPuppet::Guest& guest) const {
 void Anchor::Hide(CoopPuppet::Guest& guest) {
     std::uint32_t before = 0;
     if (!guest.Fetch32(link_ + kActorFlags, 0, ef::BodyHide::kBits, &before)) {
+        Failed(kFailFlags, "his actor flags (nothing hidden this frame)");
         return;
     }
     body_.Hidden(before);
-    for (const Slot& slot : NoHitSlots(guest)) {
+    const auto slots = NoHitSlots(guest);
+    if (slots.empty()) {
+        Failed(kFailSensors, "his sensor bodies or no-hit map (no sensor made no-hit)");
+    }
+    for (const Slot& slot : slots) {
         std::uint32_t was = 0;
         if (guest.Fetch32(slot.value_at, ef::NoHit::kOurBit, 0, &was) && no_hit_.Marked(slot.body, was)) {
             CoopPuppet::Call c;
@@ -247,7 +256,11 @@ void Anchor::Hide(CoopPuppet::Guest& guest) {
             calls_.push_back(c);
         }
     }
-    for (const auto& [body, mask] : entities_.Off(Entities(guest))) {
+    const auto entities = Entities(guest);
+    if (entities.empty()) {
+        Failed(kFailEntities, "his entity bodies (no layer changed)");
+    }
+    for (const auto& [body, mask] : entities_.Off(entities)) {
         CoopPuppet::Call c;
         c.function = main_ + addr::kLayerMaskSetter;
         c.x[0] = body;
@@ -256,9 +269,11 @@ void Anchor::Hide(CoopPuppet::Guest& guest) {
     }
     CoopCharColours::HideGear(GameOf(guest), link_, gear_);
     if (!std::exchange(hidden_, true)) {
-        say_("our Link hidden under the form (model-visible bits " + Hex(body_.Ours()) + " off, " +
-             std::to_string(gear_.size()) + " gear pieces, " + std::to_string(no_hit_.Count()) +
-             " sensor bodies no-hit, " + std::to_string(entities_.Kept()) + " entity bodies off the Character layer)");
+        // (design-forms-control-452 P1: the owner's play proves the Anchor ran by this line and its "off" twin.)
+        say_("anchor: on (" + std::to_string(entities_.Kept()) + " entity bodies off the Character layer, move state " +
+             (state_.Ours() ? "Free" : "Free asked next") + ", " + std::to_string(no_hit_.Count()) +
+             " sensors no-hit; model-visible bits " + Hex(body_.Ours()) + " off, " + std::to_string(gear_.size()) +
+             " gear pieces hidden)");
     }
 }
 
@@ -295,12 +310,22 @@ void Anchor::Show(CoopPuppet::Guest& guest) {
         calls_.push_back(c);
     }
     const std::size_t shown = CoopCharColours::ShowOurGear(GameOf(guest), link_, gear_);
-    say_("our Link shown again (" + std::to_string(shown) + " gear pieces; our no-hit bit off " +
-         std::to_string(cleared) + " of " + std::to_string(ours) + " sensor bodies; layers back on " +
-         std::to_string(back.size()) + " of " + std::to_string(kept) + " entity bodies)");
+    failed_ = 0;  // (a new spell names its failed reads again)
+    say_("anchor: off (" + std::to_string(back.size()) + " of " + std::to_string(kept) + " masks given back, move state " +
+         (state_.Ours() ? "back to the ground next" : "not ours, left") + ", our no-hit bit off " +
+         std::to_string(cleared) + " of " + std::to_string(ours) + " sensors, " + std::to_string(shown) +
+         " gear pieces shown)");
+}
+
+void Anchor::Failed(std::uint32_t bit, const char* what) {
+    if ((failed_ & bit) == 0) {
+        failed_ |= bit;
+        say_(std::string("anchor: could not read our Link's ") + what);
+    }
 }
 
 void Anchor::Drop() {
+    failed_ = 0;
     no_hit_.Reset();
     entities_.Reset();
     state_.Reset();

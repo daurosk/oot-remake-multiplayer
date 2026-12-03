@@ -32,9 +32,13 @@
 #include "coop_enemy_forms_ui.h"
 #include "coop_enemy_forms_unlock.h"
 #include "coop_fairy.h"
+#include "coop_form_anchor.h"
 #include "coop_form_copies_game.h"
+#include "coop_form_ride_probe.h"
 #include "coop_life_gauge.h"
 #include "coop_objects.h"
+#include "coop_player_input.h"
+#include "coop_pvp_native.h"
 #include "coop_puppet.h"
 #include "coop_spawn.h"
 #include "coop_svc.h"
@@ -167,12 +171,37 @@ struct Shared {
     std::atomic<bool> form_live{false};
     std::atomic<std::uint64_t> form_bsa{0};  // the wrap's fast check (0 none)
 
+    // design-342-forms F0 probe (coop_form_ride_probe.h; PROBE KIT ONLY, off unless LICHII_COOP_FORM_PROBE).
+    std::atomic<std::uint64_t> probe_pad{0};  // OnPad's buttons as the module got them (item 6)
+    std::atomic<bool> probe_copy{false};      // pvp: CoopFormCopy_Stalchild_Pvp wanted (the frame asks the director)
+    std::array<float, 3> probe_copy_at{};     // (place_mutex)
+
 };
 
 Shared& TheShared() {
     static Shared s;
     return s;
 }
+
+// The F0 probe's switch (read once; none: the probe is off and nothing below runs).
+const std::optional<CoopFormRideProbe::Config>& ProbeConfig() {
+    static const std::optional<CoopFormRideProbe::Config> c = [] {
+        const char* v = std::getenv("LICHII_COOP_FORM_PROBE");
+        auto r = CoopFormRideProbe::ConfigFromEnv(v);
+        if (v != nullptr) {
+            Say(r ? std::string("F0 probe: on (LICHII_COOP_FORM_PROBE=") + v + ")"
+                  : std::string("F0 probe: LICHII_COOP_FORM_PROBE='") + v + "' not understood: off");
+        }
+        return r;
+    }();
+    return c;
+}
+constexpr std::uint64_t kProbeCopyKey = CoopSpawn::Director::kFormCopyKeyBit | 0x342;
+// The request block, and with the probe its link cell after it (CoopFormRideProbe::addr::kLinkCellSize).
+std::uint64_t BlockSize() {
+    return ProbeConfig() ? kBlockSize + 0x20 : kBlockSize;
+}
+static_assert(CoopFormRideProbe::addr::kLinkCellSize <= 0x20);
 
 // The caller: the calc thread's side, one game call at a time.
 class Caller {
@@ -193,6 +222,9 @@ public:
             case Pending::setter:
             case Pending::no_hit:
                 break;
+            case Pending::probe:
+                ProbeAnswer(result);
+                return std::nullopt;
             case Pending::move: {
                 const bool taken = result == bn::addr::kActionTaken;
                 driver_.Answer(taken, now_ms);
@@ -227,6 +259,12 @@ public:
             pending_ = Pending::no_hit;
             return c;
         }
+        if (ProbeConfig() && !frame_.probe_done) {
+            frame_.probe_done = true;
+            if (auto c = ProbeCall(guest, main)) {
+                return c;
+            }
+        }
         const std::uint64_t key = s.key.load(std::memory_order_acquire);
         if (key == 0 || form_ == 0 || link_ == 0) {
             return std::nullopt;
@@ -238,11 +276,11 @@ public:
             frame_.malloc_tried = true;
             CoopPuppet::Call c;
             c.function = main + bn::addr::kMalloc;
-            c.x[0] = kBlockSize;
+            c.x[0] = BlockSize();
             pending_ = Pending::malloc;
             return c;
         }
-        if (!frame_.setter_done) {
+        if (!frame_.setter_done && !(probe_ && probe_->Holding())) {  // (F0: no put of Link while he rides)
             frame_.setter_done = true;
             // Our Link on the form's place, through the game's own setter (as ExecuteActorForceSetMtx): he keeps
             // the camera, the loading zones and the attention (his do action) where the form is.
@@ -263,11 +301,12 @@ public:
     }
 
 private:
-    enum class Pending : std::uint8_t { none, malloc, setter, no_hit, move };
+    enum class Pending : std::uint8_t { none, malloc, setter, no_hit, move, probe };
     struct Frame {
         bool malloc_tried = false;
         bool setter_done = false;
         bool move_done = false;
+        bool probe_done = false;
     };
 
     void NewFrame(CoopPuppet::Guest& guest, std::uint64_t main) {
@@ -582,6 +621,375 @@ private:
         return c;
     }
 
+    // ---- design-342-forms F0 probe (coop_form_ride_probe.h; PROBE KIT ONLY, off unless LICHII_COOP_FORM_PROBE) ----
+    // One Step a frame; each step said BEFORE its call (a crash leaves no later line). Ride code as carry-seat-p0's
+    // Director::SeatProbeCall (origin/carry-seat-p0 coop_puppet.cpp), the link cell in our own block.
+    std::optional<CoopPuppet::Call> ProbeCall(CoopPuppet::Guest& guest, std::uint64_t main) {
+        namespace fp = CoopFormRideProbe;
+        namespace th = CoopLiftPlayer::third_hold;
+        Shared& s = TheShared();
+        if (probe_off_) {
+            return std::nullopt;
+        }
+        if (!probe_) {
+            probe_.emplace(*ProbeConfig());
+        }
+        if (probe_->Now() == fp::Probe::Stage::done) {
+            if (probe_->Cfg().mode == fp::Mode::pvp) {
+                ProbePvp(guest);  // (the swings' lines go on while the copy lives)
+            }
+            return std::nullopt;
+        }
+        if (block_ == 0) {
+            if (frame_.malloc_tried) {
+                return std::nullopt;
+            }
+            frame_.malloc_tried = true;
+            CoopPuppet::Call c;
+            c.function = main + bn::addr::kMalloc;
+            c.x[0] = BlockSize();
+            pending_ = Pending::malloc;
+            return c;
+        }
+        const bool pvp = probe_->Cfg().mode == fp::Mode::pvp;
+        std::uint64_t target = pvp ? 0 : form_;
+        std::array<float, 3> target_at = form_at_;
+        if (pvp) {
+            const auto live = CoopSpawn::TheDirector().Live();
+            if (const auto it = live.find(kProbeCopyKey); it != live.end()) {
+                target = it->second;
+            }
+            if (target != 0 && !guest.Read(target + kActorPosition, target_at.data(), sizeof target_at)) {
+                target = 0;
+            }
+        }
+        probe_target_ = target;
+        fp::Frame f;
+        f.link = link_ != 0;
+        f.form_live = target != 0;
+        std::uint64_t table = 0, rider = 0, link_bsa = 0;
+        if (link_ != 0 && guest.Read(link_ + kActorComponents, &table, sizeof table) && table != 0) {
+            guest.Read(table + fp::addr::kComponentRider, &rider, sizeof rider);
+            guest.Read(table + bn::addr::kComponentBsa, &link_bsa, sizeof link_bsa);
+        }
+        std::array<float, 3> ours{};
+        if (link_ != 0 && guest.Read(link_ + kActorPosition, ours.data(), sizeof ours)) {
+            f.ours = fp::Vec3{ours[0], ours[1], ours[2]};
+        }
+        if (target != 0) {
+            f.form = fp::Vec3{target_at[0], target_at[1], target_at[2]};
+        }
+        if (rider != 0) {
+            std::uint32_t state = 0, gen = 0xffffffffu;
+            std::uint64_t record = 0, ridden = 0;
+            if (guest.Read(rider + fp::addr::kRiderState, &state, sizeof state)) {
+                f.rider_state = static_cast<std::int32_t>(state);
+            }
+            if (guest.Read(rider + fp::addr::kRiderGeneration, &gen, sizeof gen) && gen != 0xffffffffu) {
+                f.riding_any = true;
+                f.riding_form = target != 0 && guest.Read(rider + fp::addr::kRiderRecord, &record, sizeof record) &&
+                                record != 0 && guest.Read(record + fp::addr::kRecordActor, &ridden, sizeof ridden) &&
+                                ridden == target;
+            }
+        }
+        std::int32_t verb = -1;
+        if (link_bsa != 0 && guest.Read(bn::addr::ActionVerbAt(link_bsa, 0), &verb, sizeof verb)) {
+            f.verb = verb;
+        }
+        if (probe_->Cfg().mode == fp::Mode::buttons) {
+            // Item 6: each change of the game's pad word at kPadButtons (held << 16 | pressed) or the module's pad.
+            const std::uint32_t word = CoopPlayerInput::OurPadWord().load(std::memory_order_relaxed);
+            const std::uint64_t mod = s.probe_pad.load(std::memory_order_relaxed);
+            if (word != probe_word_ || mod != probe_mod_ || verb != probe_verb_) {
+                Say("F0 probe: buttons: game word held " + Hex(word >> 16) + " pressed " + Hex(word & 0xffff) +
+                    ", module pad " + Hex(mod) + ", Link main verb " + std::to_string(verb));
+                probe_word_ = word;
+                probe_mod_ = mod;
+                probe_verb_ = verb;
+            }
+        }
+        if (pvp) {
+            ProbePvp(guest);
+        }
+        std::string say;
+        const fp::Do step = probe_->Step(f, &say);
+        if (!say.empty()) {
+            Say("F0 probe: " + say);
+        }
+        if (probe_->LogDue()) {
+            ProbeLine(guest, main, f, rider, link_bsa);
+        }
+        const std::uint64_t cell = block_ + kBlockSize;
+        const std::int32_t seat = probe_->Cfg().seat;
+        CoopPuppet::Call c;
+        switch (step) {
+        case fp::Do::nothing:
+            return std::nullopt;
+        case fp::Do::start_form:
+        case fp::Do::delete_form:
+            s.toggle.store(true, std::memory_order_release);  // (the Session's own start / end, as the pad's hold)
+            return std::nullopt;
+        case fp::Do::spawn_copy: {
+            std::array<float, 3> at = ours;
+            CoopPuppet::Mat3 rot{};
+            if (guest.Read(link_ + CoopPuppet::addr::kActorRotation, rot.data(), sizeof rot)) {
+                const float n = std::hypot(rot[2], rot[8]);
+                if (n > 1e-4f) {
+                    at[0] += rot[2] / n * fp::kPvpAheadM;  // (column 2 of the rows: Link's forward, logged below)
+                    at[2] += rot[8] / n * fp::kPvpAheadM;
+                }
+            }
+            {
+                std::lock_guard lock(s.place_mutex);
+                s.probe_copy_at = at;
+            }
+            s.probe_copy.store(true, std::memory_order_release);
+            Say("F0 probe: pvp copy asked at " + fp::Probe::Place(fp::Vec3{at[0], at[1], at[2]}) + " (Link at " +
+                fp::Probe::Place(f.ours) + ")");
+            return std::nullopt;
+        }
+        case fp::Do::bind: {
+            std::uint64_t vt = 0, form_table = 0, ridable = 0;
+            if (!guest.Read(main + th::kLinkVtableGot, &vt, sizeof vt) || vt == 0 || rider == 0) {
+                Say("F0 probe: RESULT seat " + std::to_string(seat) + ": NO-GO " +
+                    (rider == 0 ? "our Link's Rider (slot 117) not read" : "the link vtable not read"));
+                probe_off_ = true;
+                return std::nullopt;
+            }
+            if (guest.Read(target + kActorComponents, &form_table, sizeof form_table) && form_table != 0) {
+                guest.Read(form_table + fp::addr::kComponentRidable, &ridable, sizeof ridable);
+            }
+            const std::uint64_t cell_vt = vt + th::kVtableOffset, zero = 0, gen = th::kLinkGeneration;
+            guest.Write(cell, &cell_vt, sizeof cell_vt);
+            guest.Write(cell + 8, &zero, sizeof zero);
+            guest.Write(cell + 0x10, &gen, sizeof gen);
+            Say("F0 probe: bind call main+" + Hex(th::kBind) + " cell " + Hex(cell) + " -> form " + Hex(target) +
+                ", its Ridable " + Hex(ridable) + (ridable == 0 ? " (NONE: not the probe pack?)" : "") +
+                ", our rider " + Hex(rider));
+            c.function = main + th::kBind;
+            c.x[0] = cell;
+            c.x[1] = target;
+            c.x[2] = 0;
+            break;
+        }
+        case fp::Do::ride:
+        case fp::Do::get_off: {
+            if (rider == 0) {
+                Say("F0 probe: our Link's Rider not read: no ride call");
+                return std::nullopt;
+            }
+            std::uint64_t arg = 0, link_record = 0;
+            guest.Read(main + fp::addr::kRideArgGot, &arg, sizeof arg);
+            guest.Read(cell + 8, &link_record, sizeof link_record);
+            const bool off = step == fp::Do::get_off;
+            Say(std::string("F0 probe: ") + (off ? "get-off" : "ride") + " call main+" + Hex(fp::addr::kRide) + " mode " +
+                std::to_string(off ? fp::addr::kModeOff : fp::addr::kModeRide) + " seat " + std::to_string(seat) +
+                " (rider state " + std::to_string(f.rider_state) + ", link record " + Hex(link_record) + ", x4 " +
+                Hex(arg) + ")");
+            c.function = main + fp::addr::kRide;
+            c.x[0] = rider;
+            c.x[1] = cell;
+            c.x[2] = static_cast<std::uint64_t>(off ? fp::addr::kModeOff : fp::addr::kModeRide);
+            c.x[3] = static_cast<std::uint64_t>(seat);
+            c.x[4] = arg;
+            break;
+        }
+        case fp::Do::unbind: {
+            std::uint64_t base_vt = 0;
+            if (guest.Read(main + th::kLinkBaseVtableGot, &base_vt, sizeof base_vt) && base_vt != 0) {
+                const std::uint64_t v = base_vt + th::kVtableOffset;
+                guest.Write(cell, &v, sizeof v);
+            }
+            Say("F0 probe: unbind call main+" + Hex(th::kUnbind) + " cell " + Hex(cell));
+            c.function = main + th::kUnbind;
+            c.x[0] = cell;
+            break;
+        }
+        case fp::Do::ask_walk:
+        case fp::Do::ask_attack:
+        case fp::Do::copy_attack: {
+            std::uint64_t asked = bsa_;
+            std::array<float, 3> place = target_at;
+            if (step == fp::Do::copy_attack) {
+                std::uint64_t t = 0;
+                asked = 0;
+                if (guest.Read(target + kActorComponents, &t, sizeof t) && t != 0) {
+                    guest.Read(t + bn::addr::kComponentBsa, &asked, sizeof asked);
+                }
+                place = ours;  // (at our Link)
+            } else if (step == fp::Do::ask_attack) {
+                const auto face = Facing(guest, target);
+                const auto side = fp::Probe::SidePoint(fp::Vec3{target_at[0], target_at[1], target_at[2]},
+                                                       face ? (*face)[0] : 0.0f, face ? (*face)[2] : 1.0f);
+                place = {side[0], side[1], side[2]};
+                Say("F0 probe: item 3: form facing before " + FacingText(face) + ", set point " +
+                    fp::Probe::Place(side));
+            }
+            if (asked == 0) {
+                Say("F0 probe: no BSA to ask on");
+                return std::nullopt;
+            }
+            coop::protocol::BossAction a;
+            a.slot = kFormSlot;
+            a.flags = 0;
+            a.verb = step == fp::Do::ask_walk ? fp::kVerbWalk : fp::kVerbBasicAttack;
+            if (step != fp::Do::ask_walk) {
+                a.places[0] = coop::protocol::Vec3{place[0], place[1], place[2]};
+            }
+            a.changed = true;
+            const bn::Request r = bn::RequestFromAction(a, kNoNode);
+            if (!guest.Write(block_, r.data(), r.size())) {
+                return std::nullopt;
+            }
+            probe_asked_ = a.verb;
+            Say("F0 probe: request action verb " + std::to_string(a.verb) + " node 0 on BSA " + Hex(asked));
+            c.function = main + bn::addr::kRequestActionVerb;
+            c.x[0] = asked;
+            c.x[1] = block_;
+            c.x[2] = 1;
+            break;
+        }
+        }
+        pending_ = Pending::probe;
+        return c;
+    }
+
+    void ProbeAnswer(std::uint64_t result) {
+        if (probe_asked_ != 0) {
+            Say("F0 probe: verb " + std::to_string(probe_asked_) + " answer " + std::to_string(result) +
+                (result == bn::addr::kActionTaken ? " (taken)" : ""));
+            probe_asked_ = 0;
+        } else {
+            Say("F0 probe: call returned " + Hex(result));
+        }
+    }
+
+    // An actor's forward on the ground: column 2 of its rotation rows (CoopPuppet::addr::kActorRotation).
+    static std::optional<std::array<float, 3>> Facing(CoopPuppet::Guest& guest, std::uint64_t actor) {
+        CoopPuppet::Mat3 rot{};
+        if (actor == 0 || !guest.Read(actor + CoopPuppet::addr::kActorRotation, rot.data(), sizeof rot)) {
+            return std::nullopt;
+        }
+        return std::array<float, 3>{rot[2], rot[5], rot[8]};
+    }
+    static std::string FacingText(const std::optional<std::array<float, 3>>& f) {
+        if (!f) {
+            return "not read";
+        }
+        char b[64];
+        std::snprintf(b, sizeof b, "%.2f %.2f yaw %.0f", static_cast<double>((*f)[0]), static_cast<double>((*f)[2]),
+                      static_cast<double>(std::atan2((*f)[0], (*f)[2]) * 57.29578f));
+        return b;
+    }
+
+    // The per-10-frame line (items 1, 2, 3, 4, 5, 9): Link's verb, place and hearts, the gap, the form's facing and
+    // its slot-0 verb, the camera's yaw, the rider, the lock-on target id and Navi's place from Link.
+    void ProbeLine(CoopPuppet::Guest& guest, std::uint64_t main, const CoopFormRideProbe::Frame& f, std::uint64_t rider,
+                   std::uint64_t link_bsa) {
+        namespace fa = CoopFormAnchor::addr;
+        std::string gap = "-";
+        if (f.ours && f.form) {
+            char b[64];
+            std::snprintf(b, sizeof b, "%.3f %.3f %.3f", static_cast<double>((*f.ours)[0] - (*f.form)[0]),
+                          static_cast<double>((*f.ours)[1] - (*f.form)[1]),
+                          static_cast<double>((*f.ours)[2] - (*f.form)[2]));
+            gap = b;
+        }
+        std::int32_t form_verb = -1;
+        if (bsa_ != 0) {
+            guest.Read(bn::addr::ActionVerbAt(bsa_, 0), &form_verb, sizeof form_verb);
+        }
+        std::string cam = "-";
+        if (const auto camera = CoopCamera::Latest()) {
+            if (const auto ahead = ef::StickOnGround(camera->clip_from_world, 0.0f, 1.0f)) {
+                char b[32];
+                std::snprintf(b, sizeof b, "%.1f", static_cast<double>(ahead->yaw * 57.29578f));
+                cam = b;
+            }
+        }
+        std::uint64_t manager = 0;
+        std::uint32_t lock = fa::kNoLock;
+        if (guest.Read(main + fa::kLockManagerSlot, &manager, sizeof manager) && manager != 0) {
+            guest.Read(manager + fa::kLockLink + fa::kLockLinkId, &lock, sizeof lock);
+        }
+        std::string navi = "-";
+        if (++probe_lines_ % 3 == 1 || probe_navi_ == 0) {
+            probe_navi_ = CoopFairy::FindActor(guest, main, "Npc_Navi");
+        }
+        std::array<float, 3> np{};
+        if (probe_navi_ != 0 && f.ours && guest.Read(probe_navi_ + kActorPosition, np.data(), sizeof np)) {
+            char b[64];
+            std::snprintf(b, sizeof b, "%.2f %.2f %.2f", static_cast<double>(np[0] - (*f.ours)[0]),
+                          static_cast<double>(np[1] - (*f.ours)[1]), static_cast<double>(np[2] - (*f.ours)[2]));
+            navi = b;
+        }
+        (void)link_bsa;
+        Say("F0 probe: line verb " + std::to_string(f.verb) + " hearts " +
+            std::to_string(TheShared().link_life.load(std::memory_order_acquire)) + " link " +
+            CoopFormRideProbe::Probe::Place(f.ours) + " form " + CoopFormRideProbe::Probe::Place(f.form) + " gap " +
+            gap + " riding " + std::to_string(f.riding_form ? 1 : 0) + "/" + std::to_string(f.riding_any ? 1 : 0) +
+            " rider " + Hex(rider) + " state " + std::to_string(f.rider_state) + " form verb " +
+            std::to_string(form_verb) + " facing " + FacingText(Facing(guest, probe_target_)) + " cam yaw " + cam +
+            " lock " + (lock == fa::kNoLock ? std::string("none") : Hex(lock)) + " navi " + navi +
+            " shown " + std::to_string(hidden_ ? 0 : 1));
+    }
+
+    // Item 8: the _Pvp copy's Life held (CoopPvpNative::CopyLives, B.4) and, on each change, Link's life, his main
+    // verb, his taken record (Life+0x1b20, 34 words), the copy's life and its incoming hit record (Life +0x240, 38
+    // words, as coop_objects.cpp ReadHitRecord).
+    void ProbePvp(CoopPuppet::Guest& guest) {
+        namespace fp = CoopFormRideProbe;
+        const std::uint64_t copy = probe_target_;
+        std::uint64_t table = 0, copy_life = 0, value = 0, link_table = 0, link_life = 0, link_bsa = 0;
+        std::int32_t life = -1, verb = -1;
+        if (copy != 0 && guest.Read(copy + kActorComponents, &table, sizeof table) && table != 0 &&
+            guest.Read(table + kComponentLife, &copy_life, sizeof copy_life) && copy_life != 0 &&
+            guest.Read(copy_life + kLifeValue, &value, sizeof value) && value != 0) {
+            guest.Read(value + 8, &life, sizeof life);
+        }
+        CoopPvpNative::TheCopyLives().Publish(copy_life != 0 ? std::vector<std::uint64_t>{copy_life}
+                                                             : std::vector<std::uint64_t>{});
+        if (link_ != 0 && guest.Read(link_ + kActorComponents, &link_table, sizeof link_table) && link_table != 0) {
+            guest.Read(link_table + kComponentLife, &link_life, sizeof link_life);
+            if (guest.Read(link_table + bn::addr::kComponentBsa, &link_bsa, sizeof link_bsa) && link_bsa != 0) {
+                guest.Read(bn::addr::ActionVerbAt(link_bsa, 0), &verb, sizeof verb);
+            }
+        }
+        const std::int32_t hearts = TheShared().link_life.load(std::memory_order_acquire);
+        std::array<std::uint32_t, fp::addr::kLifeTakenWords> taken{};
+        std::array<std::uint32_t, fp::addr::kLifeHitRecordWords> hit{};
+        if (link_life != 0) {
+            guest.Read(link_life + fp::addr::kLifeTaken, taken.data(), sizeof taken);
+        }
+        if (copy_life != 0) {
+            guest.Read(copy_life + fp::addr::kLifeHitRecord, hit.data(), sizeof hit);
+        }
+        const bool changed = life != pvp_copy_life_ || hearts != pvp_hearts_ || verb != pvp_verb_ || taken != pvp_taken_ ||
+                             hit != pvp_hit_;
+        if (!changed) {
+            return;
+        }
+        auto words = [](const auto& w) {
+            std::string t;
+            for (const std::uint32_t x : w) {
+                char b[12];
+                std::snprintf(b, sizeof b, "%x ", x);
+                t += b;
+            }
+            return t;
+        };
+        Say("F0 probe: pvp: Link hearts " + std::to_string(hearts) + " verb " + std::to_string(verb) + " | copy " +
+            Hex(copy) + " life " + std::to_string(life) + " held " +
+            std::to_string(CoopPvpNative::TheCopyLives().Holds(copy_life) ? 1 : 0) +
+            (taken != pvp_taken_ ? " | Link taken(+0x1b20) " + words(taken) : std::string()) +
+            (hit != pvp_hit_ ? " | copy hit(+0x240) " + words(hit) : std::string()));
+        pvp_copy_life_ = life;
+        pvp_hearts_ = hearts;
+        pvp_verb_ = verb;
+        pvp_taken_ = taken;
+        pvp_hit_ = hit;
+    }
+
     static std::string Hex(std::uint64_t v) {
         char text[24];
         std::snprintf(text, sizeof text, "%#llx", static_cast<unsigned long long>(v));
@@ -612,6 +1020,19 @@ private:
     coop::protocol::BossAction asked_;  // the move asked (for the others' copies once taken)
     int refusals_ = 0;
     int taken_noted_ = 0;
+    // The F0 probe (coop_form_ride_probe.h): none unless LICHII_COOP_FORM_PROBE.
+    std::optional<CoopFormRideProbe::Probe> probe_;
+    bool probe_off_ = false;
+    std::uint64_t probe_target_ = 0;  // the form (seat modes) or the _Pvp copy (pvp), this frame
+    std::int32_t probe_asked_ = 0;
+    std::uint32_t probe_word_ = 0;
+    std::uint64_t probe_mod_ = 0;
+    std::int32_t probe_verb_ = -2;
+    std::uint64_t probe_navi_ = 0;
+    std::uint64_t probe_lines_ = 0;
+    std::int32_t pvp_copy_life_ = -2, pvp_hearts_ = -2, pvp_verb_ = -2;
+    std::array<std::uint32_t, CoopFormRideProbe::addr::kLifeTakenWords> pvp_taken_{};
+    std::array<std::uint32_t, CoopFormRideProbe::addr::kLifeHitRecordWords> pvp_hit_{};
 };
 
 Caller& TheCaller() {
@@ -720,6 +1141,9 @@ std::uint64_t OnPad(std::uint64_t buttons, std::int32_t stick[4], std::uint64_t 
         return buttons;
     }
     Shared& s = TheShared();
+    if (ProbeConfig()) {
+        s.probe_pad.store(buttons, std::memory_order_relaxed);  // (F0 item 6)
+    }
     std::lock_guard lock(s.pad_mutex);
     const bool held = (buttons & pad::down) != 0;
     const bool armed = s.armed.load(std::memory_order_acquire);
@@ -812,6 +1236,26 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, boo
                                           "--enemy-forms): D-pad Down stays the game's")
                             : "on: hold D-pad Down for the " + std::string(ChosenKind()) +
                                   " (" + std::to_string(f.pack->size()) + " form(s) in the pack)");
+    }
+    if (ProbeConfig()) {
+        // design-342-forms F0 (probe kit only): the caller runs from the start (the probe starts the form itself),
+        // and the pvp mode's _Pvp copy is asked from the copy director while wanted.
+        if (!f.caller) {
+            f.caller = true;
+            UseCaller();
+        }
+        if (s.probe_copy.load(std::memory_order_acquire)) {
+            CoopSpawn::Copy c;
+            c.key = kProbeCopyKey;
+            c.actor = "CoopFormCopy_Stalchild_Pvp";
+            {
+                std::lock_guard lock(s.place_mutex);
+                c.position = {s.probe_copy_at[0], s.probe_copy_at[1], s.probe_copy_at[2]};
+            }
+            c.place = false;
+            c.real = true;
+            CoopSpawn::TheDirector().SetFormCopies(main_base, {c});
+        }
     }
     ef::Session::In in;
     in.toggle = s.toggle.exchange(false, std::memory_order_acq_rel);

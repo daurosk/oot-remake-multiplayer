@@ -44,6 +44,12 @@ inline constexpr std::uint32_t kPadOffButtons = 22;  // after main+0x574afc: x9 
 inline constexpr std::uint32_t kPadOffSticks = 23;   // after main+0x574ee0: the same before the sticks' read
 inline constexpr int kPadPhase = 2;                  // a site (C after an instruction), not a wrapped call
 inline bool IsPadSite(std::uint32_t id) { return id >= kPadButtons && id <= kPadOffSticks; }
+// design-342-forms F0 item 6 (coop_form_ride_probe.h, probe kit only reads it): our Link's last pad word at the
+// kPadButtons site, (held w9 << 16) | pressed w10; 0 until the site ran for our Link.
+inline std::atomic<std::uint32_t>& OurPadWord() {
+    static std::atomic<std::uint32_t> word{0};
+    return word;
+}
 
 // Whether Hookshot's wrap mask (its world hello: one bit per wrap id) has the three a copy's input needs.
 inline bool WrapsIn(std::uint64_t mask) {
@@ -468,6 +474,8 @@ public:
         if (who == Who::ours) {
             ours_seen_.fetch_add(1, std::memory_order_relaxed);
             if (id == kPadButtons) {
+                OurPadWord().store((static_cast<std::uint32_t>(x[9] & 0xffff) << 16) | (x[10] & 0xffff),
+                                   std::memory_order_relaxed);
                 Pending() = {static_cast<std::uint16_t>(x[10]), static_cast<std::uint16_t>(x[9]),
                              static_cast<std::uint8_t>(x[8]), {}};
             } else if (id == kPadSticks) {

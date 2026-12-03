@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstring>
 #include <map>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -4506,7 +4507,7 @@ TEST_CASE("puppet: a player the PvP mask names gets the _Pvp copy, the others th
     CHECK(in.targets[1].actor == three + "_Pvp");
 }
 
-TEST_CASE("puppet: a PvP mode change re-makes the copy, but not while our Link holds it or it holds something") {
+TEST_CASE("puppet: a PvP mode change swaps the copy in on one frame, but not while our Link holds it or it holds something") {
     Game g;
     Director d;
     d.SetInput(Wants({At(1, 0, 0, 0, "CoopPuppet_Child")}));
@@ -4539,11 +4540,46 @@ TEST_CASE("puppet: a PvP mode change re-makes the copy, but not while our Link h
     for (const auto& c : Frame(d, g, 35)) CHECK(c.function != kBase + addr::kRequestDelete);
     CHECK(d.Slots()[0].actor_name == "CoopPuppet_Child");
 
-    // Free again: the _Pvp copy at once.
+    // Free again: the _Pvp copy (row 445: no delete first, which left the player undrawn until the new copy was made
+    // and shown: a downed / revived player blinked out on the other screen). It is made hidden as a spare, and swapped
+    // in on one frame once live and parked (row 408's path); the old actor stays this player's copy until then.
+    const std::uint64_t old_actor = d.Slots()[0].actor;
     d.SetInput(Wants({At(1, 0, 0, 0, "CoopPuppet_Child_Pvp")}));
     calls = Frame(d, g, 40);
-    REQUIRE(calls.size() == 1);
-    CHECK(calls[0].function == kBase + addr::kRequestDelete);
+    for (const auto& c : calls) CHECK(c.function != kBase + addr::kRequestDelete);
+    std::uint64_t spare_request = 0;
+    for (std::uint64_t ms = 50; ms < 3000 && spare_request == 0; ms += 10) {
+        for (const auto& c : calls) {
+            if (c.function == kBase + addr::kCreate) spare_request = c.x[3];
+        }
+        if (spare_request == 0) calls = Frame(d, g, ms);
+    }
+    REQUIRE(spare_request != 0);
+    for (const auto& c : calls) CHECK(c.function != kBase + addr::kRequestDelete);
+    SpawnSecond(g, spare_request);  // (a second actor: the old one is still there)
+    const auto copy_of_1 = [&]() -> std::optional<Director::SlotView> {
+        for (const auto& s : d.Slots()) {
+            if (s.number == 1) return s;
+        }
+        return std::nullopt;
+    };
+    bool deleted_before_swap = false;
+    for (std::uint64_t ms = 3000; ms < 6000; ms += 16) {
+        const auto before = copy_of_1();
+        for (const auto& c : Frame(d, g, ms)) {
+            if (c.function == kBase + addr::kRequestDelete && c.x[0] == old_actor && before &&
+                before->actor == old_actor && copy_of_1() && copy_of_1()->actor == old_actor) {
+                deleted_before_swap = true;  // (the old actor deleted while it is still this player's copy)
+            }
+        }
+        if (const auto now = copy_of_1(); now && now->actor_name == "CoopPuppet_Child_Pvp") break;
+    }
+    CHECK_FALSE(deleted_before_swap);
+    const auto swapped = copy_of_1();
+    REQUIRE(swapped.has_value());
+    CHECK(swapped->actor_name == "CoopPuppet_Child_Pvp");
+    CHECK(swapped->actor != old_actor);
+    CHECK(swapped->phase == Phase::live);
 }
 
 TEST_CASE("puppet: a playing pose sent at a still frame plays on, not set back each sample (carried pose)") {

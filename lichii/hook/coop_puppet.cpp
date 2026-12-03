@@ -1820,6 +1820,9 @@ std::optional<Call> Director::Next(Slot& slot, Guest& guest, std::uint64_t now_m
             }
             // lift-hot-model-b step 2: a carrier's real Player lets go of the donor (and its link) before it goes.
             if (slot.native && (slot.third_carried != 0 || slot.third_hold.Bound())) {
+                // Row 448: not inside our own event (its let-go is the call that crashed in a scene exit): the delete
+                // is asked again after it.
+                if (input_.local_event) return std::nullopt;
                 if (auto c = ThirdHoldCall(slot, guest, true)) return c;
             }
             // Row 414: and of the object it holds for its player (the game's own drop) before it goes.
@@ -4317,6 +4320,18 @@ std::optional<Call> Director::ThirdHoldCall(Slot& slot, Guest& guest, bool endin
     if (now == 0 && our_carrier && our_carry == OurCarry::held) now = th::kSelf;
     if (now == 0 && slot.third_carried == 0 && !slot.third_hold.Bound()) return std::nullopt;
     if (slot.actor == 0 || slot.block == 0) return std::nullopt;
+    // Row 448 (third games, review-fix-owner-0140-third-event): while our own event runs (a loading zone, door, warp),
+    // no carrier call at all: no take, no let-go (the call that crashed the game in a scene exit), no throw or its
+    // steps. The game's event owns what the Lifter holds; the carry's state (held, a drop asked: third_going, a throw
+    // under way) is left as it is and goes on after the event, or ends with the scene.
+    if (input_.local_event) {
+        if (!slot.third_hold_event_said) {
+            slot.third_hold_event_said = true;
+            Say("P" + std::to_string(a) + "'s carry: our own event runs: no carrier call until it ends");
+        }
+        return std::nullopt;
+    }
+    slot.third_hold_event_said = false;
     // Another carry than the one held: the old one ends first (its let-go), then the new one is taken.
     const std::uint8_t carried = slot.third_carried != 0 ? slot.third_carried : now;
     const bool self = carried == th::kSelf;
@@ -5166,8 +5181,8 @@ bool Director::ThirdLetGoFirst(Slot& slot, const char* what) {
         // Row 448 (third games, as Director::LetGoFirst): our own event runs (a loading zone, door, warp): no carrier
         // let-go asked inside it (the carrier's drop is a kLetGo call on its Lifter, the call that crashed the game
         // in a scene exit), and the donor is not parked or deleted under the carry until the event ends or the
-        // scene goes.
-        slot.third_going = false;
+        // scene goes. A drop already asked (third_going) is left as it is: ThirdHoldCall makes no carrier call at all in
+        // our event and goes on with it after.
         if (!slot.third_event_said) {
             slot.third_event_said = true;
             Say("P" + std::to_string(PlayerOf(slot.number)) + "'s donor is " + what +

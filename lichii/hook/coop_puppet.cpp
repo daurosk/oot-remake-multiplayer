@@ -5159,8 +5159,23 @@ bool Director::ThirdHeld(const Slot& slot) const {
 bool Director::ThirdLetGoFirst(Slot& slot, const char* what) {
     if (!ThirdHeld(slot)) {
         slot.third_going = false;
+        slot.third_event_said = false;
         return false;
     }
+    if (CoopLiftPlayer::release::WaitsForEvent(true, input_.local_event)) {
+        // Row 448 (third games, as Director::LetGoFirst): our own event runs (a loading zone, door, warp): no carrier
+        // let-go asked inside it (the carrier's drop is a kLetGo call on its Lifter, the call that crashed the game
+        // in a scene exit), and the donor is not parked or deleted under the carry until the event ends or the
+        // scene goes.
+        slot.third_going = false;
+        if (!slot.third_event_said) {
+            slot.third_event_said = true;
+            Say("P" + std::to_string(PlayerOf(slot.number)) + "'s donor is " + what +
+                " while a carrier's Lifter holds it, in our own event: no let-go until it ends");
+        }
+        return true;
+    }
+    slot.third_event_said = false;
     if (!slot.third_going) {
         Say("P" + std::to_string(PlayerOf(slot.number)) + "'s donor is " + what +
             " while a carrier's Lifter holds it: let go first");

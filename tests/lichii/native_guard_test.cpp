@@ -172,3 +172,76 @@ TEST_CASE("native guard: a copy key equal to our Link's or another copy's is nev
     CHECK(CoopNativeGuard::SetStarter(9, 0x306d939dd0, 0x1, 0x104fd39870, 0x11) == CoopNativeGuard::Starter::none);
     CoopNativeGuard::ClearAll();
 }
+
+// design-native-veto (patch 0069, Hookshot wrap HOS_COOP_WRAP_EVENT_VETO): every Player's slot on the event manager's
+// veto signal answers "is this Player busy", and one "busy" refuses an NPC talk, sign or chest. A remote copy's vote
+// is dropped (x0 = the Player component; [comp+0x18] its actor, [actor+0x270] its table); every other Player keeps it.
+namespace {
+struct VetoMemory {
+    std::map<std::uint64_t, std::uint64_t> words;
+    bool operator()(std::uint64_t a, void* out, std::size_t n) const {
+        const auto it = words.find(a);
+        if (it == words.end() || n != sizeof(std::uint64_t)) return false;
+        std::memcpy(out, &it->second, n);
+        return true;
+    }
+    // A Player component `comp` of actor `actor` whose component table is `table`.
+    void Player(std::uint64_t comp, std::uint64_t actor, std::uint64_t table) {
+        words[comp + CoopNativeGuard::kCompActor] = actor;
+        words[actor + CoopNativeGuard::kActorTable] = table;
+    }
+};
+}  // namespace
+
+TEST_CASE("native guard: the veto vote of a listed copy's Player is dropped, every other Player keeps its own") {
+    CHECK(CoopNativeGuard::kCompActor == 0x18);
+    CHECK(CoopNativeGuard::kActorTable == 0x270);
+    constexpr std::uint64_t kOurTable = 0x104fa13000, kCopyTable = 0x1056309400, kLocalTable = 0x1057000000;
+    VetoMemory m;
+    m.Player(0x10503fbbd8, 0x104fa12d20, kOurTable);   // our Link (probe v6's 'OUR LINK')
+    m.Player(0x10566b46e0, 0x1056309148, kCopyTable);  // P1's CoopNative_Child_Pvp copy (probe v6)
+    m.Player(0x1057100000, 0x1057200000, kLocalTable); // a local co-op player's Player (never listed)
+    m.Player(0x1058000000, 0x1058100000, 0);           // an actor with no table yet
+
+    CoopNativeGuard::ClearAll();
+    // Nothing listed (solo, Host/Join idle, the native player off): every vote is the game's.
+    CHECK(CoopNativeGuard::DropVetoVote(m, 0x10566b46e0, kOurTable) == 0);
+    CHECK(CoopNativeGuard::DropVetoVote(m, 0x10503fbbd8, kOurTable) == 0);
+
+    REQUIRE(CoopNativeGuard::Set(1, kCopyTable, kOurTable));
+    CHECK(CoopNativeGuard::DropVetoVote(m, 0x10566b46e0, kOurTable) == 1);  // the copy: dropped, as P1's
+    CHECK(CoopNativeGuard::DropVetoVote(m, 0x10503fbbd8, kOurTable) == 0);  // our Link: kept
+    CHECK(CoopNativeGuard::DropVetoVote(m, 0x1057100000, kOurTable) == 0);  // a local co-op player: kept
+    CHECK(CoopNativeGuard::DropVetoVote(m, 0x1058000000, kOurTable) == 0);  // a 0 table: kept
+    CHECK(CoopNativeGuard::DropVetoVote(m, 0, kOurTable) == 0);             // no component
+    CHECK(CoopNativeGuard::DropVetoVote(m, 0x1059000000, kOurTable) == 0);  // a failed read
+    // Our Link's table answered as ours even when listed (a reuse slip): our Link's vote is never silenced, and our
+    // Link's table not known (0) still drops the copy's.
+    REQUIRE(CoopNativeGuard::Set(2, kOurTable, 0));
+    CHECK(CoopNativeGuard::DropVetoVote(m, 0x10503fbbd8, kOurTable) == 0);
+    CHECK(CoopNativeGuard::DropVetoVote(m, 0x10566b46e0, 0) == 1);
+    // Gone (the Director's Clear): its vote is the game's again.
+    CoopNativeGuard::Clear(1);
+    CHECK(CoopNativeGuard::DropVetoVote(m, 0x10566b46e0, kOurTable) == 0);
+    CoopNativeGuard::ClearAll();
+    CHECK(CoopNativeGuard::DropVetoVote(m, 0x10503fbbd8, 0) == 0);
+}
+
+TEST_CASE("native guard: a dropped veto vote is logged at a player's first, then every 600th, again after ClearAll") {
+    CoopNativeGuard::ClearAll();
+    CoopNativeGuard::TakeRefusedLines();
+    for (int i = 0; i < 1200; ++i) CoopNativeGuard::NoteVetoDropped(3);
+    CoopNativeGuard::NoteVetoDropped(0);   // outside 1-16: nothing
+    CoopNativeGuard::NoteVetoDropped(17);
+    auto lines = CoopNativeGuard::TakeRefusedLines();
+    REQUIRE(lines.size() == 3);  // the 1st, 600th and 1200th
+    CHECK(lines[0] == "native player: P3's copy's Player vote on an event dropped (it would have held our NPC/chest "
+                      "event; 1 time)");
+    CHECK(lines[1].find("600 times") != std::string::npos);
+    CHECK(lines[2].find("1200 times") != std::string::npos);
+    CoopNativeGuard::ClearAll();
+    CoopNativeGuard::NoteVetoDropped(3);
+    lines = CoopNativeGuard::TakeRefusedLines();
+    REQUIRE(lines.size() == 1);
+    CHECK(lines[0].find("1 time)") != std::string::npos);
+}

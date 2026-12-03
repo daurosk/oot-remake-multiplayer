@@ -980,6 +980,8 @@ void Director::NewFrame(Guest& guest, std::uint64_t now_ms) {
                 Say("P" + std::to_string(slot.number) + " gone (" +
                     (have_state ? "state " + std::to_string(state) : std::string("no actor")) +
                     ")");
+                // native-veto: its table is no copy's from this step (the game may reuse the address at once).
+                CoopNativeGuard::Clear(slot.number);
                 slot.phase = Phase::idle;
                 slot.actor = 0;
                 slot.ocarina_hand = {};  // its bind block is freed with it
@@ -1333,6 +1335,10 @@ void Director::NewFrame(Guest& guest, std::uint64_t now_ms) {
                 if (have_state && !Gone(state)) {
                     Abandon(slot, guest, now_ms, "its delete did not finish");  // asked again until gone
                 }
+                // native-veto (design-native-veto section 3): a copy being deleted stays listed while its body
+                // lingers (its veto vote dropped, patch 0053's contact queries kept off it); it is Cleared on THIS
+                // step, the one the Director sees it gone, so no later step finds a freed table listed.
+                CoopNativeGuard::Clear(slot.number);
                 slot.phase = Phase::idle;
                 slot.actor = 0;
                 slot.ocarina_hand = {};  // its bind block is freed with it
@@ -5927,6 +5933,7 @@ void Director::Abandon(Slot& slot, Guest& guest, std::uint64_t now_ms, const cha
                        ReadValue(guest, actor + addr::kActorState, state) && !Gone(state);
     slot.taken = 0;
     slot.actor = 0;
+    CoopNativeGuard::Clear(slot.number);  // native-veto: the slot has no actor from here (freed or a stray)
     if (!alive) {
         return;
     }

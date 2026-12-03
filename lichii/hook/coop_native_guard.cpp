@@ -27,6 +27,7 @@ void ClearStarter(std::size_t i) {
 std::mutex g_refused_mutex;
 std::map<std::pair<std::uint8_t, std::string>, std::uint64_t> g_refused;  // (player, event) -> refusals
 std::vector<std::string> g_refused_lines;
+std::uint64_t g_veto_dropped[kSlots] = {};  // (under g_refused_mutex) per player, since the last ClearAll
 
 }  // namespace
 
@@ -52,6 +53,8 @@ void ClearAll() {
         Word(i).store(0, std::memory_order_relaxed);
         ClearStarter(i);
     }
+    std::lock_guard lock(g_refused_mutex);
+    for (std::uint64_t& n : g_veto_dropped) n = 0;
 }
 
 bool IsCopy(std::uint64_t table) {
@@ -60,6 +63,24 @@ bool IsCopy(std::uint64_t table) {
         if (Word(i).load(std::memory_order_relaxed) == table) return true;
     }
     return false;
+}
+
+std::uint8_t CopyOf(std::uint64_t table) {
+    if (table == 0) return 0;
+    for (std::size_t i = 0; i < kSlots; ++i) {
+        if (Word(i).load(std::memory_order_relaxed) == table) return static_cast<std::uint8_t>(i + 1);
+    }
+    return 0;
+}
+
+void NoteVetoDropped(std::uint8_t number) {
+    if (number < 1 || number > kSlots) return;
+    std::lock_guard lock(g_refused_mutex);
+    const std::uint64_t n = ++g_veto_dropped[number - 1u];
+    if (n != 1 && n % kRefusedEvery != 0) return;
+    g_refused_lines.push_back("native player: P" + std::to_string(number) +
+                              "'s copy's Player vote on an event dropped (it would have held our NPC/chest event; " +
+                              std::to_string(n) + (n == 1 ? " time)" : " times)"));
 }
 
 const std::uint64_t* Words() { return g_words; }

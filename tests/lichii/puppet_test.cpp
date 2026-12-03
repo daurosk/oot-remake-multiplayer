@@ -18,6 +18,7 @@
 #include "coop/net/client.hpp"
 #include "coop_fairy.h"
 #include "coop_lift_player.h"
+#include "coop_native_guard.h"
 #include "coop_move_probe.h"
 #include "coop_pose.h"
 #include "coop_callers.h"
@@ -3307,6 +3308,67 @@ TEST_CASE("native player: Player_Child is created, then left alone and only watc
         }
     }
     CHECK(deleted);
+}
+
+// design-native-veto section 3 (carry-design-a 12:13): a remote copy's table stays listed while its delete runs (its
+// lingering body's event veto vote stays dropped, patch 0053's queries stay off it) and is Cleared on the very
+// Director step that sees the actor gone, so no later step finds a freed table listed (a Player made at that address,
+// our Link or a local co-op player, keeps its vote).
+TEST_CASE("native player: a copy's table is listed until the Director sees it gone, then cleared on that step") {
+    CoopNativeGuard::ClearAll();
+    Game g;
+    Director d;
+    constexpr std::uint64_t kParts = 0x500000000;
+    d.SetInput(Wants({At(1, 3, 0, 0, "Player_Child")}));
+    auto calls = Frame(d, g, 100);
+    REQUIRE(calls.size() == 2);
+    g.Spawn(calls[1].x[3]);
+    CHECK(Frame(d, g, 200).size() == 1);  // the take
+    g.guest.Map(kParts, 0x1000);
+    g.guest.Set(kActor + addr::kActorParts, kParts);
+    for (std::uint64_t t = 210; t < 300; t += 33) CHECK(Frame(d, g, t).empty());
+    REQUIRE(d.Slots()[0].phase == Phase::live);
+    CHECK(CoopNativeGuard::IsCopy(kParts));  // a remote real Player: listed
+
+    // Gone from the plan: the delete is asked, and while the game still has the body it stays listed.
+    d.SetInput(Wants({}));
+    bool deleted = false;
+    std::uint64_t t = 300;
+    for (; t < 300 + 2 * Director::kLeaveGraceMs && !deleted; t += 100) {
+        for (const Call& c : Frame(d, g, t)) deleted = deleted || c.function == kBase + addr::kRequestDelete;
+    }
+    REQUIRE(deleted);
+    REQUIRE(d.Slots()[0].phase == Phase::deleting);
+    CHECK(Frame(d, g, t).empty());
+    CHECK(CoopNativeGuard::IsCopy(kParts));
+
+    // The game is done with it: cleared on this very step (not only by the native player's next frame).
+    g.guest.Set(kActor + addr::kActorState, std::uint32_t{8});
+    Frame(d, g, t + 100);
+    CHECK(d.Slots()[0].phase == Phase::idle);
+    CHECK_FALSE(CoopNativeGuard::IsCopy(kParts));
+    CoopNativeGuard::ClearAll();
+}
+
+TEST_CASE("native player: a live copy seen gone without a delete (a load freed it) is cleared on that step") {
+    CoopNativeGuard::ClearAll();
+    Game g;
+    Director d;
+    constexpr std::uint64_t kParts = 0x500000000;
+    d.SetInput(Wants({At(1, 3, 0, 0, "Player_Child")}));
+    auto calls = Frame(d, g, 100);
+    REQUIRE(calls.size() == 2);
+    g.Spawn(calls[1].x[3]);
+    CHECK(Frame(d, g, 200).size() == 1);
+    g.guest.Map(kParts, 0x1000);
+    g.guest.Set(kActor + addr::kActorParts, kParts);
+    for (std::uint64_t t = 210; t < 300; t += 33) CHECK(Frame(d, g, t).empty());
+    REQUIRE(CoopNativeGuard::IsCopy(kParts));
+    g.guest.Set(kActor + addr::kActorState, std::uint32_t{9});
+    Frame(d, g, 333);
+    CHECK(d.Slots()[0].phase != Phase::live);
+    CHECK_FALSE(CoopNativeGuard::IsCopy(kParts));
+    CoopNativeGuard::ClearAll();
 }
 
 TEST_CASE("native player: the planner asks for Player_<Age> only with the switch") {

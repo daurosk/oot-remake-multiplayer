@@ -46,6 +46,7 @@
 #include "hos_coop_equip_skip.h"
 #include "hos_coop_pose_slot.h"
 #include "hos_coop_crawl_camera.h"
+#include "hos_coop_event_veto.h"
 #include "hos_coop_attention_pick.h"
 #include "hos_coop_crawl_turn.h"
 #include "hos_coop_steer_move.h"
@@ -1405,6 +1406,31 @@ TEST_CASE("hookshot: the camera switcher (patch 0064, cam-shake-0131) is one row
     const std::string crawl_camera = body.substr(a, b - a);
     CHECK(crawl_camera.find("Fetch32(") == std::string::npos);
     CHECK(crawl_camera.find("Write(") == std::string::npos);
+}
+
+TEST_CASE("hookshot: the Player's event veto slot (patch 0069, native-veto) is one row after the event request's, a copy's vote is dropped there") {
+    const std::string patch = ReadFile(kRepo / "hookshot" / "patches" / "0069-coop-event-veto.patch");
+    CHECK(NewFile(patch, "host/hos_coop_event_veto.h") == ReadFile(kRepo / "hookshot" / "src" / "hos_coop_event_veto.h"));
+    // main+0xe559b0's first words, from dump/main.plain (text at file offset 0x100): pacibsp; sub sp, sp, #0x30;
+    // stp x29, x30, [sp, #0x10]; stp x20, x19, [sp, #0x20]; add x29, sp, #0x10; mov x20, x0 (x0 the Player component).
+    CHECK(patch.find("+    (45, 0xe559b0, (0xd503237f, 0xd100c3ff, 0xa9017bfd, 0xa9024ff4, 0x910043fd, 0xaa0003f4)),") !=
+          std::string::npos);
+    CHECK(patch.find("     (3, 0xd7a820,") != std::string::npos);  // after 0005's row 3 (0066/0067 add after 40/41)
+    CHECK(HOS_COOP_WRAP_EVENT_VETO == 45);  // 42 (0066), 43/44 (0067) taken; in the hello's 64 bits
+    const std::string module = ReadFile(kRepo / "hookshot" / "src" / "coop_hookshot.cpp");
+    const std::size_t from = module.find("if (id == HOS_COOP_WRAP_EVENT_VETO) {");
+    REQUIRE(from != std::string::npos);
+    const std::size_t to = NextWrapBranch(module, from);
+    REQUIRE(to != std::string::npos);
+    const std::string branch = module.substr(from, to - from);
+    // Only a listed copy's vote is dropped (answered 0, the game's function not run); our Link's table is passed so
+    // its vote is never dropped; every other Player runs the game's own answer.
+    CHECK(branch.find("CoopNativeGuard::DropVetoVote(read, x[0], local_table)") != std::string::npos);
+    CHECK(branch.find("x[0] = 0;") != std::string::npos);
+    CHECK(branch.find("return 1;") != std::string::npos);
+    CHECK(branch.find("CoopObjects::OurLinkActor()") != std::string::npos);
+    // Counted in the 'calls per wrap id' line (ids up to 63).
+    CHECK(module.find("std::array<std::atomic<std::uint64_t>, 64> g_wrap_entry_calls{};") != std::string::npos);
 }
 
 TEST_CASE("hookshot: the per-player hook finds Link by his components, not slot 100's fixed offset (patch 0065, puppet-split-423-2)") {

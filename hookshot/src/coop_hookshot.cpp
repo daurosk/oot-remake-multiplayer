@@ -167,6 +167,7 @@
 #include "hos_coop_equip_skip.h"
 #include "hos_coop_pose_slot.h"
 #include "hos_coop_crawl_camera.h"
+#include "hos_coop_event_veto.h"
 #include "hos_coop_local_layers.h"
 #include "hos_coop_navi_glow.h"
 #include "coop_navi_glow.h"
@@ -203,7 +204,7 @@ namespace {
 const HosCoopApi* g_api = nullptr;
 std::string g_build;
 std::atomic<bool> g_on{false};  // (read on the game's threads by the world hooks)
-std::array<std::atomic<std::uint64_t>, 40> g_wrap_entry_calls{};   // (rows 368/369 probe: phase 0 calls per wrap id)
+std::array<std::atomic<std::uint64_t>, 64> g_wrap_entry_calls{};   // (rows 368/369 probe: phase 0 calls per wrap id)
 // Original game (coop_original.h): the module off, Hookshot's F1 menu with the switch's tab alone.
 std::atomic<bool> g_original_on{false};
 std::mutex g_original_mutex;
@@ -2929,6 +2930,10 @@ int World(std::uint32_t event, std::uint64_t a, std::uint64_t b) {
                      WrapIn(HOS_COOP_WRAP_CRAWL_CAMERA)
                          ? "wrapped (a downed Link's Crawl view is set on the game's thread)"
                          : "not wrapped in this hookshot.exe (patch 0064): no Crawl view for a downed Link");
+            LOG_INFO(Core, "coop: native player: the Player's event veto vote {}",
+                     WrapIn(HOS_COOP_WRAP_EVENT_VETO)
+                         ? "wrapped (another player's copy never holds our NPC talks, signs and chests)"
+                         : "not wrapped in this hookshot.exe (patch 0069): a native copy refuses our NPC talks and chests");
             LOG_INFO(Core, "coop: world hooks: hookshot.exe has level {} (this module {}), wraps {:#x}{}", level.version,
                      HOS_COOP_WORLD_VERSION, level.wraps,
                      level.version < HOS_COOP_WORLD_VERSION ? ": an older Hookshot build, some hooks are missing" : "");
@@ -3552,6 +3557,27 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
             if (named) {
                 named = false;
                 CoopLiveEvents::TheGameRequests().Push(name, x[0] != 0);
+            }
+        }
+        return 0;
+    }
+    if (id == HOS_COOP_WRAP_EVENT_VETO) {
+        // design-native-veto (patch 0069, hos_coop_event_veto.h): a Player's slot on the event manager's veto signal
+        // (x0 the Player component, x1 the event argument), called for every Player before an NPC talk, sign or
+        // chest; one "busy" refuses it. A remote native copy's Player (CoopNativeGuard lists its table) answers
+        // "not busy" here and the game's function is not run: its state is its player's in THEIR game and must not
+        // decide our events. Our Link (never dropped, even if listed), a local co-op player and every solo game get
+        // the game's own answer. Phase 1: nothing.
+        if (phase == 0) {
+            const auto read = [](std::uint64_t a, void* out, std::size_t n) { return CoopRuntime::Read(a, out, n); };
+            std::uint64_t local_table = 0;
+            if (const auto link = CoopObjects::OurLinkActor()) {
+                CoopRuntime::Read(*link + CoopNativeGuard::kActorTable, &local_table, sizeof local_table);
+            }
+            if (const std::uint8_t copy = CoopNativeGuard::DropVetoVote(read, x[0], local_table)) {
+                CoopNativeGuard::NoteVetoDropped(copy);
+                x[0] = 0;
+                return 1;
             }
         }
         return 0;

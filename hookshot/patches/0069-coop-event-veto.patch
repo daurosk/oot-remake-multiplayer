@@ -1,0 +1,75 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: coop-fetch <coop-fetch@localhost>
+Date: Thu, 3 Dec 2026 12:00:00 +0000
+Subject: [PATCH] Co-op event veto: the Player's veto vote to the module
+
+One more wrapped game function in patch 0005's table
+(nx2/coop_world_wraps.py WRAPS; its id in host/hos_coop_event_veto.h),
+for oot-remake-multiplayer's native Player (reports/design-native-veto.md):
+- 45: main+0xe559b0, the Player component's slot on the event
+  manager's veto signal (main+0x4e947c0; x0 the Player component, x1
+  the event argument). The manager's main+0xd7afa0 calls every slot
+  and refuses an NPC talk, sign or chest when any answers "busy"; every
+  Player votes, so another player's parked or busy native copy refused
+  every such event in our game.
+The module answers 0 ("not busy") at phase 0 for a remote copy's
+Player only; our Link, a local co-op player and every solo game get
+the game's own answer. The row goes after 0005's row 3 (the event
+request), not at the table's end. Nothing else changes: the wrap
+machinery, the checks (build id, first words) and the hello's bits are
+0005's.
+---
+ host/hos_coop_event_veto.h | 25 +++++++++++++++++++++++
+ nx2/coop_world_wraps.py    |  4 ++++
+ 2 files changed, 29 insertions(+)
+ create mode 100644 host/hos_coop_event_veto.h
+
+diff --git a/host/hos_coop_event_veto.h b/host/hos_coop_event_veto.h
+new file mode 100644
+index 0000000..0000000
+--- /dev/null
++++ b/host/hos_coop_event_veto.h
+@@ -0,0 +1,25 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later
++   The Player's vote on the game's event veto, on Hookshot (oot-remake-multiplayer, reports/design-native-veto.md:
++   another player's native copy never holds our NPC talks, signs and chests).
++
++   One wrapped game function more in the one wrap table (patch 0005's nx2/coop_world_wraps.py WRAPS; the id is in the
++   one wrap space of hos_coop_world.h). Patch 0069 adds its row and this file (Hookshot's host/hos_coop_event_veto.h
++   is the same file). The module's hos_coop_wrap gets it; Hookshot announces it in HOS_COOP_WORLD_HELLO's bits. The row:
++     (45, 0xe559b0, (0xd503237f, 0xd100c3ff, 0xa9017bfd, 0xa9024ff4, 0x910043fd, 0xaa0003f4)),
++   Plain C. */
++#ifndef HOS_COOP_EVENT_VETO_H
++#define HOS_COOP_EVENT_VETO_H
++
++/* main+0xe559b0: the Player component's slot on the event manager's veto signal (main+0x4e947c0, connected by the
++   Player's constructor main+0x11a6ef0 through main+0xecd160; x0 the Player component, x1 the event argument; no
++   direct caller). Its answer is "this Player is busy" (main+0x6a81f0(comp, 1)). The manager's main+0xd7afa0 calls
++   every slot under the signal's lock and refuses an NPC talk, sign or chest if ANY slot answers true, so every
++   Player in the game votes: our Link and each native copy of another player. A parked copy (500 m up, gravity 0)
++   or a busy shown copy answered "busy" and every such event in our game was refused (probe v6, lane 2: 2 slots with
++   the native Player on, the copy's refusing; 1 slot with it off, the talk taken). At phase 0, for a Player whose
++   component table [[x0+0x18]+0x270] CoopNativeGuard lists (a remote copy), the module answers 0 ("not busy") and
++   the game's function is not run; every other Player (our Link, a local co-op player, any solo game) gets the
++   game's own answer. Every other call: one read. */
++#define HOS_COOP_WRAP_EVENT_VETO 45u
++
++#endif
+diff --git a/nx2/coop_world_wraps.py b/nx2/coop_world_wraps.py
+index 0000000..0000000 100644
+--- a/nx2/coop_world_wraps.py
++++ b/nx2/coop_world_wraps.py
+@@ -29,6 +29,10 @@ WRAPS = (
+     # oot_patches.py adds a line at this function's head (the opening skip): that edits the function's own text, which
+     # a wrap leaves as it is, so both hold
+     (3, 0xd7a820, (0xb940b808, 0x37580808, 0xd503237f, 0xd10103ff)),   # ldr w8, [x0, #0xb8]; tbnz; pacibsp; sub sp
++    # HOS_COOP_WRAP_EVENT_VETO (patch 0069): the Player component's slot on the event manager's veto signal (x0 the
++    # Player component, x1 the event argument; no direct caller). One "busy" refuses an NPC talk, sign or chest. For a
++    # remote native copy's Player the module answers 0 ("not busy") at phase 0 (return 1); every other Player runs it
++    (45, 0xe559b0, (0xd503237f, 0xd100c3ff, 0xa9017bfd, 0xa9024ff4, 0x910043fd, 0xaa0003f4)),  # pacibsp; sub sp, sp, #0x30; stp x29, x30, [sp, #0x10]; stp x20, x19, [sp, #0x20]; add x29, sp, #0x10; mov x20, x0
+     # HOS_COOP_WRAP_BRAIN_VERB (patch 0013): a BSA component's brain verb is set (13 callers: the AI node
+     # OneShotBSABrainVerbSetter, the plug setter, death, events). x0 the BSA, w1 the verb, w2 force, x3 the asking node.
+     # A boss's phase: the module sends the owner's and puts it into the other games' copies of that boss
+-- 
+2.56.0.windows.4
+

@@ -75,6 +75,33 @@ std::uint8_t RequestStarter(const Read& read, std::uint64_t arg) {
     return 0;
 }
 
+// design-native-veto: the event manager's veto signal (main+0x4e947c0) asks every Player's slot main+0xe559b0
+// "is this Player busy" before an NPC talk, sign or chest, and refuses the event if ANY answers true. A remote copy
+// (parked 500 m up, or busy as its player is in THEIR game) answered "busy", so every such event in our game was
+// refused (probe v6, lane 2). Hookshot wrap HOS_COOP_WRAP_EVENT_VETO (patch 0069) asks this at phase 0 with x0, the
+// Player component that connected the slot: [comp + kCompActor] is its actor, [actor + kActorTable] its component
+// table. The player (1-16) whose listed copy's Player this is, so its vote is dropped (answered "not busy"); 0 keeps
+// the game's own answer: a failed read, a 0 table, a table nobody lists, and ALWAYS our own Link's table
+// `local_table` (carry-design-a 12:13: even if listed by a reuse slip, our Link's vote is never silenced). A copy being
+// deleted stays listed until the Director sees it gone (coop_puppet.cpp), so its lingering body's vote is dropped
+// too. Any thread, nothing allocated.
+inline constexpr std::uint64_t kCompActor = 0x18;
+inline constexpr std::uint64_t kActorTable = 0x270;
+// The listed slot (1-16) whose word is `table`, 0 when none (0 never is). Any thread.
+std::uint8_t CopyOf(std::uint64_t table);
+template <typename Read>
+std::uint8_t DropVetoVote(const Read& read, std::uint64_t comp, std::uint64_t local_table) {
+    if (comp == 0) return 0;
+    std::uint64_t actor = 0;
+    std::uint64_t table = 0;
+    if (!read(comp + kCompActor, &actor, sizeof actor) || actor == 0) return 0;
+    if (!read(actor + kActorTable, &table, sizeof table) || table == 0 || table == local_table) return 0;
+    return CopyOf(table);
+}
+// One log line for a dropped vote: the first of each player's (since the last ClearAll), then every kRefusedEvery-th;
+// taken with the refusals (TakeRefusedLines). Any thread (the same short lock).
+void NoteVetoDropped(std::uint8_t number);
+
 // The wrap's refusals, for the log (the native player's frame takes them): the first of each player's event name,
 // then every kRefusedEvery-th. Any thread (a short lock of our own; nothing the game waits on).
 inline constexpr std::uint64_t kRefusedEvery = 600;

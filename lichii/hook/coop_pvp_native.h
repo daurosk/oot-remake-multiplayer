@@ -95,6 +95,22 @@ inline bool OnlyPvpDiffers(std::string_view a, std::string_view b) {
     return a != b && (PvpActor(a) == b || PvpActor(b) == a);
 }
 
+// Row 445 (owner 0.13.1: a player who died went invisible for about a second on the other screen): a downed or
+// revived player's copy changes only its PvP mode (OnlyPvpDiffers). Deleting it and creating the other actor left
+// no copy drawn from the delete until the new one was spawned and shown (owner log 12-03: "P2 is down" -> "P2
+// deleted (state 7)" -> "CoopPuppet_Child_Red_Carry spawned after 101 ms", and back on "P2 is up"). So a live puppet
+// or look donor (not a real Player: its donor stands in while it is re-made) keeps its actor drawn while the wanted
+// one is made hidden and swapped in on one frame (Director::FreshCopies, row 408), unless it is lifted or holding
+// (RemakeNow's hold) or that swap already gave up.
+inline bool KindSwapNow(bool only_pvp_differs, bool live_same_scene, bool real_player, bool lifted_or_holding,
+                        bool gave_up) {
+    return only_pvp_differs && live_same_scene && !real_player && !lifted_or_holding && !gave_up;
+}
+// A spare that is not live, parked and dressed in time (its create refused or lost) gives the swap up: the copy is
+// then re-made the old way, so it never stays in the wrong mode (a downed player still hittable). ~5 s at 60 fps.
+inline constexpr std::uint32_t kKindSwapMaxFrames = 300;
+inline bool KindSwapGivesUp(std::uint32_t frames) { return frames >= kKindSwapMaxFrames; }
+
 // The pack's manifest says "pvp": true (build.py --puppet-pvp). Each actor's own "pvp" entry is an object,
 // never true, so every "pvp" key is looked at.
 inline bool PackHasPvp(std::string_view manifest) {

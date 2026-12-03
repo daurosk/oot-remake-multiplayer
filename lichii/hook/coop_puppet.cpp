@@ -1229,8 +1229,12 @@ void Director::NewFrame(Guest& guest, std::uint64_t now_ms) {
                     }
                 }
             } else if (const Target* t = Wanted(slot.number);
-                       t != nullptr && state == addr::kStatePresent && t->actor == slot.actor_name &&
-                       input_.scene == slot.scene) {
+                       t != nullptr && state == addr::kStatePresent &&
+                       (t->actor == slot.actor_name || KindSwapping(slot)) && input_.scene == slot.scene) {
+                // Row 445: a copy whose PvP mode swap is under way is still its player's shown copy: drawn and
+                // following them until the spare is swapped in. Only the mode it no longer has is not given out:
+                // a downed player's old _Pvp copy is no target or hitter for those frames.
+                const bool kind_left = t->actor != slot.actor_name && !CoopPvpNative::IsPvpActor(t->actor);
                 if (t->show != slot.shown) {
                     if (slot.shown == Show::hide) {
                         slot.meter_skip = true;  // issue 194: it was parked, not drawn
@@ -1250,7 +1254,7 @@ void Director::NewFrame(Guest& guest, std::uint64_t now_ms) {
                     SeenPuppetActor(slot.actor_name, perceived_.load())) {
                     seen_actors[owner] = slot.actor;  // row 177: LiveSeenActor
                 }
-                if (CoopPvpNative::IsPvpActor(slot.actor_name)) {
+                if (CoopPvpNative::IsPvpActor(slot.actor_name) && !kind_left) {
                     // phase 4: LivePvpActor (a puppet: shown or held, any show). rc17 (native-pvp-0130, review-c123-34):
                     // a look donor counts for its player only while it is drawn (it stands in for the parked real
                     // Player); a parked donor is never hit, so the shown twin (above) keeps it.
@@ -1814,14 +1818,17 @@ std::optional<Call> Director::Next(Slot& slot, Guest& guest, std::uint64_t now_m
         // carry-fable S2: our real Link rides the seat on the copy of the player carrying it; a copy that goes
         // (deleted, re-made, its player gone) lets it off first.
         if (!slot.native) {
-            const bool going = t == nullptr || t->actor != slot.actor_name || input_.scene != slot.scene || slot.remake;
+            // (row 445: a PvP mode swap under way keeps this actor drawn until its spare is swapped in: not going yet)
+            const bool going = !KindSwapping(slot) &&
+                               (t == nullptr || t->actor != slot.actor_name || input_.scene != slot.scene || slot.remake);
             if (auto c = SeatRideCall(slot, guest, going)) return c;
             // Off and unbound first (asked again): never a delete under a Rider that is pending or riding (P0).
             if (going && slot.seat_ride.HoldsDelete()) return std::nullopt;
         }
         // Phase 4: a copy lifted by our Link or holding something keeps its plain or _Pvp actor until that
         // ends; the re-make would drop what it carries (CoopPvpNative::RemakeNow).
-        if (!PvpHold(slot, t, input_.scene) && (t == nullptr || t->actor != slot.actor_name ||
+        // Row 445: a PvP mode change (downed / up again) keeps this actor drawn while its spare is made (FreshCopies).
+        if (!PvpHold(slot, t, input_.scene) && !KindSwapping(slot) && (t == nullptr || t->actor != slot.actor_name ||
                                                  input_.scene != slot.scene || slot.remake)) {
             // lift-hot-model: a copy our Link's Lifter holds is let go by the game before it is deleted.
             if (LetGoFirst(slot, guest, false, "deleted")) {
@@ -5076,7 +5083,9 @@ void Director::FreshCopies() {
     for (auto& old : slots_) {
         if (!old.fresh_old) continue;
         const Target* t = Wanted(static_cast<std::uint8_t>(old.number - kFreshBase));
-        if (t == nullptr || t->actor != old.actor_name ||
+        // (row 445: after a PvP mode swap the old actor is the other mode's: still that copy's, parked the same way)
+        if (t == nullptr ||
+            (t->actor != old.actor_name && !CoopPvpNative::OnlyPvpDiffers(t->actor, old.actor_name)) ||
             CoopLiftPlayer::FreshOldGoes(old.fresh_frames, old.body && old.body_move)) {
             old.fresh_old = false;  // (no target from here: deleted, parked out of sight)
             continue;
@@ -5084,6 +5093,7 @@ void Director::FreshCopies() {
         ++old.fresh_frames;
         Target s = *t;  // parked under where the copy is (no sounds: the fresh one plays them)
         s.number = old.number;
+        s.actor = old.actor_name;  // (its own actor: a target for another one would delete it where it is drawn)
         s.show = Show::hide;
         s.why = "the lifted copy swapped out, parked before its delete (row 423)";
         s.sounds.clear();
@@ -5092,10 +5102,29 @@ void Director::FreshCopies() {
         input_.targets.push_back(std::move(s));
     }
     for (auto& slot : slots_) {
-        if (slot.number >= kFreshBase || !slot.lift_fresh) continue;
+        if (slot.number >= kFreshBase) continue;
         const Target* t = Wanted(slot.number);
-        if (t == nullptr || slot.phase != Phase::live || slot.actor == 0 || t->actor != slot.actor_name ||
-            input_.scene != slot.scene) {
+        // Row 445: a live copy whose player was downed or is up again wants the other PvP mode's actor: made hidden
+        // here and swapped in on one frame, as a lift's fresh copy is (no frame without the copy drawn).
+        const bool live_here = t != nullptr && slot.phase == Phase::live && slot.actor != 0 && input_.scene == slot.scene;
+        const bool only_pvp = t != nullptr && CoopPvpNative::OnlyPvpDiffers(t->actor, slot.actor_name);
+        if (!only_pvp) slot.kind_gave_up = false;
+        const bool kind = CoopPvpNative::KindSwapNow(only_pvp, live_here && !slot.remake, slot.native,
+                                                     t != nullptr && CopyBusy(slot.number, *t), slot.kind_gave_up);
+        if (kind && !slot.kind_fresh) {
+            slot.kind_frames = 0;
+            Say("P" + std::to_string(slot.number) + " PvP mode change (" + slot.actor_name + " -> " + t->actor +
+                "): the new copy is made hidden and swapped in on one frame, this one drawn until then (row 445)");
+        }
+        slot.kind_fresh = kind;
+        if (kind && CoopPvpNative::KindSwapGivesUp(++slot.kind_frames)) {
+            slot.kind_fresh = false;
+            slot.kind_gave_up = true;  // (re-made the old way: Next deletes it and creates the wanted one)
+            Say("P" + std::to_string(slot.number) + " PvP mode change: its spare was not ready in " +
+                std::to_string(slot.kind_frames) + " frames, re-made instead (row 445)");
+        }
+        if (!slot.lift_fresh && !slot.kind_fresh) continue;
+        if (!live_here || (!slot.kind_fresh && t->actor != slot.actor_name)) {
             slot.lift_fresh = false;
             continue;
         }
@@ -5106,7 +5135,7 @@ void Director::FreshCopies() {
         }
         if (spare != nullptr) {
             const bool parked = spare->phase == Phase::live && spare->actor != 0 && spare->shown == Show::hide &&
-                                spare->actor_name == slot.actor_name && spare->scene == slot.scene;
+                                spare->actor_name == t->actor && spare->scene == slot.scene;  // (row 445: the wanted one)
             spare->fresh_frames = parked ? spare->fresh_frames + 1 : 0;
             if (CoopLiftPlayer::FreshSwapNow(true, parked, spare->fresh_frames, spare->worn == slot.worn)) {
                 const std::uint64_t old_actor = slot.actor;
@@ -5114,11 +5143,15 @@ void Director::FreshCopies() {
                 std::swap(slot.number, spare->number);  // (each number keeps its own: only the actors trade places)
                 slot.lift_fresh = false;
                 slot.fresh_frames = 0;
+                slot.kind_fresh = false;
+                slot.kind_gave_up = false;
                 spare->lift_fresh = false;
+                spare->kind_fresh = false;  // (row 445)
                 spare->fresh_old = true;  // (parked out of sight from this frame, then deleted: FreshOldGoes)
                 spare->fresh_frames = 1;  // this frame is the first: parked now (row 423: never drawn beside the fresh one)
                 Target o = *t;
                 o.number = spare->number;
+                o.actor = spare->actor_name;  // (row 445: the old mode's actor after a PvP mode swap)
                 o.show = Show::hide;
                 o.why = "the lifted copy swapped out, parked before its delete (row 423)";
                 o.sounds.clear();
@@ -5134,7 +5167,8 @@ void Director::FreshCopies() {
         Target s = *t;  // (copied before the push: `t` points into the targets)
         s.number = spare_number;
         s.show = Show::hide;
-        s.why = "fresh copy after a lift, hidden until swapped in (row 408)";
+        s.why = slot.kind_fresh ? "PvP mode change, hidden until swapped in (row 445)"
+                                : "fresh copy after a lift, hidden until swapped in (row 408)";
         s.sounds.clear();
         s.donor.clear();
         s.native_parked = false;

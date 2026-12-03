@@ -172,6 +172,8 @@ struct LocalGames {
     int running = 0;        // this PC's games that run, this one included (0: not counted)
     int joined = 0;         // the players in this game's session, this one included
     bool starting = false;  // the launcher is starting games now
+    bool restart = false;   // row 446: Start restarts this game first (started alone: its picture keeps the shape it
+                            // started with), with its part of the screen's shape; asks a second press
     std::string note;       // what the last start did ("" nothing yet)
     std::string problem;    // the launcher's one problem line ("" none): the Start row's help says it first
     bool operator==(const LocalGames&) const = default;

@@ -62,10 +62,19 @@ std::string ResultNote(const Result& r);
 // A join password for a session of this PC only: 12 letters and digits from `seed`.
 std::string NewPassword(std::uint64_t seed);
 
+// Row 446: whether this game (game 1) restarts at Start to fill its part of the screen. A game's picture shape is read
+// once, at its start (Hookshot patch 0047: HOS_ASPECT / HOS_OUTPUT_RES), and the kit gives it only to the games it
+// starts for a local session (scripts\local-coop.ps1 Set-KitLocalEnvironment, which also sets OOT_COOP_LOCAL_HOST for
+// game 1). A game started alone has neither: the games the page starts fill their part, this one kept bars in its own.
+// `aspect` and `local_host` are those two variables (nullptr: not set).
+bool RestartWanted(const char* aspect, const char* local_host);
+
 // The command line that runs the launcher (UTF-8; the OS part widens it): powershell with the script and its
-// arguments, each quoted.
+// arguments, each quoted. `restart`: -Restart, the launcher closes this game (host_pid) and starts it again with its
+// part's shape into the same session before the others (local-coop.ps1 Add-KitLocalCoop).
 std::string CommandLine(const std::filesystem::path& kit, const std::filesystem::path& exe, int players,
-                        const Session& session, std::uint32_t host_pid, const std::filesystem::path& result);
+                        const Session& session, std::uint32_t host_pid, const std::filesystem::path& result,
+                        bool restart = false);
 
 // --- The OS part (coop_local_start_os.cpp; Windows only, elsewhere none) ---
 // Whether this game can start the others: Windows, a kit with the launcher, game 1 (not an extra game, not a Nucleus
@@ -80,7 +89,9 @@ bool PortFree(std::uint16_t port);
 // game's window).
 std::filesystem::path ThisExe();
 std::uint32_t ThisPid();
-// Runs the command line with no window; false when it did not start.
-bool Launch(const std::string& command_line);
+// Runs the command line with no window, outside this game's job; false when it did not start. A job that does not let
+// it out: `in_job_line` instead when given (row 446: the restart's launcher must outlive this game, so inside a job,
+// which may end it with this game, it runs without -Restart), else command_line inside the job.
+bool Launch(const std::string& command_line, const std::string& in_job_line = {});
 
 }  // namespace CoopLocalStart

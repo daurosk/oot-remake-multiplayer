@@ -115,7 +115,7 @@ std::uint32_t ThisPid() {
     return static_cast<std::uint32_t>(GetCurrentProcessId());
 }
 
-bool Launch(const std::string& command_line) {
+bool Launch(const std::string& command_line, const std::string& in_job_line) {
     std::wstring cmd = Wide(command_line);
     STARTUPINFOW si{};
     si.cb = sizeof si;
@@ -127,6 +127,7 @@ bool Launch(const std::string& command_line) {
                                    CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB, nullptr,
                                    nullptr, &si, &pi);
     if (!ok) {   // (a job that does not allow breaking away: started inside it)
+        if (!in_job_line.empty()) cmd = Wide(in_job_line);   // (row 446: no restart from inside the job)
         if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP,
                             nullptr, nullptr, &si, &pi)) {
             return false;
@@ -157,7 +158,7 @@ std::filesystem::path ThisExe() {
 std::uint32_t ThisPid() {
     return 0;
 }
-bool Launch(const std::string&) {
+bool Launch(const std::string&, const std::string&) {
     return false;
 }
 

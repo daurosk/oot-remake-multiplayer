@@ -660,6 +660,54 @@ TEST_CASE("pause tab: Local co-op from the game: pick how many games, Start host
     for (const auto& row : m.view().rows) CHECK(row.name.size() + row.value.size() <= 46);
 }
 
+TEST_CASE("pause tab: Local co-op: row 446: a game started alone asks a second press, as it restarts to fill its part") {
+    Menu m;
+    m.Show(CoopTitleMenu::Options{});
+    LocalGames l;
+    l.offered = true;
+    l.running = 1;
+    l.restart = true;
+    m.SetLocal(l);
+    m.Open(Page::kLocal);
+    SelectRow(m, "Start the games");
+    CHECK(SelectedValue(m).empty());
+    CHECK(m.view().help.find("Save first") != std::string::npos);
+    m.Press(Input::kDecide);   // (the first press only asks)
+    CHECK_FALSE(m.TakeRequest());
+    CHECK(SelectedValue(m) == "Press again");
+    m.Press(Input::kDown);     // (moving away forgets it)
+    m.Press(Input::kUp);
+    SelectRow(m, "Start the games");
+    CHECK(SelectedValue(m).empty());
+    m.Press(Input::kDecide);
+    CHECK_FALSE(m.TakeRequest());
+    m.Press(Input::kDecide);   // (the second press starts)
+    auto r = m.TakeRequest();
+    REQUIRE(r);
+    CHECK(r->kind == Request::Kind::kLocalStart);
+    CHECK(r->text == "2");
+    for (const auto& row : m.view().rows) CHECK(row.name.size() + row.value.size() <= 46);
+    // a game the kit started (no restart): one press, as before; and a local session's Start missing games: one press
+    Menu k;
+    k.Show(CoopTitleMenu::Options{});
+    LocalGames n;
+    n.offered = true;
+    n.running = 1;
+    k.SetLocal(n);
+    k.Open(Page::kLocal);
+    SelectRow(k, "Start the games");
+    CHECK(k.view().help.find("Save first") == std::string::npos);
+    k.Press(Input::kDecide);
+    CHECK(k.TakeRequest());
+    l.asked = 3;
+    l.running = 2;
+    l.joined = 2;
+    m.SetLocal(l);
+    SelectRow(m, "Start missing games");
+    m.Press(Input::kDecide);
+    CHECK(m.TakeRequest());
+}
+
 TEST_CASE("pause tab: Local co-op: the launcher's count, another game's session, and an extra game's page") {
     Menu m;
     m.Show(CoopTitleMenu::Options{});

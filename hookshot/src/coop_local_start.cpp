@@ -139,8 +139,14 @@ std::string NewPassword(std::uint64_t seed) {
     return out;
 }
 
+bool RestartWanted(const char* aspect, const char* local_host) {
+    const auto set = [](const char* v) { return v != nullptr && *v != 0; };
+    return !set(aspect) && !set(local_host);
+}
+
 std::string CommandLine(const std::filesystem::path& kit, const std::filesystem::path& exe, int players,
-                        const Session& session, std::uint32_t host_pid, const std::filesystem::path& result) {
+                        const Session& session, std::uint32_t host_pid, const std::filesystem::path& result,
+                        bool restart) {
     const std::filesystem::path script = kit / "scripts" / kScript;
     std::string out = "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File ";
     out += Quoted(Utf8(script));
@@ -151,6 +157,7 @@ std::string CommandLine(const std::filesystem::path& kit, const std::filesystem:
     out += " -Password " + Quoted(session.password);
     out += " -HostPid " + std::to_string(host_pid);
     out += " -Result " + Quoted(Utf8(result));
+    if (restart && host_pid != 0) out += " -Restart";
     return out;
 }
 

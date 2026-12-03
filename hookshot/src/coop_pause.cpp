@@ -1544,6 +1544,7 @@ struct LocalRun {
     int games = 0;                    // the local session's games, this one included (0: none in this game)
     CoopLocalStart::Session session;  // its port and password
     bool launch = false;              // the launcher runs once this game hosts
+    bool restart = false;             // row 446: and closes this game and starts it again with its part's shape first
     bool waiting = false;             // its answer (CoopLocalStart::kResultFile) is awaited, since asked_ms
     std::uint64_t asked_ms = 0;
     std::uint64_t counted_ms = 0;     // this PC's games last counted (every 2 s while the page shows)
@@ -1567,6 +1568,7 @@ struct LocalOutside {
 struct LocalOrder {
     bool pad = false;      // this game reads controller 1 and the keyboard
     bool launch = false;   // the launcher runs, for `games` into `session`
+    bool restart = false;  // row 446: -Restart (this game is closed and started again first, with its part's shape)
     int games = 0;
     CoopLocalStart::Session session;
 };
@@ -1574,6 +1576,13 @@ LocalOrder g_local_order;
 
 std::filesystem::path LocalRoot() {
     return CoopRuntime::GameDir() / "local-players";
+}
+
+// Row 446: this game was started alone (no shape, no local session from the kit): Start restarts it to fill its part.
+bool LocalRestartWanted() {
+    static const bool wanted =
+        CoopLocalStart::RestartWanted(std::getenv("HOS_ASPECT"), std::getenv(CoopHostMenu::kLocalHostEnv));
+    return wanted;
 }
 
 bool LocalOffered() {
@@ -1664,12 +1673,15 @@ void LocalStart(int games, const LocalOutside& o) {
         g_local_host = std::make_pair(s.port, s.password);   // (LocalHostStep hosts it at the next Follow)
         g_local_order.pad = true;
     }
+    // (row 446: this game still hosts first, so a restart that fails leaves it hosting and the others join it as before)
+    g_local.restart = !ours && LocalRestartWanted();
     g_local.games = games;
     g_local.launch = true;
     g_local.note.clear();
     g_local.problem.clear();
-    LOG_INFO(Core, "coop: multiplayer tab: local co-op: {} games on this PC asked ({})", games,
-             ours ? "this game hosts them already" : "this game hosts them first");
+    LOG_INFO(Core, "coop: multiplayer tab: local co-op: {} games on this PC asked ({}{})", games,
+             ours ? "this game hosts them already" : "this game hosts them first",
+             g_local.restart ? "; then it restarts to fill its part of the screen" : "");
 }
 
 // Each Follow: a Start taken, the launcher ordered once this game hosts, its answer read, and this PC's games counted
@@ -1687,12 +1699,14 @@ void LocalStep(std::uint64_t now, const LocalOutside& o) {
             g_local.waiting = true;   // (LocalAct: not, when the launcher does not start)
             g_local.asked_ms = now;
             g_local_order.launch = true;
+            g_local_order.restart = std::exchange(g_local.restart, false);
             g_local_order.games = g_local.games;
             g_local_order.session = g_local.session;
         } else if (!hosting && !g_local.waiting) {   // (the host did not start, or was stopped: no local session)
             if (g_local.launch) g_local.note = "This game could not host: see Host a game.";
             g_local.games = 0;
             g_local.launch = false;
+            g_local.restart = false;
         }
     }
     if (g_local.waiting && o.result) {
@@ -1728,6 +1742,7 @@ void LocalStep(std::uint64_t now, const LocalOutside& o) {
     }
     if (g_local.games > 0) l.joined = std::max(1, static_cast<int>(Status().players));
     l.starting = g_local.launch || g_local.waiting;
+    l.restart = l.offered && g_local.games == 0 && LocalRestartWanted();
     l.note = g_local.note;
     l.problem = g_local.problem;
     if (TestLocal() && !(l == g_menu.local())) {
@@ -1756,8 +1771,12 @@ void LocalAct(const LocalOrder& order) {
         std::filesystem::create_directories(LocalRoot(), ec);
         const std::filesystem::path result = LocalRoot() / CoopLocalStart::kResultFile;
         std::filesystem::remove(result, ec);   // (before the next GatherLocal, this thread's too)
-        if (!CoopLocalStart::Launch(CoopLocalStart::CommandLine(*kit, exe, order.games, order.session,
-                                                               CoopLocalStart::ThisPid(), result))) {
+        const std::string line = CoopLocalStart::CommandLine(*kit, exe, order.games, order.session,
+                                                             CoopLocalStart::ThisPid(), result, order.restart);
+        const std::string in_job = order.restart ? CoopLocalStart::CommandLine(*kit, exe, order.games, order.session,
+                                                                               CoopLocalStart::ThisPid(), result)
+                                                 : std::string();
+        if (!CoopLocalStart::Launch(line, in_job)) {
             note = "The launcher did not start.";
             LOG_WARNING(Core, "coop: multiplayer tab: local co-op: powershell did not start (kit {})",
                         CoopFiles::Utf8Path(*kit));
@@ -1765,7 +1784,8 @@ void LocalAct(const LocalOrder& order) {
     }
     if (note.empty()) {
         LOG_INFO(Core, "coop: multiplayer tab: local co-op: the launcher starts the games of players 2 to {} that do "
-                       "not run (port {})", order.games, order.session.port);
+                       "not run (port {}){}", order.games, order.session.port,
+                 order.restart ? "; it restarts this game first with its part of the screen's shape (row 446)" : "");
         // Row 325: this game, player 1, takes local co-op's Field of view as the games the launcher starts do (they get
         // HOS_FOV_DEFAULT), for this run only and where its player kept the row's own 100% (patch 0048 fov_default; the
         // game reads it at each camera update, no restart).

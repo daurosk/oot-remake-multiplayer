@@ -93,3 +93,19 @@ TEST_CASE("local start: the launcher's command line keeps a folder with spaces o
     // more than the most: the most
     CHECK(CommandLine("k", "e", 9, s, 0, "r").find(" -Players 4 ") != std::string::npos);
 }
+
+TEST_CASE("local start: row 446: a game started alone restarts at Start to fill its part, a kit-started one never") {
+    CHECK(RestartWanted(nullptr, nullptr));                  // (started alone: no shape, no local session)
+    CHECK(RestartWanted("", ""));
+    CHECK_FALSE(RestartWanted("938:984", "27560:pw"));       // (the kit's game 1 of a local session)
+    CHECK_FALSE(RestartWanted(nullptr, "27560:pw"));         // (the kit's game 1 on a screen too small for a shape)
+    CHECK_FALSE(RestartWanted("2.3889", nullptr));           // (the player's own HOS_ASPECT: kept, no restart)
+    Session s;
+    s.port = 27560;
+    s.password = "pw";
+    const std::string with = CommandLine("k", "e", 2, s, 4242, "r", true);
+    CHECK(with.size() >= 9);
+    CHECK(with.compare(with.size() - 9, 9, " -Restart") == 0);
+    CHECK(CommandLine("k", "e", 2, s, 4242, "r").find("-Restart") == std::string::npos);
+    CHECK(CommandLine("k", "e", 2, s, 0, "r", true).find("-Restart") == std::string::npos);   // (no pid: nothing to restart)
+}

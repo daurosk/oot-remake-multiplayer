@@ -978,15 +978,23 @@ void Menu::LocalLines(std::vector<Line>& out) const {
         out.push_back({Action("Start the games", "Starting...", true), Act::kLocalStart,
                        "The other games are starting. Each opens in its own window and joins this one."});
     } else if (missing) {
+        // (row 446: a game started alone keeps the picture shape it started with, bars in its half; Start restarts it
+        // with its part's shape, after a second press: its progress since the last save is not kept)
+        const bool restart = !local && local_.restart;
         out.push_back({Action(local ? "Start missing games" : "Start the games",
-                              local ? std::to_string(running) + " of " + std::to_string(local_count_) : std::string()),
+                              local ? std::to_string(running) + " of " + std::to_string(local_count_)
+                                    : restart && confirm_leave_ ? std::string("Press again") : std::string()),
                        Act::kLocalStart,
                        (local_.problem.empty() ? std::string() : local_.problem + " ") +
                        (local ? "Starts the games of this PC that are not running (one closed, or did not start), "
                                "into this session. Their players keep their saves, controller, colour and name."
-                             : "This game hosts a private game for this PC only, and the other games start beside it: "
-                               "each its own window, controller, colour and name. Each player then loads a save or "
-                               "presses Continue. About 10 GB of RAM a game.")});
+                        : restart
+                            ? "Save first: this game restarts to fill its part of the screen, then the other games "
+                              "start beside it (each its own window, controller, colour and name). Every player then "
+                              "loads a save or presses Continue. Press twice. About 10 GB of RAM a game."
+                            : "This game hosts a private game for this PC only, and the other games start beside it: "
+                              "each its own window, controller, colour and name. Each player then loads a save or "
+                              "presses Continue. About 10 GB of RAM a game.")});
     }
     if (local) {
         out.push_back({Note("Players in: " + std::to_string(std::max(local_.joined, 1)) + " of " +
@@ -1686,7 +1694,7 @@ bool Menu::Press(Input input) {
     }
     const auto lines = Lines();
     const Line* line = selected_ < lines.size() && Selectable(lines[selected_]) ? &lines[selected_] : nullptr;
-    if (!(input == Input::kDecide && line != nullptr && line->act == Act::kLeave)) {
+    if (!(input == Input::kDecide && line != nullptr && (line->act == Act::kLeave || line->act == Act::kLocalStart))) {
         confirm_leave_ = false;
     }
     if (typing_) {
@@ -1871,7 +1879,13 @@ void Menu::Decide(Act act) {
         Go(Page::kLocal);
         break;
     case Act::kLocalStart:
-        if (!local_.starting) request_ = Request{Request::Kind::kLocalStart, std::to_string(local_count_)};
+        if (local_.starting) break;
+        if (local_.restart && local_.asked == 0 && !confirm_leave_) {   // (row 446: this game restarts: a second press)
+            confirm_leave_ = true;
+            break;
+        }
+        confirm_leave_ = false;
+        request_ = Request{Request::Kind::kLocalStart, std::to_string(local_count_)};
         break;
     case Act::kOpenSettings:
         Go(Page::kSettings);

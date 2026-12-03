@@ -9,12 +9,13 @@ param(
     [Parameter(Mandatory = $true)][int]$Port,
     [Parameter(Mandatory = $true)][string]$Password,
     [int]$HostPid = 0,
-    [string]$Result = ''
+    [string]$Result = '',
+    [switch]$Restart   # (row 446: game 1, started alone, is restarted first with its part's shape: local-coop.ps1 Restart-KitLocalHost)
 )
 $ErrorActionPreference = 'Continue'
 try {
     . (Join-Path $PSScriptRoot 'local-coop.ps1')
-    $games = @(Add-KitLocalCoop $Kit $Exe $Players $Port $Password $HostPid $Result)
+    $games = @(Add-KitLocalCoop $Kit $Exe $Players $Port $Password $HostPid $Result -Restart:$Restart)
     foreach ($g in $games) { try { & (Join-Path $PSScriptRoot 'problem-send.ps1') -Watch $g.Id } catch { } }
     exit 0
 } catch {

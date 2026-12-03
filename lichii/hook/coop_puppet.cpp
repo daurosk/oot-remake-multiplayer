@@ -3582,10 +3582,12 @@ std::optional<Call> Director::CarrierPoseCall(Slot& slot, const Target* target, 
     // as a held thing here: the same lift-up clip, and the same walk layer.
     const bool holds_object = (slot.object_actor != 0 && slot.object_last_held) ||
                               (slot.third_carried != 0 && slot.third_last_held);
-    // carry-walk-fable-4 (owner cd044db67: "gliding while carrying persists"): slot 0 follows its player's sampled
-    // stand or move from the first frame, not only once the upper slot shows the carry: the pinned one-shot 'LiftUp'
-    // under a moved body WAS the glide (b1965401a; A 12193, 12438). The arms are the upper slots' 'CommonUpper'.
-    const bool legs = holds_object && !sample.empty() && !CoopCarriedPose::CarrierCommand(sample);
+    // carry-walk-fable-4: slot 0 follows its player's sampled stand or move only once the upper slots SHOW
+    // 'CommonUpper'. Owner 988aa6111 (B game-out 3631, 3871-3874, 4106-4110: 'CommonUpper' asked on slots 1-3, they
+    // go on playing ''; end-B.png): with slot 0 freed before that, the carrier's arms were down on the held game, and
+    // its Lifter holds at the hands: the carried player's own Link lay at its waist, not on its head. Until the
+    // upper slots show the carry, the pinned lift-up clip is what keeps the arms (and the held Link) up.
+    const bool legs = holds_object && walk.Shows() && !sample.empty() && !CoopCarriedPose::CarrierCommand(sample);
     if (!legs) command = std::string(
         CoopCarriedPose::HeldObjectCommand(command, holds_object));
     // Row 414: an object its Lifter holds for its player is a carry too (arms up, as on its player's screen).

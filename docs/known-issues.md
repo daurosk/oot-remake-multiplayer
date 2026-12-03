@@ -1,8 +1,8 @@
-# Known issues in the newest release (0.13.1)
+# Known issues in the newest release (0.13.2)
 
 This is an early test release. Everything under "Works" was seen in our two-game tests: two copies of the game on one PC talking through the server, driven by the [autotest](../tools/autotest) scripts or played by hand, with the logs and screenshots of both games read afterwards. Testers play the releases on separate PCs, over a LAN and the internet. Please report what you see ([setup.md, Reporting a problem](setup.md#reporting-a-problem)); every open problem is on the [issues page](https://github.com/daurosk/oot-remake-multiplayer/issues).
 
-**Every player needs the same protocol.** 0.13.1 and 0.13.0 are both protocol 19, so they play together; they refuse every older version at join (and it refuses them), with the note to run `Update.bat`, so update together. 0.12.0 is protocol 18, 0.11.12 is protocol 16, 0.11.6 to 0.11.11 are protocol 15, 0.11.5 is 14 and 0.11.0 to 0.11.4 are 12. A 0.10.1 or newer kit offers the update when you start it. A kit from before 0.10.1 cannot: download `Update.bat` from the release page into the kit folder and double-click it. `Revert.bat` goes back to the version you had before.
+**Every player needs the same protocol.** 0.13.2, 0.13.1 and 0.13.0 are all protocol 19, so they play together (carrying another player needs 0.13.2 on both games); they refuse every older version at join (and it refuses them), with the note to run `Update.bat`, so update together. 0.12.0 is protocol 18, 0.11.12 is protocol 16, 0.11.6 to 0.11.11 are protocol 15, 0.11.5 is 14 and 0.11.0 to 0.11.4 are 12. A 0.10.1 or newer kit offers the update when you start it. A kit from before 0.10.1 cannot: download `Update.bat` from the release page into the kit folder and double-click it. `Revert.bat` goes back to the version you had before.
 
 **The game runs on Longshot v3.2.0** (Team MagicBean's recompilation; its changes are being merged into [Hookshot](https://git.notrexed.dev/Hookshot/Hookshot)). There is no emulator in this release: emulator players keep the last emulator release (the early test release of 2026-11-12 on the [releases page](https://github.com/daurosk/oot-remake-multiplayer/releases)), which cannot join a Longshot game. The first start builds the game from your own copy (10 to 45 minutes); later updates put the new co-op into it in a few minutes, or build it again when Longshot or our game patches move (0.11.12 builds it again, once, for Longshot v3.1.1). If Longshot's server cannot be reached, the build takes the same files from our [mirror](https://github.com/daurosk/oot-remake-multiplayer/releases/tag/longshot-mirror-v3.1.1), each checked by its SHA-256.
 
@@ -42,6 +42,16 @@ This is an early test release. Everything under "Works" was seen in our two-game
 - **Joining by address** (new in 0.11.2, from bmitch87's PR #230): IP address, Port and Password rows in Join, and a Port row when you host.
 - **Chinese** (new in 0.11.2, from cirnoice9's PR #231): the co-op tabs in Simplified and Traditional Chinese when the game is set to Chinese.
 
+## New in 0.13.2
+
+In 0.13.2 (protocol 19, the same as 0.13.1 and 0.13.0; Longshot v3.2.0 with one more game patch, so the update builds the game again).
+
+- **Carrying players is back** (row 438): the other player as the game's own Link is on by default again; carrying another player needs it (0.13.0 and 0.13.1 shipped it off, so a lift picked the player up and dropped them). An updated 0.13.0/0.13.1 kit turns it on once; a `LICHII_COOP_NATIVE_PLAYER=0` you write afterwards stays (then a lift is refused at once, no pick-up and drop).
+- **Talking, signs and chests with the other player's Link on** (native-veto, game patch 0069): another player's Link no longer blocks your NPC talks, signs and chests.
+- **Local co-op from the .bat** (row 439): `Start Squadala Local Co-op.bat` opens a window per player again (split screen stays off by default).
+- **A kit made from a .nup** gets the same puppet pack as from a RomFS folder (guards, talk marks, Character Select voices, cap models).
+- **A kit in a deep folder** (row 437): the puppet pack is made at any folder depth; a failed pack leaves no over-long file.
+
 ## New in 0.13.1
 
 In 0.13.1 (protocol 19, the same as 0.13.0: 0.13.0 and 0.13.1 play together; Longshot v3.2.0, the game is not built again by the update).
@@ -54,7 +64,7 @@ In 0.13.1 (protocol 19, the same as 0.13.0: 0.13.0 and 0.13.1 play together; Lon
 
 In 0.13.0 (protocol 19; Longshot v3.2.0). Everything below is on in a new kit with nothing touched. What I watched in a game and what I did not is in [the release notes](https://github.com/daurosk/oot-remake-multiplayer/releases/tag/v0.13.0).
 
-- **The other player as the game's own Link** (off by default in 0.13.0): own walk and run, sword, roll, shield, swinging cap, hair and tunic; their colours, sword and shield keep their look after scene changes; Character Select characters stay themselves. With it on, talking to characters and opening chests fail in co-op, so it stays off until that is fixed; `LICHII_COOP_NATIVE_PLAYER=1` in coop-options.ini turns it on.
+- **The other player as the game's own Link** (off by default in 0.13.0 and 0.13.1, on again in 0.13.2): own walk and run, sword, roll, shield, swinging cap, hair and tunic; their colours, sword and shield keep their look after scene changes; Character Select characters stay themselves. In 0.13.0 talking to characters and opening chests failed with it on, so it was off; 0.13.2 fixes that and turns it on (`LICHII_COOP_NATIVE_PLAYER=0` in coop-options.ini turns it off).
 - **OOTRR 0.9.0** (was 0.8.2): every OOTRR preset is offered again when it builds (Easy, Open world, Full shuffle, the new Races), and Full shuffle (all open) now also shuffles the adult trade items. Seeds of 0.8.2 are made again at the first start (about a minute, then restart): finish a run first or start a new save. Trade items another player holds stay where you put them (out or switched away) in your game ([mods.md](mods.md#the-randomizer), "What 0.9.0 changes"). Not yet played in co-op.
 - **PvP and Wait for the party are on by default.** A sword slash costs half a heart; you can lock on to the other player.
 - **Down, not out**: a downed Link lies down and crawls slowly (child and adult; the adult gets the low crawl view). The last one down wipes the party. A child can lift and carry another player, standing or downed (not seen in a game yet).
@@ -167,7 +177,6 @@ In 0.11.8. Watched working in a two-game run (marked *seen*): the Gold Skulltula
 
 ## Known issues
 
-- **The other player as the game's own Link is off in 0.13.0**: with it on (`LICHII_COOP_NATIVE_PLAYER=1`), talking to characters and opening chests do nothing while another player is in your game. Other players show as the usual puppet until that is fixed.
 - **A ceiling Gold Skulltula does not turn for the other player**: when a ceiling Gold Skulltula turns to face a player, it stays still on the other player's screen. Killing it and its token are shared as before.
 - **Gold Skulltulas Not shared: your race is kept on your computer**: your own tokens, the Skulltula House rewards you claimed and the wallets and Stone of Agony they gave you, with each of a host's saves, come back when you join again and after a load. A new game of the host's starts every race from 0. Not checked in a game yet.
 - **Linux: away/paused state, Map page and HUD refresh** ([#150](https://github.com/daurosk/oot-remake-multiplayer/issues/150)): fixed in the code, not yet checked on Linux.

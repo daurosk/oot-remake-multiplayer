@@ -1,7 +1,8 @@
 # The other player's Link as a real second Player
 
-Status: OFF by default in the 0.13.0 kit (native-off-0130: with it on, co-op talk and chests can fail; the kit's
-`coop-options.ini` line is `LICHII_COOP_NATIVE_PLAYER=0`, 1 turns it on). Before that: ON by default (owner 11-29: every working feature ships on; `LICHII_COOP_NATIVE_PLAYER=0`
+Status: ON by default again from 0.13.2 (row 438: carrying players needs it; native-veto, patch 0069, keeps co-op talk,
+signs and chests working; module and kit: on unless `LICHII_COOP_NATIVE_PLAYER=0`/`off`; an updated kit is turned on once,
+marker `options_native_on = 0132`). OFF in the 0.13.0 and 0.13.1 kits (native-off-0130: with it on, co-op talk and chests failed). Before that: ON by default (owner 11-29: every working feature ships on; `LICHII_COOP_NATIVE_PLAYER=0`
 in coop-options.ini turns it off). Movement only (no button reaches a copy; sword, items and shots are shown by
 the puppet it hands over to: native-look-0121). Where it runs: Hookshot
 (patch 0017's input wraps), for players with Link's own look only; the puppet from the puppet pack

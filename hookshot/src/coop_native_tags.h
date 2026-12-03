@@ -198,6 +198,8 @@ std::vector<Held> LayoutsHeld(Game& game, std::uint64_t screen, std::size_t byte
 // Keeps the tags on the game's balloons. Step each frame on the game's thread; HideAll when co-op stops showing tags.
 class Balloons {
 public:
+    // Row 449: the steps a part we let go may take to close before it is blanked and given back anyway.
+    static constexpr std::uint32_t kGiveBackWaitSteps = 90;
     // False when the balloon screen is not there (the title, a load) or the game gave no memory for the names.
     bool Step(Game& game, const std::vector<Spot>& far_to_near, float width, float height,
               const std::vector<Box>& keep_out = {});
@@ -245,7 +247,9 @@ private:
     void Colour(Game& game, std::size_t part_index, std::uint64_t part, std::uint32_t rgb);
     std::uint64_t TextBox(Game& game, std::size_t part_index, std::uint64_t part);
     bool Take(Game& game, std::size_t part_index, std::uint64_t part);
-    void GiveBack(Game& game, std::size_t part_index);
+    // Row 449: true once the part is the game's again (or was never ours); false while it still closes (kept marked,
+    // asked again next step).
+    bool GiveBack(Game& game, std::size_t part_index);
 
     std::uint64_t screen_ = 0;
     std::uint64_t block_ = 0;
@@ -284,6 +288,13 @@ private:
     // a step and found again still has our marks, so they are kept (forgotten there, the mark stayed in the game's
     // record with no owner: the tag moved to another part and the game lost that one for good).
     std::uint64_t taken_screen_ = 0, taken_gen_ = 0;
+    // Row 449 (owner-0140: "Player 2 had the blue player 1 name tag over themselves the entire time"): a part given
+    // back while still open or closing was taken by one of the game's own balloons at once (an NPC's speech bubble,
+    // f_8022b900), which sets its own text only on a CLOSED part (state 0): its bubble showed our last name, in our
+    // colour, over its own speaker for as long as it lasted (P2's log: 'a tag took another part while the game had its
+    // part' on every step from the moment P1's copies came). A part is given back only once closed; one that has not
+    // closed after kGiveBackWaitSteps is blanked first (no name of ours left on it) and given back all the same.
+    std::array<std::uint32_t, addr::kParts> give_wait_{};   // steps each part has waited to close for its give-back
     std::uint64_t renamed_ = 0, moved_parts_ = 0;
 };
 

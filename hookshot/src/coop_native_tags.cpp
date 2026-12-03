@@ -379,17 +379,24 @@ bool Balloons::Take(Game& game, std::size_t i, std::uint64_t part) {
     return true;
 }
 
-void Balloons::GiveBack(Game& game, std::size_t i) {
-    if (taken_[i] == 0) return;
-    if (screen_ == 0 || screen_ != taken_screen_) return;   // (its screen is not there now: kept, given back once it is)
+bool Balloons::GiveBack(Game& game, std::size_t i) {
+    if (taken_[i] == 0) return true;
+    if (screen_ == 0 || screen_ != taken_screen_) return false;   // (its screen is not there now: kept, given back once it is)
     const std::uint64_t record = screen_ + addr::kPartTable + i * addr::kPartStride;
     std::uint64_t part = 0;
     const std::uint8_t none = 0;
     // (only the record still of that part object, on the screen we marked it on)
     if (screen_ != 0 && ReadValue(game, record, part) && part == taken_[i]) {
+        // Row 449: closed first (state 0), so a balloon of the game's that takes it sets its own text.
+        std::uint8_t state = 0;
+        const bool closed = !ReadValue(game, part + addr::kLayoutState, state) || state == 0;
+        if (!closed && ++give_wait_[i] < kGiveBackWaitSteps) return false;
+        if (!closed) Name(game, i, part, "");   // (never closed: no name of ours left on it)
         game.Write(record + addr::kPartTaken, &none, sizeof none);
     }
     taken_[i] = 0;
+    give_wait_[i] = 0;
+    return true;
 }
 
 bool Balloons::Name(Game& game, std::size_t i, std::uint64_t part, const std::string& name) {
@@ -517,16 +524,18 @@ bool Balloons::Step(Game& game, const std::vector<Spot>& far_to_near, float widt
             now.push_back(part);
         }
     }
-    // Row 430: parts we marked taken and show no tag on this step go back to the game.
-    for (std::size_t i = 0; i < addr::kParts; ++i) {
-        if (taken_[i] != 0 && std::find(now.begin(), now.end(), taken_[i]) == now.end()) GiveBack(game, i);
-    }
     // Row 379: parts let go (closed, a root with no animations faded) and roots still fading hidden at this step.
     for (std::size_t i = 0; i < addr::kParts; ++i) {
         const std::uint64_t part = part_of_[i];
         if (part == 0 || std::find(now.begin(), now.end(), part) != now.end()) continue;
         if (std::find(used_.begin(), used_.end(), part) != used_.end()) ClosePart(game, part, part_fade_[i]);
         else if (part_fade_[i].Fading()) FadeShow(game, PartRoot(game, part), part_fade_[i], false);
+    }
+    // Row 430: parts we marked taken and show no tag on this step go back to the game (row 449: after the close
+    // above, once closed).
+    for (std::size_t i = 0; i < addr::kParts; ++i) {
+        if (taken_[i] != 0 && std::find(now.begin(), now.end(), taken_[i]) == now.end()) GiveBack(game, i);
+        else if (taken_[i] != 0) give_wait_[i] = 0;
     }
     used_ = std::move(now);
     // The screen's root pane: shown while we have tags (the game hides it when its own NPC balloon is behind the
@@ -570,6 +579,10 @@ void Balloons::HideAll(Game& game) {
 
 bool Balloons::Settled() const {
     if (root_forced_ || root_fade_.Fading()) return false;
+    // Row 449: a part still to be given back once closed (on the screen it was marked on) keeps the steps coming.
+    for (const std::uint64_t t : taken_) {
+        if (t != 0 && screen_ != 0 && screen_ == taken_screen_) return false;
+    }
     for (const Fade& f : part_fade_) {
         if (f.Fading()) return false;
     }

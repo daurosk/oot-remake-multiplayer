@@ -37,6 +37,7 @@ struct FakeGame final : T::Game {
     std::uint64_t text_pane = 0;   // what kPaneByName returns
     std::uint64_t text_box = 0;    // row 430: kSetPaneText stores the ref's text pointer at text_box + kTextBoxText
     std::uint64_t ms = 0;          // Game::NowMs (row 411; 0: no clock)
+    bool slow_close = false;       // row 449: kLayoutClose leaves the part closing (3), not closed
     std::uint64_t NowMs() override { return ms; }
     // Row 379: panes hidden while still lit (shown, own alpha not 0): the game draws such a pane, shown again, one
     // frame where and as its last calc left it.
@@ -70,7 +71,8 @@ struct FakeGame final : T::Game {
             Put<std::uint32_t>(x[0] + T::addr::kPaneFlags, x[1] != 0 ? flags | 1u : flags & ~1u);
         }
         if (f == kBase + T::addr::kLayoutOpen) Put<std::uint8_t>(x[0] + T::addr::kLayoutState, 2);
-        if (f == kBase + T::addr::kLayoutClose) Put<std::uint8_t>(x[0] + T::addr::kLayoutState, 0);
+        // (row 449: slow_close: the close plays its animation, closing (3) until the test says it ended)
+        if (f == kBase + T::addr::kLayoutClose) Put<std::uint8_t>(x[0] + T::addr::kLayoutState, slow_close ? 3 : 0);
         return 0;
     }
     std::optional<std::uint64_t> CallFloat(std::uint64_t f, std::uint64_t x0, float s0) override {
@@ -859,6 +861,48 @@ TEST_CASE("native tags: row 430, a part the game's own balloon wrote or holds is
     b.HideAll(g);
     CHECK(g.Get<std::uint8_t>(record14 + T::addr::kPartTaken) == 0);
     CHECK(g.Get<std::uint8_t>(record15 + T::addr::kPartTaken) == 1);
+}
+
+TEST_CASE("native tags: row 449, a part goes back to the game only once closed, never with our name on it") {
+    // Owner (owner-0140): "Player 2 had the blue player 1 name tag over themselves the entire time." A part given back
+    // while still closing was taken by one of the game's own balloons, which sets its own text only on a closed part:
+    // its bubble showed our name (P1's, in P1's colour) over its own speaker.
+    FakeGame g;
+    SetUp(g);
+    g.slow_close = true;
+    const std::uint64_t pane = 0xc0000000, inner = 0xc0001000, box = 0xc0002000;
+    g.text_pane = pane, g.text_box = box;
+    g.Put<std::uint32_t>(pane + T::addr::kPaneFlags, 2u << 22);
+    g.Put<std::uint64_t>(pane + 8, inner);
+    g.Put<std::uint64_t>(inner + 8, box);
+    const std::uint64_t record15 = kScreen + T::addr::kPartTable + 15 * T::addr::kPartStride;
+    T::Balloons b;
+    const std::vector<T::Spot> one = {{"Gerudo", 960.0f, 540.0f, 1.0f, 0x3030FF, ""}};
+    g.ms = 1000;
+    REQUIRE(b.Step(g, one, 1920.0f, 1080.0f));
+    REQUIRE(g.Get<std::uint8_t>(record15 + T::addr::kPartTaken) == 1);
+    // The tag goes (P1 hidden for a moment): the part closes, and stays ours while it is still closing.
+    g.ms += 16;
+    b.Step(g, {}, 1920.0f, 1080.0f);
+    CHECK(g.Get<std::uint8_t>(PartObj(15) + T::addr::kLayoutState) == 3);
+    CHECK(g.Get<std::uint8_t>(record15 + T::addr::kPartTaken) == 1);
+    CHECK_FALSE(b.Settled());   // (the steps keep coming until it is given back)
+    // Closed: given back, with the game free to set its own text on it.
+    g.Put<std::uint8_t>(PartObj(15) + T::addr::kLayoutState, 0);
+    g.ms += 16;
+    b.Step(g, {}, 1920.0f, 1080.0f);
+    CHECK(g.Get<std::uint8_t>(record15 + T::addr::kPartTaken) == 0);
+    // A part that never closes is blanked before it goes back: no name of ours is left for a game balloon to show.
+    g.ms += 1000;
+    REQUIRE(b.Step(g, one, 1920.0f, 1080.0f));
+    REQUIRE(g.Get<std::uint8_t>(record15 + T::addr::kPartTaken) == 1);
+    for (std::uint32_t step = 0; step < T::Balloons::kGiveBackWaitSteps + 2; ++step) {
+        g.ms += 16;
+        b.Step(g, {}, 1920.0f, 1080.0f);
+    }
+    CHECK(g.Get<std::uint8_t>(record15 + T::addr::kPartTaken) == 0);
+    CHECK(g.Str(g.Get<std::uint64_t>(box + T::addr::kTextBoxText)).empty());
+    CHECK(b.Settled());
 }
 
 TEST_CASE("native tags: row 411, a name slot is written again only kReuseMs after its box left it, however fast the steps") {

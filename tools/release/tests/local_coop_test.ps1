@@ -366,9 +366,32 @@ try {
     $ew = [int]([math]::Floor($c4[0] / 8) * 8); $eh = [int]([math]::Floor($c4[1] / 8) * 8)
     Check ($sh.HOS_ASPECT -eq "$($c4[0]):$($c4[1])" -and $sh.HOS_OUTPUT_RES -eq "${ew}x${eh}" -and $sh.HOS_WINDOW_SIZE -eq "$([int][math]::Round($c4[0] * 96 / 144))x$([int][math]::Round($c4[1] * 96 / 144))") "row 301: game switches for that half: shape, size (8-pixel steps), the window at 96 dpi ($($sh.HOS_ASPECT) $($sh.HOS_OUTPUT_RES) $($sh.HOS_WINDOW_SIZE))"
     Check ($c4[0] / $c4[1] -lt 1.0 -and $c4[0] / $c4[1] -gt 0.85) "row 301: a 4K half is about 8:9, narrower than 5:4 (Hookshot patch 0047 takes it: $([math]::Round($c4[0] / $c4[1], 4)))"
-    $own = Get-KitLocalShapeEnv $c4 144 1080
-    $ow, $oh = $own.HOS_OUTPUT_RES -split 'x'
-    Check ($own.HOS_ASPECT -eq $sh.HOS_ASPECT -and [int]$oh -eq 1080 -and [math]::Abs([int]$ow / 1080 - $c4[0] / $c4[1]) -lt 0.01) "row 301: a player's own lower output_res (1080) keeps its height, at the window's shape ($($own.HOS_OUTPUT_RES))"
+    # Row 451 (the owner's 4K at 150 %, output_res 1920x1080): the picture in physical pixels, never the own HEIGHT kept
+    # (it was 1008x1080 in a 1898 x 2032 half, stretched 1.9x); the owner's own half: 1896x2032.
+    $own = Get-KitLocalShapeEnv @(1898, 2032) 144 @(1920, 1080)
+    Check ($own.HOS_OUTPUT_RES -eq '1896x2032' -and $own.HOS_ASPECT -eq '1898:2032' -and $own.HOS_WINDOW_SIZE -eq '1265x1355') "row 451: 4K at 150 %, output_res 1920x1080: the half's own physical pixels ($($own.HOS_OUTPUT_RES) $($own.HOS_WINDOW_SIZE))"
+    $own = Get-KitLocalShapeEnv $c4 144 @(1920, 1080)
+    Check ($own.HOS_OUTPUT_RES -eq $sh.HOS_OUTPUT_RES) "row 451: 4K half, output_res 1920x1080 as no output_res: full size ($($own.HOS_OUTPUT_RES))"
+    $own = Get-KitLocalShapeEnv $c4 144 @(3840, 2160)
+    Check ($own.HOS_OUTPUT_RES -eq $sh.HOS_OUTPUT_RES) "row 451: 4K half, output_res 3840x2160: full size, never above the window ($($own.HOS_OUTPUT_RES))"
+    # (1080p screen at 100 %: a 952 x 1009 half; 1440p at 100 %: 1272 x 1369; output_res at the screen: full size)
+    $p1 = Get-KitLocalShapeEnv @(952, 1009) 96 @(1920, 1080)
+    Check ($p1.HOS_OUTPUT_RES -eq '952x1008' -and $p1.HOS_WINDOW_SIZE -eq '952x1009') "row 451: 1080p half at output_res 1920x1080: its own pixels ($($p1.HOS_OUTPUT_RES))"
+    $p2 = Get-KitLocalShapeEnv @(1272, 1369) 96 @(2560, 1440)
+    Check ($p2.HOS_OUTPUT_RES -eq '1272x1368') "row 451: 1440p half at output_res 2560x1440: its own pixels ($($p2.HOS_OUTPUT_RES))"
+    # (a player who lowered output_res keeps that density: 1280x720 in a 1440p half whose 16:9 band was 1272 wide: full;
+    # 1280x720 in the 4K half (band 1898 wide): 1280/1898 each way; 640x360 in a 1080p half: 640/952 each way)
+    $l1 = Get-KitLocalShapeEnv @(1272, 1369) 96 @(1280, 720)
+    Check ($l1.HOS_OUTPUT_RES -eq '1272x1368') "row 451: 1440p half, output_res 1280x720 (band 1272): full ($($l1.HOS_OUTPUT_RES))"
+    $l2 = Get-KitLocalShapeEnv @(1898, 2032) 144 @(1280, 720)
+    $lw, $lh = $l2.HOS_OUTPUT_RES -split 'x'
+    Check ([int]$lw -eq 1280 -and [math]::Abs([int]$lh - 2032 * 1280 / 1898) -le 8) "row 451: 4K half, output_res 1280x720: the density it had (1280 of a 1898 band, $($l2.HOS_OUTPUT_RES))"
+    $l3 = Get-KitLocalShapeEnv @(952, 1009) 96 @(640, 360)
+    $lw, $lh = $l3.HOS_OUTPUT_RES -split 'x'
+    Check ([int]$lw -eq 640 -and [math]::Abs([int]$lh - 1009 * 640 / 952) -le 8) "row 451: 1080p half, output_res 640x360: lowered as before ($($l3.HOS_OUTPUT_RES))"
+    # (a quarter of a 1080p screen, wider than 16:9 is not: 952 x 480: the band is its height's 16:9, 853; 1280x720 >= it: full)
+    $l4 = Get-KitLocalShapeEnv @(952, 480) 96 @(1280, 720)
+    Check ($l4.HOS_OUTPUT_RES -eq '952x480') "row 451: a wide quarter: full ($($l4.HOS_OUTPUT_RES))"
     $big = Get-KitLocalShapeEnv @(3824, 4200) 96
     $bw, $bh = $big.HOS_OUTPUT_RES -split 'x'
     Check ([int]$bw * [int]$bh -le 5120 * 2880 -and [math]::Abs([int]$bw / [int]$bh - 3824 / 4200) -lt 0.01) "row 301: a half of an 8K screen: at most 5120 x 2880's pixels, its shape kept ($($big.HOS_OUTPUT_RES))"
@@ -377,10 +400,10 @@ try {
     $q = Get-KitLocalShapeEnv $qc 144
     Check ($qc[0] -eq 1920 - $fw -and $qc[1] -eq 1050 - $fh -and $q.HOS_ASPECT -eq "$($qc[0]):$($qc[1])") "row 301: 4K, a quarter: its own shape ($($q.HOS_ASPECT))"
     Write-File (Join-Path $root 'opts\longshot_options.ini') "output_res=1920x1080`r`nfullscreen=0`r`n"
-    Check ((Get-KitLocalOutputHeight (Join-Path $root 'opts')) -eq 1080) 'row 301: the player''s own output_res height is read'
+    Check ((Get-KitLocalOutputHeight (Join-Path $root 'opts')) -eq 1080 -and ((Get-KitLocalOutputSize (Join-Path $root 'opts')) -join 'x') -eq '1920x1080') 'row 301/451: the player''s own output_res is read'
     Write-File (Join-Path $root 'opts\longshot_options.ini') "output_res=2`r`n"
-    Check ((Get-KitLocalOutputHeight (Join-Path $root 'opts')) -eq 2160) 'row 301: an output_res number saved before (2: 3840 x 2160)'
-    Check ((Get-KitLocalOutputHeight (Join-Path $root 'none')) -eq 0) 'row 301: no options file: the game''s own'
+    Check ((Get-KitLocalOutputHeight (Join-Path $root 'opts')) -eq 2160 -and ((Get-KitLocalOutputSize (Join-Path $root 'opts')) -join 'x') -eq '3840x2160') 'row 301/451: an output_res number saved before (2: 3840 x 2160)'
+    Check ((Get-KitLocalOutputHeight (Join-Path $root 'none')) -eq 0 -and ((Get-KitLocalOutputSize (Join-Path $root 'none')) -join 'x') -eq '0x0') 'row 301/451: no options file: the game''s own'
     Initialize-KitLocalWin32
     $dpi = [KitLocalWin32]::Dpi(); $fr = [KitLocalWin32]::Frame($dpi); $wa = [KitLocalWin32]::WorkArea()
     Check ($dpi -ge 96 -and $fr[0] -lt 0 -and $fr[1] -lt $fr[0] -and $fr[2] -gt 0) "row 301: this PC's DPI ($dpi) and the window frame there ($($fr -join ','))"

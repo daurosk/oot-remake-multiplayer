@@ -382,26 +382,38 @@ function Get-KitLocalClient([int[]]$Rect, [int[]]$Frame) {
     return , @([int]$w, [int]$h)
 }
 
-# The game's own output height in $Folder's longshot_options.ini (output_res=<w>x<h>, or a number saved before:
-# host/nn_applet.c hos_output_parse), 0 when it has none (the game picks its own then).
-function Get-KitLocalOutputHeight([string]$Folder) {
+# The game's own output size in $Folder's longshot_options.ini (output_res=<w>x<h>, or a number saved before:
+# host/nn_applet.c hos_output_parse; a number is 16:9 at its height), @(0, 0) when it has none (the game picks its own then).
+function Get-KitLocalOutputSize([string]$Folder) {
     $text = ''
-    try { $text = [System.IO.File]::ReadAllText((Join-Path $Folder 'longshot_options.ini')) } catch { return 0 }
+    try { $text = [System.IO.File]::ReadAllText((Join-Path $Folder 'longshot_options.ini')) } catch { return , @(0, 0) }
     $v = Get-KitLocalIniValue $text 'output_res'
-    if ($v -match '^\s*(\d+)\s*[xX]\s*(\d+)\s*$') { return [int]$Matches[2] }
-    switch ("$v".Trim()) { '1' { return 1440 } '2' { return 2160 } '3' { return 1080 } '4' { return 1440 } '5' { return 2880 } }
-    return 0
+    if ($v -match '^\s*(\d+)\s*[xX]\s*(\d+)\s*$') { return , @([int]$Matches[1], [int]$Matches[2]) }
+    $h = 0
+    switch ("$v".Trim()) { '1' { $h = 1440 } '2' { $h = 2160 } '3' { $h = 1080 } '4' { $h = 1440 } '5' { $h = 2880 } }
+    if ($h -le 0) { return , @(0, 0) }
+    return , @([int][math]::Round($h * 16 / 9), $h)
 }
 
-# A game's run switches for its window's shape (Hookshot patch 0047): HOS_OUTPUT_RES the client area's size (a multiple
-# of 8 each way; no taller than the player's own output_res when they chose one, and at most 5120 x 2880's pixels, the
-# shape kept), HOS_ASPECT its shape (w:h, also when the size is not taken), HOS_WINDOW_SIZE the client at 96 dpi (so the
-# window opens at its size). @{} for no client (Get-KitLocalClient @(0, 0)): the game's own picture.
-function Get-KitLocalShapeEnv([int[]]$Client, [int]$Dpi, [int]$OwnHeight = 0) {
+# (its height only, 0 when none)
+function Get-KitLocalOutputHeight([string]$Folder) { return (Get-KitLocalOutputSize $Folder)[1] }
+
+# A game's run switches for its window's shape (Hookshot patch 0047): HOS_OUTPUT_RES the client area's size in physical
+# pixels (a multiple of 8 each way; at most 5120 x 2880's pixels, the shape kept), HOS_ASPECT its shape (w:h, also when
+# the size is not taken), HOS_WINDOW_SIZE the client at 96 dpi (so the window opens at its size). @{} for no client
+# (Get-KitLocalClient @(0, 0)): the game's own picture.
+# $Own (the player's own output_res, Get-KitLocalOutputSize; @(0, 0) none) lowers the size only as much as it lowered the
+# picture before the fill (row 451): its pixels over the width its shape had letterboxed in this window. A 4K screen
+# at 150 % with output_res 1920x1080: a 1898 x 2032 half had a 1898-wide 16:9 band, 1920 >= 1898: the full 1896x2032
+# (it was 1008x1080, the own HEIGHT kept, a picture stretched 1.9x); output_res 1280x720 there: two thirds each way.
+function Get-KitLocalShapeEnv([int[]]$Client, [int]$Dpi, [int[]]$Own = @(0, 0)) {
     if (-not $Client -or $Client[0] -le 0 -or $Client[1] -le 0) { return @{} }
     $w = [double]$Client[0]; $h = [double]$Client[1]
     $k = 1.0
-    if ($OwnHeight -gt 0 -and $OwnHeight -lt $h) { $k = $OwnHeight / $h }
+    if ($Own -and $Own.Count -ge 2 -and $Own[0] -gt 0 -and $Own[1] -gt 0) {
+        $band = [math]::Min($w, $h * $Own[0] / $Own[1])   # (the width the player's own shape had in this window)
+        if ($Own[0] -lt $band) { $k = $Own[0] / $band }
+    }
     if ($w * $h * $k * $k -gt 5120.0 * 2880) { $k = [math]::Sqrt(5120.0 * 2880 / ($w * $h)) }
     $ow = [int]([math]::Floor($w * $k / 8) * 8); $oh = [int]([math]::Floor($h * $k / 8) * 8)
     if ($Dpi -le 0) { $Dpi = 96 }
@@ -497,10 +509,10 @@ function Get-KitLocalLayout([int]$Count, [int[]]$Work = $null) {
     return @{ Rects = $rects; Dpi = $dpi; Frame = $frame; Clients = $clients }
 }
 
-# The switches for player $Player's window in $Layout, with the player's own output height from $Folder's options file.
+# The switches for player $Player's window in $Layout, with the player's own output_res from $Folder's options file.
 function Get-KitLocalPlayerShape([hashtable]$Layout, [int]$Player, [string]$Folder) {
     if (-not $Layout -or $Player -lt 1 -or $Player -gt $Layout.Clients.Count) { return @{} }
-    return Get-KitLocalShapeEnv $Layout.Clients[$Player - 1] $Layout.Dpi (Get-KitLocalOutputHeight $Folder)
+    return Get-KitLocalShapeEnv $Layout.Clients[$Player - 1] $Layout.Dpi (Get-KitLocalOutputSize $Folder)
 }
 
 # One window to its place (physical pixels, not activated); a line for the log: the rect asked, the client it got.

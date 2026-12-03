@@ -108,7 +108,7 @@ class PuppetCloth(unittest.TestCase):
         spec.loader.exec_module(nc)
         tools = os.path.dirname(os.path.dirname(here))
         self.assertEqual(nc.kit_flags(tools), ["--title-rows", "--pause-tab", "--puppet-body=auto", "--puppet-liftable=auto",
-                                              "--puppet-pvp=auto", "--puppet-carry"])
+                                              "--puppet-pvp=auto", "--enemy-forms", "--puppet-carry"])
         fake = os.path.join(self.tmp, "tools")
         os.makedirs(os.path.dirname(os.path.join(fake, nc.KIT_PATHS)))
         with open(os.path.join(fake, nc.KIT_PATHS), "w", encoding="utf-8") as f:

@@ -96,6 +96,6 @@ if ($longest.Length -gt 259) {
 
 Write-Host "Building the puppet packs into $loadDir ..."
 # No --enemy-forms (forms-off-0131: enemy forms are out of 0.13.0; kit-paths.ps1 Get-KitPackArgs has none either).
-& $exe @pre -I $tool --romfs $Romfs --user-dir $user
+& $exe @pre -I $tool --romfs $Romfs --user-dir $user --enemy-forms
 if ($LASTEXITCODE -ne 0) { Write-Host "The pack build failed ($LASTEXITCODE)."; exit 1 }
 Write-Host 'Done. Start Host.bat or Join.bat; the emulator log shows "LayeredFS patches applied" when it loads the game.'

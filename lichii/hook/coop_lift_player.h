@@ -1524,6 +1524,13 @@ struct Local {
     // carry-edge-0121: whether the carrier copy's own Lifter holds our real Link now (CoopPuppet::OurLinkLifterHeld);
     // not known (tests that do not model it): no check.
     std::optional<bool> lifter_holds;
+    // Row 438 (player: "when i pick up someone it only picks up on my screen then drops them"): whether this game can
+    // hold our real Link in a carrier's hands at all: a carrier is held only by its real Player copy here
+    // (Director::ThirdHoldCall: LICHII_COOP_NATIVE_PLAYER on, CoopNativePlayerGame::On) or by the seat ride
+    // (CarrySeat). With neither (the kit's default since native-off-0130) a yes was always freed kNoHoldUs later
+    // (repro-lift-0130n-1 B 11096 -> 11156): our input off for nothing, the carrier's Link dropping the copy.
+    // No: refused at once (not_sharing). Not known (tests that do not model it): no check.
+    std::optional<bool> can_hold;
 };
 
 // carry-edge-0121: held (not thrown), our real Link must be in the carrier copy's hands: nothing of ours moves it
@@ -1562,6 +1569,8 @@ public:
             a.refusal = proto::LiftRefusal::busy;  // not for us (the server names us; kept for safety)
         } else if (!local.young) {
             a.refusal = proto::LiftRefusal::not_young;  // only a young Link is lifted (owner rule)
+        } else if (local.can_hold.has_value() && !*local.can_hold) {
+            a.refusal = proto::LiftRefusal::not_sharing;  // row 438: nothing here can hold our Link
         } else if (by_ != 0 && by_ != m.player_number && !thrown_) {
             a.refusal = proto::LiftRefusal::busy;  // in another player's hands (thrown: out of them, may be caught)
         } else if (by_ == 0 && free_us_ != 0 && now_us >= free_us_ && now_us - free_us_ < kFreeGraceUs) {

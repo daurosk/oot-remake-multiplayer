@@ -31,6 +31,7 @@
 #include "coop_dbno_game.h"
 #include "coop_lift_prompt.h"
 #include "coop_lift_player.h"
+#include "coop_native_player_game.h"
 #include "coop_objects.h"
 #include "coop_pose.h"
 #include "coop_puppet.h"
@@ -84,6 +85,7 @@ struct Glue {
     std::atomic<std::uint64_t> input_off_us{0};
     std::atomic<std::uint64_t> buttons_us{0};  // throw-fable-2: flying, our Link's buttons reach it (Step::buttons)
     bool attacking = false;                    // (the calc thread: the log's change line)
+    bool cannot_hold_said = false;             // row 438: the "cannot be carried here" line, once a session
     // Our Link is lifted (Victim::Carried): Read() gives its samples the carried pose (CarriedPose).
     std::atomic<bool> carried{false};
     // Break free: the pad reads' struggle bits (NotePad, the pad thread) and the new presses not yet taken.
@@ -440,6 +442,8 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
     local.lifter_holds = CoopPuppet::OurLinkLifterHeld();  // carry-edge-0121: the carrier copy's Lifter holds us
     local.young = reading && reading->age == proto::Age::child;
     local.main_verb = CoopPuppet::OurLinkMainVerb();  // row 419: the game's own landing ends a throw (Victim)
+    // Row 438: a carrier is held here only by its real Player copy or by the seat ride (Local::can_hold).
+    local.can_hold = CoopNativePlayerGame::On() || CoopPuppet::CarrySeat().has_value();
     if (reading) {
         local.our_link = Vec3{reading->position[0], reading->position[1], reading->position[2]};
     }
@@ -455,6 +459,12 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
             const auto answer = g.victim.Ask(a, local, lifter_at, now_us);
             LOG_INFO(Core, "coop: lift: P{} lifts our Link (lift {}): {}", a.player_number, a.lift,
                      RefusalText(answer.refusal));
+            if (answer.refusal == proto::LiftRefusal::not_sharing && !g.cannot_hold_said) {
+                g.cannot_hold_said = true;  // row 438: once a session
+                LOG_INFO(Core, "coop: lift: our Link cannot be carried in this game: other players are the puppet "
+                               "here (real Players off: LICHII_COOP_NATIVE_PLAYER) and the carry seat is off, so "
+                               "nothing here holds our Link in their hands; every lift of our Link is refused");
+            }
             send.emplace_back(answer);
         }
     }

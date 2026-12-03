@@ -222,6 +222,39 @@ TEST_CASE("lift player: a Link down but not out is lifted and carried (row 317)"
     CHECK(v.Carried());
 }
 
+TEST_CASE("lift player: a game that cannot hold our Link refuses at once (row 438)") {
+    // Player Wolf (row 438): 'when i pick up someone it only picks up on my screen then drops them'. Real Players off
+    // (the kit's default) and the carry seat off: nothing on the lifted game holds its Link, so a yes was freed
+    // kNoHoldUs later with the input off meanwhile (repro-lift-0130n-1 B 11096 -> 11156). Now: refused at once.
+    const proto::LiftAsk ask{1, 2};
+    const Vec3 close_by{10.5f, 0.0f, 10.0f};
+    {
+        Victim v;
+        Local l = Here();
+        l.can_hold = false;
+        CHECK(v.Ask(ask, l, close_by, 0).refusal == proto::LiftRefusal::not_sharing);
+        CHECK(v.By() == 0);
+        CHECK_FALSE(v.Carried());
+        const auto s = v.Frame(l, kFrame);
+        CHECK_FALSE(s.input_off);  // never taken: the input stays the player's
+        CHECK_FALSE(s.freed);
+    }
+    {
+        Victim v;  // the grown-up rule still answers first
+        Local l = Here();
+        l.can_hold = false;
+        l.young = false;
+        CHECK(v.Ask(ask, l, close_by, 0).refusal == proto::LiftRefusal::not_young);
+    }
+    {
+        Victim v;  // a game that can hold: as before
+        Local l = Here();
+        l.can_hold = true;
+        CHECK(v.Ask(ask, l, close_by, 0).refusal == proto::LiftRefusal::none);
+        CHECK(v.By() == 1);
+    }
+}
+
 TEST_CASE("lift player: the lifted game decides (event, down, busy, far, lifting someone)") {
     const proto::LiftAsk ask{1, 2};
     const Vec3 close_by{10.5f, 0.0f, 10.0f};

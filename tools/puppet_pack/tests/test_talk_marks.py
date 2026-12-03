@@ -10,7 +10,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from puppet_pack import hud, sarc, talk_marks  # noqa: E402
+from puppet_pack import hud, nup, sarc, talk_marks  # noqa: E402
 
 
 def font(points):
@@ -93,6 +93,30 @@ class TalkMarksTest(unittest.TestCase):
         root = self.romfs({"Font.Product.100.Nin_Ounce_NVN2.bfarc.zs": {"Normal.buif": buif("Gone")}}, {})
         self.assertEqual(talk_marks.marks(root, Plain()), [])
         self.assertEqual(talk_marks.marks(tempfile.mkdtemp(), Plain()), [])
+
+    def test_nup_files_give_the_same_marks(self):
+        # nup-parity-0140: a .nup build extracted no Font2 file, so a kit pack's talk_marks was always [].
+        root = self.romfs({"Font.Product.100.Nin_Ounce_NVN2.bfarc.zs": {"Normal.buif": buif("Symbol", "Cetra")},
+                           "Font_KRko.Product.100.Nin_Ounce_NVN2.bfarc.zs": {"Normal.buif": buif("Symbol")}},
+                          {"Symbol": {0x2026, 0x266A, 0x00D7}, "Cetra": {0x41}, "Unused": {0x2026}})
+        files = {}
+        for base, _d, names in os.walk(root):
+            for n in names:
+                with open(os.path.join(base, n), "rb") as f:
+                    files[os.path.relpath(os.path.join(base, n), root).replace("\\", "/")] = (f.read(), nup.CODEC_RAW)
+        path = os.path.join(tempfile.mkdtemp(), "game.nup")
+        nup.write_nup(path, [(0x0400486024DEC000, 0, nup.KIND_BASE, files)])
+        out = tempfile.mkdtemp()
+        with nup.Nup(path) as n:
+            rels = talk_marks.nup_files(n, Plain())
+            for rel in rels:
+                nup.write_under(out, rel, n.read(rel))
+        self.assertEqual(sorted(rels), ["Font2/Font.Product.100.Nin_Ounce_NVN2.bfarc.zs",
+                                        "Font2/Font_KRko.Product.100.Nin_Ounce_NVN2.bfarc.zs",
+                                        "Font2/Scalable/Cetra.Nin_Ounce_NVN2.bfotf.zs",
+                                        "Font2/Scalable/Symbol.Nin_Ounce_NVN2.bfotf.zs"])   # (not Unused)
+        self.assertEqual(talk_marks.marks(out, Plain()), talk_marks.marks(root, Plain()))
+        self.assertEqual(talk_marks.marks(out, Plain()), ["typing", "talking", "muted"])
 
 
 if __name__ == "__main__":

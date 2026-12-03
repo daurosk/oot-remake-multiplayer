@@ -27,6 +27,12 @@ from . import hud, sarc
 MARKS = (("typing", 0x2026), ("talking", 0x266A), ("muted", 0x00D7))
 FONT_LIST = "Normal.buif"
 SCALABLE = os.path.join("Font2", "Scalable")
+ARCHIVES = "Font2/Font*.bfarc.zs"
+
+
+def scalable_pattern(name):
+    """The RomFS pattern of a font a .buif names (Font2/Scalable/<name>.<n>.bfttf.zs or .bfotf.zs)."""
+    return f"Font2/Scalable/{glob.escape(name)}.*.bf?tf.zs"
 
 
 def font_list(buif):
@@ -66,14 +72,14 @@ def code_points(font):
 
 def marks(romfs, dicts):
     """The marks every font archive's Normal list can draw (see the module docstring); [] without a font archive."""
-    archives = sorted(glob.glob(os.path.join(romfs, "Font2", "Font*.bfarc.zs")))
+    archives = sorted(glob.glob(os.path.join(romfs, *ARCHIVES.split("/"))))
     if not archives:
         return []
     cache = {}
 
     def points(name):
         if name not in cache:
-            found = glob.glob(os.path.join(romfs, SCALABLE, glob.escape(name) + ".*.bf?tf.zs"))
+            found = glob.glob(os.path.join(romfs, *scalable_pattern(name).split("/")))
             cache[name] = (code_points(hud.deobfuscate_font(dicts.decompress(open(found[0], "rb").read())))
                            if len(found) == 1 else set())
         return cache[name]
@@ -85,3 +91,22 @@ def marks(romfs, dicts):
         drawn = set().union(*(points(n) for n in names)) if names else set()
         have &= {m for m, cp in MARKS if cp in drawn}
     return [m for m, _cp in MARKS if m in have]
+
+
+def nup_files(n, dicts):
+    """RomFS paths of what marks() reads, in an open Nup: every font archive and the Scalable fonts their Normal lists
+    name (only those: the others are megabytes of fonts no mark needs). A .nup build extracted no Font2 file, so a kit
+    pack's talk_marks was always [] and players saw the words, never the marks (nup-parity-0140)."""
+    archives = n.glob(ARCHIVES)
+    out, names = list(archives), []
+    for rel in archives:
+        try:
+            files = sarc.read(dicts.decompress(n.read(rel)))
+        except (ValueError, KeyError, IndexError, struct.error, sarc.SarcError):
+            continue   # (marks() then logs the font not read)
+        for name in font_list(files[FONT_LIST]) if FONT_LIST in files else []:
+            if name not in names:
+                names.append(name)
+    for name in names:
+        out += n.glob(scalable_pattern(name))
+    return out

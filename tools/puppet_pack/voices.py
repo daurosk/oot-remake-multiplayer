@@ -37,24 +37,29 @@ class VoiceError(ValueError):
 
 
 class RomfsFiles:
-    """The player's game files for build(): archives unpacked, stream files as they are."""
+    """The player's game files for build(): archives unpacked, stream files as they are. `reader`: the game as a
+    hud.DirReader / hud.NupReader (files(dir), read(rel)) instead of the folder `romfs`: a kit's pack is made from
+    the player's .nup, whose sound files a .nup build does not extract (nup-parity-0140)."""
 
-    def __init__(self, romfs, dicts):
-        self.romfs, self.dicts = romfs, dicts
+    def __init__(self, romfs, dicts, reader=None):
+        self.romfs, self.dicts, self.reader = romfs, dicts, reader
 
-    def bars(self, rel):
-        p = os.path.join(self.romfs, *(rel + ".zs").split("/"))
-        if not os.path.isfile(p):
-            return None
-        with open(p, "rb") as f:
-            return self.dicts.decompress(f.read())
-
-    def stream(self, rel):
+    def _raw(self, rel):
+        if self.reader is not None:
+            d, _, name = rel.rpartition("/")
+            return self.reader.read(rel) if name in self.reader.files(d) else None
         p = os.path.join(self.romfs, *rel.split("/"))
         if not os.path.isfile(p):
             return None
         with open(p, "rb") as f:
             return f.read()
+
+    def bars(self, rel):
+        raw = self._raw(rel + ".zs")
+        return None if raw is None else self.dicts.decompress(raw)
+
+    def stream(self, rel):
+        return self._raw(rel)
 
 
 def load_table(path=TABLE):

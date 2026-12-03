@@ -620,20 +620,22 @@ def puppet_sound_list(variant):
     return f"CoopPuppet_{variant}"
 
 
-def character_voices(characters, romfs, dicts, log=print):
+def character_voices(characters, romfs, dicts, log=print, game=None):
     """The mod's BarslistPack for the game's version: {"rel": its path, "sha256": of the mod's file, "doc": the mod's
     lists with CoopPuppet_<Age> added, "lists": the names in it} when it has a voice list, else the first two only
-    (the manifest records them, so the kit sees the file change). None when the mod has none or it cannot be read."""
-    games = sorted(glob.glob(os.path.join(romfs, *BARSLIST_GLOB.split("/"))))
-    for path in games:
-        r = rel(romfs, path)
+    (the manifest records them, so the kit sees the file change). None when the mod has none or it cannot be read.
+    `game`: the game's files as a hud reader (default: the folder `romfs`); a kit's pack is made from the player's
+    .nup, which a .nup build extracts no sound file of: these were read from that folder, so a kit never had the
+    characters' voices (nup-parity-0140)."""
+    game_files = game if game is not None else hud.DirReader(romfs)
+    for r in sorted(game_files.glob(BARSLIST_GLOB)):
         mine = os.path.join(characters["dir"], "romfs", r)
         if not os.path.isfile(mine):
             continue
         try:
             raw = read(mine)
             doc = byml.loads(dicts.decompress(raw))
-            game = byml.loads(dicts.decompress(read(path)))
+            game = byml.loads(dicts.decompress(game_files.read(r)))
             lists, base = doc[BARSLIST_TABLE], game[BARSLIST_TABLE]
             if not isinstance(lists, dict) or not isinstance(base, dict):
                 raise ValueError(f"no {BARSLIST_TABLE}")
@@ -660,7 +662,7 @@ def character_voices(characters, romfs, dicts, log=print):
         names = characters.get("names") or {}
         made, why = None, None
         try:
-            made = voices.build(voices.RomfsFiles(romfs, dicts), names, log=log)
+            made = voices.build(voices.RomfsFiles(romfs, dicts, game_files), names, log=log)
         except (ImportError, OSError, ValueError, KeyError, IndexError, struct.error) as e:
             why = str(e)
             log(f"characters: no voices made ({e})")
@@ -696,7 +698,7 @@ def character_voices(characters, romfs, dicts, log=print):
             who = sorted({names.get(n) or ("#%s" % n) for n in unvoiced.values()})
             reason = why or "the mod has a voice list for a number that is no picker row"
             try:
-                quiet = voices.silent(voices.RomfsFiles(romfs, dicts), log=log)
+                quiet = voices.silent(voices.RomfsFiles(romfs, dicts, game_files), log=log)
             except (OSError, ValueError, KeyError, IndexError, struct.error) as e:
                 quiet = None
                 for k in unvoiced:
@@ -720,10 +722,9 @@ def puppet_sound_list_for(voices, variant, number):
     return puppet_sound_list(variant)
 
 
-def guard_scenes(romfs, dicts):
-    """{scene: [guard actor, ...]}: the scenes (Banc/<area>/<scene>_Static/_Dynamic) that place a stealth
-    guard, an actor whose ActorParam takes GUARD_AFFILIATION. Only Npc_ actors are opened (every guard
-    is one; the other placements are thousands of packs)."""
+def scene_npcs(romfs, dicts):
+    """{scene: {Npc_ actor, ...}}: the Npc_ actors each scene (Banc/<area>/<scene>_Static/_Dynamic) places.
+    guard_scenes opens their packs; nup_scene_npc_files extracts the same packs from a .nup."""
     placed = {}
     for path in sorted(glob.glob(os.path.join(romfs, "Banc", "*", "*.bcett.byml.zs"))):
         scene = os.path.basename(path)[: -len(".bcett.byml.zs")]
@@ -735,9 +736,21 @@ def guard_scenes(romfs, dicts):
             name = a.get("Gyaml")
             if isinstance(name, str) and name.startswith("Npc_"):
                 placed.setdefault(scene, set()).add(name)
+    return placed
+
+
+def scene_npc_pack(name):
+    return f"Pack/Actor/{name}.pack.zs"
+
+
+def guard_scenes(romfs, dicts):
+    """{scene: [guard actor, ...]}: the scenes (Banc/<area>/<scene>_Static/_Dynamic) that place a stealth
+    guard, an actor whose ActorParam takes GUARD_AFFILIATION. Only Npc_ actors are opened (every guard
+    is one; the other placements are thousands of packs)."""
+    placed = scene_npcs(romfs, dicts)
     guard = {}
     for name in sorted(set().union(*placed.values()) if placed else ()):
-        src = os.path.join(romfs, "Pack", "Actor", f"{name}.pack.zs")
+        src = os.path.join(romfs, *scene_npc_pack(name).split("/"))
         if not os.path.isfile(src):
             continue
         members = sarc.read(dicts.decompress(read(src)))
@@ -1947,6 +1960,33 @@ def nup_scene_files(n):
     return out
 
 
+def nup_scene_npc_files(n, romfs, dicts):
+    """RomFS paths of the Npc_ packs the scenes place (scene_npcs, read from `romfs`: a folder that already holds
+    nup_scene_files), in an open Nup: guard_scenes opens them. A .nup build extracted none of them, so a kit pack's
+    quiet_scenes was empty and puppets kept their perception in the stealth guards' scenes (review-0140-a, since 0.12.0)."""
+    out = []
+    for name in sorted(set().union(*scene_npcs(romfs, dicts).values())):
+        out += n.glob(scene_npc_pack(name))[:1]
+    return out
+
+
+def extract_nup(n, out_dir, menus=False):
+    """Write the files a build reads from an open Nup under out_dir (a RomFS folder): the pack's sources
+    (dumpcheck.nup_files), the scene files, the menus' files (menus: --title-rows / --pause-tab), then what needs
+    the dictionaries just taken out: the gear colours' sources, the scenes' Npc_ packs and the fonts talk_marks reads. Returns the paths.
+    tests/test_puppet_pack.py NupParityTest checks that a folder build opens no RomFS file this leaves out."""
+    rels = list(dumpcheck.nup_files(n).values()) + nup_scene_files(n) + (nup_menu_files(n) if menus else [])
+    for rel in rels:
+        nup.write_under(out_dir, rel, n.read(rel))
+    dicts = zs.Dicts.from_romfs(out_dir)
+    more = []
+    for rel in nup_look_files(n, dicts) + nup_scene_npc_files(n, out_dir, dicts) + talk_marks.nup_files(n, dicts):
+        if rel not in rels and rel not in more:
+            more.append(rel)
+            nup.write_under(out_dir, rel, n.read(rel))
+    return rels + more
+
+
 def nup_menu_files(n):
     """RomFS paths of what the menus' steps edit (title_menu.py's title rows, pause_menu.py's Multiplayer tab), in an
     open Nup: their UI archives and every language's message archive. A .nup build extracts only what is named, and
@@ -1991,6 +2031,12 @@ def nup_look_files(n, dicts):
         except (look_items.TunicError, ValueError, KeyError):
             continue   # (write_look_items says so)
         out += n.glob(f"Model/{project}.*.bfres.zs")
+    # The cap trims' models (look_cap.CAP: the Goron and Zora tunics'), read by name (look_cap.model_path), not
+    # through a pack's ModelInfo; the player models are dumpcheck's already.
+    for _tex, model in look_cap.CAP:
+        rel = look_cap.model_path(model)
+        if rel not in out and rel not in dumpcheck.OPTIONAL:
+            out += n.glob(rel)
     return out
 
 
@@ -2884,10 +2930,12 @@ def write_enemy_forms(romfs, out_romfs, dicts, table, ai_rows, new_ai, new_gai, 
 def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=False, sound_user=None,
           tunics=(), test_tunic=None, stand_in_effects=True, basic_xlink=False, title_rows=False, pause_tab=False,
           look_copies=look_items.COPIES, perception=True, blade_copies=look_items.BLADE_COPIES,
-          skins=(), test_skin=None, game_has=None, game_read=None, skin_effects=False, body=False, liftable=False,
+          skins=(), test_skin=None, game_has=None, game_read=None, game_reader=None, skin_effects=False, body=False, liftable=False,
           pvp=False, characters=None, charsel_native=False, cloth=True, effects=True, carry=False,
           enemy_forms_on=False):
-    """`enemy_forms_on`: the enemy forms' actors (`--enemy-forms`, enemy_forms.py, row 342; on in the kit: its pack
+    """`game_reader`: the game as a hud reader (hud.NupReader for a .nup build, whose extracted `romfs` holds no sound
+    file): the Character Select voices' game files are read through it (character_voices).
+    `enemy_forms_on`: the enemy forms' actors (`--enemy-forms`, enemy_forms.py, row 342; on in the kit: its pack
     is made with `--enemy-forms`, kit-paths.ps1 Get-KitPackArgs; False only for a hand-built pack without it).
     `cloth`: each puppet has a cloth Physics of its own (add_cloth, row 313; `--no-cloth`: the pack before).
     `characters`: find_characters()'s answer, for a puppet per character of the Character Select mod
@@ -3112,7 +3160,8 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
              for q in ((False, True) if seen_by else (False,))]
     # The Character Select mod's voices: each puppet its own sound list (character_voices; none: as before). The
     # --sound-user test switch names one for all.
-    voices = character_voices(characters, romfs, dicts, log) if characters and sound and not sound_user else None
+    voices = (character_voices(characters, romfs, dicts, log, game=game_reader)
+              if characters and sound and not sound_user else None)
     voiced = voices if voices and "lists" in voices else None
     sound_lists = {}   # puppet -> the sound list its row names (the module says it when the puppet is made)
     # Each character of the Character Select mod per age it has, with its quiet copy as the skins'.
@@ -3641,15 +3690,16 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
         n = merge_character_table(table, characters, rel(romfs, rs_path), dicts, log)
         log(f"characters: {n} size-table entries from {characters['mod']} (its own table and model files)")
     if voiced:
+        # (the game's files through game_reader when given: a .nup build extracts no sound file, character_voices)
+        game_raw = game_reader.read if game_reader is not None else (lambda r: read(os.path.join(romfs, *r.split("/"))))
         data = byml.dumps(voiced["doc"])
-        path = os.path.join(romfs, voiced["rel"])
-        write(os.path.join(out_romfs, voiced["rel"]), recompress(dicts, read(path), data))
+        write(os.path.join(out_romfs, voiced["rel"]), recompress(dicts, game_raw(voiced["rel"]), data))
         key = strip_zs(voiced["rel"])
         table.set(key, max(table.get(key) or 0, ((len(data) + 0x1F) & ~0x1F) + PACK_SIZE_MARGIN))
         log(f"wrote {voiced['rel']} ({characters['mod']}'s with {', '.join(puppet_sound_list(v) for v in VARIANTS)})")
         if voiced.get("files"):
             from . import voices as voice_files   # not "voices": build() has a local of that name
-            like = read(os.path.join(romfs, voice_files.RESOURCE, "Player_Child.bars.zs"))
+            like = game_raw(f"{voice_files.RESOURCE}/Player_Child.bars.zs")
             for r, data in sorted(voiced["files"].items()):
                 if r.endswith(".bars"):
                     write(os.path.join(out_romfs, r + ".zs"), recompress(dicts, like, data))
@@ -3879,12 +3929,7 @@ def main(argv=None):
         tmp = tempfile.mkdtemp(prefix="coop-puppet-")
         try:
             with nup.Nup(a.romfs) as n:
-                menus = nup_menu_files(n) if (a.title_rows or a.pause_tab) else []
-                for rel in list(dumpcheck.nup_files(n).values()) + nup_scene_files(n) + menus:
-                    nup.write_under(tmp, rel, n.read(rel))
-                # The gear colours' sources (with the dictionaries just taken out, to read the items' packs).
-                for rel in nup_look_files(n, zs.Dicts.from_romfs(tmp)):
-                    nup.write_under(tmp, rel, n.read(rel))
+                extract_nup(n, tmp, menus=bool(a.title_rows or a.pause_tab))
             print(f"read the game files from {a.romfs}")
             with nup.Nup(a.romfs) as n:
                 return _main_build(a, tmp, hud.NupReader(n))
@@ -3935,7 +3980,7 @@ def _main_build(a, romfs, hud_reader=None):
               blade_copies=max(0, min(a.blade_copies, look_items.BLADE_COPIES)), skins=skins, test_skin=a.test_skin,
               skin_effects=a.skin_effects,
               game_has=(lambda path: _reader_has(hud_reader, path)) if hud_reader is not None else None,
-              game_read=hud_reader.read if hud_reader is not None else None,
+              game_read=hud_reader.read if hud_reader is not None else None, game_reader=hud_reader,
               body=a.puppet_body, cloth=not a.no_cloth, liftable=a.puppet_liftable, pvp=a.puppet_pvp, carry=a.puppet_carry,
               enemy_forms_on=a.enemy_forms,
               characters=None if a.no_characters else find_characters(mod_dir),

@@ -277,6 +277,13 @@ namespace release {
 inline constexpr std::uint64_t kLetGo = 0x2e50d00;      // (Lifter*, bool drop)
 inline constexpr std::uint64_t kGetLifter = 0x973230;   // (actor) -> its Lifter (the path we read, for the record)
 inline constexpr int kTries = 8;  // a pick-up takes two calls (carry, then drop); after these the copy is placed anyway
+// Row 448 (owner-0140 crash 12-03, longshot.exe+0x10fe6fc0): the owner carried a player into the Market loading
+// zone; its event hid the held copy and our kLetGo(lifter, 1) ran inside the scene exit. The next guest frame on
+// BaseProcExecutor5 asked a new heap (main+0x9c00b0 via +0x9c0a80) that came back null and wrote null+0xa8. While
+// our own event holds our Link (a loading zone, door, song warp, Farore's Wind, a void-out), the game's event
+// owns what its Lifter carries: it carries it through or ends it itself. No let-go call, no park, no delete under
+// it: the copy stays where the game has it until the event ends (or the scene goes and the Lifter is new).
+inline constexpr bool WaitsForEvent(bool held, bool our_event) { return held && our_event; }
 }  // namespace release
 class LetGo {
 public:

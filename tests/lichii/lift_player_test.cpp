@@ -1104,6 +1104,15 @@ TEST_CASE("lift-hot-model: SameLift: 0 (a game before the number) matches any") 
     CHECK(SameLift(4, 0));
 }
 
+TEST_CASE("row 448: no let-go call while our own event (a loading zone, door, warp) holds our Link") {
+    // owner-0140 crash: carried into the Market loading zone, kLetGo ran inside the scene exit.
+    CHECK(release::WaitsForEvent(true, true));        // held in our event: the game's event keeps the carry
+    CHECK_FALSE(release::WaitsForEvent(true, false));  // held, no event: the let-go as before (LetGo::Frame)
+    CHECK_FALSE(release::WaitsForEvent(false, true));  // not held: nothing to wait for (hidden/parked as before)
+    CHECK_FALSE(release::WaitsForEvent(false, false));
+    static_assert(release::WaitsForEvent(true, true), "constexpr");
+}
+
 TEST_CASE("lift-hot-model: a held copy is let go by the game's own drop before it is placed, parked or deleted") {
     // The game's own functions (dump/main.plain, coop_lift_player.h namespace release).
     CHECK(release::kLetGo == 0x2e50d00);

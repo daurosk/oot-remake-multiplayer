@@ -3688,6 +3688,19 @@ bool Director::LetGoFirst(Slot& slot, Guest& guest, bool kept, const char* what)
         held = CoopLiftPlayer::HeldOf(*own_held_, copy_id) == CoopLiftPlayer::HeldBy::this_copy;
     }
     const std::string who = "P" + std::to_string(slot.number);
+    if (CoopLiftPlayer::release::WaitsForEvent(held, input_.local_event)) {
+        // Row 448: our own event holds our Link (a loading zone, door, warp): the game's event owns the carry. No
+        // let-go call (it crashed the game inside a scene exit), and the copy is not parked or deleted under it.
+        slot.let_go_owed = false;
+        slot.let_go_now = true;
+        if (!slot.let_go_event_said) {
+            slot.let_go_event_said = true;
+            Say(who + " lift: our Link's Lifter holds this copy as it is " + what +
+                " in our own event: the game's event keeps the carry (no let-go call until it ends)");
+        }
+        return true;
+    }
+    slot.let_go_event_said = false;
     switch (slot.let_go.Frame(held, kept)) {
     case CoopLiftPlayer::LetGo::Do::let_go:
         slot.let_go_owed = true;
@@ -6227,6 +6240,7 @@ Input Planner::Plan(std::uint64_t main_base, const std::optional<std::string>& s
     }
     in.main_base = main_base;
     in.scene = scene.value_or("");
+    in.local_event = local_event;
     if (in.scene != scene_) {
         scene_ = in.scene;
         scene_since_ms_ = now_ms;

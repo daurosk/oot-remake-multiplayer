@@ -27,6 +27,7 @@
 #include "coop_enemy_forms_unlock.h"
 #include "coop_fairy.h"
 #include "coop_form_copies.h"
+#include "coop_link_sound.h"
 #include "coop_puppet.h"
 #include "coop_spawn.h"
 #include "coop_svc.h"
@@ -376,6 +377,17 @@ private:
         }
         std::lock_guard lock(s.mutex);
         s.live = std::move(live_keys);
+        // design-form-sound: each live copy's own sound user, for the count log (the copy's action makes its sounds).
+        std::vector<CoopLinkSound::FormCopy> sound;
+        for (const auto& [key, st] : states_) {
+            if (st.actor != 0) {
+                sound.push_back({CoopLinkSound::SoundUserOf(st.actor, [&guest](std::uint64_t a, void* o, std::size_t n) {
+                                     return guest.Read(a, o, n);
+                                 }),
+                                 "P" + std::to_string(st.player) + "'s " + s.copies.FormKindOf(st.player).value_or("form")});
+            }
+        }
+        CoopLinkSound::SetFormCopies(sound);
     }
 
     std::optional<CoopPuppet::Call> Move(CoopPuppet::Guest& guest, std::uint64_t key, State& st) {

@@ -217,6 +217,11 @@ factors and the game's own distance). Leave rules are the same for every kind.
   carries its Link there). A game whose pack has no copy does the same.
 - Only kinds whose copy is in the pack's forms list (and that the hook knows) are ever shown as a copy.
 
+## Sounds (design-form-sound, `lichii/hook/coop_link_sound.h` "Form sounds")
+- The form's sounds come from the body itself: its own action, AS node and clip start them through the game's sound link system, on our screen from the form body and on the others' from its copy (same actor and sound user), so they are in step with the animation each player sees. No wire message, no sound table of ours.
+- While our Link is inside, his own sounds and effects are answered by the emit wrap (not played, not sent); the low-health beep, heart and Lens sounds stay. Back to Link: his sounds return at once.
+- A move that is cut short or frozen loses the sounds after that point: that is a move / attack fix, never a started sound.
+
 ## UNKNOWNs (phase 1 settles each and cites it)
 
 - That a form with no fight container stands still until asked, and walks and attacks when asked.

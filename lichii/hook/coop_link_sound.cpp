@@ -6,6 +6,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <iterator>
 #include <mutex>
 #include <set>
 #include <utility>
@@ -397,6 +398,184 @@ void SetProbe(bool on) {
 std::vector<std::string> TakeProbeLines() {
     std::lock_guard lock(CaughtMutex());
     return std::exchange(ProbeLines(), {});
+}
+
+// --- Form sounds (design-form-sound phase 1) ----------------------------------
+
+namespace {
+
+// The users are atomics (review-0140-d-2 B1): set on the calc thread, compared in the emit wrap on any game thread
+// (the presentation thread). The labels and counts live under FormMutex, touched only when a form user emits.
+std::atomic<std::uint64_t> g_form_body{0};
+std::array<std::atomic<std::uint64_t>, kFormCopiesMax> g_form_copies{};
+std::atomic<bool> g_form_any{false};
+std::atomic<std::uint64_t> g_form_answered{0};
+
+struct FormCount {
+    std::string label;  // our body: its kind; a copy: "P<n>'s <kind>"
+    bool ours = false;
+    std::map<std::string, std::uint64_t, std::less<>> keys;
+};
+std::mutex& FormMutex() {
+    static std::mutex m;
+    return m;
+}
+std::map<std::uint64_t, FormCount>& FormCounts() {  // under FormMutex, by user
+    static std::map<std::uint64_t, FormCount> m;
+    return m;
+}
+std::vector<std::string>& FormLines() {  // under FormMutex
+    static std::vector<std::string> v;
+    return v;
+}
+std::uint64_t& FormBodySet() {  // under FormMutex: the body user SetFormBody last had
+    static std::uint64_t u = 0;
+    return u;
+}
+
+void FormAnyAgain() {  // under FormMutex
+    bool any = g_form_body.load(std::memory_order_relaxed) != 0;
+    for (const auto& c : g_form_copies) {
+        any = any || c.load(std::memory_order_relaxed) != 0;
+    }
+    g_form_any.store(any, std::memory_order_release);
+}
+
+}  // namespace
+
+bool OurLinkUser(std::uint64_t user) {
+    if (user == 0) {
+        return false;
+    }
+    if (user == OurUser() || user == OurEffectUser()) {
+        return true;
+    }
+    for (std::size_t s = 0; s < kPieces; ++s) {
+        if (OurPieceEffectUser(s) == user) {
+            return true;
+        }
+    }
+    return false;  // (our Navi's effect user is not one: review-0140-d-2 B2)
+}
+
+bool MuteOurLink(std::uint64_t user, std::string_view name) {
+    if (!OurLinkUser(user)) {
+        return false;
+    }
+    return !(user == OurUser() && OwnOnly(name));  // the low-health beep, hearts and Lens stay (row 163)
+}
+
+bool AnswerFormEmit(std::uint64_t user, std::uint64_t asset_cell, const Read& read) {
+    if (!OurLinkUser(user)) {
+        return false;  // nearly every call: one compare per user
+    }
+    const std::string name = user == OurUser() ? NameAt(asset_cell, read) : std::string();
+    if (!MuteOurLink(user, name)) {
+        return false;
+    }
+    g_form_answered.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+
+std::uint64_t FormEmitsAnswered() {
+    return g_form_answered.load(std::memory_order_relaxed);
+}
+
+std::uint64_t SoundUserOf(std::uint64_t actor, const Read& read) {
+    namespace sa = CoopPuppetSound::addr;
+    std::uint64_t parts = 0, xlink = 0, user = 0;
+    if (actor == 0 || !read(actor + sa::kActorParts, &parts, sizeof parts) || parts == 0 ||
+        !read(parts + sa::kPartsXLink, &xlink, sizeof xlink) || xlink == 0 ||
+        !read(xlink + sa::kXLinkSoundUser, &user, sizeof user)) {
+        return 0;
+    }
+    return user;
+}
+
+void SetFormBody(std::uint64_t user, std::string_view kind) {
+    std::lock_guard lock(FormMutex());
+    std::uint64_t& had = FormBodySet();
+    if (user == had) {
+        return;  // every frame of a form: nothing changes
+    }
+    if (had != 0) {
+        FormLines().push_back("coop: form sound: our Link muted (" + std::to_string(FormEmitsAnswered()) +
+                              " emits answered this form)");
+        FormCounts().erase(had);
+    }
+    g_form_answered.store(0, std::memory_order_relaxed);
+    if (user != 0) {
+        FormCounts()[user] = FormCount{std::string(kind), true, {}};
+    }
+    had = user;
+    g_form_body.store(user, std::memory_order_relaxed);
+    FormAnyAgain();
+}
+
+void SetFormCopies(const std::vector<FormCopy>& copies) {
+    std::lock_guard lock(FormMutex());
+    auto& counts = FormCounts();
+    std::array<std::uint64_t, kFormCopiesMax> users{};
+    std::size_t n = 0;
+    for (const FormCopy& c : copies) {
+        if (c.user == 0 || n >= users.size() || c.user == FormBodySet()) {
+            continue;
+        }
+        users[n++] = c.user;
+        auto it = counts.find(c.user);
+        if (it == counts.end() || it->second.ours || it->second.label != c.label) {
+            counts[c.user] = FormCount{c.label, false, {}};  // a new copy (or a freed user made again): from 0
+        }
+    }
+    for (auto it = counts.begin(); it != counts.end();) {
+        const bool kept = it->second.ours || std::find(users.begin(), users.begin() + n, it->first) != users.begin() + n;
+        it = kept ? std::next(it) : counts.erase(it);
+    }
+    for (std::size_t i = 0; i < g_form_copies.size(); ++i) {
+        g_form_copies[i].store(users[i], std::memory_order_relaxed);
+    }
+    FormAnyAgain();
+}
+
+void OnFormEmit(std::uint64_t user, std::uint64_t asset_cell, const Read& read) {
+    if (user == 0 || !g_form_any.load(std::memory_order_acquire)) {
+        return;  // no form around: one load
+    }
+    bool ours = user == g_form_body.load(std::memory_order_relaxed);
+    bool found = ours;
+    for (std::size_t i = 0; !found && i < g_form_copies.size(); ++i) {
+        found = g_form_copies[i].load(std::memory_order_relaxed) == user;
+    }
+    if (!found) {
+        return;
+    }
+    std::string name = NameAt(asset_cell, read);
+    if (name.empty()) {
+        name = "?";
+    }
+    std::lock_guard lock(FormMutex());
+    const auto it = FormCounts().find(user);
+    if (it == FormCounts().end()) {
+        return;  // set away since the compare
+    }
+    FormCount& fc = it->second;
+    auto key = fc.keys.find(name);
+    if (key == fc.keys.end()) {
+        if (fc.keys.size() >= kFormKeysMax) {
+            name = "(other)";
+        }
+        key = fc.keys.try_emplace(name, 0).first;
+    }
+    const std::uint64_t count = ++key->second;
+    if (count == 1 || count % kFormLogEvery == 0) {
+        FormLines().push_back("coop: form sound: " + (fc.ours ? "our " + fc.label + " body" : fc.label + " copy") +
+                              " emitted '" + key->first + "' (" + std::to_string(count) + ")");
+    }
+}
+
+std::vector<std::string> TakeFormLines() {
+    std::lock_guard lock(FormMutex());
+    return std::exchange(FormLines(), {});
 }
 
 bool Limiter::Allow(std::string_view name, std::uint64_t now_ms) {
@@ -909,6 +1088,9 @@ void Frame(coop::host::Session* session, std::uint64_t now_ms) {
     static std::uint64_t sent = 0;
     static std::uint64_t dropped = 0;
     for (const auto& line : TakeProbeLines()) {
+        LOG_INFO(Core, "{}", line);
+    }
+    for (const auto& line : TakeFormLines()) {  // design-form-sound: what our form body and the copies emit
         LOG_INFO(Core, "{}", line);
     }
     std::vector<std::string> names = TakeCaught();

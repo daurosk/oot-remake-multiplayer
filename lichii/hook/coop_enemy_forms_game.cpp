@@ -35,6 +35,7 @@
 #include "coop_form_camera.h"
 #include "coop_form_copies_game.h"
 #include "coop_life_gauge.h"
+#include "coop_link_sound.h"
 #include "coop_objects.h"
 #include "coop_puppet.h"
 #include "coop_spawn.h"
@@ -280,6 +281,7 @@ private:
             link_ = 0;
             s.link_known.store(false, std::memory_order_release);
             PublishView(0);
+            CoopLinkSound::SetFormBody(0, {});  // design-form-sound: no body kept past a walk
             return;
         }
         // Our Link (solo too: a walk of the actor list of our own, no session's object walk needed).
@@ -302,6 +304,7 @@ private:
         if (link_ == 0) {
             anchor_.Begin(guest, main, 0, 0, {});
             PublishView(0);
+            CoopLinkSound::SetFormBody(0, {});  // design-form-sound: no body kept past a walk
             return;
         }
         std::array<float, 3> at{};
@@ -397,6 +400,10 @@ private:
         }
         s.form_bsa.store(bsa, std::memory_order_release);
         s.form_live.store(form != 0, std::memory_order_release);
+        // design-form-sound: the body's own sound user for the count log, from the live actor each frame (0: none).
+        CoopLinkSound::SetFormBody(form != 0 ? CoopLinkSound::SoundUserOf(form, [&guest](std::uint64_t a, void* o,
+                                                   std::size_t n) { return guest.Read(a, o, n); }) : 0,
+                                   kind_->actor);
         // design-form-move P1 (1): the form's place (form_at_, read above) and rotation rows, for the Anchor to put
         // Link on both before this frame's ask; nothing is written to the form.
         std::optional<std::array<float, 9>> rows;

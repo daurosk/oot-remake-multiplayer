@@ -126,7 +126,9 @@ TEST_CASE("settings: the module's HosCoopSetting and HosCoopApi keep patch 0032'
     static_assert(offsetof(HosCoopSetting, fixed) == 160 + 5 * sizeof(int));
     static_assert(offsetof(HosCoopApi, setting) == offsetof(HosCoopApi, scratch) + sizeof(void*));
     static_assert(offsetof(HosCoopApi, setting_set) == offsetof(HosCoopApi, setting) + sizeof(void*));
-    static_assert(sizeof(HosCoopApi) == offsetof(HosCoopApi, setting_set) + sizeof(void*));
+    // Patch 0071 (local pace) adds frame_cap after setting_set as the last field.
+    static_assert(offsetof(HosCoopApi, frame_cap) == offsetof(HosCoopApi, setting_set) + sizeof(void*));
+    static_assert(sizeof(HosCoopApi) == offsetof(HosCoopApi, frame_cap) + sizeof(void*));
     CHECK(true);
 }
 

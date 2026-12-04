@@ -2,16 +2,17 @@
 //
 // Enemy forms (row 342, docs/enemy-forms.md), the game's side. The rules are in coop_enemy_forms.h; this file hands
 // them the game, solo as in a session (nothing here needs Host or Join):
-// - the pad hook (the game's input thread) watches D-pad Down (DownButton) and, while a form is on, keeps the pad from
-//   Link (only the pause buttons and the camera stick reach the game) and gives the stick, B/Y, A and R to the driver;
+// - the pad hook (the game's input thread) watches D-pad Down (DownButton) and, while a form is on, keeps B/Y, A, R
+//   and the item buttons from Link (he keeps both sticks, ZL and the pause buttons: he moves by his own controller,
+//   design-forms-native-463 P2) and gives B/Y, A and R to the driver;
 // - the module frame (present thread) runs the Session: the form copy is asked from the copy director
 //   (CoopSpawn::Director::SetForms, the game's own create of the chosen kind's CoopForm_<Enemy> at Link's place) and
 //   dropped (the director's delete) when the player is back to Link;
-// - the caller (calc thread, CoopCallerOrders::kEnemyForms) finds our Link, reads his life and do action, hides him
-//   (the actor's shown bit and his gear pieces, as coop_char_colours.h), puts him on the form's place each frame with
-//   the game's physics-aware setter (CoopPuppet::addr::kSetMatrix), sets the form's fight brain verb (kDrivenBrainVerb:
-//   its own fight AI asks, so it names a node), and asks the driver's moves through the game's request action verb
-//   (CoopBossNative::addr::kRequestActionVerb) with that node;
+// - the caller (calc thread, CoopCallerOrders::kEnemyForms) finds our Link, reads his life, do action, speed and
+//   facing, hides him (CoopFormAnchor::Follow: the actor's shown bit, his gear pieces, his sensors no-hit), clears the
+//   form's entity bodies and puts the FORM on Link's transform each frame with the game's physics-aware setter
+//   (CoopPuppet::addr::kSetMatrix; Link himself is never moved), and asks the driver's moves (picked from Link's speed
+//   and the buttons) through the game's request action verb (CoopBossNative::addr::kRequestActionVerb), node 0;
 // - the action verb wrap (hookshot, any game thread) learns the form's own AI node and, once the form is driven,
 //   answers its own AI's other asks as taken (the world's falls, landings, hit reactions and death still run).
 // Any part missing (no form actor in the pack, the create refused, no node, no camera, the cave off) leaves plain Link.
@@ -86,10 +87,11 @@ inline constexpr std::uint64_t down = 1ull << 15;  // D-pad Down
 inline constexpr std::uint64_t stick_l_dirs = 0xFull << 16;
 inline constexpr std::uint64_t stick_r_dirs = 0xFull << 20;
 inline constexpr float kStickMax = 32767.0f;       // (the play-test bridge's MoveHold::Apply scale)
-// While a form is on Link gets only these (design-forms-control-452 P3, row 456): the pause buttons, the camera
-// stick and ZL, so he keeps locking on (the camera, Navi and the form's aim follow his lock-on).
+// While a form is on Link gets only these: the pause buttons, the camera stick and ZL (design-forms-control-452 P3,
+// row 456: he keeps locking on; the camera, Navi and the form's aim follow his lock-on), and the left stick
+// (design-forms-native-463 P2 (1): he walks, runs, turns and stops by his own controller; the body follows him).
 constexpr std::uint64_t LinkInForm(std::uint64_t buttons) {
-    return buttons & (plus | minus | stick_r_dirs | zl);
+    return buttons & (plus | minus | stick_l_dirs | stick_r_dirs | zl);
 }
 }  // namespace pad
 

@@ -54,6 +54,17 @@ constexpr std::uint64_t kActorPosition = CoopPuppet::addr::kActorPosition;  // 0
 static_assert(CoopEnemyForms::BodyHide::kShownBit == CoopCharColours::kShownBit);
 constexpr std::uint64_t kBlockSize = bn::addr::kRequestSize;
 constexpr std::uint64_t kFindEveryFrames = 30;  // our Link found again on the actor list this often (or when he went)
+// design-forms-native-463 fact 10 / N1: the candidate "this action slot's action ended" byte, one per action slot at
+// BSA+0x3000+3304.. (= BSA+0x3ce8+slot), read by the BSA's per-update function f_71000cb9c0 (dump c_004.cpp 24646+:
+// `x[11] = x[24]+12288`, rd8(x[11]+3304..3308), tested == 3 and (v-1) <= 1). MEANING NOT PROVEN: P2 only logs its
+// changes on slot 0 ("form status: ...") for phase 3.
+constexpr std::uint64_t kBsaSlotStatus = 0x3ce8;
+constexpr int kStatusNotes = 40;  // status changes logged a form
+// Link's ground speed (design-forms-native-463 P2 (3)): over his last kSpeedFrames frames, |position change| x frames
+// per second (both measured here: the place each frame, the frame's steady ms). One frame's step over kStepJumpM is a
+// placement (a door, a void respawn, a warp), never a run: the trail starts again from there. (CHOICES.)
+constexpr std::size_t kSpeedFrames = 6;
+constexpr float kStepJumpM = 1.0f;
 
 
 std::set<std::string> InstalledForms() {
@@ -137,7 +148,6 @@ struct Shared {
     bool strip_open = false;            // (pad_mutex) for StripLine
     std::size_t strip_cursor = 0;       // (pad_mutex)
     ui::FormNames names;                // (pad_mutex) the game's names of the forms, read with the pack
-    float stick_x = 0, stick_y = 0;     // (pad_mutex) -1..1
     bool attack = false, sink = false, second = false;  // (pad_mutex) presses not yet taken by the caller
     bool attack_held = false, sink_held = false, second_held = false;  // (pad_mutex)
     // A pressed in a form, for the frame's Session (World::a_pressed: a do-action prompt ends the form only with A).
@@ -189,7 +199,7 @@ public:
                     Say("no memory for the request block from the game: asked again next frame");
                 }
                 break;
-            case Pending::anchor:
+            case Pending::follow:
                 first_.Answered(result);
                 break;
             case Pending::move: {
@@ -219,11 +229,10 @@ public:
         if (main == 0) {
             return std::nullopt;
         }
-        // design-forms-control-452 P1: the Anchor owns our Link while a form is on (hidden, no-hit, his entity bodies
-        // off the Character layer, the Free move state, put on the form's place) and gives him back when it ends:
-        // every one of its calls first, then ours.
+        // design-forms-native-463 P2: the Follow hides our Link (and no-hits him) while a form is on, clears the
+        // form's entity bodies and sets the form on Link's transform: every one of its calls first, then ours.
         if (auto c = first_.Next(guest)) {
-            pending_ = Pending::anchor;
+            pending_ = Pending::follow;
             return c;
         }
         const std::uint64_t key = s.key.load(std::memory_order_acquire);
@@ -249,7 +258,7 @@ public:
     }
 
 private:
-    enum class Pending : std::uint8_t { none, malloc, anchor, move };
+    enum class Pending : std::uint8_t { none, malloc, follow, move };
     struct Frame {
         bool malloc_tried = false;
         bool move_done = false;
@@ -259,14 +268,16 @@ private:
         Shared& s = TheShared();
         ++frame_no_;  // (the Driver's clock: game frames, never wall ms; design-forms-control-452 P2)
         if (main == 0) {
-            anchor_.Begin(guest, 0, 0, 0, {});  // (no game: nothing of ours kept, never a call)
+            follow_.Begin(guest, 0, 0, 0);  // (no game: nothing of ours kept, never a call)
             link_ = 0;
+            top_.reset();
+            link_trail_.clear();
             s.link_known.store(false, std::memory_order_release);
             return;
         }
         // Our Link (solo too: a walk of the actor list of our own, no session's object walk needed).
         if (link_ != 0 && !CoopFairy::ActorPresent(guest, link_)) {
-            link_ = 0;  // (the Anchor drops what it kept on him: never a call on his old bodies)
+            link_ = 0;  // (the Follow drops what it kept on him: never a call on his old bodies)
         }
         // (At most every kFindEveryFrames frames, also while none is found: the title, a load.)
         if (++frames_ % kFindEveryFrames == 1 || (link_ == 0 && s.key.load(std::memory_order_acquire) != 0)) {
@@ -275,20 +286,35 @@ private:
             if (found == 0) {
                 found = CoopFairy::FindActor(guest, main, "Player_Adult");
             }
-            link_ = found;  // (another Link: the Anchor's Begin drops what it kept on the old one)
+            link_ = found;  // (another Link: the Follow's Begin drops what it kept on the old one)
             child_ = child;
         }
         s.link.store(link_, std::memory_order_release);
         s.link_child.store(child_, std::memory_order_release);
         s.link_known.store(link_ != 0, std::memory_order_release);
         if (link_ == 0) {
-            anchor_.Begin(guest, main, 0, 0, {});
+            follow_.Begin(guest, main, 0, 0);
+            link_trail_.clear();
             return;
         }
         std::array<float, 3> at{};
+        link_facing_.reset();
         if (guest.Read(link_ + kActorPosition, at.data(), sizeof at)) {
-            std::lock_guard lock(s.place_mutex);
-            s.link_at = at;
+            {
+                std::lock_guard lock(s.place_mutex);
+                s.link_at = at;
+            }
+            link_at_ = at;
+            LinkTrail(at, now_ms);
+            std::array<float, 9> rows{};
+            if (guest.Read(link_ + CoopPuppet::addr::kActorRotation, rows.data(), sizeof rows) &&
+                std::isfinite(rows[2]) && std::isfinite(rows[8]) && (rows[2] != 0.0f || rows[8] != 0.0f)) {
+                // His forward's world yaw atan2(x, z) (as coop_objects.cpp's pivot reads one, rows[2] = sin, rows[8]
+                // = cos as coop_boss_game.cpp's test face writes them).
+                link_facing_ = std::atan2(rows[2], rows[8]);
+            }
+        } else {
+            link_trail_.clear();
         }
         std::uint64_t parts = 0, life = 0, value = 0;
         std::int32_t hearts = -1;
@@ -315,7 +341,15 @@ private:
             }
         }
         if (key != key_) {
-            // A new form (or none): start its driving afresh.
+            // A new form (or none): start its driving afresh. The one "form speed" line of the form that ends.
+            if (key_ != 0) {
+                Say("form speed: top " + Fixed(form_top_) + " m/s (Link's measured top this form; T used " +
+                    Fixed(ef::Driver::TopFor(top_)) + " m/s, top seen so far " +
+                    (top_ ? Fixed(*top_) : std::string("none")) + ")");
+            }
+            form_top_ = 0;
+            status_.reset();
+            status_notes_ = 0;
             key_ = key;
             kind_ = &ef::kKinds[std::min(s.form_kind.load(std::memory_order_acquire), ef::kKinds.size() - 1)];
             driver_ = ef::Driver(*kind_);
@@ -325,8 +359,8 @@ private:
             brain_noted_ = false;
             moves_noted_ = 0;
             lock_noted_ = 0;
+            walk_left_noted_ = 0;
             started_ = false;
-            trail_.clear();
         }
         std::uint64_t bsa = 0;
         if (form != 0) {
@@ -342,7 +376,7 @@ private:
             if (form != 0) {
                 Say(std::string(kind_->actor) + " is live (actor " + Hex(form) + ", BSA " + Hex(bsa) + ")");
                 if (!started_) {
-                    // P4: its first ask is the kind's Appear, this same frame the Anchor hides Link (Begin below).
+                    // P4: its first ask is the kind's Appear, this same frame the Follow hides Link (Begin below).
                     started_ = true;
                     driver_.Start();
                 }
@@ -358,32 +392,24 @@ private:
             if (guest.Read(bn::addr::ActionVerbAt(bsa, 0), &v, sizeof v)) {
                 slot_ = ef::Slot{v, WorldVerb(v)};
             }
-            Trail(form_at_, now_ms);
-        } else {
-            trail_.clear();
+            NoteStatus(guest, bsa);
         }
         s.form_bsa.store(bsa, std::memory_order_release);
         s.form_live.store(form != 0, std::memory_order_release);
-        std::optional<std::array<float, 9>> rows;
-        if (form != 0) {
-            std::array<float, 9> r{};
-            if (guest.Read(form + CoopPuppet::addr::kActorRotation, r.data(), sizeof r)) {
-                rows = r;
-            }
-        }
-        anchor_.Begin(guest, main, link_, form, form_at_, rows);
+        follow_.Begin(guest, main, link_, form);
         lock_at_.reset();
         if (form != 0) {
+            form_top_ = std::max(form_top_, link_speed_);
             TakeHits(guest, form);
             NoteBrain(guest);
-            if (const auto id = anchor_.LockTarget()) {
+            if (const auto id = follow_.LockTarget()) {
                 lock_at_ = LockPlace(guest, main, *id);
             }
         }
     }
 
     // Link's lock-on target's place (design-forms-control-452 P3): the id the lock-on manager's link holds (read by
-    // the Anchor as coop_objects.cpp's lock hand-over reads it, CoopPvpNative kCursorManagerSlot..kActorId) found on
+    // the Follow as coop_objects.cpp's lock hand-over reads it, CoopPvpNative kCursorManagerSlot..kActorId) found on
     // the game's actor list (CoopFairy::WalkActors, [actor + 0x18] = the id ActorLink::Set stores). The walk runs once
     // per new target (or every kFindEveryFrames while not found), the actor is kept and checked each frame.
     std::optional<std::array<float, 3>> LockPlace(CoopPuppet::Guest& guest, std::uint64_t main, std::uint32_t id) {
@@ -471,31 +497,71 @@ private:
         }
     }
 
-    // The form's ground speed (m/s) over its last kTrailFrames frames (Pad::speed: how far ahead a walk's place goes).
-    static constexpr std::size_t kTrailFrames = 30;
-    void Trail(const std::array<float, 3>& at, std::uint64_t now_ms) {
-        trail_.push_back({at, now_ms});
-        if (trail_.size() > kTrailFrames + 1) {
-            trail_.erase(trail_.begin());
+    // Link's ground speed (design-forms-native-463 P2 (3)): his places of the last kSpeedFrames frames with their
+    // steady ms; a step over kStepJumpM starts the trail again (a placement, never a run). The top seen so far (top_,
+    // kept across forms of one game) is measured over a full trail only.
+    void LinkTrail(const std::array<float, 3>& at, std::uint64_t now_ms) {
+        if (!link_trail_.empty()) {
+            const auto& last = link_trail_.back().first;
+            const float dx = at[0] - last[0], dz = at[2] - last[2];
+            if (!(std::sqrt(dx * dx + dz * dz) <= kStepJumpM)) {
+                link_trail_.clear();
+            }
         }
-    }
-    float Speed() const {
-        if (trail_.size() < 2) {
-            return 0.0f;
+        link_trail_.push_back({at, now_ms});
+        if (link_trail_.size() > kSpeedFrames + 1) {
+            link_trail_.erase(link_trail_.begin());
         }
-        const auto& [a, a_ms] = trail_.front();
-        const auto& [b, b_ms] = trail_.back();
+        link_speed_ = 0.0f;
+        if (link_trail_.size() < 2) {
+            return;
+        }
+        const auto& [a, a_ms] = link_trail_.front();
+        const auto& [b, b_ms] = link_trail_.back();
         if (b_ms <= a_ms) {
-            return 0.0f;
+            return;
         }
         const float dx = b[0] - a[0], dz = b[2] - a[2];
-        return std::sqrt(dx * dx + dz * dz) * 1000.0f / static_cast<float>(b_ms - a_ms);
+        const float speed = std::sqrt(dx * dx + dz * dz) * 1000.0f / static_cast<float>(b_ms - a_ms);
+        if (!std::isfinite(speed)) {
+            return;
+        }
+        link_speed_ = speed;
+        if (link_trail_.size() == kSpeedFrames + 1 && (!top_ || speed > *top_)) {
+            top_ = speed;
+        }
+    }
+
+    // N1's check (design-forms-native-463 P2 (5)): every change of slot 0's status byte (kBsaSlotStatus), the first
+    // kStatusNotes a form, with the verb last asked.
+    void NoteStatus(CoopPuppet::Guest& guest, std::uint64_t bsa) {
+        std::uint8_t v = 0;
+        if (!guest.Read(bsa + kBsaSlotStatus, &v, sizeof v)) {
+            return;
+        }
+        if (status_ && *status_ != v && status_notes_ < kStatusNotes) {
+            ++status_notes_;
+            Say("form status: slot0 " + std::to_string(*status_) + "->" + std::to_string(v) + " at frame " +
+                std::to_string(frame_no_) + " after verb " + std::to_string(asked_verb_));
+        }
+        status_ = v;
+    }
+
+    static std::string Fixed(float v) {
+        char text[24];
+        std::snprintf(text, sizeof text, "%.2f", static_cast<double>(v));
+        return text;
     }
 
     std::optional<CoopPuppet::Call> Move(CoopPuppet::Guest& guest, std::uint64_t main) {
         Shared& s = TheShared();
         ef::Pad p;
-        p.speed = Speed();
+        // design-forms-native-463 P2: what Link does (his speed, place, facing) picks the body's verb; the buttons
+        // ask its abilities. The stick is Link's own (OnPad), never read here.
+        p.speed = link_speed_;
+        p.top = top_;
+        p.link_at = link_at_;
+        p.facing_yaw = link_facing_;
         p.lock_at = lock_at_;
         {
             std::lock_guard lock(s.pad_mutex);
@@ -503,32 +569,23 @@ private:
             p.attack = std::exchange(s.attack, false);
             p.sink = std::exchange(s.sink, false);
             p.second = std::exchange(s.second, false);
-            const auto camera = CoopCamera::Latest();
-            if (camera) {
-                if (const auto ahead = ef::StickOnGround(camera->clip_from_world, 0.0f, 1.0f)) {
-                    p.face_yaw = ahead->yaw;  // (the camera's own forward: where a move aims with no stick)
-                }
-            }
-            const auto stick =
-                camera ? ef::StickOnGround(camera->clip_from_world, s.stick_x, s.stick_y) : std::nullopt;
-            if (stick) {
-                // The stick already turned onto the ground by the camera: forward along it at its length.
-                p.stick_y = stick->length;
-                p.camera_yaw = stick->yaw;
-            }
         }
         if (ef::SendsBackToLink(s.do_action.load(std::memory_order_acquire))) {
             p.sink = false;  // (A at a door, a ladder, a talk is Link's: the Session ends the form, no A move asked)
         }
-        const auto move = driver_.Step(p, form_at_, frame_no_, slot_);
+        const auto move = driver_.Step(p, frame_no_, slot_);
+        if (const auto left = driver_.TakeWalkLeft(); left && walk_left_noted_ < 12) {
+            // N2's check (design-forms-native-463 P2 (5)): a locomotion verb the carried body did not keep looping.
+            ++walk_left_noted_;
+            Say("form walk: slot verb left " + std::to_string(left->verb) + " after " + std::to_string(left->frames) +
+                " frames (slot verb now " + std::to_string(left->now) + ")");
+        }
         if (const auto ended = driver_.TakeEnded()) {
-            // N1's check (design-forms-control-452 P2 (9)): how long each move played and what ended it.
+            // An ability's end (design-forms-native-463 P2 (4): its kind's frame count, a CHOICE until phase 3).
             if (moves_noted_ < 12 || moves_noted_ % 50 == 0) {
                 Say("form move: verb " + std::to_string(ended->verb) + " played " + std::to_string(ended->frames) +
-                    " frames, ended by " +
-                    (ended->by ? "slot verb " + std::to_string(*ended->by)
-                               : std::string(ended->seen ? "cap" : "cap (never seen in the slot)")) +
-                    "; next " + (move ? std::to_string(move->verb) : std::string("none")));
+                    " frames (its kind's count)" + (ended->seen ? "" : ", never seen in the slot") + "; next " +
+                    (move ? std::to_string(move->verb) : std::string("none")));
             }
             ++moves_noted_;
             if (!move && slot_ && slot_->verb == ef::verb::kWait) {
@@ -586,8 +643,8 @@ private:
     std::uint64_t frames_ = 0;
     std::uint64_t link_ = 0;
     bool child_ = false;
-    CoopFormAnchor::Anchor anchor_{Say};  // our Link while a form is on (design-forms-control-452 P1)
-    CoopFormAnchor::FirstAnchor first_{anchor_};
+    CoopFormAnchor::Follow follow_{Say};  // our Link hidden, the form on him (design-forms-native-463 P2)
+    CoopFormAnchor::FirstFollow first_{follow_};
     std::uint64_t key_ = 0;
     std::uint64_t form_ = 0;
     std::uint64_t bsa_ = 0;
@@ -604,7 +661,15 @@ private:
     bool brain_noted_ = false;
     std::uint64_t frame_no_ = 0;          // raised once a frame (NewFrame)
     std::optional<ef::Slot> slot_;        // the form's main action slot this frame (none: unread)
-    std::vector<std::pair<std::array<float, 3>, std::uint64_t>> trail_;  // the form's places, last frames
+    std::vector<std::pair<std::array<float, 3>, std::uint64_t>> link_trail_;  // Link's places, last frames
+    float link_speed_ = 0;                // Link's ground speed this frame (m/s)
+    std::optional<float> top_;            // Link's top ground speed seen in this game (Driver::TopFor)
+    float form_top_ = 0;                  // ... during the current form (its "form speed" line)
+    std::array<float, 3> link_at_{};      // Link's place this frame
+    std::optional<float> link_facing_;    // Link's facing yaw this frame (none: unread)
+    std::optional<std::uint8_t> status_;  // slot 0's status byte last read (N1)
+    int status_notes_ = 0;
+    int walk_left_noted_ = 0;
     std::uint64_t moves_noted_ = 0;
     std::optional<std::array<float, 3>> lock_at_;  // Link's lock-on target's place this frame (P3)
     std::uint64_t lock_actor_ = 0;
@@ -780,16 +845,14 @@ std::uint64_t OnPad(std::uint64_t buttons, std::int32_t stick[4], std::uint64_t 
     }
     buttons = down ? (buttons | pad::down) : (buttons & ~pad::down);
     if (!s.on.load(std::memory_order_acquire)) {
-        s.stick_x = s.stick_y = 0;
         s.attack = s.sink = s.second = false;
         s.attack_held = (buttons & (pad::b | pad::y)) != 0;
         s.sink_held = (buttons & pad::a) != 0;
         s.second_held = (buttons & pad::r) != 0;
         return buttons;
     }
-    // A form is on: the pad is the form's. Link gets only the pause buttons, the camera stick and ZL (pad::LinkInForm).
-    s.stick_x = static_cast<float>(stick[0]) / pad::kStickMax;
-    s.stick_y = static_cast<float>(stick[1]) / pad::kStickMax;
+    // A form is on (design-forms-native-463 P2 (1)): Link keeps the left stick (he moves by his own controller, the
+    // body follows him), the camera stick, ZL and the pause buttons (pad::LinkInForm); B/Y, A and R are the form's.
     const bool attack = (buttons & (pad::b | pad::y)) != 0;
     const bool sink = (buttons & pad::a) != 0;
     const bool second = (buttons & pad::r) != 0;
@@ -802,7 +865,6 @@ std::uint64_t OnPad(std::uint64_t buttons, std::int32_t stick[4], std::uint64_t 
     s.attack_held = attack;
     s.sink_held = sink;
     s.second_held = second;
-    stick[0] = stick[1] = 0;
     return pad::LinkInForm(buttons);
 }
 

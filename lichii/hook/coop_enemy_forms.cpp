@@ -94,39 +94,44 @@ DownButton::Out DownButton::Step(bool held, std::uint64_t now_ms, bool armed) {
 static_assert(kKinds[0].attack == verb::kBasicAttack && kKinds[0].a_verb == verb::kDisappear &&
               kKinds[0].a_back == verb::kAppear && kKinds[0].walk == verb::kWalk && kKinds[0].run == verb::kRun);
 
-std::optional<Move> Driver::Press(std::int32_t v, bool start_over, const std::array<float, 3>& at, const Pad& pad) {
+std::int32_t Driver::WantFor(float speed, float top) const {
+    const Kind& k = *kind_;
+    if (!(speed >= kStandOfTop * top)) {
+        return verb::kWait;  // (also a speed that is not a number)
+    }
+    if (k.run != 0 && speed >= kRunOfTop * top) {
+        return k.run;
+    }
+    return k.walk;
+}
+
+std::array<float, 3> Driver::Ahead(const Pad& pad, float m) const {
+    if (!pad.facing_yaw) {
+        return pad.link_at;
+    }
+    const float y = *pad.facing_yaw;
+    return {pad.link_at[0] + m * std::sin(y), pad.link_at[1], pad.link_at[2] + m * std::cos(y)};
+}
+
+std::optional<Move> Driver::Ability(std::int32_t v, std::uint64_t frames, const Pad& pad) {
     Move m;
     m.verb = v;
-    m.start_over = start_over;
-    if (kind_->places && pad.lock_at) {
-        // Link locked on (ZL): the move goes at the target, as the enemy's own AI puts its foe there.
-        m.place = *pad.lock_at;
-    } else if (kind_->places) {
-        // Where the enemy's own AI puts its foe (every ask node's TargetPos): ahead along the stick, else the way
-        // the last walk went, else the camera's forward; none known: its own place (it stays facing as it is).
-        const float length = std::sqrt(pad.stick_x * pad.stick_x + pad.stick_y * pad.stick_y);
-        std::optional<float> yaw;
-        if (length >= kDeadZone) {
-            yaw = pad.camera_yaw + std::atan2(pad.stick_x, pad.stick_y);
-        } else if (last_yaw_) {
-            yaw = last_yaw_;
-        } else {
-            yaw = pad.face_yaw;
-        }
-        const float r = yaw ? kind_->reach_m : 0.0f;
-        const float y = yaw.value_or(0.0f);
-        m.place = std::array<float, 3>{at[0] + r * std::sin(y), at[1], at[2] + r * std::cos(y)};
+    m.start_over = last_ability_ == v;
+    if (kind_->places) {
+        // At Link's lock-on target (ZL), as the enemy's own AI puts its foe there, else just ahead of his facing.
+        m.place = pad.lock_at ? *pad.lock_at : Ahead(pad, kAbilityAheadM);
     }
     asked_ = m;
+    asked_frames_ = std::max<std::uint64_t>(frames, 1);
     return asked_;
 }
 
-std::optional<Move> Driver::PressFor(Button b, const std::array<float, 3>& at, const Pad& pad) {
+std::optional<Move> Driver::PressFor(Button b, const Pad& pad) {
     const Kind& k = *kind_;
     switch (b) {
     case Button::attack:
         if (k.attack != 0 && !sunk_) {
-            return Press(k.attack, moving_ == k.attack, at, pad);
+            return Ability(k.attack, k.attack_frames, pad);
         }
         break;
     case Button::sink:
@@ -137,39 +142,65 @@ std::optional<Move> Driver::PressFor(Button b, const std::array<float, 3>& at, c
             Move m;
             m.verb = sunk_ ? k.a_back : k.a_verb;
             asked_ = m;
+            asked_frames_ = std::max<std::uint64_t>(k.a_frames, 1);
             return asked_;
         }
         if (!sunk_) {
-            return Press(k.a_verb, moving_ == k.a_verb, at, pad);
+            return Ability(k.a_verb, k.a_frames, pad);
         }
         break;
     case Button::second:
         if (k.r_verb != 0 && !sunk_) {
-            return Press(k.r_verb, moving_ == k.r_verb, at, pad);
+            return Ability(k.r_verb, k.r_frames, pad);
         }
         break;
     }
     return std::nullopt;
 }
 
-bool Driver::Walking() const {
-    const Kind& k = *kind_;
-    return moving_ == k.walk || (k.run != 0 && moving_ == k.run);
+std::optional<Move> Driver::Locomotion(std::int32_t want, const Pad& pad) {
+    Move m;
+    m.verb = want;
+    if (want != verb::kWait) {
+        m.place = Ahead(pad, kAheadM);  // (far ahead: the carried body never arrives and stops)
+    }
+    asked_ = m;
+    asked_frames_ = 0;
+    return asked_;
 }
 
-std::optional<Move> Driver::Step(const Pad& pad, const std::array<float, 3>& at, std::uint64_t frame,
-                                 std::optional<Slot> slot) {
+std::optional<Move> Driver::Step(const Pad& pad, std::uint64_t frame, std::optional<Slot> slot) {
+    step_frame_ = frame;
     if (retry_) {
-        asked_ = retry_;
-        retry_.reset();
+        asked_ = std::exchange(retry_, std::nullopt);
+        asked_frames_ = retry_frames_;
         return asked_;
     }
     const Kind& k = *kind_;
+    // Link's locomotion want, held kHoldFrames before it counts.
+    const std::int32_t raw = WantFor(pad.speed, TopFor(pad.top));
+    if (raw != raw_) {
+        raw_ = raw;
+        raw_from_ = frame;
+    }
+    if (frame - raw_from_ + 1 >= kHoldFrames) {
+        want_ = raw_;
+    }
+    // N2: the taken locomotion verb seen in the slot, then gone from it while still wanted.
+    if (loco_ != 0 && slot && !playing_) {
+        if (slot->verb == loco_) {
+            loco_seen_ = true;
+        } else if (loco_seen_ && want_ == loco_) {
+            left_ = Left{loco_, frame - loco_at_, slot->verb};
+            loco_seen_ = false;
+        }
+    }
     if (appear_due_) {
         appear_due_ = false;  // (a busy answer asks it again through retry_)
         Move m;
         m.verb = k.appear;
         asked_ = m;
+        asked_frames_ = kAppearFrames;
         return asked_;
     }
     // This frame's press (A first for a sinking kind: sunk, only A brings it up).
@@ -183,30 +214,22 @@ std::optional<Move> Driver::Step(const Pad& pad, const std::array<float, 3>& at,
     } else if (pad.second && k.r_verb != 0 && !sunk_) {
         press = Button::second;
     }
-    // A move the pad asked plays until the game moves the slot on (its verb seen there, then another), or the cap.
-    // Meanwhile nothing is asked (no Wait, no Walk cutting it); a press is kept for its end.
+    // An ability plays its frames: nothing asked meanwhile (no locomotion cutting it); a press is kept for its end.
     if (playing_) {
         Play& now = *playing_;
         if (slot && slot->verb == now.verb) {
             now.seen = true;
         }
         const std::uint64_t frames = frame - now.from;
-        const bool moved_on = now.seen && slot && slot->verb != now.verb;
-        if (!moved_on && frames < kMoveCapFrames) {
+        if (frames < now.frames) {
             if (press) {
                 kept_ = Kept{*press, frame};
             }
             return std::nullopt;
         }
-        Ended e;
-        e.verb = now.verb;
-        e.frames = frames;
-        if (moved_on) {
-            e.by = slot->verb;
-        }
-        e.seen = now.seen;
-        ended_ = e;
+        ended_ = Ended{now.verb, frames, now.seen};
         playing_.reset();
+        loco_ = 0;  // (the locomotion want is asked again now, whatever was asked before the ability)
     }
     // A reaction the game plays on the form (a hit, Fall, Land) plays whole: nothing asked until it leaves.
     if (slot && slot->world) {
@@ -220,45 +243,20 @@ std::optional<Move> Driver::Step(const Pad& pad, const std::array<float, 3>& at,
     }
     kept_.reset();
     if (press) {
-        if (auto m = PressFor(*press, at, pad)) {
+        if (auto m = PressFor(*press, pad)) {
             return m;
         }
     }
     if (sunk_) {
         return std::nullopt;  // under the ground: only A brings it up (the game's Stalchild walks only above)
     }
-    const float length = std::sqrt(pad.stick_x * pad.stick_x + pad.stick_y * pad.stick_y);
-    if (length < kDeadZone) {
-        // Wait only when the slot is not already waiting (the game's own end of a move falls to Wait by itself).
-        const bool want = slot ? slot->verb != verb::kWait &&
-                                     (moving_ != verb::kWait || frame - wait_at_ >= kReaskFrames)
-                               : moving_ != verb::kWait;
-        if (!want) {
-            return std::nullopt;
-        }
-        asked_ = Move{};
-        return asked_;
+    if (want_ != loco_) {
+        return Locomotion(want_, pad);
     }
-    // The stick on the camera's ground plane: forward is the camera's yaw, right is a quarter turn clockwise.
-    const float yaw = pad.camera_yaw + std::atan2(pad.stick_x, pad.stick_y);
-    Move m;
-    m.verb = length >= kRunAt && k.run != 0 ? k.run : k.walk;
-    if (moving_ == m.verb && walk_yaw_ && frame - walk_at_ < kReaskFrames) {
-        float turn = std::fabs(yaw - *walk_yaw_);
-        turn = std::fmod(turn, 6.2831853f);
-        if (turn > 3.1415927f) {
-            turn = 6.2831853f - turn;
-        }
-        if (turn < kReaskTurnRad) {
-            return std::nullopt;  // the same walk goes on (asked again every kReaskFrames)
-        }
+    if (slot && slot->verb != want_ && frame - loco_at_ >= kReaskFrames) {
+        return Locomotion(want_, pad);  // (N2: the slot left the want; asked again at most every kReaskFrames)
     }
-    // Ahead of where the form gets in a second at its own speed: it never arrives (and stops) before the next ask.
-    const float reach = kStrideM + std::clamp(pad.speed, 0.0f, kMaxSpeed);
-    m.place = std::array<float, 3>{at[0] + reach * std::sin(yaw), at[1], at[2] + reach * std::cos(yaw)};
-    asked_ = m;
-    asked_yaw_ = yaw;
-    return asked_;
+    return std::nullopt;
 }
 
 void Driver::Answer(bool taken, std::uint64_t frame) {
@@ -266,31 +264,31 @@ void Driver::Answer(bool taken, std::uint64_t frame) {
         return;
     }
     if (!taken) {
-        retry_ = asked_;
-        asked_.reset();
+        retry_ = std::exchange(asked_, std::nullopt);
+        retry_frames_ = asked_frames_;
         return;
     }
     const Kind& k = *kind_;
     const std::int32_t v = asked_->verb;
-    moving_ = v;
-    const bool walk = Walking();
-    if (walk) {
-        walk_yaw_ = asked_yaw_;
-        walk_at_ = frame;
-        last_yaw_ = asked_yaw_;
+    if (asked_frames_ == 0) {
+        loco_ = v;
+        loco_at_ = frame;
+        loco_seen_ = false;
     } else {
-        walk_yaw_.reset();
+        last_ability_ = v;
+        if (k.a_press == APress::hide && k.a_verb != 0 && (v == k.a_verb || v == k.a_back)) {
+            sunk_ = v == k.a_verb;
+        }
+        playing_ = Play{v, frame, asked_frames_, false};
     }
-    if (v == verb::kWait) {
-        wait_at_ = frame;
-    }
-    if (k.a_press == APress::hide && k.a_verb != 0 && (v == k.a_verb || v == k.a_back)) {
-        sunk_ = v == k.a_verb;
-    }
-    if (!walk && v != verb::kWait) {
-        playing_ = Play{v, frame, false};
-    } else {
-        playing_.reset();
+    asked_.reset();
+}
+
+void Driver::Refused() {
+    if (asked_ && asked_frames_ == 0) {
+        loco_ = asked_->verb;  // (asked again only by the re-ask rule, never every frame)
+        loco_at_ = step_frame_;
+        loco_seen_ = false;
     }
     asked_.reset();
 }

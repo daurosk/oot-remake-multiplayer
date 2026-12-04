@@ -1,4 +1,4 @@
-// Row 342 P-ANCHOR: our Link under the player's enemy form (coop_form_anchor.h).
+// design-forms-native-463 P2: Link drives, the body follows (coop_form_anchor.h Follow).
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -15,75 +15,10 @@
 
 using namespace CoopFormAnchor;
 
-// PhiveConfig LayerHitMaskEntityCollection values (coop_form_anchor.h addr::kLayerCharacter).
-constexpr std::uint64_t kDefaultMask = 0x3fffff;     // Default: all 22 entity layers
-constexpr std::uint64_t kHitOnlyPlayer = 0x208008;   // HitOnlyPlayer: no Character bit
-constexpr std::uint64_t kFilterWaterChar = 0x38bedf;  // FilterWaterCharacter (Link's PlayerWeight)
-
-TEST_CASE("form anchor: entity bodies off the Character layer and back (the layer-mask node's rules)") {
-    static_assert(addr::kCharacterBit == 0x10);
-    static_assert((kDefaultMask & addr::kCharacterBit) != 0 && (kFilterWaterChar & addr::kCharacterBit) != 0);
-    static_assert((kHitOnlyPlayer & addr::kCharacterBit) == 0);
-    EntityOff off;
-    const std::vector<EntityOff::Body> now{
-        {0xa0, kDefaultMask, true}, {0xb0, kDefaultMask, false}, {0xc0, kHitOnlyPlayer, true}, {0xd0, 0, true}};
-    const auto calls = off.Off(now);
-    // Unsettled (a change pending), no-Character and no-layer bodies left alone.
-    REQUIRE(calls.size() == 1);
-    // Only the Character bit cleared: ground, Player-only checks (floor switches) and the rest kept.
-    CHECK(calls[0] == EntityOff::Set{0xa0, 0x3fffef});
-    CHECK(off.Kept() == 1);
-    // The game turned it on again with another mask: that newer mask is the one given back.
-    const auto again = off.Off({{0xa0, kFilterWaterChar, true}});
-    REQUIRE(again.size() == 1);
-    CHECK(again[0] == EntityOff::Set{0xa0, kFilterWaterChar & ~addr::kCharacterBit});
-    // Leaving: given back only to a body still listed and still at the mask we set.
-    const auto back = off.Back({{0xa0, kFilterWaterChar & ~addr::kCharacterBit, true}});
-    REQUIRE(back.size() == 1);
-    CHECK(back[0] == EntityOff::Set{0xa0, kFilterWaterChar});
-    CHECK(off.Kept() == 0);
-    off.Off({{0xa0, kDefaultMask, true}});
-    CHECK(off.Back({{0xa0, 0x9, true}}).empty());  // the game set its own mask in between: kept as the game's
-    off.Off({{0xa0, kDefaultMask, true}});
-    CHECK(off.Back({}).empty());  // the body went: never a call on it
-}
-
-TEST_CASE("form anchor: the controller's Free move state is asked, kept and given back") {
-    using Do = MoveState::Do;
-    MoveState m;
-    CHECK(m.Step(true, std::nullopt) == Do::none);  // unread: nothing done
-    CHECK(m.Step(true, addr::kStateGround) == Do::free);
-    CHECK(m.Step(true, addr::kStateFree) == Do::none);
-    CHECK(m.Step(true, 1) == Do::free);  // the game changed it back: asked again
-    CHECK(m.Step(false, addr::kStateFree) == Do::back);
-    CHECK(m.Step(false, addr::kStateFree) == Do::none);  // (once)
-    // Free before our first ask: the game's own, never given back by us.
-    CHECK(m.Step(true, addr::kStateFree) == Do::none);
-    CHECK(m.Step(false, addr::kStateFree) == Do::none);
-    // Ours but the game changed it itself before we left: left as the game set it.
-    CHECK(m.Step(true, addr::kStateGround) == Do::free);
-    CHECK(m.Step(false, 1) == Do::none);
-}
-
-TEST_CASE("form anchor: the fake node gives the Free node's functions our actor") {
-    const std::uint64_t at = 0x9000, actor = 0x1234;
-    const auto n = FakeNode::Build(at, actor);
-    auto get = [&](std::uint64_t a) {
-        std::uint64_t v = 0;
-        REQUIRE(a >= at);
-        REQUIRE(a - at + 8 <= n.size());
-        std::memcpy(&v, n.data() + (a - at), 8);
-        return v;
-    };
-    // [[[node+8]+8]+0x1f0] (main+0x2791100 / main+0x2791210)
-    CHECK(get(get(get(at + 8) + 8) + addr::kNodeActor) == actor);
-    // node+0x18 (u32) and node+0x1f (byte), written by the function, are inside the block and not on a pointer.
-    CHECK(0x1f < 0x40);
-}
-
 namespace {
 struct Mem final : CoopPuppet::Guest {
     std::map<std::uint64_t, std::uint8_t> bytes;  // unwritten bytes read as 0
+    std::vector<std::uint64_t> written;           // the start of every write
     bool Read(std::uint64_t a, void* out, std::size_t n) override {
         auto* o = static_cast<std::uint8_t*>(out);
         for (std::size_t i = 0; i < n; ++i) {
@@ -97,6 +32,7 @@ struct Mem final : CoopPuppet::Guest {
         for (std::size_t i = 0; i < n; ++i) {
             bytes[a + i] = p[i];
         }
+        written.push_back(a);
         return true;
     }
     template <class T>
@@ -113,203 +49,268 @@ struct Mem final : CoopPuppet::Guest {
 
 constexpr std::uint64_t kMain = 0x7100000000ull;
 constexpr std::uint64_t kLink = 0x1000, kForm = 0xf000;
-constexpr std::uint64_t kEntity = 0xa000, kEntityPending = 0xb000, kSensor = 0xc000;
-constexpr std::uint64_t kMachine = 0x8200, kValue = 0x7200, kBlock = 0x9000;
+constexpr std::uint64_t kSensor = 0xc000, kValue = 0x7200;
+constexpr std::uint64_t kFormEntity = 0x1a000, kFormEntityPending = 0x1b000, kFormSensor = 0x1c000;
+constexpr std::uint64_t kDefaultMask = 0x3fffff;  // PhiveConfig LayerHitMaskEntityCollection Default (all 22)
 
-// Our Link as the game lays him out (coop_form_anchor.h addr): one group of two entity bodies (one with a change
-// pending), one sensor body in the no-hit map, his controller on the ground.
+// One actor's body lists as the game lays them out (addr): `entities` in one group, `sensors` in another.
+void LayBodies(Mem& g, std::uint64_t actor, std::uint64_t base, const std::vector<std::uint64_t>& entities,
+               const std::vector<std::uint64_t>& sensors) {
+    g.Put<std::uint64_t>(actor + CoopBossNative::addr::kActorComponents, base);
+    g.Put<std::uint64_t>(base + addr::kComponentPhysics, base + 0x1000);
+    g.Put<std::uint64_t>(base + 0x1000 + addr::kPhysicsBodies, base + 0x2000);
+    const std::uint64_t lists = base + 0x2000;
+    const auto lay = [&](std::uint64_t count_at, std::uint64_t list_at, std::uint64_t at,
+                         const std::vector<std::uint64_t>& bodies) {
+        g.Put<std::int32_t>(lists + count_at, 1);
+        g.Put<std::uint64_t>(lists + list_at, at);
+        g.Put<std::uint64_t>(at, at + 0x100);
+        g.Put<std::uint64_t>(at + 0x108, at + 0x200);
+        g.Put<std::int32_t>(at + 0x210, static_cast<std::int32_t>(bodies.size()));
+        g.Put<std::uint64_t>(at + 0x218, at + 0x300);
+        for (std::size_t i = 0; i < bodies.size(); ++i) {
+            g.Put<std::uint64_t>(at + 0x300 + 0x18 * i + 8, bodies[i]);
+        }
+    };
+    if (!entities.empty()) {
+        lay(addr::kEntityCount, addr::kEntityList, base + 0x3000, entities);
+    }
+    if (!sensors.empty()) {
+        lay(addr::kSensorCount, addr::kSensorList, base + 0x4000, sensors);
+    }
+}
+
+// Our Link (one sensor body in his no-hit map, his model bits on, his transform) and the form (two entity bodies, one
+// with a change pending, one sensor body).
 void Lay(Mem& g) {
-    g.Put<std::uint64_t>(kLink + CoopBossNative::addr::kActorComponents, 0x2000);
-    g.Put<std::uint64_t>(0x2000 + addr::kComponentPhysics, 0x3000);
-    g.Put<std::uint64_t>(0x3000 + addr::kPhysicsBodies, 0x4000);
-    g.Put<std::int32_t>(0x4000 + addr::kEntityCount, 1);
-    g.Put<std::uint64_t>(0x4000 + addr::kEntityList, 0x5000);
-    g.Put<std::uint64_t>(0x5000, 0x5100);
-    g.Put<std::uint64_t>(0x5108, 0x5200);
-    g.Put<std::int32_t>(0x5210, 2);
-    g.Put<std::uint64_t>(0x5218, 0x5300);
-    g.Put<std::uint64_t>(0x5308, kEntity);
-    g.Put<std::uint64_t>(0x5320, kEntityPending);
-    g.Put<std::uint64_t>(kEntity + addr::kBodyMask, kDefaultMask);
-    g.Put<std::uint64_t>(kEntityPending + addr::kBodyMask, kDefaultMask);
-    g.Put<std::uint64_t>(kEntityPending + addr::kBodyPendingA, 1);
-    g.Put<std::int32_t>(0x4000 + addr::kSensorCount, 1);
-    g.Put<std::uint64_t>(0x4000 + addr::kSensorList, 0x6000);
-    g.Put<std::uint64_t>(0x6000, 0x6100);
-    g.Put<std::uint64_t>(0x6108, 0x6200);
-    g.Put<std::int32_t>(0x6210, 1);
-    g.Put<std::uint64_t>(0x6218, 0x6300);
-    g.Put<std::uint64_t>(0x6308, kSensor);
-    g.Put<std::uint64_t>(kSensor + addr::kBodyMask, 0xff);  // (a sensor: never touched)
-    g.Put<std::uint64_t>(0x2000 + CoopBossNative::addr::kComponentNoHit, 0x7000);
+    LayBodies(g, kLink, 0x20000, {0xa000}, {kSensor});
+    g.Put<std::uint64_t>(0xa000 + addr::kBodyMask, kDefaultMask);
+    g.Put<std::uint64_t>(0x20000 + CoopBossNative::addr::kComponentNoHit, 0x7000);
     g.Put<std::uint64_t>(0x7000 + CoopBossNative::addr::kNoHitKeys, 0x7100);
     g.Put<std::uint64_t>(0x7000 + CoopBossNative::addr::kNoHitValues, kValue);
     g.Put<std::int32_t>(0x7000 + CoopBossNative::addr::kNoHitSlots, 1);
     g.Put<std::uint64_t>(0x7100, kSensor);
-    g.Put<std::uint64_t>(0x4000 + addr::kCct, 0x8000);
-    g.Put<std::uint64_t>(0x8000 + addr::kCctController, 0x8100);
-    g.Put<std::uint64_t>(0x8100 + addr::kControllerStates, kMachine);
-    g.Put<std::int32_t>(kMachine + addr::kStateNow, addr::kStateGround);
     g.Put<std::uint32_t>(kLink + 0x4ac, 0x00810001);
+    LayBodies(g, kForm, 0x40000, {kFormEntity, kFormEntityPending}, {kFormSensor});
+    g.Put<std::uint64_t>(kFormEntity + addr::kBodyMask, kDefaultMask);
+    g.Put<std::uint64_t>(kFormEntityPending + addr::kBodyMask, kDefaultMask);
+    g.Put<std::uint64_t>(kFormEntityPending + addr::kBodyPendingA, 1);
+    g.Put<std::uint64_t>(kFormSensor + addr::kBodyMask, 0xff);  // (a sensor: never touched)
 }
 
-std::vector<CoopPuppet::Call> Frame(Mem& g, Anchor& a, std::uint64_t form, const std::array<float, 3>& at) {
-    a.Begin(g, kMain, kLink, form, at);
+void LinkAt(Mem& g, const std::array<float, 3>& at, const std::array<float, 9>& rows) {
+    g.Write(kLink + CoopPuppet::addr::kActorPosition, at.data(), sizeof at);
+    g.Write(kLink + CoopPuppet::addr::kActorRotation, rows.data(), sizeof rows);
+}
+
+std::vector<CoopPuppet::Call> Frame(Mem& g, Follow& f, std::uint64_t form) {
+    f.Begin(g, kMain, kLink, form);
     std::vector<CoopPuppet::Call> out;
     for (int i = 0; i < 32; ++i) {
-        const auto c = a.Next(g);
+        const auto c = f.Next(g);
         if (!c) {
             break;
         }
         out.push_back(*c);
-        a.Answer(c->function == kMain + CoopBossNative::addr::kMalloc ? kBlock : 0);
+        f.Answer(0);
     }
     return out;
 }
+
+std::size_t Count(const std::vector<CoopPuppet::Call>& calls, std::uint64_t function) {
+    return static_cast<std::size_t>(
+        std::count_if(calls.begin(), calls.end(), [&](const CoopPuppet::Call& c) { return c.function == function; }));
+}
+
+constexpr std::array<float, 9> kTurned{0, 0, 1, 0, 1, 0, -1, 0, 0};  // facing +X (yaw a quarter turn)
 }  // namespace
 
-TEST_CASE("form anchor: a spell in a form, frame by frame") {
+TEST_CASE("form follow: a spell in a form, frame by frame: the FORM is set on Link, nothing written to Link") {
     Mem g;
     Lay(g);
     std::vector<std::string> said;
-    Anchor a([&](const std::string& s) { said.push_back(s); });
-    const std::array<float, 3> at{1.0f, 2.0f, 3.0f};
+    Follow f([&](const std::string& s) { said.push_back(s); });
+    LinkAt(g, {1.0f, 2.0f, 3.0f}, kTurned);
 
-    // Frame 1: no-hit on the sensor, the settled entity body's layers off (the sensor body never), the node block,
-    // Free, then Link on the form's place.
-    auto calls = Frame(g, a, kForm, at);
-    REQUIRE(calls.size() == 5);
+    // Frame 1: Link's sensor no-hit, the form's settled entity body to mask 0 (the pending one waits, its sensor
+    // never), then ONE setter call on the form with Link's whole transform written to it.
+    g.written.clear();
+    auto calls = Frame(g, f, kForm);
+    REQUIRE(calls.size() == 3);
     CHECK(calls[0].function == kMain + addr::kNoHitSetter);
     CHECK(calls[0].x[0] == kSensor);
     CHECK(calls[0].x[1] == 1);
     CHECK(calls[1].function == kMain + addr::kLayerMaskSetter);
-    CHECK(calls[1].x[0] == kEntity);
-    CHECK(calls[1].x[1] == (kDefaultMask & ~addr::kCharacterBit));
-    CHECK(calls[2].function == kMain + CoopBossNative::addr::kMalloc);
-    CHECK(calls[2].x[0] == FakeNode::kSize);
-    CHECK(calls[3].function == kMain + addr::kFreeEnter);
-    CHECK(calls[3].x[0] == kBlock);
-    CHECK(g.Get<std::uint64_t>(g.Get<std::uint64_t>(g.Get<std::uint64_t>(kBlock + 8) + 8) + addr::kNodeActor) ==
-          kLink);
-    CHECK(calls[4].function == kMain + CoopPuppet::addr::kSetMatrix);
-    CHECK(calls[4].x[0] == kLink);
-    CHECK(g.Get<float>(kLink + CoopPuppet::addr::kActorPosition + 4) == 2.0f);  // the form's height, nothing added
+    CHECK(calls[1].x[0] == kFormEntity);
+    CHECK(calls[1].x[1] == 0u);
+    CHECK(calls[2].function == kMain + CoopPuppet::addr::kSetMatrix);
+    CHECK(calls[2].x[0] == kForm);
+    CHECK(Count(calls, kMain + CoopPuppet::addr::kSetMatrix) == 1);
+    for (int k = 0; k < 3; ++k) {
+        CHECK(g.Get<float>(kForm + CoopPuppet::addr::kActorPosition + 4 * k) == static_cast<float>(k + 1));
+    }
+    for (int k = 0; k < 9; ++k) {
+        CHECK(g.Get<float>(kForm + CoopPuppet::addr::kActorRotation + 4 * k) == kTurned[k]);
+    }
+    // Link: only his flag word (atomic hide) and his no-hit value are touched; his place and rotation never.
+    for (const std::uint64_t a : g.written) {
+        CHECK_FALSE((a >= kLink + CoopPuppet::addr::kActorPosition && a < kLink + 0x34c));
+    }
     CHECK((g.Get<std::uint32_t>(kLink + 0x4ac) & CoopEnemyForms::BodyHide::kBits) == 0u);
-    CHECK(a.Hidden());
+    CHECK(f.Hidden());
+    CHECK(f.Cleared() == 1);
+    CHECK(std::count_if(said.begin(), said.end(), [](const std::string& s) {
+              return s.rfind("follow: the form's 2 entity bodies to layer mask 0 (as a copy's), its 1 sensor", 0) == 0;
+          }) == 1);
 
-    // The game applied it all: frame 2 only puts Link on the form's place again.
-    g.Put<std::uint64_t>(kEntity + addr::kBodyMask, kDefaultMask & ~addr::kCharacterBit);
-    g.Put<std::int32_t>(kMachine + addr::kStateNow, addr::kStateFree);
-    calls = Frame(g, a, kForm, {4.0f, 5.0f, 6.0f});
+    // The game applied the mask (and the pending one settled with its mask set by the game): frame 2 clears the
+    // other body once, the first never again.
+    g.Put<std::uint64_t>(kFormEntity + addr::kBodyMask, 0);
+    g.Put<std::uint64_t>(kFormEntityPending + addr::kBodyPendingA, 0);
+    LinkAt(g, {4.0f, 5.0f, 6.0f}, kTurned);
+    calls = Frame(g, f, kForm);
+    REQUIRE(calls.size() == 2);
+    CHECK(calls[0].function == kMain + addr::kLayerMaskSetter);
+    CHECK(calls[0].x[0] == kFormEntityPending);
+    CHECK(calls[1].function == kMain + CoopPuppet::addr::kSetMatrix);
+    CHECK(g.Get<float>(kForm + CoopPuppet::addr::kActorPosition) == 4.0f);
+    CHECK(f.Cleared() == 2);
+    // Frame 3: both bodies at mask 0: only the setter.
+    g.Put<std::uint64_t>(kFormEntityPending + addr::kBodyMask, 0);
+    calls = Frame(g, f, kForm);
     REQUIRE(calls.size() == 1);
     CHECK(calls[0].function == kMain + CoopPuppet::addr::kSetMatrix);
-    CHECK(g.Get<float>(kLink + CoopPuppet::addr::kActorPosition) == 4.0f);
+    CHECK(g.Get<std::uint64_t>(kFormSensor + addr::kBodyMask) == 0xffu);  // the form's sensor kept
 
-    // The form went: everything of ours given back, Link not moved.
-    calls = Frame(g, a, 0, {});
-    REQUIRE(calls.size() == 3);
+    // The form went: Link shown, his no-hit bit given back; no setter, no layer call (his bodies were never ours).
+    calls = Frame(g, f, 0);
+    REQUIRE(calls.size() == 1);
     CHECK(calls[0].function == kMain + addr::kNoHitSetter);
     CHECK(calls[0].x[1] == 0);
-    CHECK(calls[1].function == kMain + addr::kLayerMaskSetter);
-    CHECK(calls[1].x[0] == kEntity);
-    CHECK(calls[1].x[1] == kDefaultMask);
-    CHECK(calls[2].function == kMain + addr::kFreeLeave);
-    CHECK(calls[2].x[0] == kBlock);
     CHECK((g.Get<std::uint32_t>(kLink + 0x4ac) & CoopEnemyForms::BodyHide::kBits) == CoopEnemyForms::BodyHide::kBits);
-    CHECK_FALSE(a.Hidden());
+    CHECK_FALSE(f.Hidden());
     CHECK(g.Get<std::uint32_t>(kValue) == 0u);
-
+    CHECK(std::count_if(said.begin(), said.end(),
+                        [](const std::string& s) { return s.rfind("follow: off (our no-hit bit off 1 of 1", 0) == 0; }) ==
+          1);
     // Plain Link afterwards: no call at all.
-    g.Put<std::int32_t>(kMachine + addr::kStateNow, addr::kStateGround);
-    CHECK(Frame(g, a, 0, {}).empty());
+    CHECK(Frame(g, f, 0).empty());
 }
 
-TEST_CASE("form anchor: Link gone or no game: never a call on his old bodies") {
+TEST_CASE("form follow: Link's transform unread or not finite: the form is not set that frame") {
     Mem g;
     Lay(g);
-    Anchor a([](const std::string&) {});
-    REQUIRE_FALSE(Frame(g, a, kForm, {}).empty());
-    a.Begin(g, kMain, 0, kForm, {});
-    CHECK_FALSE(a.Next(g));
-    a.Begin(g, 0, kLink, kForm, {});
-    CHECK_FALSE(a.Next(g));
+    std::vector<std::string> said;
+    Follow f([&](const std::string& s) { said.push_back(s); });
+    std::array<float, 9> bad = kTurned;
+    bad[4] = std::nanf("");
+    LinkAt(g, {1, 2, 3}, bad);
+    g.Put<float>(kForm + CoopPuppet::addr::kActorPosition, 9.0f);
+    auto calls = Frame(g, f, kForm);
+    CHECK(Count(calls, kMain + CoopPuppet::addr::kSetMatrix) == 0);
+    CHECK(g.Get<float>(kForm + CoopPuppet::addr::kActorPosition) == 9.0f);
+    CHECK(f.Hidden());  // (Link still hidden: the rest of the frame runs)
+    LinkAt(g, {std::nanf(""), 2, 3}, kTurned);
+    calls = Frame(g, f, kForm);
+    CHECK(Count(calls, kMain + CoopPuppet::addr::kSetMatrix) == 0);
+    CHECK(std::count_if(said.begin(), said.end(), [](const std::string& s) {
+              return s.rfind("follow: could not read our Link's transform", 0) == 0;
+          }) == 1);  // named once a spell
+    LinkAt(g, {1, 2, 3}, kTurned);
+    calls = Frame(g, f, kForm);
+    CHECK(Count(calls, kMain + CoopPuppet::addr::kSetMatrix) == 1);
+}
+
+TEST_CASE("form follow: Link gone, no game or another form: never a call on old bodies") {
+    Mem g;
+    Lay(g);
+    LinkAt(g, {1, 2, 3}, kTurned);
+    Follow f([](const std::string&) {});
+    REQUIRE_FALSE(Frame(g, f, kForm).empty());
+    f.Begin(g, kMain, 0, kForm);
+    CHECK_FALSE(f.Next(g));
+    f.Begin(g, 0, kLink, kForm);
+    CHECK_FALSE(f.Next(g));
     // Back with a Link (the same address, a new spell): nothing of ours on him, so leaving gives nothing back.
-    a.Begin(g, kMain, kLink, 0, {});
-    CHECK_FALSE(a.Next(g));
+    f.Begin(g, kMain, kLink, 0);
+    CHECK_FALSE(f.Next(g));
+    // Another form: its own bodies counted afresh, the setter on the new form only.
+    constexpr std::uint64_t kOther = 0x90000;
+    LayBodies(g, kOther, 0x60000, {0x2a000}, {});
+    g.Put<std::uint64_t>(0x2a000 + addr::kBodyMask, kDefaultMask);
+    Frame(g, f, kForm);
+    const auto calls = Frame(g, f, kOther);
+    CHECK(f.Cleared() == 1);
+    for (const auto& c : calls) {
+        CHECK(c.x[0] != kForm);
+        CHECK(c.x[0] != kFormEntity);
+    }
 }
 
-TEST_CASE("form anchor: a new game drops the old game's node block (never written or called again)") {
+TEST_CASE("form follow: the gap between the form and Link before each set is measured per form") {
     Mem g;
     Lay(g);
-    Anchor a([](const std::string&) {});
-    auto calls = Frame(g, a, kForm, {});
-    REQUIRE(calls.size() == 5);
-    CHECK(calls[3].x[0] == kBlock);  // the block from the first game's malloc
-    // No game, then a game again (the same Link address; the new game's Link fresh: his no-hit value 0, his layers
-    // all on, his controller on the ground).
-    a.Begin(g, 0, kLink, kForm, {});
-    CHECK_FALSE(a.Next(g));
-    g.Put<std::uint32_t>(kValue, 0);
-    g.Put<std::uint64_t>(kEntity + addr::kBodyMask, kDefaultMask);
-    calls = Frame(g, a, kForm, {});
-    REQUIRE(calls.size() == 5);
-    CHECK(calls[2].function == kMain + CoopBossNative::addr::kMalloc);  // a new block asked first
-    CHECK(calls[3].function == kMain + addr::kFreeEnter);
-    // A game at another main: the same, before any Free call.
-    a.Begin(g, kMain + 0x100000, kLink, kForm, {});
-    bool malloc_first = false;
-    for (int i = 0; i < 32; ++i) {
-        const auto c = a.Next(g);
-        if (!c) {
-            break;
-        }
-        if (c->function == kMain + 0x100000 + CoopBossNative::addr::kMalloc) {
-            malloc_first = true;
-        }
-        CHECK(c->function != kMain + 0x100000 + addr::kFreeEnter);  // (no block yet: the malloc answer is 0 below)
-        a.Answer(0);
-    }
-    CHECK(malloc_first);
+    std::vector<std::string> said;
+    Follow f([&](const std::string& s) { said.push_back(s); });
+    LinkAt(g, {0, 0, 0}, kTurned);
+    Frame(g, f, kForm);
+    CHECK(f.GapNow().frames == 0);  // (no set before the first frame)
+    // The game's walk module moved the form 0.1 m past where we set it; Link moved 0.05 m.
+    g.Put<float>(kForm + CoopPuppet::addr::kActorPosition, 0.15f);
+    LinkAt(g, {0.05f, 0, 0}, kTurned);
+    Frame(g, f, kForm);
+    CHECK(f.GapNow().frames == 1);
+    CHECK(f.GapNow().max_m == doctest::Approx(0.1f));
+    Frame(g, f, 0);
+    CHECK(std::count_if(said.begin(), said.end(), [](const std::string& s) {
+              return s.find("the form's gap to Link before each set: mean 0.100 m, max 0.100 m over 1 frames") !=
+                     s.npos;
+          }) == 1);
+    CHECK(f.GapNow().frames == 0);
 }
 
-TEST_CASE("form anchor: our lock-on on our own form is seen and logged (case B), never written") {
+TEST_CASE("form follow: our lock-on on our own form is seen and logged (case B), never written") {
     CHECK(SelfLock(0x42, 0x42));
     CHECK_FALSE(SelfLock(0x42, 0x43));
     CHECK_FALSE(SelfLock(addr::kNoLock, addr::kNoLock));  // no lock and an unread form id: never a self lock
     Mem g;
     Lay(g);
+    LinkAt(g, {1, 2, 3}, kTurned);
     std::vector<std::string> said;
-    Anchor a([&](const std::string& s) { said.push_back(s); });
+    Follow f([&](const std::string& s) { said.push_back(s); });
     constexpr std::uint64_t kManager = 0xd000;
     g.Put<std::uint64_t>(kMain + addr::kLockManagerSlot, kManager);
     g.Put<std::uint32_t>(kForm + addr::kActorId, 0x42);
     g.Put<std::uint32_t>(kManager + addr::kLockLink + addr::kLockLinkId, 0x77);  // a lock on someone else
-    const auto calls = Frame(g, a, kForm, {});
+    Frame(g, f, kForm);
+    CHECK(f.LockTarget() == 0x77u);
     auto locked = [&] {
         return std::count_if(said.begin(), said.end(),
                              [](const std::string& s) { return s.find("lock-on is on our own form") != s.npos; });
     };
     CHECK(locked() == 0);
     g.Put<std::uint32_t>(kManager + addr::kLockLink + addr::kLockLinkId, 0x42);
-    const auto with_lock = Frame(g, a, kForm, {});
+    const auto with_lock = Frame(g, f, kForm);
     CHECK(locked() == 1);
-    Frame(g, a, kForm, {});
+    CHECK_FALSE(f.LockTarget());  // our own form: ignored
+    Frame(g, f, kForm);
     CHECK(locked() == 1);  // logged once, not every frame
-    // Read only: the same calls as without a lock, and the lock left as the game set it.
     for (const auto& c : with_lock) {
         CHECK(c.function != kMain + 0x2bc440);
     }
     CHECK(g.Get<std::uint32_t>(kManager + addr::kLockLink + addr::kLockLinkId) == 0x42u);
-    (void)calls;
+    g.Put<std::uint32_t>(kManager + addr::kLockLink + addr::kLockLinkId, 0x77);
+    Frame(g, f, 0);
+    CHECK_FALSE(f.LockTarget());  // no form: not read
 }
 
-// design-forms-control-452 P1: the forms caller drives the Anchor through FirstAnchor, as Caller::Next does: every
-// Anchor call of the frame first (its answers back to it), then the caller's own; the caller never places Link.
+// The forms caller drives the Follow through FirstFollow, as Caller::Next does: every Follow call of the frame first
+// (its answers back to it), then the caller's own.
 namespace {
 constexpr std::uint64_t kOwnCall = kMain + 0x777000;  // (stands for the caller's request block / move)
 
-std::vector<CoopPuppet::Call> CallerFrame(Mem& g, Anchor& a, FirstAnchor& first, std::uint64_t form) {
-    a.Begin(g, kMain, kLink, form, {7.0f, 8.0f, 9.0f});
+std::vector<CoopPuppet::Call> CallerFrame(Mem& g, Follow& f, FirstFollow& first, std::uint64_t form) {
+    f.Begin(g, kMain, kLink, form);
     std::vector<CoopPuppet::Call> out;
     bool own_done = false;
     for (int i = 0; i < 32; ++i) {
@@ -324,115 +325,45 @@ std::vector<CoopPuppet::Call> CallerFrame(Mem& g, Anchor& a, FirstAnchor& first,
             break;
         }
         out.push_back(*c);
-        const std::uint64_t result = c->function == kMain + CoopBossNative::addr::kMalloc ? kBlock : 0;
-        const bool anchors = first.Answered(result);
-        CHECK(anchors == (c->function != kOwnCall));
+        const bool follows = first.Answered(0);
+        CHECK(follows == (c->function != kOwnCall));
     }
     return out;
 }
 }  // namespace
 
-TEST_CASE("form anchor: the forms caller's order (the Anchor's calls first, then the move, and Back first on leaving)") {
+TEST_CASE("form follow: the forms caller's order (the Follow's calls first, then the move)") {
     Mem g;
     Lay(g);
+    LinkAt(g, {7, 8, 9}, kTurned);
     std::vector<std::string> said;
-    Anchor a([&](const std::string& s) { said.push_back(s); });
-    FirstAnchor first(a);
-
-    auto calls = CallerFrame(g, a, first, kForm);
-    REQUIRE(calls.size() == 6);
+    Follow f([&](const std::string& s) { said.push_back(s); });
+    FirstFollow first(f);
+    auto calls = CallerFrame(g, f, first, kForm);
+    REQUIRE(calls.size() == 4);
     CHECK(calls[0].function == kMain + addr::kNoHitSetter);
     CHECK(calls[1].function == kMain + addr::kLayerMaskSetter);
-    CHECK(calls[2].function == kMain + CoopBossNative::addr::kMalloc);
-    CHECK(calls[3].function == kMain + addr::kFreeEnter);
-    CHECK(calls[3].x[0] == kBlock);  // (the malloc's answer went to the Anchor)
-    CHECK(calls[4].function == kMain + CoopPuppet::addr::kSetMatrix);
-    CHECK(calls[5].function == kOwnCall);  // the move last
-    // Exactly one placement a frame, and it is the Anchor's.
-    CHECK(std::count_if(calls.begin(), calls.end(), [](const CoopPuppet::Call& c) {
-              return c.function == kMain + CoopPuppet::addr::kSetMatrix;
-          }) == 1);
+    CHECK(calls[2].function == kMain + CoopPuppet::addr::kSetMatrix);
+    CHECK(calls[2].x[0] == kForm);
+    CHECK(calls[3].function == kOwnCall);  // the move last
     CHECK(std::count_if(said.begin(), said.end(),
-                        [](const std::string& s) { return s.rfind("anchor: on (1 entity bodies", 0) == 0; }) == 1);
-
-    // The form ends: the Anchor's Back calls, nothing of the caller's.
-    g.Put<std::uint64_t>(kEntity + addr::kBodyMask, kDefaultMask & ~addr::kCharacterBit);
-    g.Put<std::int32_t>(kMachine + addr::kStateNow, addr::kStateFree);
-    calls = CallerFrame(g, a, first, 0);
-    REQUIRE(calls.size() == 3);
+                        [](const std::string& s) { return s.rfind("follow: on (Link drives", 0) == 0; }) == 1);
+    calls = CallerFrame(g, f, first, 0);
+    REQUIRE(calls.size() == 1);
     CHECK(calls[0].function == kMain + addr::kNoHitSetter);
-    CHECK(calls[1].function == kMain + addr::kLayerMaskSetter);
-    CHECK(calls[2].function == kMain + addr::kFreeLeave);
-    CHECK(std::count_if(said.begin(), said.end(), [](const std::string& s) {
-              return s.rfind("anchor: off (1 of 1 masks given back, move state back to the ground next", 0) == 0;
-          }) == 1);
 }
 
-TEST_CASE("form anchor: a failed read is named once a spell") {
-    Mem g;  // (nothing laid out: no bodies, no controller)
+TEST_CASE("form follow: a failed read is named once a spell") {
+    Mem g;  // (nothing laid out: no bodies, no transform beyond zeros)
     std::vector<std::string> said;
-    Anchor a([&](const std::string& s) { said.push_back(s); });
-    Frame(g, a, kForm, {});
-    Frame(g, a, kForm, {});
+    Follow f([&](const std::string& s) { said.push_back(s); });
+    Frame(g, f, kForm);
+    Frame(g, f, kForm);
     auto named = [&](const char* what) {
         return std::count_if(said.begin(), said.end(), [&](const std::string& s) {
-            return s.rfind("anchor: could not read our Link's ", 0) == 0 && s.find(what) != s.npos;
+            return s.rfind("follow: could not read ", 0) == 0 && s.find(what) != s.npos;
         });
     };
     CHECK(named("sensor bodies") == 1);
-    CHECK(named("entity bodies") == 1);
-    CHECK(named("move state") == 1);
-}
-
-TEST_CASE("form anchor: the lock-on target for the form's aim, never our own form") {
-    Mem g;
-    Lay(g);
-    Anchor a([](const std::string&) {});
-    constexpr std::uint64_t kManager = 0xd000;
-    g.Put<std::uint64_t>(kMain + addr::kLockManagerSlot, kManager);
-    g.Put<std::uint32_t>(kForm + addr::kActorId, 0x42);
-    g.Put<std::uint32_t>(kManager + addr::kLockLink + addr::kLockLinkId, addr::kNoLock);
-    Frame(g, a, kForm, {});
-    CHECK_FALSE(a.LockTarget());  // no lock
-    g.Put<std::uint32_t>(kManager + addr::kLockLink + addr::kLockLinkId, 0x77);
-    Frame(g, a, kForm, {});
-    CHECK(a.LockTarget() == 0x77u);
-    g.Put<std::uint32_t>(kManager + addr::kLockLink + addr::kLockLinkId, 0x42);
-    Frame(g, a, kForm, {});
-    CHECK_FALSE(a.LockTarget());  // our own form: ignored
-    g.Put<std::uint32_t>(kManager + addr::kLockLink + addr::kLockLinkId, 0x77);
-    Frame(g, a, 0, {});
-    CHECK_FALSE(a.LockTarget());  // no form: not read
-}
-
-TEST_CASE("form anchor: Link takes the form's rotation rows with its place (P3 facing), never non-finite ones") {
-    Mem g;
-    Lay(g);
-    Anchor a([](const std::string&) {});
-    std::array<float, 9> rows{0, 0, 1, 0, 1, 0, -1, 0, 0};
-    a.Begin(g, kMain, kLink, kForm, {1, 2, 3}, rows);
-    bool placed = false;
-    for (int i = 0; i < 32; ++i) {
-        const auto c = a.Next(g);
-        if (!c) break;
-        if (c->function == kMain + CoopPuppet::addr::kSetMatrix) {
-            placed = true;
-            for (int k = 0; k < 9; ++k) {  // written before the setter call
-                CHECK(g.Get<float>(kLink + CoopPuppet::addr::kActorRotation + 4 * k) == rows[k]);
-            }
-        }
-        a.Answer(c->function == kMain + CoopBossNative::addr::kMalloc ? kBlock : 0);
-    }
-    CHECK(placed);
-    // NaN rows: the place only, the rotation left as it is.
-    std::array<float, 9> bad = rows;
-    bad[4] = std::nanf("");
-    g.Put<float>(kLink + CoopPuppet::addr::kActorRotation + 16, 0.5f);
-    a.Begin(g, kMain, kLink, kForm, {1, 2, 3}, bad);
-    for (int i = 0; i < 32; ++i) {
-        const auto c = a.Next(g);
-        if (!c) break;
-        a.Answer(0);
-    }
-    CHECK(g.Get<float>(kLink + CoopPuppet::addr::kActorRotation + 16) == 0.5f);
+    CHECK(named("the form's entity bodies") == 1);
 }

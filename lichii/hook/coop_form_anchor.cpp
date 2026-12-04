@@ -90,7 +90,8 @@ std::array<std::uint8_t, FakeNode::kSize> FakeNode::Build(std::uint64_t at, std:
 }
 
 void Anchor::Begin(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t link, std::uint64_t form,
-                   const std::array<float, 3>& form_at, const std::optional<std::array<float, 9>>& form_rows) {
+                   const std::array<float, 3>& form_at, const std::optional<std::array<float, 9>>& form_rows,
+                   bool keep_hidden) {
     pending_ = Pending::none;
     calls_.clear();
     lock_.reset();
@@ -137,6 +138,8 @@ void Anchor::Begin(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t l
                 gap_.max_m = std::max(gap_.max_m, off);
             }
         }
+    } else if (keep_hidden && hidden_) {
+        Hide(guest);  // (form to form: the next form is on its way; Link is not seen between, design-form-unlock-counts)
     } else {
         self_locks_ = 0;
         Show(guest);

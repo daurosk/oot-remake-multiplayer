@@ -21,7 +21,8 @@
 //
 // Only what can really be played is listed: a kind is in the strip only when the installed pack has its form actor
 // (coop_puppet.json "forms": tools/puppet_pack keeps a kind out of it unless the kind passed its pack-time checks)
-// and the player unlocked it (forms-gate-342: killed one on this save). Forms off (LICHII_COOP_ENEMY_FORMS=0): the
+// and the player unlocked it (forms-gate-342: its number of kills on this save), or it is on the way there
+// (design-form-unlock-counts: killed at least once; listed after the unlocked kinds with "Wolfos  2/8", not takeable). Forms off (LICHII_COOP_ENEMY_FORMS=0): the
 // glue never calls any of this and the left stick press stays the game's.
 #pragma once
 
@@ -39,21 +40,46 @@
 namespace CoopEnemyFormsUi {
 
 // One slot of the strip: an enemy kind and the pack's form actor made from it; Link is the slot with no enemy.
+// design-form-unlock-counts phase 3: a kind on the way (killed, not yet its number) is `locked`, and a kind whose count
+// is known carries it (kills/needed; needed 0: not known). Not an aggregate (the constructor's defaults): the many
+// two-name inits {enemy, actor} stay whole.
 struct Entry {
     std::string_view enemy;  // "Enemy_Stalchild"; empty: Link
     std::string_view actor;  // "CoopForm_Stalchild"; empty: Link
+    bool locked = false;     // on the way: shown, never taken
+    std::int32_t kills = 0;  // the kind's kills on this save (needed > 0)
+    std::int32_t needed = 0; // its number; 0: no count known (Link, no read yet)
+    constexpr Entry() = default;
+    constexpr Entry(std::string_view enemy_, std::string_view actor_, bool locked_ = false, std::int32_t kills_ = 0,
+                    std::int32_t needed_ = 0)
+        : enemy(enemy_), actor(actor_), locked(locked_), kills(kills_), needed(needed_) {}
     bool IsLink() const { return enemy.empty(); }
+    // The count is shown on the slot: known and not yet reached (a locked kind, or any kind in the playtest kit).
+    bool ShowsCount() const { return needed > 0 && kills < needed; }
     bool operator==(const Entry&) const = default;
 };
 
 // Whether the player may take this kind (forms-gate-342's unlock, per save). None: nothing is unlocked.
 using UnlockedFn = std::function<bool(std::string_view enemy)>;
+// design-form-unlock-counts: a kind's (kills, needed) on this save; none: not read yet.
+struct Count {
+    std::int32_t kills = 0;
+    std::int32_t needed = 0;
+};
+using ProgressFn = std::function<std::optional<Count>(std::string_view enemy)>;
 
 // The strip: Link first, then each of `kinds` (the forms table, in its order; Link entries in it are skipped) whose
 // actor the installed pack has (`pack_forms`, CoopEnemyForms::PackFormsIn) and that `unlocked` allows. A kind listed
-// twice is listed once.
+// twice is listed once. design-form-unlock-counts phase 3, with `progress`: each entry carries its count, and after
+// the unlocked kinds come the kinds on the way (1 <= kills < needed, not unlocked; never-killed kinds are not listed),
+// `locked`, in the table's order.
 std::vector<Entry> StripEntries(const std::vector<Entry>& kinds, const std::set<std::string>& pack_forms,
-                                const UnlockedFn& unlocked);
+                                const UnlockedFn& unlocked, const ProgressFn& progress = nullptr);
+// How many entries can be taken (Link and the unlocked kinds: every entry not `locked`).
+std::size_t Takeable(const std::vector<Entry>& entries);
+// The strip was rebuilt while open (a kind reached its number and moved up among the forms): the slot of the kind the
+// cursor was on (`before[cursor]`) in `after`; it is gone: the same slot, kept inside `after`.
+std::size_t Follow(const std::vector<Entry>& before, std::size_t cursor, const std::vector<Entry>& after);
 
 // The game's own name of the slot's enemy: the label in ActorMsg/Enemy.msbt (every language's Mals pack), the
 // enemy's actor name + "_Name" ("Enemy_Stalchild_Name": "Stalchild" in USen, the same label in JPja and the rest;
@@ -100,6 +126,8 @@ std::string BannerLine(const std::vector<Entry>& entries, std::size_t cursor,
 
 // A slot's word as the strip shows it: a kind's GameName in `game_code` when the pack has one (the game's own text,
 // never through `word`), else its ShownName through `word` (none: English); Link: ShownName through `word`.
+// design-form-unlock-counts: an entry that ShowsCount gets two spaces and "kills/needed" ("Wolfos  2/8": digits and
+// "/" only, nothing to translate).
 std::string SlotName(const Entry& e, const std::function<std::string(std::string_view)>& word, const FormNames& names,
                      std::string_view game_code);
 
@@ -175,8 +203,9 @@ inline constexpr std::uint64_t kKeptUntilLetGo = a | b | kDpad;
 //   press is the game's as it comes (events: its hide-the-text-box hold), an open strip closes with no pick. A hold
 //   that began armed stays kept from the game until let go (B0: it would hide an event's text box).
 // - Armed: the stick press is kept from the game from the hold's first read until let go (no game action reads it in
-//   free play, design-ootrr-buttons B0). A tap does nothing. Held kOpenMs the strip opens ON LINK (in a form too: back
-//   to Link is hold, then A or a let go). The right stick pressed in before it opens: the hold is the game's (R3:
+//   free play, design-ootrr-buttons B0). A tap does nothing. Held kOpenMs the strip opens on `open_on`
+//   (design-form-unlock-counts 4.3 quick swap: the glue gives Link's slot in a form, so back to Link is hold and let
+//   go; the last form's slot as Link, so the last form is hold and let go). The right stick pressed in before it opens: the hold is the game's (R3:
 //   OOTRR's Spawn enemies chord), never an open. In a form with nothing else to take, the hold is back to Link.
 // - After the strip's hold: A, B and the D-pad that the open strip kept from the game stay kept until each is let go
 //   (pad::kKeptUntilLetGo), so a button still held at the let go is never a new press.
@@ -186,7 +215,8 @@ inline constexpr std::uint64_t kKeptUntilLetGo = a | b | kDpad;
 //   while it is open. Letting go of the stick takes the slot under the cursor (a pick only when it is not the
 //   current one); so does a new press of A (P-MENU: the screen's Select guide shows the A letter); a new press of B
 //   closes it with no pick (a B / A already held when it opened must be let go first, review-a105-4); the rest of a
-//   hold that closed it is ours.
+//   hold that closed it is ours. A slot on the way (`locked`, design-form-unlock-counts) is never taken: a let go on it
+//   closes with no change, A on it does nothing (the strip stays open); both say `refused`.
 class Strip {
 public:
     static constexpr std::uint64_t kOpenMs = 500;  // CoopEnemyForms::HoldToggle::kHoldMs: the hold the owner has
@@ -207,21 +237,25 @@ public:
         bool moved = false;         // the cursor moved this read (the game's cursor sound)
         std::size_t cursor = 0;     // the slot under the cursor (open only)
         std::optional<std::size_t> pick;  // take entries[*pick] now
+        bool refused = false;       // a let go / A on a slot on the way (locked): no change (for the log)
     };
 
     // `count`: the strip's slots now (StripEntries' size, Link counted); `in_form`: a form is on; `current`: its slot
     // (IndexOf; 0 when it is not listed, e.g. its unlock went away: then every slot, Link too, is a change).
+    // `open_on`: the slot it opens on (past the end: the last); `locked[i]`: slot i is on the way (none: no slot is).
     Out Step(const StripPad& p, std::uint64_t now_ms, bool armed, std::size_t count, bool in_form,
-             std::size_t current);
+             std::size_t current, std::size_t open_on = 0, const std::vector<bool>& locked = {});
 
     bool Open() const { return open_; }
+    // The glue rebuilt the strip under an open cursor (Follow): put the cursor on that slot.
+    void Keep(std::size_t cursor) { cursor_ = cursor; }
 
 private:
     enum class Dir : std::int8_t { none = -1, left = 0, right = 1 };
     bool Move(int step, std::size_t count);
     void Close();
     Out Decide(const StripPad& p, std::uint64_t now_ms, bool armed, std::size_t count, bool in_form,
-               std::size_t current);
+               std::size_t current, std::size_t open_on, const std::vector<bool>& locked);
 
     std::optional<std::uint64_t> since_ms_;  // the stick held in since (armed)
     bool spent_ = false;     // this hold opened, closed or began unarmed: not counted again until let go

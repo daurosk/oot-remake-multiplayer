@@ -162,12 +162,16 @@ std::string Applied(const std::string& text, const std::string& patch, const std
 }  // namespace
 
 TEST_CASE("hookshot: the API header in our patches is hookshot/src's") {
-    // 0001 makes it, 0004 (the title menu) and 0032 (the Settings tab) add to it.
+    // 0001 makes it, 0004 (the title menu), 0032 (the Settings tab) and 0071 (the local pace's frame_cap) add to it.
     const std::string first = NewFile(Patch(), "host/hos_coop_api.h");
     const std::string title = ReadFile(kRepo / "hookshot" / "patches" / "0004-coop-title-menu.patch");
     const std::string settings = ReadFile(kRepo / "hookshot" / "patches" / "0032-coop-settings.patch");
-    CHECK(Applied(Applied(first, title, "host/hos_coop_api.h"), settings, "host/hos_coop_api.h") ==
-          ReadFile(kRepo / "hookshot" / "src" / "hos_coop_api.h"));
+    const std::string frame_cap = ReadFile(kRepo / "hookshot" / "patches" / "0071-coop-frame-cap.patch");
+    const std::string made = Applied(Applied(Applied(first, title, "host/hos_coop_api.h"), settings,
+                                             "host/hos_coop_api.h"),
+                                     frame_cap, "host/hos_coop_api.h");
+    CHECK_FALSE(made.empty());  // every hunk applied
+    CHECK(made == ReadFile(kRepo / "hookshot" / "src" / "hos_coop_api.h"));
 }
 
 TEST_CASE("hookshot: patch 0032 hands the module the Insert menu's settings, the control bridge's own two") {

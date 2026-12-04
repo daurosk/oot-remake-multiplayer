@@ -1741,7 +1741,8 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, boo
         CoopFormCopiesGame::SetOurs(false, 0, {});
         // (nothing to do: no lock, no copy list)
         if (f.drawing) {
-            CoopSpawn::TheDirector().SetForms(0, {});
+            // Row 479 (design-forms-0433 F3): the real base with an empty list, so the director deletes the body
+            CoopSpawn::TheDirector().SetForms(main_base, {});
             f.drawing = false;
         }
         s.key.store(0, std::memory_order_release);
@@ -1774,7 +1775,7 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, boo
         }
     }
     if (!out.want) {
-        CoopSpawn::TheDirector().SetForms(0, {});
+        CoopSpawn::TheDirector().SetForms(main_base, {});  // row 479 F3: the body is deleted, not forgotten
         f.drawing = false;
         s.key.store(0, std::memory_order_release);
         s.on.store(false, std::memory_order_release);

@@ -2040,6 +2040,13 @@ void Director::NewFrame(CoopPuppet::Guest& guest, std::uint64_t now_ms) {
         copies_.insert(copies_.end(), next_forms_.begin(), next_forms_.end());
         copies_.insert(copies_.end(), next_form_copies_.begin(), next_form_copies_.end());
     }
+    // Row 479 (design-forms-0433 F3): a list emptied with base 0 (the last form, form copy, ride, drop or puppet
+    // list gone) is not a new game. While a slot is in use the base is kept, so every live copy goes through the
+    // normal delete (Next) and every creating one through the normal drop; once no slot is in use it may go to 0.
+    if (base == 0 && base_ != 0 &&
+        std::any_of(slots_.begin(), slots_.end(), [](const Slot& slot) { return slot.key != 0; })) {
+        base = base_;
+    }
     if (base != base_) {
         // A new game (or none): nothing we had is ours any more.
         base_ = base;

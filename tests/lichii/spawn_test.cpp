@@ -654,6 +654,66 @@ TEST_CASE("spawn: a seed copy the owner removed is deleted") {
     CHECK(d.Live().empty());
 }
 
+// Row 479 (design-forms-0433 F3): the last list emptied (a form ended) must delete its live body, not forget it.
+TEST_CASE("spawn: row 479: a form list emptied deletes its live body, with base 0 too, and keeps the block with the base") {
+    namespace addr = CoopPuppet::addr;
+    constexpr std::uint64_t base = 0x8000000;
+    constexpr std::uint64_t block = 0x30000000;
+    constexpr std::uint64_t actor = 0x40000000;
+    constexpr std::uint64_t request = 0x50000000;
+    for (const bool zero : {true, false}) {
+        CAPTURE(zero);
+        FakeGuest guest;
+        guest.Map(base + addr::kActorManagerPtr, 8);
+        guest.Map(base + addr::kGotCreateDefault, 8);
+        guest.Set(base + addr::kActorManagerPtr, std::uint64_t{0x20000000});
+        guest.Map(block, CoopSpawn::Director::kSlots * CoopSpawn::Director::kSlotSize);
+        guest.Map(actor, 0x600);
+        guest.Map(request, 0x10);
+        guest.Set(actor, std::uint64_t{0xabc});
+        guest.Set(actor + addr::kActorState, std::uint32_t{addr::kStatePresent});
+
+        std::vector<std::string> said;
+        CoopSpawn::Director d([&](const std::string& s) { said.push_back(s); });
+        Copy form;
+        form.key = 7;
+        form.actor = "Enemy_Wolfos";
+        d.SetForms(base, {form});
+        auto c = d.Step(guest, false, 0, 0);
+        REQUIRE(c);
+        CHECK(c->function == base + addr::kMalloc);
+        c = d.Step(guest, true, block, 0);
+        REQUIRE(c);
+        CHECK(c->function == base + addr::kCreate);
+        const std::uint64_t handle = c->x[3];
+        d.Step(guest, true, 0, 0);
+        guest.Set(handle, request);
+        guest.Set(request, std::uint32_t{addr::kRequestReady});
+        REQUIRE(d.Step(guest, false, 0, 16));
+        d.Step(guest, true, actor, 16);
+        CHECK_FALSE(d.Step(guest, false, 0, 25));
+        CHECK(d.Live().at(7) == actor);
+
+        // The form ends: its list is emptied (alone in the world: no other list has a base).
+        d.SetForms(zero ? 0 : base, {});
+        c = d.Step(guest, false, 0, 33);
+        REQUIRE(c);
+        CHECK(c->function == base + addr::kRequestDelete);
+        CHECK(c->x[0] == actor);
+        CHECK_FALSE(d.Step(guest, true, 0, 33));
+        CHECK(d.Live().empty());
+        CHECK(std::count(said.begin(), said.end(), "spawn: Enemy_Wolfos: copy 7 deleted") == 1);
+        CHECK_FALSE(d.Step(guest, false, 0, 50));  // with base 0 the wipe comes now, no slot in use
+
+        // The next form: with the real base the block is kept (no second malloc); after base 0 it is made anew.
+        form.key = 8;
+        d.SetForms(base, {form});
+        c = d.Step(guest, false, 0, 66);
+        REQUIRE(c);
+        CHECK(c->function == base + (zero ? addr::kMalloc : addr::kCreate));
+    }
+}
+
 TEST_CASE("spawn: a rolled enemy copy that went by itself is made again, at most remakes times") {
     // Issue 124: a Stalchild copy sank into the ground by its own AI 2 s after
     // it was made, while the decider's one still fought, and was never made again.

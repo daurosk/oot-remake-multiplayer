@@ -3681,3 +3681,24 @@ TEST_CASE("thrown_fly: our thrown Link's mover gets the flat part of the game's 
     m.Clear();
     CHECK_FALSE(m.Skip(0x1000, 0x7fff0000, 100));
 }
+
+TEST_CASE("row 461: our Link in another player's hands does not take its own PreAbyss (the void-out), nothing else") {
+    using CoopLiftPlayer::HeldSkipsVerb;
+    namespace verb = CoopLiftPlayer::verb;
+    CHECK(verb::kPreAbyss == 156);  // coop_dbno_body.h:199 verb::kPreAbyss
+    CHECK(HeldSkipsVerb(true, 156));
+    for (const std::int32_t v : {33, 32, 84, 159, 141, 114, 46}) {
+        CHECK_FALSE(HeldSkipsVerb(true, v));  // Fall, Land, Swim, PreEvent, PreDie, JumpAttack, Throw run as before
+    }
+    CHECK_FALSE(HeldSkipsVerb(false, 156));  // thrown, set down, dropped, solo: the game's PreAbyss runs
+    // The wrap asks it for our own Link, before the crawl's skip, never for our own call.
+    const std::string src = SourceOf("../../hookshot/src/coop_hookshot.cpp");
+    const auto a = src.find("HeldSkipsVerb(CoopPuppet::OurLinkHeldInHands(), held_ask->verb)");
+    REQUIRE(a != std::string::npos);
+    const auto c = src.find("if (crawl.Skip(x[0], r, t_own_call)) {");
+    REQUIRE(c != std::string::npos);
+    CHECK(a < c);
+    CHECK(src.rfind("if (!t_own_call && crawl.IsOurs(x[0])) {", a) > src.rfind("HOS_COOP_WRAP_ACTION_VERB", a));
+    const std::string puppet = SourceOf("coop_puppet.cpp");
+    CHECK(puppet.find("== OurCarry::held &&\n           g_our_lifter_holds.load(") != std::string::npos);
+}

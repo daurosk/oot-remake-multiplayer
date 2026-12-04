@@ -154,6 +154,14 @@ bool OurFlightButtons() {
 }
 
 namespace {
+// Row 461: the count line of a hold whose held Link's own PreAbyss asks were answered as taken (none: no line).
+void LogHeldPreAbyssCount() {
+    if (const std::uint32_t n = CoopPuppet::TakeHeldPreAbyssSkipped(); n != 0) {
+        LOG_INFO(Core, "coop: lift: our held Link's own PreAbyss (the game's void-out reaction) not taken {} times in "
+                       "this hold", n);
+    }
+}
+
 // Row 408 (owner: "after a player is dropped or thrown there should be no lasting effects lingering"): the ONE
 // end-of-lift reset of our Link's own state, run by every end path (set down, a throw's landing or block, a drop on a
 // hit, freed or struggled free, the carrier gone or warped, a disconnect): its input back (input_off: the
@@ -166,6 +174,7 @@ void EndOurLift(Glue& g) {
     CoopLiftPrompt::Set(CoopLiftPrompt::Mode::none);
     g.flying = false;
     CoopPuppet::SetOurCarry(CoopPuppet::OurCarry::none);  // row 419: the carrier copy's Lifter lets go (the game's drop)
+    LogHeldPreAbyssCount();                                // row 461 (also on a disconnect)
 }
 }  // namespace
 
@@ -536,6 +545,26 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
                                        : g.victim.Carried() && by != 0 ? CoopPuppet::OurCarry::held
                                                                          : CoopPuppet::OurCarry::none;
     CoopPuppet::SetOurCarry(carry);
+    // Row 461 (design-fix-460-461): our held Link's own PreAbyss (the void-out reaction) is answered as taken by the
+    // action-verb wrap (coop_hookshot.cpp, CoopLiftPlayer::HeldSkipsVerb): one line at the first skip of a hold, a
+    // count once the hold is over (a FallDown right after that count = a latched or standing abyss: name its sender).
+    static bool s_preabyss_logged = false;  // this hold's first-skip line is out (this thread only)
+    if (carry == CoopPuppet::OurCarry::held) {
+        if (!s_preabyss_logged && CoopPuppet::HeldPreAbyssSkipped() != 0) {
+            s_preabyss_logged = true;
+            if (local.our_link) {
+                LOG_INFO(Core, "coop: lift: our held Link's own PreAbyss (the game's void-out reaction) not taken: it "
+                               "is in P{}'s hands at {:.2f} {:.2f} {:.2f}", by, (*local.our_link)[0],
+                         (*local.our_link)[1], (*local.our_link)[2]);
+            } else {
+                LOG_INFO(Core, "coop: lift: our held Link's own PreAbyss (the game's void-out reaction) not taken: it "
+                               "is in P{}'s hands (place not read)", by);
+            }
+        }
+    } else {
+        s_preabyss_logged = false;
+        LogHeldPreAbyssCount();
+    }
     static Vec3 s_thrown_from{};  // throw-dist-fable: the hands of this throw, for the landing line (this thread only)
     if (step.flying != g.flying) {
         g.flying = step.flying;

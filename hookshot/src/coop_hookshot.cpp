@@ -4005,6 +4005,18 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
             x[0] = form_answer;  // (row 342 P3: and the others' forms' copies, driven by their players' moves)
             return 1;
         }
+        // Row 461 (design-fix-460-461; owner: "When I first lifted the other player the player voided out."): our Link
+        // in another player's hands is not falling: its own PreAbyss (the game's void-out reaction) is answered as
+        // taken while held (coop_lift_player.h HeldSkipsVerb). Before the crawl, so a downed Link carried (row 317)
+        // is covered in the hands and the crawl's own rule runs once out of them.
+        if (!t_own_call && crawl.IsOurs(x[0])) {
+            if (const auto held_ask = CoopBossNative::ActionFromRequest(r);
+                held_ask && CoopLiftPlayer::HeldSkipsVerb(CoopPuppet::OurLinkHeldInHands(), held_ask->verb)) {
+                CoopPuppet::NoteHeldPreAbyssSkipped();
+                x[0] = CoopBossNative::addr::kActionTaken;
+                return 1;
+            }
+        }
         // Down but not out (coop_dbno_body.h): while our Link is down it stays in the game's Crawl; the
         // game's other actions for it (a hit's reaction, walk, items) are skipped, answered as taken.
         if (crawl.Skip(x[0], r, t_own_call)) {

@@ -1880,6 +1880,15 @@ void SetCarrySeat(std::optional<std::int32_t> seat);
 // Row 419: the carrier copy's Lifter held our real Link when last read (the game's own state; false once it let go).
 // Any thread.
 bool OurLinkLifterHeld();
+// Row 461 (design-fix-460-461): our Link is in another player's hands now: OurCarry::held and the carrier copy's
+// Lifter holds it. False when thrown, freed, set down, not connected. Any thread.
+bool OurLinkHeldInHands();
+// Row 461: our held Link's own PreAbyss request was answered as taken (the action-verb wrap): counted for this hold.
+// The lift glue reads the count (the first-skip log line) and takes it (the count line) once the hold is over.
+// Any thread.
+void NoteHeldPreAbyssSkipped();
+std::uint32_t HeldPreAbyssSkipped();
+std::uint32_t TakeHeldPreAbyssSkipped();
 std::uint32_t ThirdLifted();
 // lift-hot-model-b step 2: `held_by[n]`: the number + 1 of the player carrying player n in our scene while that carry
 // is held (not thrown), 0 none (set each frame by the lift glue). Any thread.

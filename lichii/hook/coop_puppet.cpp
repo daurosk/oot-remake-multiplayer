@@ -67,6 +67,7 @@ std::atomic<bool> g_our_lifter_holds{false};  // row 419: OurLinkLifterHeld (the
 std::array<std::atomic<float>, 3> g_our_throw_velocity{};  // carry-fable S3: SetOurThrowVelocity
 std::atomic<bool> g_our_got_off{false};                    // carry-fable S2: OurLinkGotOff
 std::atomic<std::uint8_t> g_our_thrown_state{0};           // row 460: OurLinkThrownState (CoopLiftPlayer::ThrownState)
+std::atomic<std::uint32_t> g_held_preabyss{0};             // row 461: NoteHeldPreAbyssSkipped (this hold)
 std::atomic<int> g_carry_seat{-2};                         // CarrySeat: -2 not read yet, -1 off, else the seat
 struct KeptPlace {
     Vec3 drawn{};
@@ -7592,6 +7593,23 @@ void SetCarrySeat(std::optional<std::int32_t> seat) {
 
 bool OurLinkLifterHeld() {
     return g_our_lifter_holds.load(std::memory_order_relaxed);
+}
+
+bool OurLinkHeldInHands() {
+    return static_cast<OurCarry>(g_our_carry.load(std::memory_order_relaxed)) == OurCarry::held &&
+           g_our_lifter_holds.load(std::memory_order_relaxed);
+}
+
+void NoteHeldPreAbyssSkipped() {
+    g_held_preabyss.fetch_add(1, std::memory_order_relaxed);
+}
+
+std::uint32_t HeldPreAbyssSkipped() {
+    return g_held_preabyss.load(std::memory_order_relaxed);
+}
+
+std::uint32_t TakeHeldPreAbyssSkipped() {
+    return g_held_preabyss.exchange(0, std::memory_order_relaxed);
 }
 
 std::uint32_t ThirdLifters() {

@@ -98,6 +98,9 @@ inline constexpr std::int32_t kFall = 33;      // main: Fall (coop_dbno_body.h v
 // CliffHold 25, Rolling 99; the Jump and BackFlip schedulers have it too), so a falling Link whose buttons reach it
 // starts it by the game's own rule. Nothing of ours asks the verb.
 inline constexpr std::int32_t kJumpAttack = 114;
+// Row 461 (design-fix-460-461): main: PreAbyss (coop_dbno_body.h:199 verb::kPreAbyss), the game's void-out reaction
+// (AI node ExecutePlayerReactionPreAbyss: it asks the DmF_SY_FallDown event within 180 timer units).
+inline constexpr std::int32_t kPreAbyss = 156;
 }  // namespace verb
 inline constexpr std::size_t kMainSlot = 0;
 inline constexpr std::size_t kSubSlot = 1;
@@ -1975,6 +1978,13 @@ inline constexpr std::uint64_t kMainEnd = 0x4ea0000;
 //   what was given to the actor we know, so a hold that ends in that gap still puts 1 back.
 // - The scale the game holds is the one last GIVEN: a call not made is asked again next frame.
 inline bool HeldGravityWanted(bool carried, bool lifter_holds) { return carried && lifter_holds; }
+// Row 461 (owner: "When I first lifted the other player the player voided out."; design-fix-460-461 section 3): a Link
+// in another player's hands is not falling, so its own PreAbyss (the void-out reaction) is not taken while held.
+// Only that verb: Fall / Land / Swim keep running (the throw's first frames and `fell_` depend on them). Out of the
+// hands (thrown, set down, dropped) the game's PreAbyss runs as before.
+inline bool HeldSkipsVerb(bool held_in_hands, std::int32_t main_verb) {
+    return held_in_hands && main_verb == verb::kPreAbyss;
+}
 class HeldGravity {
 public:
     std::optional<float> Frame(bool held, std::uint64_t link) {

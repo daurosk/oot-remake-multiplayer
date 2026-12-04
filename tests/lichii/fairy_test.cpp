@@ -514,6 +514,21 @@ CoopRooms::Table Dungeon() {
 
 }  // namespace
 
+TEST_CASE("fairy (row 469): a player whose copy will not come here keeps her out at their place") {
+    Follower f(Still());
+    Input in = Puppets(1, {10, 0, 5});
+    // coop_fairy.cpp passes LivePuppets() | NoCopyPuppets(): the live bit clear, the no-copy bit set.
+    const std::uint32_t live = 0u;
+    const std::uint32_t no_copy = 1u << 1;
+    auto out = f.Follow(in, 1000, live | no_copy);
+    REQUIRE(out.targets.size() == 1);
+    CHECK(out.targets[0].show == CoopPuppet::Show::show);
+    CHECK(out.targets[0].position[0] == doctest::Approx(10 + Still().offset[0]));
+    // Without it (a create still coming): parked, as issue 145 (a Follower that never saw her out).
+    Follower g(Still());
+    CHECK(g.Follow(in, 1000, live).targets[0].show == CoopPuppet::Show::hide);
+}
+
 TEST_CASE("fairy: only in our room of a dungeon (issue 145)") {
     std::vector<std::string> lines;
     Follower f(Still(), Dungeon(), [&](const std::string& l) { lines.push_back(l); });

@@ -1982,9 +1982,11 @@ public:
                 }
                 // The same rule as the puppet: no marker for a player in
                 // another scene or while our own cutscene runs; and none while
-                // their copy here is not live (row 352: marker_shown).
+                // their copy here is not live (row 352: marker_shown), unless
+                // it will not come here at all (row 469: NoCopyPuppets).
                 const bool copies_on = CoopPuppet::PuppetsOn();
                 const std::uint32_t live = CoopPuppet::LivePuppets();
+                const std::uint32_t no_copy = CoopPuppet::NoCopyPuppets();
                 for (const auto& s : shown) {
                     const auto* player = p.player(s.number);
                     const std::optional<std::string_view> theirs =
@@ -1992,9 +1994,10 @@ public:
                     const std::optional<std::string_view> ours =
                         coop::host::view_of(view.scene);
                     const bool copy_live = s.number < 32 && (live & (1u << s.number)) != 0;
+                    const bool copy_none = s.number < 32 && (no_copy & (1u << s.number)) != 0;
                     if (!coop::host::marker_shown(
                             coop::host::visibility(ours, event, theirs, player ? player->flags() : 0),
-                            copies_on, copy_live)) {
+                            copies_on, copy_live, copy_none)) {
                         view.hidden.push_back(s.number);
                     }
                     // Their voice: the place alone (row 155: our talk hides the puppet, not the voice).

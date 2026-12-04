@@ -311,7 +311,7 @@ TEST_CASE("hookshot: perceived puppets only where null reads can give 0 (issue 1
 
 TEST_CASE("hookshot: the null page is armed before the first puppet create reaches the game (issue 150)") {
     const std::string src = ReadFile(kRepo / "hookshot" / "src" / "coop_hookshot.cpp");
-    const auto arm = src.find("return !ArmNullPage(actor);");
+    const auto arm = src.find("if (ArmNullPage(actor)) return false;");  // (row 469: a refusal then holds the bodies)
     const auto call = src.find("g_api->call(ctx, &k, &x0)");
     REQUIRE(arm != std::string::npos);
     REQUIRE(call != std::string::npos);

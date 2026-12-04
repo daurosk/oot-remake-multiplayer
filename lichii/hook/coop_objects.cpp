@@ -7419,8 +7419,12 @@ private:
         }
         if (now_us - event_still_us_ >= kEventStillUs) {
             event_still_us_ = now_us;
-            LOG_INFO(Core, "coop: event: our Link is still in its event after {:.0f} s ({} actors claimed)",
-                     static_cast<double>(now_us - event_began_us_) / 1e6, list.size());
+            // Row 483 (design-fix-483-3 s5 item 2): the event's start gate and its cast entries; read only.
+            const CoopEventMember::ReadWord word = [&r](std::uint64_t at) { return r.Get<u64>(at); };
+            const auto ev = CoopEventMember::ReadRunning(word, main_);
+            LOG_INFO(Core, "coop: event: our Link is still in its event after {:.0f} s ({} actors claimed); event {:#x} {}",
+                     static_cast<double>(now_us - event_began_us_) / 1e6, list.size(), ev.event,
+                     CoopEventMember::EventGateText(word, ev.event));
         }
     }
 

@@ -143,6 +143,9 @@ bool IsForm(std::uint64_t bsa) noexcept;
 bool OurFormOn() noexcept;
 // design-form-attack A1 step 4b (any thread, the Life-step hook): the live form's Life component, 0 while none.
 std::uint64_t OurFormLife() noexcept;
+// carry-form (any thread): the frame's Session is on (s.on: from the form's start, also the up-to-4 s before its copy
+// is live and OurFormOn turns true). Our player is then never lifted (CoopLiftPlayer::Local::formed).
+bool OurFormStarted() noexcept;
 // design-forms-pvp-hit P2 (any thread): a PvP strike was applied to our form (CoopPvpNative::PathBApply::form_hurt):
 // the body's small-hit reaction is asked at the caller's next move (ef::Pad::hit), streamed to the others' copies
 // by FORM_MOVES once taken. Nothing while no form is live.

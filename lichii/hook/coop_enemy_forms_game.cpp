@@ -36,6 +36,9 @@
 #include "coop_form_copies_game.h"
 #include "coop_life_gauge.h"
 #include "coop_link_sound.h"
+#include "coop_lift_player.h"
+#include "coop_lift_player_game.h"
+#include "coop_lift_prompt.h"
 #include "coop_objects.h"
 #include "coop_puppet.h"
 #include "coop_spawn.h"
@@ -169,6 +172,9 @@ struct Shared {
     std::atomic<bool> link_known{false};
     std::atomic<std::int32_t> link_life{-1};  // -1: not read
     std::atomic<std::uint32_t> do_action{0};
+    // carry-form: our Link's own lift verbs say he picks up, holds or lets go of something (a pot, a rock, a cucco, a
+    // player's copy; CoopLiftPlayer::LiftOfVerbs != none); false when not read.
+    std::atomic<bool> link_lifts{false};
     std::mutex place_mutex;
     std::array<float, 3> link_at{};     // (place_mutex)
     std::atomic<bool> form_live{false};
@@ -267,6 +273,17 @@ private:
         bool move_done = false;
     };
 
+    // carry-form: the forms' writer of patch 0062's no-prompt word (CoopLiftPrompt::SetFormHides), every frame; one
+    // log line per change.
+    void FormHides(bool hide, std::uint32_t do_action) {
+        CoopLiftPrompt::SetFormHides(hide);
+        if (hide != prompt_hidden_) {
+            prompt_hidden_ = hide;
+            LOG_INFO(Core, "coop: enemy form: Link's action prompt {} (do action {})", hide ? "hidden" : "shown",
+                     do_action);
+        }
+    }
+
     void NewFrame(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t now_ms) {
         Shared& s = TheShared();
         ++frame_no_;  // (the Driver's clock: game frames, never wall ms; design-forms-control-452 P2)
@@ -277,6 +294,8 @@ private:
             link_trail_.clear();
             s.link_known.store(false, std::memory_order_release);
             CoopLinkSound::SetFormBody(0, {});  // design-form-sound: no body kept past a walk
+            s.link_lifts.store(false, std::memory_order_release);
+            FormHides(false, ef::action::kNone);
             return;
         }
         // Our Link (solo too: a walk of the actor list of our own, no session's object walk needed).
@@ -300,6 +319,8 @@ private:
             follow_.Begin(guest, main, 0, 0);
             link_trail_.clear();
             CoopLinkSound::SetFormBody(0, {});  // design-form-sound: no body kept past a walk
+            s.link_lifts.store(false, std::memory_order_release);
+            FormHides(false, ef::action::kNone);
             return;
         }
         std::array<float, 3> at{};
@@ -333,8 +354,26 @@ private:
             s.link_life.store(-1, std::memory_order_release);
             link_life_at_ = 0;
         }
-        s.do_action.store(CoopDbno::Body::ReadDoAction(guest, link_).value_or(ef::action::kNone),
-                          std::memory_order_release);
+        const std::uint32_t do_action = CoopDbno::Body::ReadDoAction(guest, link_).value_or(ef::action::kNone);
+        s.do_action.store(do_action, std::memory_order_release);
+        // carry-form (owner 12-04: "the carry prompt should go away when you're a form"): Link's hidden picker still
+        // sets the game's action prompt from Player+0x1850 (a liftable copy beside him: Lift), but A is the form's.
+        // Patch 0062's no-prompt word hides it while a form is on, except where A sends back to Link.
+        FormHides(ef::HidesPrompt(s.on.load(std::memory_order_acquire), do_action), do_action);
+        // carry-form: Link's own lift from his own action verbs, as the director reads it (coop_puppet.cpp OwnLift):
+        // a form does not start while he holds something (solo too: this caller runs solo).
+        {
+            std::uint64_t table = 0, bsa = 0;
+            std::int32_t main_verb = 0, sub_verb = 0;
+            const bool read = guest.Read(link_ + kActorComponents, &table, sizeof table) && table != 0 &&
+                              guest.Read(table + bn::addr::kComponentBsa, &bsa, sizeof bsa) && bsa != 0 &&
+                              guest.Read(bn::addr::ActionVerbAt(bsa, CoopLiftPlayer::kMainSlot), &main_verb,
+                                         sizeof main_verb) &&
+                              guest.Read(bn::addr::ActionVerbAt(bsa, CoopLiftPlayer::kSubSlot), &sub_verb,
+                                         sizeof sub_verb);
+            s.link_lifts.store(read && CoopLiftPlayer::LiftOfVerbs(main_verb, sub_verb) != CoopLiftPlayer::OurLift::none,
+                               std::memory_order_release);
+        }
 
         // The form.
         const std::uint64_t key = s.key.load(std::memory_order_acquire);
@@ -669,6 +708,7 @@ private:
     std::uint64_t frames_ = 0;
     std::uint64_t link_ = 0;
     bool child_ = false;
+    bool prompt_hidden_ = false;  // carry-form: FormHides' last word (for its log line)
     CoopFormAnchor::Follow follow_{Say};  // our Link hidden, the form on him (design-forms-native-463 P2)
     CoopFormAnchor::FirstFollow first_{follow_};
     std::uint64_t key_ = 0;
@@ -979,6 +1019,9 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, boo
     if (const std::int32_t life = s.link_life.load(std::memory_order_acquire); life >= 0) {
         in.start.link_life = life;
     }
+    // carry-form: no form while another player carries (or threw) our Link, or while our Link holds something.
+    in.start.carried = CoopLiftPlayerGame::OurInputOff() || CoopLiftPlayerGame::Carried();
+    in.start.lifting = s.link_lifts.load(std::memory_order_acquire);
     in.scene = scene;
     in.link_known = s.link_known.load(std::memory_order_acquire);
     {
@@ -1046,6 +1089,7 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, boo
         }
         s.key.store(0, std::memory_order_release);
         s.on.store(false, std::memory_order_release);
+        CoopLiftPrompt::SetFormHides(false);  // carry-form: no form, the game's prompt (the caller logs it)
         return;
     }
     const auto out = f.session.Step(in, now_ms);
@@ -1062,6 +1106,7 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, boo
         f.drawing = false;
         s.key.store(0, std::memory_order_release);
         s.on.store(false, std::memory_order_release);
+        CoopLiftPrompt::SetFormHides(false);  // carry-form: no form, the game's prompt (the caller logs it)
         return;
     }
     CoopSpawn::Copy c;
@@ -1090,6 +1135,10 @@ bool OurFormOn() noexcept {
 
 std::uint64_t OurFormLife() noexcept {
     return TheShared().form_life.load(std::memory_order_acquire);
+}
+
+bool OurFormStarted() noexcept {
+    return TheShared().on.load(std::memory_order_acquire);
 }
 
 void AskReaction() noexcept {

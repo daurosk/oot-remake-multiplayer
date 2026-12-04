@@ -95,6 +95,10 @@ constexpr bool SendsBackToLink(std::uint32_t do_action) {
         return false;
     }
 }
+// carry-form (owner 12-04: "the carry prompt should go away when you're a form"): while a form is on, the game's
+// action prompt of Link's hidden picker names an A he cannot do (A is the form's own), so it is hidden (patch 0062's
+// no-prompt word, CoopLiftPrompt::SetFormHides), except the actions whose A sends back to Link.
+constexpr bool HidesPrompt(bool form_on, std::uint32_t do_action) { return form_on && !SendsBackToLink(do_action); }
 
 // The forms (tools/puppet_pack/enemy_forms.py FORMS: the enemy, the pack's actor made from it).
 struct Form {
@@ -383,8 +387,14 @@ struct StartWorld {
     bool child = true;
     bool adult_ok = false;  // the chosen kind takes adult Link too (AgeFits)
     std::optional<std::int32_t> link_life;
+    // carry-form (owner 12-04): our Link holds something (his own lift verbs: a pot, a rock, a cucco, a player's
+    // copy) / another player carries or threw our Link (CoopLiftPlayerGame::OurInputOff or Carried).
+    bool lifting = false;
+    bool carried = false;
 };
-enum class NoStart : std::uint8_t { none, switch_off, not_in_pack, not_killed, event, menu, in_air, adult, dead };
+enum class NoStart : std::uint8_t {
+    none, switch_off, not_in_pack, not_killed, event, menu, in_air, adult, dead, carrying, carried
+};
 NoStart CanStart(const StartWorld& w);
 std::string_view NoStartName(NoStart n);
 

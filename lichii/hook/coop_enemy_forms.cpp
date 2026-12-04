@@ -403,6 +403,12 @@ NoStart CanStart(const StartWorld& w) {
     if (!w.link_life || *w.link_life <= 0) {
         return NoStart::dead;
     }
+    if (w.carried) {
+        return NoStart::carried;
+    }
+    if (w.lifting) {
+        return NoStart::carrying;
+    }
     if (w.event) {
         return NoStart::event;
     }
@@ -429,6 +435,8 @@ std::string_view NoStartName(NoStart n) {
     case NoStart::in_air: return "not on the ground";
     case NoStart::adult: return "adult Link (this form is the child's: the Stalchild)";
     case NoStart::dead: return "no life";
+    case NoStart::carrying: return "holding something";
+    case NoStart::carried: return "being carried";
     }
     return "?";
 }

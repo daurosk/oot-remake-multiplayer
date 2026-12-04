@@ -306,7 +306,7 @@ private:
 };
 
 // Theirs: where player `sender`'s fairy goes while their Navi is on a player: that player's body as shown on THIS
-// screen plus the height of `rel` (straight over it, row 481). The target is us (`self`): our own Link's place (`self_place`); anyone else: `shown(target)`.
+// screen plus `rel`. The target is us (`self`): our own Link's place (`self_place`); anyone else: `shown(target)`.
 // Nothing (no target, a target naming the sender, no place for that body here: not in our scene, hidden, gone): the
 // fairy keeps her NAVI_SAMPLE place. A stale state reaches here as no target (States::Fresh).
 using ShownPlace = std::function<std::optional<std::array<float, 3>>(std::uint8_t player)>;
@@ -321,12 +321,10 @@ inline std::optional<std::array<float, 3>> Place(const State& s, std::uint8_t se
         body = shown(s.target);
     }
     if (!body) return std::nullopt;
-    // Row 481: straight over that body. Only the height of `rel` is used, as the targeter's own game flies her over
-    // it (a child, an adult and a tall formed Foe each get their own); its two sideways parts are dropped.
     std::array<float, 3> out{};
     for (int i = 0; i < 3; ++i) {
         if (!std::isfinite(s.rel[i]) || !std::isfinite((*body)[i])) return std::nullopt;
-        out[i] = (*body)[i] + (i == 1 ? s.rel[i] : 0.0f);
+        out[i] = (*body)[i] + s.rel[i];
     }
     return out;
 }

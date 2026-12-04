@@ -429,14 +429,14 @@ TEST_CASE("navi state: Place puts her over the target as shown here: us, another
         return std::nullopt;
     };
     State s{proto::kNaviAttentionEnemy, proto::kNaviLockingOn, 2, {0.0f, 1.8f, 0.2f}};
-    // P4's Navi on P2 = us: straight over our own Link, wherever our Link is now (row 481: rel's sideways dropped).
-    CHECK(Place(s, 4, 2, ours, shown) == std::optional<std::array<float, 3>>{{1.0f, 1.8f, 1.0f}});
+    // P4's Navi on P2 = us: over our own Link, wherever our Link is now.
+    CHECK(Place(s, 4, 2, ours, shown) == std::optional<std::array<float, 3>>{{1.0f, 1.8f, 1.2f}});
     CHECK(Place(s, 4, 2, std::array<float, 3>{5.0f, 2.0f, 0.0f}, shown) ==
-          std::optional<std::array<float, 3>>{{5.0f, 3.8f, 0.0f}});
+          std::optional<std::array<float, 3>>{{5.0f, 3.8f, 0.2f}});
     CHECK_FALSE(Place(s, 4, 2, std::nullopt, shown).has_value());  // our place not read
     // On P3, another player: over our copy of P3 as drawn.
     s.target = 3;
-    CHECK(Place(s, 4, 2, ours, shown) == std::optional<std::array<float, 3>>{{20.0f, 6.8f, 20.0f}});
+    CHECK(Place(s, 4, 2, ours, shown) == std::optional<std::array<float, 3>>{{20.0f, 6.8f, 20.2f}});
     // On P5, whose body is not shown here (another scene, hidden, gone): her NAVI_SAMPLE place.
     s.target = 5;
     CHECK_FALSE(Place(s, 4, 2, ours, shown).has_value());
@@ -454,40 +454,6 @@ TEST_CASE("navi state: Place puts her over the target as shown here: us, another
     states.Receive(m, 1000);
     CHECK(Place(states.Fresh(1100).at(4), 4, 2, ours, shown).has_value());
     CHECK_FALSE(Place(states.Fresh(1000 + States::kStaleMs).at(4), 4, 2, ours, shown).has_value());
-}
-
-TEST_CASE("navi state: row 481, Place is straight over the body at the height her targeter's game sends") {
-    const std::array<float, 3> ours{1.0f, 0.0f, 1.0f};
-    const std::array<float, 3> p3{20.0f, 5.0f, 20.0f};
-    const ShownPlace shown = [&](std::uint8_t n) -> std::optional<std::array<float, 3>> {
-        if (n == 3) return p3;
-        return std::nullopt;
-    };
-    // A child target, as logged (host L4908): 0.52 m aside in their game, here straight over, 2.42 m up.
-    State s{proto::kNaviAttentionEnemy, proto::kNaviLockingOn, 3, {0.52f, 2.42f, 0.02f}};
-    auto at = Place(s, 4, 2, ours, shown);
-    REQUIRE(at.has_value());
-    CHECK((*at)[0] == doctest::Approx(20.0f));
-    CHECK((*at)[1] == doctest::Approx(7.42f));
-    CHECK((*at)[2] == doctest::Approx(20.0f));
-    // A tall formed target's Foe (a Moblin): its own height kept, no clamp.
-    s.rel = {0.3f, 4.0f, -0.4f};
-    at = Place(s, 4, 2, ours, shown);
-    REQUIRE(at.has_value());
-    CHECK((*at)[0] == doctest::Approx(20.0f));
-    CHECK((*at)[1] == doctest::Approx(9.0f));
-    CHECK((*at)[2] == doctest::Approx(20.0f));
-    // On us: our own Link's place the same way.
-    s.target = 2;
-    s.rel = {-0.34f, 2.24f, -0.46f};
-    at = Place(s, 4, 2, ours, shown);
-    REQUIRE(at.has_value());
-    CHECK((*at)[0] == doctest::Approx(1.0f));
-    CHECK((*at)[1] == doctest::Approx(2.24f));
-    CHECK((*at)[2] == doctest::Approx(1.0f));
-    // A sideways part not finite still refuses (the wire clamp's guard), as before.
-    s.rel = {std::nanf(""), 2.0f, 0.0f};
-    CHECK_FALSE(Place(s, 4, 2, ours, shown).has_value());
 }
 
 TEST_CASE("navi state: design-row481 P2-1, the 'navi own:' line once a second on a player or an enemy") {

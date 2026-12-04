@@ -367,3 +367,34 @@ TEST_CASE("form follow: a failed read is named once a spell") {
     CHECK(named("sensor bodies") == 1);
     CHECK(named("the form's entity bodies") == 1);
 }
+
+TEST_CASE("form follow: form to form (keep_hidden) keeps Link hidden with no form, never hides a shown Link") {
+    Mem g;
+    Lay(g);
+    std::vector<std::string> said;
+    Follow f([&](const std::string& s) { said.push_back(s); });
+    LinkAt(g, {1.0f, 2.0f, 3.0f}, kTurned);
+    // keep_hidden with Link shown (no form yet): nothing hidden, no call.
+    f.Begin(g, kMain, kLink, 0, true);
+    CHECK_FALSE(f.Hidden());
+    CHECK_FALSE(f.Next(g));
+    CHECK((g.Get<std::uint32_t>(kLink + 0x4ac) & CoopEnemyForms::BodyHide::kBits) == CoopEnemyForms::BodyHide::kBits);
+    Frame(g, f, kForm);  // (a form: Link hidden)
+    REQUIRE(f.Hidden());
+    // The form went while a switch is under way: Link stays hidden, his no-hit kept (no call), no "follow: off".
+    f.Begin(g, kMain, kLink, 0, true);
+    CHECK(f.Hidden());
+    CHECK_FALSE(f.Next(g));
+    CHECK((g.Get<std::uint32_t>(kLink + 0x4ac) & CoopEnemyForms::BodyHide::kBits) == 0u);
+    f.Begin(g, kMain, kLink, 0, true);
+    CHECK(f.Hidden());
+    // The next form is live: on as before.
+    Frame(g, f, kForm);
+    CHECK(f.Hidden());
+    CHECK(std::count_if(said.begin(), said.end(),
+                        [](const std::string& s) { return s.rfind("follow: off", 0) == 0; }) == 0);
+    // The switch ended with no form: shown at once.
+    f.Begin(g, kMain, kLink, 0, false);
+    CHECK_FALSE(f.Hidden());
+    CHECK((g.Get<std::uint32_t>(kLink + 0x4ac) & CoopEnemyForms::BodyHide::kBits) == CoopEnemyForms::BodyHide::kBits);
+}

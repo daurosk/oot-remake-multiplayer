@@ -2,6 +2,7 @@
 #include <doctest/doctest.h>
 
 #include <array>
+#include <map>
 #include <set>
 #include <string>
 #include <string_view>
@@ -693,4 +694,131 @@ TEST_CASE("P-MENU: the swap view: every entry's name as the strip words it, its 
     CHECK(v.slots == SwapWindow(3, 1));
     CHECK(SlotName(kKinds[2], nullptr, names, "en-US") == "Stalfos");
     CHECK(SlotName(kKinds[1], nullptr, names, "en-US") == "Moblin");
+}
+
+// design-form-unlock-counts phase 3: kinds on the way in the strip.
+namespace {
+
+// The kill gate's counts as a stub: kind -> (kills, needed).
+ProgressFn Counts(std::map<std::string, Count> counts) {
+    return [counts = std::move(counts)](std::string_view enemy) -> std::optional<Count> {
+        const auto it = counts.find(std::string(enemy));
+        return it == counts.end() ? std::nullopt : std::optional<Count>(it->second);
+    };
+}
+
+}  // namespace
+
+TEST_CASE("unlock counts: Link, the unlocked kinds, then the kinds on the way; a never-killed kind is not listed") {
+    const std::set<std::string> pack{"CoopForm_Stalchild", "CoopForm_Moblin", "CoopForm_Stalfos"};
+    const auto e = StripEntries(kKinds, pack, Killed({"Enemy_Stalfos"}),
+                                Counts({{"Enemy_Stalchild", {12, 50}}, {"Enemy_Moblin", {0, 4}},
+                                        {"Enemy_Stalfos", {9, 8}}}));
+    REQUIRE(e.size() == 3);
+    CHECK(e[0].IsLink());
+    CHECK(e[1].enemy == "Enemy_Stalfos");  // (unlocked first, though the table has it last)
+    CHECK_FALSE(e[1].locked);
+    CHECK_FALSE(e[1].ShowsCount());        // (9 of 8: earned, no count)
+    CHECK(e[2].enemy == "Enemy_Stalchild");
+    CHECK(e[2].locked);
+    CHECK(e[2].kills == 12);
+    CHECK(e[2].needed == 50);
+    CHECK(Takeable(e) == 2);
+    // No count read yet: nothing on the way, as before this phase.
+    CHECK(StripEntries(kKinds, pack, Killed({"Enemy_Stalfos"}), Counts({})).size() == 2);
+    // A kind the pack does not have is never listed on the way either.
+    CHECK(StripEntries(kKinds, {"CoopForm_Stalfos"}, Killed({}), Counts({{"Enemy_Stalchild", {3, 50}}})).size() == 1);
+}
+
+TEST_CASE("unlock counts: a slot's name carries 'kills/needed' while not reached, the game's name too") {
+    const Entry wolfos("Enemy_Wolfos", "CoopForm_Wolfos", true, 2, 8);
+    CHECK(SlotName(wolfos, nullptr, {}, "en-US") == "Wolfos  2/8");
+    FormNames names;
+    names["CoopForm_Wolfos"]["JPja"] = "\xE3\x82\xA6\xE3\x83\xAB\xE3\x83\x95\xE3\x82\xA9\xE3\x82\xB9";
+    CHECK(SlotName(wolfos, nullptr, names, "ja") ==
+          "\xE3\x82\xA6\xE3\x83\xAB\xE3\x83\x95\xE3\x82\xA9\xE3\x82\xB9  2/8");
+    // The playtest kit (all unlocked): the count shows until earned, then goes.
+    CHECK(SlotName(Entry("Enemy_Wolfos", "CoopForm_Wolfos", false, 3, 8), nullptr, {}, "en-US") == "Wolfos  3/8");
+    CHECK(SlotName(Entry("Enemy_Wolfos", "CoopForm_Wolfos", false, 8, 8), nullptr, {}, "en-US") == "Wolfos");
+    CHECK(SlotName(Entry("Enemy_Wolfos", "CoopForm_Wolfos"), nullptr, {}, "en-US") == "Wolfos");  // (no count known)
+    CHECK(SlotName(Entry{}, nullptr, {}, "en-US") == "Link");
+    // The swap view words it the same.
+    const std::vector<Entry> e{Entry{}, Entry("Enemy_Moblin", "CoopForm_Moblin"), wolfos};
+    CHECK(MakeSwapView(e, 2, nullptr, {}, "en-US").names[2] == "Wolfos  2/8");
+}
+
+TEST_CASE("unlock counts: a let go on a slot on the way changes nothing, A there does nothing and the strip stays") {
+    const std::vector<bool> locked{false, false, true};
+    Strip s;
+    s.Step(Hold(), 0, true, 3, false, 0, 2, locked);
+    auto o = s.Step(Hold(), Strip::kOpenMs, true, 3, false, 0, 2, locked);
+    REQUIRE(o.open);
+    CHECK(o.cursor == 2);
+    auto a = Hold();
+    a.select = true;
+    o = s.Step(a, Strip::kOpenMs + 16, true, 3, false, 0, 2, locked);
+    CHECK(o.refused);
+    CHECK(o.open);
+    CHECK_FALSE(o.pick);
+    o = s.Step({}, Strip::kOpenMs + 32, true, 3, false, 0, 2, locked);
+    CHECK(o.closed);
+    CHECK(o.refused);
+    CHECK_FALSE(o.pick);
+    // Moved off it to an unlocked slot: taken.
+    s.Step(Hold(), 2000, true, 3, false, 0, 2, locked);
+    REQUIRE(s.Step(Hold(), 2000 + Strip::kOpenMs, true, 3, false, 0, 2, locked).open);
+    auto left = Hold();
+    left.left = true;
+    s.Step(left, 2000 + Strip::kOpenMs + 16, true, 3, false, 0, 2, locked);
+    o = s.Step({}, 2000 + Strip::kOpenMs + 32, true, 3, false, 0, 2, locked);
+    REQUIRE(o.pick);
+    CHECK(*o.pick == 1);
+    CHECK_FALSE(o.refused);
+}
+
+TEST_CASE("unlock counts: the cursor keeps its kind when a slot moves up at its unlock") {
+    const std::vector<Entry> before{Entry{}, Entry("Enemy_Moblin", "CoopForm_Moblin"),
+                                    Entry("Enemy_Stalfos", "CoopForm_Stalfos", true, 7, 8),
+                                    Entry("Enemy_Wolfos", "CoopForm_Wolfos", true, 1, 8)};
+    // The Stalfos reaches 8 and the Wolfos is unlocked (both move up among the forms, the order changes): the cursor
+    // follows its kind by name.
+    const std::vector<Entry> after{Entry{}, Entry("Enemy_Wolfos", "CoopForm_Wolfos"),
+                                   Entry("Enemy_Moblin", "CoopForm_Moblin"), Entry("Enemy_Stalfos", "CoopForm_Stalfos")};
+    CHECK(Follow(before, 2, after) == 3);
+    CHECK(Follow(before, 3, after) == 1);
+    CHECK(Follow(before, 0, after) == 0);
+    CHECK(Follow(before, 1, {Entry{}}) == 0);  // (gone: kept inside)
+    Strip s;
+    s.Step(Hold(), 0, true, 4, false, 0, 2);
+    REQUIRE(s.Step(Hold(), Strip::kOpenMs, true, 4, false, 0, 2).open);
+    s.Keep(Follow(before, 2, after));
+    const auto o = s.Step({}, Strip::kOpenMs + 16, true, 4, false, 0, 2);
+    REQUIRE(o.pick);
+    CHECK(*o.pick == 3);
+}
+
+// design-form-unlock-counts phase 4: quick swap (the strip opens on the glue's slot).
+TEST_CASE("quick swap: as Link a hold and let go takes the slot it opened on, in a form on Link is back to Link") {
+    Strip s;
+    s.Step(Hold(), 0, true, 3, false, 0, 2);  // (as Link, the last form at slot 2)
+    auto o = s.Step(Hold(), Strip::kOpenMs, true, 3, false, 0, 2);
+    REQUIRE(o.open);
+    CHECK(o.cursor == 2);
+    o = s.Step({}, Strip::kOpenMs + 16, true, 3, false, 0, 2);
+    REQUIRE(o.pick);
+    CHECK(*o.pick == 2);
+    // In that form (current 2): opens on Link (open_on 0), let go: Link.
+    s.Step(Hold(), 2000, true, 3, true, 2, 0);
+    o = s.Step(Hold(), 2000 + Strip::kOpenMs, true, 3, true, 2, 0);
+    CHECK(o.cursor == 0);
+    o = s.Step({}, 2000 + Strip::kOpenMs + 16, true, 3, true, 2, 0);
+    REQUIRE(o.pick);
+    CHECK(*o.pick == 0);
+    // An open_on past the strip (it shrank): the last slot.
+    s.Step(Hold(), 4000, true, 2, false, 0, 5);
+    CHECK(s.Step(Hold(), 4000 + Strip::kOpenMs, true, 2, false, 0, 5).cursor == 1);
+    // A tap still does nothing.
+    s.Step({}, 4600, true, 2, false, 0, 1);
+    s.Step(Hold(), 5000, true, 2, false, 0, 1);
+    CHECK_FALSE(s.Step({}, 5100, true, 2, false, 0, 1).pick);
 }

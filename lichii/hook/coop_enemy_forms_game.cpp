@@ -54,6 +54,9 @@ constexpr std::uint64_t kActorPosition = CoopPuppet::addr::kActorPosition;  // 0
 static_assert(CoopEnemyForms::BodyHide::kShownBit == CoopCharColours::kShownBit);
 constexpr std::uint64_t kBlockSize = bn::addr::kRequestSize;
 constexpr std::uint64_t kFindEveryFrames = 30;  // our Link found again on the actor list this often (or when he went)
+// design-form-unlock-counts phase 4: a form-to-form switch keeps Link hidden at most this long waiting for the next form
+// (a refusal or a form that never goes live: Link is shown again after it).
+constexpr std::uint64_t kSwitchHoldMs = 3000;
 // design-forms-native-463 fact 10 / N1: the candidate "this action slot's action ended" byte, one per action slot at
 // BSA+0x3000+3304.. (= BSA+0x3ce8+slot), read by the BSA's per-update function f_71000cb9c0 (dump c_004.cpp 24646+:
 // `x[11] = x[24]+12288`, rd8(x[11]+3304..3308), tested == 3 and (v-1) <= 1). MEANING NOT PROVEN: P2 only logs its
@@ -144,6 +147,14 @@ struct Shared {
     std::vector<ui::Entry> entries{ui::Entry{}};  // (pad_mutex) the frame's strip, Link first
     bool in_form = false;               // (pad_mutex) the frame's Session is on ...
     std::size_t current = 0;            // (pad_mutex) ... as entries[current] (0: Link, or a form not listed)
+    // design-form-unlock-counts: the slot the strip opens on (Link's in a form, the last form's as Link) and the
+    // slots on the way (entries[i].locked).
+    std::size_t open_on = 0;            // (pad_mutex)
+    std::vector<bool> locked;           // (pad_mutex)
+    // design-form-unlock-counts phase 4: a form-to-form switch is under way (from the pick in a form to the next
+    // form's first live frame): Link stays hidden (the Follow's keep_hidden), the camera stays the form camera and the
+    // others keep our last form's PLAYER_FORM, so nobody sees Link between two forms.
+    std::atomic<bool> switching{false};
     std::optional<ui::Entry> pick;      // (pad_mutex) the strip's pick, taken by the frame
     bool strip_open = false;            // (pad_mutex) for StripLine
     std::size_t strip_cursor = 0;       // (pad_mutex)
@@ -377,6 +388,12 @@ private:
         if (form != form_) {
             if (form != 0) {
                 Say(std::string(kind_->actor) + " is live (actor " + Hex(form) + ", BSA " + Hex(bsa) + ")");
+                if (kept_hidden_frames_ != 0) {
+                    // (design-form-unlock-counts phase 4 step 1: the frames between two forms; Link not drawn in them)
+                    Say("form to form: Link kept hidden " + std::to_string(kept_hidden_frames_) +
+                        " frames between the two forms");
+                    kept_hidden_frames_ = 0;
+                }
                 if (!started_) {
                     // P4: its first ask is the kind's Appear, this same frame the Follow hides Link (Begin below).
                     started_ = true;
@@ -398,7 +415,15 @@ private:
         }
         s.form_bsa.store(bsa, std::memory_order_release);
         s.form_live.store(form != 0, std::memory_order_release);
-        follow_.Begin(guest, main, link_, form);
+        const bool keep_hidden = s.switching.load(std::memory_order_acquire);
+        follow_.Begin(guest, main, link_, form, keep_hidden);
+        if (form == 0 && keep_hidden && follow_.Hidden()) {
+            ++kept_hidden_frames_;  // (form to form: Link kept hidden between, logged at the next form's first frame)
+        } else if (form == 0 && kept_hidden_frames_ != 0) {
+            Say("form to form: the switch ended with no new form after " + std::to_string(kept_hidden_frames_) +
+                " frames (Link shown again)");
+            kept_hidden_frames_ = 0;
+        }
         lock_at_.reset();
         if (form != 0) {
             form_top_ = std::max(form_top_, link_speed_);
@@ -689,6 +714,7 @@ private:
     std::uint64_t lock_actor_ = 0;
     std::uint32_t lock_id_ = 0;
     int lock_noted_ = 0;
+    std::uint64_t kept_hidden_frames_ = 0;  // form to form: frames Link was kept hidden with no form (phase 4)
     bool started_ = false;  // this form's Driver::Start was given (once a form)
 };
 
@@ -716,6 +742,16 @@ struct FrameSide {
     bool drawing = false;
     bool caller = false;                 // the calc caller registered (the first hold)
     bool restart = false;                // a strip pick of another kind while in a form: start it once this one ended
+    // design-form-unlock-counts 4.3: the kind of the last form that was on (this play since the title): the strip
+    // opens on it as Link, so hold and let go takes it again.
+    std::string last_form;
+    // Phase 4: the form-to-form switch (Shared::switching), since when, whether our form was seen not live since the
+    // pick (the old one gone: a live form after that is the new one), and our last PLAYER_FORM, kept for the others.
+    bool switching = false;
+    std::uint64_t switch_since_ms = 0;
+    bool switch_gap_seen = false;
+    std::uint64_t ours_epoch = 0;
+    std::string ours_kind;
     std::uint64_t toggle_until_ms = 0;   // a hold waiting for the caller's first read of Link
 };
 
@@ -825,7 +861,10 @@ void SayStrip(const ui::Strip::Out& o) {
     }
     if (o.closed) {
         Say(std::string("swap menu: closed by ") + o.closed_by +
-            (o.pick ? ", takes slot " + std::to_string(*o.pick) : std::string(", no change")));
+            (o.pick ? ", takes slot " + std::to_string(*o.pick)
+                    : std::string(o.refused ? ", no change (that form is not unlocked yet)" : ", no change")));
+    } else if (o.refused) {
+        Say("swap menu: A on slot " + std::to_string(o.cursor) + ": not unlocked yet, nothing taken");
     }
 }
 
@@ -852,7 +891,7 @@ std::uint64_t OnPad(std::uint64_t buttons, std::int32_t stick[4], std::uint64_t 
     p.stick_rx = static_cast<float>(stick[2]) / pad::kStickMax;  // (row 467; nn_hid.c host_stick[2] = right x)
     if (s.can_show.load(std::memory_order_acquire)) {
         const auto o = s.strip.Step(p, now_ms, s.strip_armed.load(std::memory_order_acquire), s.entries.size(),
-                                    s.in_form, s.current);
+                                    s.in_form, s.current, s.open_on, s.locked);
         if (o.pick && *o.pick < s.entries.size()) {
             s.pick = s.entries[*o.pick];
         }
@@ -949,11 +988,18 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, boo
         }
         if (pick) {
             f.restart = false;  // (a Link pick in a switch's end-to-start frames cancels the restart: review-a105-4 a)
+            f.switching = false;
             if (pick->IsLink()) {
                 in.toggle = f.session.On();
             } else if (ChooseKind(pick->actor)) {
                 in.toggle = true;
                 f.restart = f.session.On();
+                if (f.restart) {
+                    // (phase 4: form to form, Link kept hidden until the next form is live)
+                    f.switching = true;
+                    f.switch_since_ms = now_ms;
+                    f.switch_gap_seen = false;
+                }
             }
             Say("strip: " + ui::ShownName(*pick) + " picked");
         } else if (f.restart && !f.session.On()) {
@@ -1005,7 +1051,8 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, boo
     std::size_t strip_kinds = 0;
     {
         // The strip: Link, then each kind of the pack this Link may be (child-only kinds need a child) that the
-        // player killed on this save (forms-gate-342). Its slot of the form that is on.
+        // player unlocked on this save (forms-gate-342), then the kinds on the way (design-form-unlock-counts). Its
+        // slot of the form that is on.
         const bool known = f.caller && in.link_known;
         const bool child = known ? in.start.child : !adult.value_or(false);
         std::vector<ui::Entry> kinds;
@@ -1014,16 +1061,48 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, boo
                 kinds.push_back({k.enemy, k.actor});
             }
         }
-        auto entries = ui::StripEntries(kinds, *f.pack, [](std::string_view e) {
-            return CoopEnemyFormsUnlock::Unlocked(e);
-        });
+        // design-form-unlock-counts phase 3: each kind's kills/needed, and the kinds on the way after the forms.
+        auto entries = ui::StripEntries(
+            kinds, *f.pack, [](std::string_view e) { return CoopEnemyFormsUnlock::Unlocked(e); },
+            [](std::string_view e) -> std::optional<ui::Count> {
+                const auto p = CoopEnemyFormsUnlock::ProgressOf(e);
+                return p ? std::optional<ui::Count>(ui::Count{p->kills, p->needed}) : std::nullopt;
+            });
         const std::size_t form_row = std::min(s.form_kind.load(std::memory_order_acquire), ef::kKinds.size() - 1);
         const std::size_t current = f.session.On() ? ui::IndexOf(entries, ef::kKinds[form_row].enemy) : 0;
-        strip_kinds = entries.size() - 1;
+        // Phase 4 (quick swap): the last form is remembered while a form is on, forgotten at the title; as Link the
+        // strip opens on it while it is listed and takeable, else on the first form (none: Link); in a form on Link.
+        if (main_base == 0) {
+            f.last_form.clear();
+        } else if (f.session.On()) {
+            f.last_form = std::string(ef::kKinds[form_row].enemy);
+        }
+        std::size_t open_on = 0;
+        if (!f.session.On()) {
+            const std::size_t last = f.last_form.empty() ? 0 : ui::IndexOf(entries, f.last_form);
+            if (last != 0 && !entries[last].locked) {
+                open_on = last;
+            } else if (entries.size() > 1 && !entries[1].locked) {
+                open_on = 1;  // (the unlocked kinds come first)
+            }
+        }
+        std::vector<bool> locked;
+        for (const ui::Entry& e : entries) {
+            locked.push_back(e.locked);
+        }
+        strip_kinds = ui::Takeable(entries) - 1;  // (armed only when there is a form to take; Link not counted)
         std::lock_guard lock(s.pad_mutex);
+        if (s.strip.Open()) {
+            // (a kind reached its number while the strip shows: it moves up among the forms; the cursor stays on it)
+            const std::size_t keep = ui::Follow(s.entries, s.strip_cursor, entries);
+            s.strip.Keep(keep);
+            s.strip_cursor = keep;
+        }
         s.entries = std::move(entries);
         s.in_form = f.session.On();
         s.current = current;
+        s.open_on = open_on;
+        s.locked = std::move(locked);
     }
     {
         ef::ArmWorld a;
@@ -1050,6 +1129,20 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, boo
         s.armed.store(armed, std::memory_order_release);
         s.strip_armed.store(armed && !event && !menu, std::memory_order_release);
     }
+    if (f.switching) {
+        // Phase 4: the switch ends at the next form's first live frame (seen after the old one went), or when no next
+        // form comes (a refusal, nothing on and nothing asked) or after kSwitchHoldMs at most.
+        f.switch_gap_seen = f.switch_gap_seen || !in.form_live;
+        const bool live = f.session.On() && !f.restart && in.form_live && f.switch_gap_seen;
+        const bool none = (!f.session.On() && !f.restart && !in.toggle) || now_ms - f.switch_since_ms > kSwitchHoldMs;
+        if (live || none) {
+            f.switching = false;
+            if (none && !live) {
+                Say("form to form: no next form (Link shown again)");
+            }
+        }
+    }
+    s.switching.store(f.switching, std::memory_order_release);
     if (!f.session.On() && !in.toggle) {
         CoopFormCopiesGame::SetOurs(false, 0, {});
         // (nothing to do: no lock, no copy list)
@@ -1069,7 +1162,19 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, boo
         Say("back to Link: " + std::string(ef::LeaveName(out.left)));
     }
     // Row 342 P3: our form for the others (coop_form_copies_game.h), on only once the form is live and driven.
-    CoopFormCopiesGame::SetOurs(out.want && in.form_live && in.node, out.epoch, kind.enemy);
+    if (f.switching) {
+        // (phase 4: our last form stays on for the others until the next one is live: no PLAYER_FORM off between)
+        CoopFormCopiesGame::SetOurs(!f.ours_kind.empty(), f.ours_epoch, f.ours_kind);
+    } else {
+        const bool ours = out.want && in.form_live && in.node;
+        CoopFormCopiesGame::SetOurs(ours, out.epoch, kind.enemy);
+        if (ours) {
+            f.ours_epoch = out.epoch;
+            f.ours_kind = std::string(kind.enemy);
+        } else {
+            f.ours_kind.clear();
+        }
+    }
     if (!out.want) {
         CoopSpawn::TheDirector().SetForms(0, {});
         f.drawing = false;
@@ -1124,7 +1229,8 @@ bool OnRequest(std::uint64_t bsa, const CoopBossNative::Request& request, bool o
 
 std::optional<float> CameraRadius() noexcept {
     const Shared& s = TheShared();
-    if (!SwitchOnNow() || !s.on.load(std::memory_order_acquire)) {
+    // (phase 4: the form camera stays through a form-to-form switch, the last kind's until the next is asked)
+    if (!SwitchOnNow() || (!s.on.load(std::memory_order_acquire) && !s.switching.load(std::memory_order_acquire))) {
         return std::nullopt;
     }
     return ef::kKinds[std::min(s.form_kind.load(std::memory_order_acquire), ef::kKinds.size() - 1)].camera_radius_m;
@@ -1132,7 +1238,7 @@ std::optional<float> CameraRadius() noexcept {
 
 std::string_view CameraKind() noexcept {
     const Shared& s = TheShared();
-    if (!s.on.load(std::memory_order_acquire)) {
+    if (!s.on.load(std::memory_order_acquire) && !s.switching.load(std::memory_order_acquire)) {
         return {};
     }
     return ef::kKinds[std::min(s.form_kind.load(std::memory_order_acquire), ef::kKinds.size() - 1)].actor;

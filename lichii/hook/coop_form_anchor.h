@@ -91,8 +91,11 @@ public:
     // A new frame. `main` 0: no game (all ours dropped). `link`: our Link's actor (0 none: his bodies went with him,
     // nothing of ours is called on them). `form`: the live form's actor (0: none, Link shown again). Reads Link's
     // transform now (position +0x31c, 12 bytes; rotation rows +0x328, 36 bytes); not read or not finite: the form is
-    // not set this frame.
-    void Begin(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t link, std::uint64_t form);
+    // not set this frame. `keep_hidden` (design-form-unlock-counts phase 4, form to form): with no form, a Link hidden
+    // by the last form stays hidden (no Show: no "follow: off") until the next form is live; never hides a Link that
+    // is shown.
+    void Begin(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t link, std::uint64_t form,
+               bool keep_hidden = false);
     // The next game call this frame (none: nothing more this frame): Link's no-hit calls, the form's body clears,
     // then the ONE setter call on the form.
     std::optional<CoopPuppet::Call> Next(CoopPuppet::Guest& guest);

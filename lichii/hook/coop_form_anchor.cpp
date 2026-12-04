@@ -36,7 +36,8 @@ std::string Metres(float v) {
 
 }  // namespace
 
-void Follow::Begin(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t link, std::uint64_t form) {
+void Follow::Begin(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t link, std::uint64_t form,
+                   bool keep_hidden) {
     pending_ = false;
     calls_.clear();
     lock_.reset();
@@ -81,6 +82,8 @@ void Follow::Begin(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t l
         Hide(guest);
         ClearForm(guest);
         CheckSelfLock(guest);
+    } else if (keep_hidden && hidden_) {
+        Hide(guest);  // (form to form: the next form is on its way; Link is not seen between, design-form-unlock-counts)
     } else {
         self_locks_ = 0;
         Show(guest);

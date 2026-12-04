@@ -345,13 +345,13 @@ function Invoke-PuppetPackStep([string]$exeDir) {
         # (why, in one line: Get-PuppetPackHint's reason; and about how long: 1 to 4 minutes, measured 3:19 on a fast PC)
         $why = if (Test-Path -LiteralPath (Join-Path $mod 'coop_puppet.json')) { Get-PuppetPackHint (Join-Path $mod 'coop_puppet.json') $packDir } else { 'Puppet pack: none yet.' }
         if ($why) { Write-Host "  $(($why -split '\. ')[0])." }
-        Write-Host '  Making the puppet pack (how you see the other players; 1 to 4 minutes; longer with the Character Select mod: the voices of its characters are made from your game) ...'
+        Write-Host '  Making the puppet pack (how you see the other players; 1 to 4 minutes; longer with the Character Select mod: the voices of its characters are made from your game the first time and kept for later updates) ...'
         # (the pack there is kept for later: switching Character Select back puts it back in seconds)
         $keptPack = if (-not $PackOnly) { Save-KitPuppetPack $kit $mod } else { '' }
         $ErrorActionPreference = 'Continue'
         # The kit's pack command (kit-paths.ps1 Get-KitPackArgs: with the title's rows and the pause menu's tab), the
         # same one the test kits run. As the Linux kit's build.sh.
-        $packArgs = Get-KitPackArgs $packTool $packFrom $mod
+        $packArgs = Get-KitPackArgs $packTool $packFrom $mod (Join-Path $hs 'voice-cache')
         # Row 342 redo (forms-342-next): a kit whose module was built with -DCOOP_ENEMY_FORMS_BUILT=ON carries
         # hookshot\ENEMY-FORMS.txt (make_kit_hookshot.ps1, from the build's CMakeCache) and packs the form actors. The
         # normal kit has no such file (forms are out of 0.13.0); Get-KitPackArgs stays the one list the lanes read.

@@ -3669,8 +3669,12 @@ function Get-KitFormsPackArgs([string]$HookshotDir) {
     return @()
 }
 
-function Get-KitPackArgs([string]$Tool, [string]$From, [string]$Mod) {
-    return @('-I', '-B', $Tool, '--romfs', $From, '--mod-dir', $Mod, '--title-rows', '--pause-tab', '--puppet-body=auto', '--puppet-liftable=auto', '--puppet-pvp=auto', '--enemy-forms', '--puppet-carry')
+# $VoiceCache (row 490): the kit's voice cache folder (hookshot\voice-cache, outside every MANIFEST so an update keeps it);
+# the Character Select voices made once are put back from it instead of made again (~20 min). Empty: no cache (lanes).
+function Get-KitPackArgs([string]$Tool, [string]$From, [string]$Mod, [string]$VoiceCache = '') {
+    $a = @('-I', '-B', $Tool, '--romfs', $From, '--mod-dir', $Mod, '--title-rows', '--pause-tab', '--puppet-body=auto', '--puppet-liftable=auto', '--puppet-pvp=auto', '--enemy-forms', '--puppet-carry')
+    if ($VoiceCache) { $a += @('--voice-cache', $VoiceCache) }
+    return $a
 }
 
 # Row 235: the no-Python start. The puppet pack's menu files (coop_puppet.json "title_menu" and "pause_menu": larger copies

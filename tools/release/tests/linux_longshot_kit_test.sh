@@ -224,6 +224,7 @@ check 'build: the module is put beside the game' [ "$(cat "$D/game/hookshot_coop
 check 'build: coop.ini beside the game, empty server and name left as comments, port 27510' \
     bash -c 'grep -q "^# server =$" "$1" && grep -q "^# name =$" "$1" && grep -q "^port = 27510$" "$1"' _ "$D/game/coop.ini"
 check 'build: the puppet pack goes in data/game/mods/contents/<title>/coop-puppet, with the title rows and the pause tab (--title-rows --pause-tab)' bash -c '[ -f "$1/game/mods/contents/0400486024DEC000/coop-puppet/coop_puppet.json" ] && grep -q "puppet_pack --romfs .*nup --mod-dir " "$2" && grep -q -- "--mod-dir .* --title-rows --pause-tab" "$2"' _ "$D" "$log"
+check 'build (row 490): the pack is made with --voice-cache data/voice-cache (outside every MANIFEST: an update keeps the voices)' bash -c 'grep -q -- "^puppet_pack .* --voice-cache [^ ]*/voice-cache\( \|$\)" "$1"' _ "$log"
 csn="$D/game/mods/contents/0400486024DEC000/coop-puppet/exefs/E0F3CCFAF50065AE4EA01EB5AEB13B1A45DA3348.ips"
 check "build: co-op's own Characters tab's code patch goes into the pack's exefs before the game's build (no Character Select)" \
     bash -c 'cmp -s "$1" "$2" && grep -q "coop-puppet/exefs/E0F3CCFAF50065AE4EA01EB5AEB13B1A45DA3348.ips:" "$3"' _ \

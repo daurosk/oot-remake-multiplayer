@@ -38,6 +38,7 @@ try {
     # 1. The kit as make_kit_hookshot.ps1 stages it: the whole tool runs from it.
     $k = New-Kit; $made += $k
     Check (($k.Mods -contains 'charsel_ui.py') -and ($k.Mods -contains 'coop_menu.py') -and ($k.Mods -contains 'ui_pack.py')) 'the import walk takes charsel_ui.py, coop_menu.py and ui_pack.py'
+    Check ($k.Mods -contains 'voice_cache.py') 'the import walk takes voice_cache.py (row 490: the Character Select voices kept between updates)'
     $miss = @(Test-KitPackData $repo $k.Kit)
     Check ($miss.Count -eq 0) "every pack data file and strings file in the kit ($($miss -join ', '))"
     Check ((Invoke-Check $k.Kit) -eq 0) 'the staged tool imports, and finds every file it names, from the kit alone'

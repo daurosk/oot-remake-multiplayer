@@ -41,10 +41,18 @@ class RomfsFiles:
     hud.DirReader / hud.NupReader (files(dir), read(rel)) instead of the folder `romfs`: a kit's pack is made from
     the player's .nup, whose sound files a .nup build does not extract (nup-parity-0140)."""
 
+    seen = None   # seen(rel, raw or None) after each read: voice_cache.Recording (row 490) records the inputs
+
     def __init__(self, romfs, dicts, reader=None):
         self.romfs, self.dicts, self.reader = romfs, dicts, reader
 
     def _raw(self, rel):
+        raw = self._read(rel)
+        if self.seen is not None:
+            self.seen(rel, raw)
+        return raw
+
+    def _read(self, rel):
         if self.reader is not None:
             d, _, name = rel.rpartition("/")
             return self.reader.read(rel) if name in self.reader.files(d) else None

@@ -709,7 +709,7 @@ ProgressFn Counts(std::map<std::string, Count> counts) {
 
 }  // namespace
 
-TEST_CASE("unlock counts: Link, the unlocked kinds, then the kinds on the way; a never-killed kind is not listed") {
+TEST_CASE("unlock counts: Link, the unlocked kinds, then the kinds on the way, a never-killed kind is not listed") {
     const std::set<std::string> pack{"CoopForm_Stalchild", "CoopForm_Moblin", "CoopForm_Stalfos"};
     const auto e = StripEntries(kKinds, pack, Killed({"Enemy_Stalfos"}),
                                 Counts({{"Enemy_Stalchild", {12, 50}}, {"Enemy_Moblin", {0, 4}},

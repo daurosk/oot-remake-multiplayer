@@ -1472,6 +1472,17 @@ print("Done: 1 file. The mod folder is ready.")
             $pinT = "# pin`nrelease=t`nurl=https://example.invalid/cs`nzip=CS-t.zip`nzip_sha256=$zshaT`nzip_folder=CS-t/mods/OoT Character Select`n" +
                     "tool_folder=CS-t/build-from-your-game`nfolder=OoT Character Select`noverlay_url=https://example.invalid/characters.json`noverlay_sha256=$(((Get-FileHash -LiteralPath (Join-Path $cDl 'charsel-characters.json') -Algorithm SHA256).Hash.ToLowerInvariant()))`n"
             Write-File (Join-Path $ck 'hookshot\CHARACTER-SELECT.txt') $pinT
+            # Row 491: the tool zip made again from $Src, and the pin rewritten with ITS hash. Windows' tar.exe stores each
+            # file's last ACCESS time, which reading the files moves (this PC: last-access updates on), so a zip made again
+            # from the same folder is not the pinned one: the install then tried a download and failed for that reason.
+            # Every re-tar goes through here; $zshaT/$pinT stay the template only. Returns the new hash.
+            function New-ToolZip([string]$Src) {
+                Remove-Item -LiteralPath $zipT -Force -ErrorAction SilentlyContinue
+                & "$env:SystemRoot\System32\tar.exe" -a -c -f $zipT -C $Src 'CS-t'
+                $h = (Get-FileHash -LiteralPath $zipT -Algorithm SHA256).Hash.ToLowerInvariant()
+                Write-File (Join-Path $ck 'hookshot\CHARACTER-SELECT.txt') ($pinT -replace $zshaT, $h)
+                return $h
+            }
             $r = Install-KitCharacterSelect $ck $cm
             Check (-not $r.Ok -and ($r.Lines -join ' ') -match 'no game RomFS' -and -not (Test-Path -LiteralPath $csDir)) "Character Select tool: no game RomFS -> not installed, the reason says why [$($r.Lines -join ' | ')]"
             Write-File (Join-Path $cg 'romfs\Pack\ZsDic.pack.zs') 'z'
@@ -1480,7 +1491,7 @@ print("Done: 1 file. The mod folder is ready.")
             Check ($r.Ok -and (Test-Path -LiteralPath $made) -and (Get-Content -LiteralPath $made -Raw) -notmatch '--exclude' -and (Get-Content -LiteralPath $made -Raw) -match '--romfs' -and
                    -not (Test-Path -LiteralPath (Join-Path $cDl 'charsel-tool'))) "Character Select tool: the RomFS there -> the tool makes its files in the mod folder (full part: no --exclude), its stderr warning is no failure, its folder is cleaned up [$($r.Lines -join ' | ')]"
             Remove-Item -LiteralPath $csDir -Recurse -Force
-            & "$env:SystemRoot\System32\tar.exe" -a -c -f $zipT -C $src2 'CS-t'   # (the zip is deleted after an install)
+            $null = New-ToolZip $src2   # (the zip is deleted after an install)
             $r = Install-KitCharacterSelect $ck $cm '' 'ui'
             Check ($r.Ok -and (Get-Content -LiteralPath $made -Raw).EndsWith("--exclude $KitCharselToolExclude")) 'Character Select tool: part ui passes --exclude, the NPC rule byte for byte (its | ( ) ^ $ reach the tool as written)'
             # Row 280: a kept file that names a file of the release neither the part nor the game has (here the tool's
@@ -1495,10 +1506,7 @@ print("Done: 1 file. The mod folder is ready.")
             Write-File (Join-Path $src5 'CS-t\mods\OoT Character Select\romfs\Pack\Actor\Player_Adult.pack.zs') 'pack: Model/Gone_Skel.Skeleton.bfres'
             Write-File (Join-Path $src5 'CS-t\mods\OoT Character Select\romfs\Pack\Actor\Player_Child.pack.zs') 'pack: Model/Player_Child.Player_Child.bfres'
             Write-File (Join-Path $src5 'CS-t\build-from-your-game\recipes.json') '{"files": [{"path": "Model/Gone_Skel.Skeleton.bfres.zs"}, {"path": "Model/Made_By_Tool.bin"}]}'
-            Remove-Item -LiteralPath $zipT -Force -ErrorAction SilentlyContinue
-            & "$env:SystemRoot\System32\tar.exe" -a -c -f $zipT -C $src5 'CS-t'
-            $zshaG = (Get-FileHash -LiteralPath $zipT -Algorithm SHA256).Hash.ToLowerInvariant()
-            Write-File (Join-Path $ck 'hookshot\CHARACTER-SELECT.txt') ($pinT -replace $zshaT, $zshaG)
+            $null = New-ToolZip $src5
             $r = Install-KitCharacterSelect $ck $cm
             $note = Join-Path $csDir 'coop-fallback.txt'
             $listed = if (Test-Path -LiteralPath (Join-Path $csDir 'coop-release-files.txt')) { Get-Content -LiteralPath (Join-Path $csDir 'coop-release-files.txt') } else { @() }
@@ -1513,10 +1521,8 @@ print("Done: 1 file. The mod folder is ready.")
             Remove-Item -LiteralPath $pcDir -Recurse -Force
             Remove-Item -LiteralPath $csDir -Recurse -Force -ErrorAction SilentlyContinue
             Remove-Item -Path (Join-Path $cm '_OoT Character Select.*') -Recurse -Force -ErrorAction SilentlyContinue
-            # (the cases after this one use the plain tool release and its pin again)
-            Remove-Item -LiteralPath $zipT -Force -ErrorAction SilentlyContinue
-            & "$env:SystemRoot\System32\tar.exe" -a -c -f $zipT -C $src2 'CS-t'
-            Write-File (Join-Path $ck 'hookshot\CHARACTER-SELECT.txt') $pinT
+            # (the cases after this one use the plain tool release again, pinned to the zip made now)
+            $null = New-ToolZip $src2
             # Arguments reach a program exactly as given (no shell between): '&', '|', '^', '%', spaces, quotes, a trailing backslash.
             $argsT = @('a b&c', 'x|y^z %PATH%', 'q"uote', 'tail\', 'two\\"', '', 'plain')
             $echoOut = Join-Path $ck 'argv-echo.txt'
@@ -1525,20 +1531,20 @@ print("Done: 1 file. The mod folder is ready.")
             Check ($echo.Code -eq 0 -and $gotT -ceq ($argsT -join "`n")) "Invoke-KitToolLimited: every argument reaches the program byte for byte [exit $($echo.Code): $gotT]"
             Remove-Item -LiteralPath $csDir -Recurse -Force -ErrorAction SilentlyContinue
             # An empty NPC rule would exclude nothing (NPC files in the ui part): refused, nothing installed.
-            & "$env:SystemRoot\System32\tar.exe" -a -c -f $zipT -C $src2 'CS-t'
+            $zshaN = New-ToolZip $src2
+            # (row 491: the zip is the pinned one, so the install reaches the NPC rule guard, not a download)
+            Check ((Get-FileHash -LiteralPath $zipT -Algorithm SHA256).Hash.ToLowerInvariant() -eq $zshaN -and
+                   (Read-File (Join-Path $ck 'hookshot\CHARACTER-SELECT.txt')) -match "zip_sha256=$zshaN") 'Character Select tool: the tool zip is the pinned one (empty NPC rule case)'
             $ruleKept = $KitCharselToolExclude; $KitCharselToolExclude = ''
             $r = Install-KitCharacterSelect $ck $cm '' 'ui'
             $KitCharselToolExclude = $ruleKept
-            Check (-not $r.Ok -and "$($r.Why)" -match 'NPC rule' -and -not (Test-Path -LiteralPath $csDir)) 'Character Select tool: an empty NPC rule -> part ui refused, nothing installed'
+            Check (-not $r.Ok -and "$($r.Why)" -match 'NPC rule' -and -not (Test-Path -LiteralPath $csDir)) "Character Select tool: an empty NPC rule -> part ui refused, nothing installed [$($r.Why)]"
             Remove-Item -LiteralPath $csDir -Recurse -Force -ErrorAction SilentlyContinue
             # (the tool folder is unpacked fresh at each install: the failing marker goes into the zip's tool folder via a second zip)
             $src3 = Join-Path $ck 'src-tool3'
             Copy-Item -LiteralPath (Join-Path $src2 'CS-t') -Destination (Join-Path $src3 'CS-t') -Recurse
             Write-File (Join-Path $src3 'CS-t\build-from-your-game\FAIL_TOOL') 'x'
-            Remove-Item -LiteralPath $zipT -Force -ErrorAction SilentlyContinue
-            & "$env:SystemRoot\System32\tar.exe" -a -c -f $zipT -C $src3 'CS-t'
-            $zshaF = (Get-FileHash -LiteralPath $zipT -Algorithm SHA256).Hash.ToLowerInvariant()
-            Write-File (Join-Path $ck 'hookshot\CHARACTER-SELECT.txt') ($pinT -replace $zshaT, $zshaF)
+            $zshaF = New-ToolZip $src3   # (also the hash of the last case below)
             $r = Install-KitCharacterSelect $ck $cm
             Check (-not $r.Ok -and ($r.Lines -join ' ') -match 'making its files from your game failed \(2287 files could not be made' -and ($r.Lines -join ' ') -match 'refused file by file' -and
                    -not (Test-Path -LiteralPath $csDir)) "Character Select tool: a failing tool (exit 1) -> not installed, its last line and the other-version sentence shown [$($r.Lines -join ' | ')]"
@@ -1547,10 +1553,7 @@ print("Done: 1 file. The mod folder is ready.")
             $src4 = Join-Path $ck 'src-tool4'
             Copy-Item -LiteralPath (Join-Path $src2 'CS-t') -Destination (Join-Path $src4 'CS-t') -Recurse
             Write-File (Join-Path $src4 'CS-t\build-from-your-game\HANG_TOOL') 'x'
-            Remove-Item -LiteralPath $zipT -Force -ErrorAction SilentlyContinue
-            & "$env:SystemRoot\System32\tar.exe" -a -c -f $zipT -C $src4 'CS-t'
-            $zshaH = (Get-FileHash -LiteralPath $zipT -Algorithm SHA256).Hash.ToLowerInvariant()
-            Write-File (Join-Path $ck 'hookshot\CHARACTER-SELECT.txt') ($pinT -replace $zshaT, $zshaH)
+            $null = New-ToolZip $src4
             $env:CS_HANG_PID_FILE = Join-Path $ck 'hang-child.pid'
             $idleKept = $KitCharselToolIdle; $KitCharselToolIdle = 4
             $t0 = Get-Date

@@ -1836,20 +1836,64 @@ TEST_CASE("enemy forms actions P1: R by the stick: back step, back flip, side st
     CHECK(m->variant == "Right");
 }
 
-TEST_CASE("enemy forms actions P1: a NEEDS TARGET special is never asked before phase 3") {
-    static_assert(!Driver::kTargetSlotLive);
+TEST_CASE("enemy forms actions P3: a NEEDS TARGET special is asked only with a target and a slot for its place") {
+    static_assert(Driver::kTargetSlotLive);
     for (const char* actor : {"CoopForm_Wolfos", "CoopForm_Wolfos_White", "CoopForm_MiddleBoss_Lizalfos",
                               "CoopForm_MiddleBoss_BigOcto"}) {
         CAPTURE(actor);
         const Kind& k = Row(actor);
         CHECK(k.special.needs_target);
+        // No lock-on target (slot or not), or a target but slot 0 holds no place: the press does nothing.
+        for (const bool lock : {false, true}) {
+            for (const bool slot : {false, true}) {
+                if (lock && slot) {
+                    continue;
+                }
+                CAPTURE(lock);
+                CAPTURE(slot);
+                Driver d(k);
+                Pad p = LinkPad(0.0f);
+                p.special = true;
+                if (lock) {
+                    p.lock_at = std::array<float, 3>{0, 0, 5};
+                }
+                p.target_slot = slot;
+                CHECK_FALSE(Driver::Aimed(p));
+                const auto m = d.Step(p, 1, Slot{verb::kWait, false});
+                CHECK((!m || !d.AskedButton()));
+                CHECK_FALSE(d.AskedNeedsTarget());
+                CHECK_FALSE(d.AskOf(Driver::Button::special, Dir::none, false));
+            }
+        }
+        // ZL on a target and slot 0 holds a place: asked, at the target's place, marked for the caller's write.
         Driver d(k);
         Pad p = LinkPad(0.0f);
         p.special = true;
-        p.lock_at = std::array<float, 3>{0, 0, 5};  // (a target too: still not before P3)
+        p.lock_at = std::array<float, 3>{3, 0, 5};
+        p.target_slot = true;
+        CHECK(Driver::Aimed(p));
+        CHECK(d.AskOf(Driver::Button::special, Dir::none, true));
         const auto m = d.Step(p, 1, Slot{verb::kWait, false});
-        CHECK((!m || !d.AskedButton()));
-        CHECK_FALSE(d.AskOf(Driver::Button::special, Dir::none));
+        REQUIRE(m);
+        CHECK(m->verb == k.special.verb);
+        CHECK(m->variant == k.special.variant);
+        REQUIRE(m->place);
+        CHECK(*m->place == std::array<float, 3>{3, 0, 5});
+        CHECK(d.AskedButton() == Driver::Button::special);
+        CHECK(d.AskedNeedsTarget());
+        // The caller's write did not land (slot emptied): dropped, the button stays live for the next press.
+        d.Refused(false);
+        CHECK(d.AskOf(Driver::Button::special, Dir::none, true));
+    }
+    // Any other button's move is no needs_target ask (no target needed, the write is only added when it can be).
+    {
+        Driver d(Row("CoopForm_Wolfos"));
+        Pad p = LinkPad(0.0f);
+        p.attack = true;
+        const auto m = d.Step(p, 1, Slot{verb::kWait, false});
+        REQUIRE(m);
+        CHECK(m->verb == 112);
+        CHECK_FALSE(d.AskedNeedsTarget());
     }
     // Only the three T2 c (2) specials are marked.
     int marked = 0;

@@ -271,6 +271,10 @@ struct Pad {
     // AskReaction): the body's small-hit reaction (verb::kInterruptSmallHit) is asked, as the game asks it of a hit
     // enemy, ahead of any press or locomotion.
     bool hit = false;
+    // design-form-actions-all P3 (appendix A3 step 3): the form's Target slot 0 (the slot the NEEDS TARGET modules read)
+    // already holds a place this frame, so the caller can write the lock-on target's place into it at the ask. A
+    // needs_target Ask is asked only with this AND lock_at (Driver::Aimed); the caller writes before it asks.
+    bool target_slot = false;
 };
 // One move for the form's main action slot.
 struct Move {
@@ -307,8 +311,8 @@ struct Slot {
 // - Abilities (design-form-actions-all P1): a press asks the row's Ask of its button (Y/B attack, X attack2, ZR
 //   special, A jump or the hide pair, R the hop of the stick's direction, L the next pose), its verb and variation
 //   (start_over when the same verb and variation repeats), at the lock-on target or kAbilityAheadM ahead of Link's
-//   facing; an empty Ask does nothing (no other button's move put there); a needs_target Ask is never asked while
-//   kTargetSlotLive is false; an Ask the game refused is never asked again for this form (kActionNoSlot excepted).
+//   facing; an empty Ask does nothing (no other button's move put there); a needs_target Ask is asked only while
+//   Aimed (P3: ZL holds a target and the Target slot can take its place), else that press does nothing; an Ask the game refused is never asked again for this form (kActionNoSlot excepted).
 //   No locomotion asked meanwhile. The runner (AnimEnd) ends it from the form's own animation, never before
 //   kAnimMinFrames; only when the animation is unread the kind's count (CountFor) ends it (the caller logs "form anim:
 //   UNREAD"). The frame it ends the stick's want is asked. One press made while a move plays is kept for its end when
@@ -341,8 +345,11 @@ public:
     static constexpr std::uint64_t kAnimNoteFrames = 3;
     static constexpr std::uint64_t kAnimHeldCalls = 3;
     static constexpr std::uint64_t kAnimMinFrames = 12;
-    // design-form-actions-all P3 turns this on (the Target slot written): a needs_target Ask is asked only then.
-    static constexpr bool kTargetSlotLive = false;
+    // design-form-actions-all P3 (built): a needs_target Ask may be asked; the gate is the runtime one (Aimed).
+    static constexpr bool kTargetSlotLive = true;
+    // P3: a needs_target Ask may be asked this frame: ZL holds a target and the caller can write its place into the
+    // form's Target slot 0 (Pad::target_slot).
+    static bool Aimed(const Pad& pad) { return kTargetSlotLive && pad.target_slot && pad.lock_at.has_value(); }
     // A press made while a move plays is asked when it ends, if it is at most this old.
     static constexpr std::uint64_t kPressKeepFrames = 20;
     // The made form's Appear plays this many frames (a CHOICE: 1200 ms, the a_ms the Appear kinds had, at 60 a second).
@@ -397,12 +404,15 @@ public:
     enum class Button : std::uint8_t { attack, attack2, special, jump, evade, pose };
     static std::string_view ButtonName(Button b);
     // The row's Ask of button `b` (R: by `dir`; L: the current pose; A on a hide kind: none, the hide pair is A's);
-    // none: empty, needs a target (before P3) or refused by the game for this form.
-    std::optional<Ask> AskOf(Button b, Dir dir) const;
+    // none: empty, needs a target and not `aimed` (P3: Aimed(pad)), or refused by the game for this form.
+    std::optional<Ask> AskOf(Button b, Dir dir, bool aimed = false) const;
     // The frames a move of button `b` plays (Kind counts, a 0 count: attack_frames; at least 1).
     std::uint64_t CountFor(Button b) const;
     // The button of the last asked ability (for the caller's "form move: slot S" line); none: not a button's.
     std::optional<Button> AskedButton() const { return asked_button_; }
+    // P3: the last asked ability is a needs_target Ask (the caller writes the lock-on place into Target slot 0 first,
+    // and drops the ask if that write did not land: Refused(false)).
+    bool AskedNeedsTarget() const { return asked_needs_target_; }
 
 private:
     std::optional<Move> Ability(const Ask& a, std::uint64_t frames, const Pad& pad);
@@ -421,6 +431,7 @@ private:
     std::int32_t last_ability_ = 0;      // the last taken ability (a repeat starts over) ...
     std::string_view last_variant_{};    // ... and its variation
     std::optional<Button> asked_button_;  // the button of the ability asked (none: locomotion, Appear, a hit)
+    bool asked_needs_target_ = false;    // ... it is a needs_target Ask (P3)
     std::optional<Ask> asked_leave_;     // the asked move is a pose with this leave
     bool asked_pose_ = false;            // the asked move is L's pose (the index moves on once answered)
     std::optional<Ask> posed_;           // a taken pose holds the body: its leave

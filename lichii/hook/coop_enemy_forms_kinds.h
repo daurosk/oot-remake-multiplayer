@@ -85,8 +85,9 @@
 // left / right: evade_left / evade_right; forward: evade_fwd); L = the next pose of `poses` (a pose with a `leave`
 // toggles with it). An empty Ask (verb 0) does nothing. `root_only`: the command is in the kind's action root but
 // none of its AI asks that verb (design N3; enemy_forms.check_form then checks the root only); verbs per kind as
-// coord reports/design-form-actions-all-tools/actscan.txt "asked:". `needs_target`: written but never asked until
-// phase 3 (kTargetSlotLive): those moves work out a place behind the target actor (appendix T2 c (2)).
+// coord reports/design-form-actions-all-tools/actscan.txt "asked:". `needs_target`: asked only while ZL holds a
+// target and the form's Target slot 0 takes its place (phase 3, Driver::Aimed): those moves work out a place behind
+// the target actor (appendix T2 c (2), A3).
 // Verb numbers (appendix T1 head, verbnames.json): 8 SideStep, 12 Crouch, 21 TurnAround, 23 Warp, 31 StepJump, 39 Eat,
 // 48 Stretch, 51 Discover, 73 Search, 78 Uproar, 80 Provoke, 85 StandUp, 89 Cower, 102 Summon, 113 LargeAttack,
 // 114 JumpAttack, 117 SpinAttack, 179 PreLaunch, 180 ConsecutiveAttack, 189 Sit, 190 Stand, 215 Tired.

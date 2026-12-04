@@ -26,6 +26,7 @@
 #include "coop_caller_orders.h"
 #include "coop_camera.h"
 #include "coop_char_colours.h"
+#include "coop_brain_state.h"  // design-form-actions-all P3: the Target slot layout (row 361)
 #include "coop_dbno_body.h"
 #include "coop_enemy_forms.h"
 #include "coop_enemy_forms_ui.h"
@@ -483,6 +484,7 @@ private:
             brain_noted_ = false;
             lock_noted_ = 0;
             started_ = false;
+            slots_noted_.clear();  // (P3: the first ask of each move logs the Target slots again)
         }
         std::uint64_t bsa = 0;
         if (form != 0) {
@@ -842,6 +844,71 @@ private:
         return text;
     }
 
+    // design-form-actions-all P3 (appendix A3): the form's Target component slot `n`, read as row 361 reads it
+    // (CoopBrainState::Table::TargetPosAt: [[actor + 0x270] + 0x418] + 0x28 + n x 0x130; place +0xe0, flags +0x120,
+    // bit 0x2 = it holds a place). The NEEDS TARGET modules read slot 0 (kAimSlot).
+    struct TargetSlot {
+        bool read = false;            // the component and the slot's flags were read
+        std::uint64_t place_at = 0;   // the slot's place address
+        std::uint32_t flags = 0;
+        std::array<float, 3> place{};
+        bool HoldsPlace() const { return read && (flags & CoopBrainState::addr::kTargetHasPos) != 0; }
+    };
+    // EnemyCommon.common.CalcAngledPosBehindTarget (Wolfos / Lizalfos / Dinolfos / Stalfos Jump, Jump:ToBehind,
+    // Jump:Bend) and Enemy_MiddleBoss_BigOcto.action.warp read QueryTargetGetTargetInfoActor with TargetSlot 0 (the AI
+    // files' immediate parameter, puppet_pack ainb.int_params(data, "TargetSlot") on the romfs; Moblin RushAttack: 1, 0, 0).
+    static constexpr std::uint32_t kAimSlot = 0;
+    static constexpr std::uint32_t kSlotsLogged = 4;  // (step 1's line: slots 0-3)
+    static TargetSlot ReadTargetSlot(CoopPuppet::Guest& guest, std::uint64_t actor, std::uint32_t n) {
+        namespace ba = CoopBrainState::addr;
+        TargetSlot t;
+        std::uint64_t components = 0;
+        std::uint64_t target = 0;
+        if (actor == 0 || n >= ba::kTargetSlotCount ||
+            !guest.Read(actor + kActorComponents, &components, sizeof components) || components == 0 ||
+            components == ~std::uint64_t{0} || !guest.Read(components + ba::kComponentTarget, &target, sizeof target) ||
+            target == 0 || target == ~std::uint64_t{0}) {
+            return t;
+        }
+        const std::uint64_t slot = target + ba::kTargetSlots + n * ba::kTargetSlotSize;
+        if (!guest.Read(slot + ba::kTargetSlotFlags, &t.flags, sizeof t.flags)) {
+            return t;
+        }
+        t.read = true;
+        t.place_at = slot + ba::kTargetSlotPos;
+        if (!guest.Read(t.place_at, t.place.data(), sizeof t.place)) {
+            t.place = {};
+        }
+        return t;
+    }
+    static std::string SlotText(const TargetSlot& t) {
+        if (!t.read) {
+            return "unread";
+        }
+        char flags[16];
+        std::snprintf(flags, sizeof flags, "%#x", t.flags);
+        return std::string("flags ") + flags +
+               (t.HoldsPlace() ? " place (" + Fixed(t.place[0]) + ", " + Fixed(t.place[1]) + ", " + Fixed(t.place[2]) + ")"
+                               : std::string(" no place"));
+    }
+    // Step 1 (read-only): the form's Target slots 0-3 at the first ask of each move of this form (N2's data).
+    void NoteSlots(CoopPuppet::Guest& guest, std::int32_t verb, std::string_view variant) {
+        const std::string what = VerbText(verb, variant);
+        if (slots_noted_.size() >= 24 || !slots_noted_.insert(what).second) {
+            return;
+        }
+        std::string line = "form target slots at verb " + what + ":";
+        for (std::uint32_t n = 0; n < kSlotsLogged; ++n) {
+            line += " s" + std::to_string(n) + " " + SlotText(ReadTargetSlot(guest, form_, n)) + (n + 1 < kSlotsLogged ? ";" : "");
+        }
+        Say(line);
+    }
+    // Step 2 (runtime gate, row 361's own rule): write `place` into slot kAimSlot ONLY when it already holds a place;
+    // a slot is never turned on by us (no flag written, no actor). True: the place is in.
+    bool PutAimPlace(CoopPuppet::Guest& guest, const TargetSlot& t, const std::array<float, 3>& place) {
+        return t.HoldsPlace() && guest.Write(t.place_at, place.data(), sizeof place);
+    }
+
     std::optional<CoopPuppet::Call> Move(CoopPuppet::Guest& guest, std::uint64_t main) {
         Shared& s = TheShared();
         ef::Pad p;
@@ -904,6 +971,15 @@ private:
         if (ef::SendsBackToLink(s.do_action.load(std::memory_order_acquire))) {
             p.sink = false;  // (A at a door, a ladder, a talk is Link's: the Session ends the form, no A move asked)
         }
+        // design-form-actions-all P3 step 3: a NEEDS TARGET special may be asked only while ZL holds a target and slot 0
+        // can take its place (Driver::Aimed); else the press does nothing and says why, once per press.
+        const TargetSlot aim = lock_at_ ? ReadTargetSlot(guest, form_, kAimSlot) : TargetSlot{};
+        p.target_slot = aim.HoldsPlace();
+        if (p.special && kind_->special.needs_target && !ef::Driver::Aimed(p)) {
+            Say("form target: no slot (kind " + std::string(kind_->actor) + " verb " +
+                VerbText(kind_->special.verb, kind_->special.variant) + " slot " + std::to_string(kAimSlot) + " " +
+                (lock_at_ ? SlotText(aim) : std::string("no lock-on target")) + "): the press does nothing");
+        }
         const auto move = driver_.Step(p, frame_no_, slot_);
         if (const auto ended = driver_.TakeEnded()) {
             // An ability's end (design-form-move P1 (5), N2's check: its animation; else the kind's count, a row), with
@@ -962,6 +1038,26 @@ private:
                 return std::nullopt;
             }
             PutPlug(r, plug);
+        }
+        if (driver_.AskedButton()) {
+            // design-form-actions-all P3 steps 1-2: the slots logged at a move's first ask; the move's place (the lock-on
+            // target's, else ahead) put into slot 0 when it already holds one. A NEEDS TARGET ask whose write did not
+            // land is dropped (momentary: the button stays live), never asked blind.
+            NoteSlots(guest, a.verb, move->variant);
+            const TargetSlot now = ReadTargetSlot(guest, form_, kAimSlot);
+            const bool put = move->place && PutAimPlace(guest, now, *move->place);
+            if (driver_.AskedNeedsTarget() && (!put || !lock_at_)) {
+                Say("form target: no slot (kind " + std::string(kind_->actor) + " verb " +
+                    VerbText(a.verb, move->variant) + " slot " + std::to_string(kAimSlot) + " " + SlotText(now) +
+                    "): the press does nothing");
+                driver_.Refused(false);
+                return std::nullopt;
+            }
+            if (driver_.AskedNeedsTarget() && aim_noted_++ < 12) {
+                Say("form target: slot " + std::to_string(kAimSlot) + " <- lock-on place (" + Fixed((*move->place)[0]) +
+                    ", " + Fixed((*move->place)[1]) + ", " + Fixed((*move->place)[2]) + ") for verb " +
+                    VerbText(a.verb, move->variant));
+            }
         }
         if (!guest.Write(block_, r.data(), r.size())) {
             driver_.Answer(false, frame_no_);
@@ -1068,6 +1164,8 @@ private:
     std::uint64_t lock_actor_ = 0;
     std::uint32_t lock_id_ = 0;
     int lock_noted_ = 0;
+    std::set<std::string> slots_noted_;  // P3 step 1: the moves whose first ask logged the Target slots (this form)
+    int aim_noted_ = 0;                  // P3: the "slot 0 <- lock-on place" lines
     bool started_ = false;  // this form's Driver::Start was given (once a form)
 };
 

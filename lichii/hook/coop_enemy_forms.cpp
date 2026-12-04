@@ -158,7 +158,7 @@ bool Driver::Refuses(const Ask& a) const {
     return false;
 }
 
-std::optional<Ask> Driver::AskOf(Button b, Dir dir) const {
+std::optional<Ask> Driver::AskOf(Button b, Dir dir, bool aimed) const {
     const Kind& k = *kind_;
     Ask a{};
     switch (b) {
@@ -199,7 +199,7 @@ std::optional<Ask> Driver::AskOf(Button b, Dir dir) const {
         }
         break;
     }
-    if (a.Empty() || (a.needs_target && !kTargetSlotLive) || Refuses(a)) {
+    if (a.Empty() || (a.needs_target && !(kTargetSlotLive && aimed)) || Refuses(a)) {
         return std::nullopt;
     }
     return a;
@@ -321,12 +321,13 @@ std::optional<Move> Driver::PressFor(Button b, Dir dir, const Pad& pad) {
     if (sunk_) {
         return std::nullopt;
     }
-    const auto a = AskOf(b, dir);
+    const auto a = AskOf(b, dir, Aimed(pad));
     if (!a) {
         return std::nullopt;
     }
     auto m = Ability(*a, CountFor(b), pad);
     asked_button_ = b;
+    asked_needs_target_ = a->needs_target;
     if (b == Button::pose) {
         asked_pose_ = true;
         const Ask& leave = k.poses[pose_].leave;
@@ -368,6 +369,7 @@ std::optional<Move> Driver::Step(const Pad& pad, std::uint64_t frame, std::optio
         asked_pose_ = false;
         asked_leave_.reset();
         asked_button_.reset();
+        asked_needs_target_ = false;
     }
     if (retry_) {
         asked_ = std::exchange(retry_, std::nullopt);
@@ -428,7 +430,7 @@ std::optional<Move> Driver::Step(const Pad& pad, std::uint64_t frame, std::optio
                                                             {pad.pose, Button::pose}}};
         for (const auto& [pressed, b] : order) {
             // (posed: L asks the leave even when the pose list has no next pose to ask)
-            if (pressed && (AskOf(b, dir) || (b == Button::pose && posed_))) {
+            if (pressed && (AskOf(b, dir, Aimed(pad)) || (b == Button::pose && posed_))) {
                 press = b;
                 break;
             }

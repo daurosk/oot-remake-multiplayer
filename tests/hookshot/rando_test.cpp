@@ -17,6 +17,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "mod_temp.h"
@@ -2079,6 +2080,65 @@ TEST_CASE("rando: a run whose actor table lacks the pack's rows holds the pack a
         rando.Start();
         rando.Wait();
         CHECK_FALSE(rando.RowsMissing());
+    }
+}
+
+TEST_CASE("rando: a switched-off seed folder is no winner in a local co-op game whose sibling wrote the applied file (row 486)") {
+    // Two local co-op games share one mods folder; game 2's host (process 57812) overwrote coop-mods.applied before
+    // game 1's module (process 24716) read it. A kept, switched-off seed sorts after the played one and has its own
+    // ActorInfo without the pack's rows.
+    World w;
+    const std::string played = "randomizer-S1";
+    const std::string kept = "randomizer-S1-keysanity";
+    Put(w.mods / kPackFolder / kActors, "game rows + CoopPuppet rows");
+    Put(w.mods / played / kActors, "game rows, the seed's changes");
+    MarkRows(w.mods, played);
+    Put(w.mods / kept / kActors, "game rows, the other seed's changes");   // no coop-rows.txt
+    {
+        char line[400];
+        hos_coop_mods_applied_head(line, sizeof line, 57812);
+        std::string text = line;
+        hos_coop_mods_applied_row(line, sizeof line, kPackFolder, 1);
+        text += line;
+        hos_coop_mods_applied_row(line, sizeof line, played.c_str(), 1);
+        text += line;
+        hos_coop_mods_applied_row(line, sizeof line, kept.c_str(), -1);   // switched off: not indexed
+        text += line;
+        Put(w.mods / HOS_COOP_MODS_APPLIED_FILE, text);
+    }
+    const auto run = [&](bool sibling_runs, std::vector<std::string>* log) {
+        CoopMods::Loader loader(w.mods, {nullptr, 24716,
+                                         [&](unsigned long pid) { return sibling_runs && pid == 57812; }, nullptr});
+        loader.Start();
+        std::mutex log_mutex;
+        auto hooks = w.Hooks();
+        hooks.log = [&](const std::string& l) {
+            const std::lock_guard lock(log_mutex);
+            log->push_back(l);
+        };
+        Rando rando(loader, hooks);
+        rando.Start();
+        rando.Wait();
+        const std::vector<std::string> lines = rando.TakeLines();
+        log->insert(log->end(), lines.begin(), lines.end());
+        return std::make_pair(rando.RowsMissing(), rando.HoldPack());
+    };
+    const auto says = [](const std::vector<std::string>& log, const std::string& what) {
+        return std::any_of(log.begin(), log.end(), [&](const std::string& l) { return l.find(what) != std::string::npos; });
+    };
+    SUBCASE("the sibling runs: the game's own list counts, the puppets are on") {
+        std::vector<std::string> log;
+        const auto [rows_missing, held] = run(true, &log);
+        CHECK_FALSE(rows_missing);
+        CHECK_FALSE(held);
+        CHECK_FALSE(says(log, kept));
+        CHECK_FALSE(says(log, "the co-op puppets wait"));
+    }
+    SUBCASE("the sibling is gone (an earlier run's file): every folder counts, the old fallback") {
+        std::vector<std::string> log;
+        const auto [rows_missing, held] = run(false, &log);
+        CHECK(rows_missing);   // the kept seed "wins" by name: what the owner's game 1 said at 06:04
+        CHECK(held);
     }
 }
 

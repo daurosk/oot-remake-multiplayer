@@ -163,7 +163,8 @@ std::string ValueOf(const Mod& mod, const Setting& setting, const State& state);
 // hos_coop_mods_rank over ListText, then the name.
 std::vector<std::string> IndexOrder(const std::vector<Mod>& mods, const State& state);
 
-// coop-mods.applied (written by a hookshot.exe with patch 0011 at each start).
+// coop-mods.applied (written by a hookshot.exe with patch 0011 at each start). One file per mods folder: games that
+// share the folder (local co-op, Nucleus) share it, the host started last wins (Loader::Start, row 486).
 struct Applied {
     bool valid = false;
     unsigned long pid = 0;
@@ -171,6 +172,8 @@ struct Applied {
     std::vector<std::string> off;
 };
 Applied ParseApplied(std::string_view text);
+// A file that is there but cannot be opened or is not valid is read again, up to 10 times 50 ms apart (another
+// game's host may be writing it, share mode 0). No file: no retry.
 Applied LoadApplied(const std::filesystem::path& mods_root);
 
 // coop-mods.starting: the code mod whose library is being opened and started now. Written before, removed after; a

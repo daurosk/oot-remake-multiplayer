@@ -65,9 +65,11 @@ public:
     struct Hooks {
         // One line for the game's log (the caller adds its "coop: mods: " prefix).
         std::function<void(const std::string&)> log;
-        // This process: coop-mods.applied of another process is a file from an earlier run.
+        // This process: coop-mods.applied of another process that does not run now is a file from an earlier run.
         unsigned long pid = 0;
-        // Whether that process runs now (a coop-mods.starting of a game that still starts is not a crash). Unset: no.
+        // Whether that process runs now: a coop-mods.starting of a game that still starts is not a crash, and a
+        // coop-mods.applied of a running game sharing this mods folder (local co-op, Nucleus) is this run's (row 486).
+        // Unset: no.
         std::function<bool(unsigned long)> running;
         // The game's build list, <game>/exefs_patches.txt ("" when the build wrote none), read once at Start: a mod with
         // code patches is used as the game was built for it until Start Squadala builds again (hos_coop_mods_as_built,
@@ -86,7 +88,8 @@ public:
     void Refresh();
 
     std::filesystem::path Root() const;
-    // Whether this hookshot.exe reads the list (patch 0011). Without it the mods load in Hookshot's own order and the
+    // Whether this hookshot.exe reads the list (patch 0011): coop-mods.applied was written by this process or by
+    // another game that runs now from the same mods folder. Without it the mods load in Hookshot's own order and the
     // tab cannot switch or move them; code mods and settings work all the same.
     bool ExeReadsList() const;
     // What this run's game indexed, in its order (the last one wins a file), the pack included: coop-mods.applied's

@@ -2254,6 +2254,10 @@ void WantLongshotMenu() {
     g_wanted = kWantLongshotMenu;
 }
 
+void WantRestart() {
+    g_wanted = kWantRestart;
+}
+
 void WantClose() {
     g_wanted = HOS_COOP_MENU_WANT_CLOSE;
 }

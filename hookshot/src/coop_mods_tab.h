@@ -43,6 +43,10 @@ public:
         std::function<std::string()> rando;
     };
     explicit Tab(Sources sources);
+    // Rows 472 + 473 (design-restart-472 phase 3): the list's last row "Reset game"; the second press calls `restart`
+    // (the module: CoopPause::WantRestart, Longshot's own Restart through the kit's start file, patch 0072). Not set (the
+    // tests that do not ask for it): no row.
+    void OnReset(std::function<void()> restart) { restart_ = std::move(restart); }
 
     // The tab came to show: the folder is read again (a mod dropped in shows). The page stays.
     void Show();
@@ -61,11 +65,11 @@ public:
     bool typing() const { return typing_; }
     bool on_mod_page() const { return !mod_.empty(); }
     // Press(kBack) would be taken: typing ends, or a mod's page goes back to the list (coop_menu_handoff.h).
-    bool BackTaken() const { return src_.loader != nullptr && (typing_ || !mod_.empty()); }
+    bool BackTaken() const { return src_.loader != nullptr && (typing_ || !mod_.empty() || reset_armed_); }
     CoopPauseMenu::View view() const;
 
 private:
-    enum class Act { kNone, kNote, kMod, kOn, kUp, kDown, kSetting, kAbout };
+    enum class Act { kNone, kNote, kMod, kOn, kUp, kDown, kSetting, kAbout, kReset };
     struct Line {
         CoopPauseMenu::Row row;
         Act act = Act::kNone;
@@ -95,6 +99,8 @@ private:
     void AskPaste(const Line& l);
 
     Sources src_;
+    std::function<void()> restart_;   // OnReset's
+    bool reset_armed_ = false;        // the Reset game row was pressed once: the next press resets (Back cancels)
     std::string mod_;  // the mod whose page shows; empty: the list
     std::size_t selected_ = 0;
     bool picked_known_ = false;      // (Row 355 (d)) a row remembered: picked_act_, picked_name_, picked_caption_

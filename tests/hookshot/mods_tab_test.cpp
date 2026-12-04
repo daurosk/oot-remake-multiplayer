@@ -87,7 +87,7 @@ TEST_CASE("mods tab: the list shows each mod with its switch, and Left / Right s
     tab.Press(Input::kLeft);
     v = tab.view();
     CHECK_FALSE(v.rows[RowNamed(v, "Big HUD 2")].on);
-    CHECK(v.gold == "Restart the game to use the changes.");
+    CHECK(v.gold == "Reset the game to use the changes.");
     CHECK(v.rows[0].kind == RowKind::kNote);  // "Restart needed: ..." on top
     CHECK(v.rows[0].name.rfind("Restart needed: ", 0) == 0);
     tab.Press(Input::kRight);
@@ -667,4 +667,67 @@ TEST_CASE("mods tab (row 355 d, review): a press that brings a note above the ro
     CHECK(tab.on_mod_page());
     CHECK(tab.Press(Input::kBack));
     CHECK(tab.view().selected == other);
+}
+
+TEST_CASE("mods tab: Reset game, the list's last row, resets on its second press only (rows 472 + 473)") {
+    Mods m;
+    {   // (no OnReset: no row, the list as it was)
+        Tab plain({m.loader.get(), nullptr, nullptr});
+        plain.Show();
+        CHECK(RowNamed(plain.view(), "Reset game") == -1);
+    }
+    Tab tab({m.loader.get(), nullptr, nullptr});
+    int resets = 0;
+    tab.OnReset([&resets] { ++resets; });
+    tab.Show();
+    auto v = tab.view();
+    REQUIRE(v.rows.size() == 3);
+    const int reset = RowNamed(v, "Reset game");
+    CHECK(reset == 2);   // below every mod
+    CHECK(v.rows[2].kind == RowKind::kAction);
+    CHECK(v.rows[2].value.empty());
+    tab.Select(2);
+    v = tab.view();
+    CHECK(v.help.find("Save first.") != std::string::npos);
+    CHECK(v.confirm == "Reset");
+    // First press: asks, nothing reset.
+    CHECK(tab.Press(Input::kDecide));
+    v = tab.view();
+    CHECK(resets == 0);
+    CHECK(v.rows[2].value == "Press again to confirm");
+    CHECK(v.gold == "Press again to reset the game. Back cancels.");
+    // Back cancels the ask (and does not close the menu); the next press asks again.
+    CHECK(tab.BackTaken());
+    CHECK(tab.Press(Input::kBack));
+    CHECK(resets == 0);
+    CHECK(tab.view().rows[2].value.empty());
+    CHECK_FALSE(tab.BackTaken());
+    CHECK(tab.Press(Input::kDecide));
+    CHECK(resets == 0);
+    // Moving away cancels it too.
+    CHECK(tab.Press(Input::kUp));
+    CHECK(tab.Press(Input::kDown));
+    CHECK(tab.view().rows[2].value.empty());
+    CHECK(tab.Press(Input::kDecide));
+    CHECK(resets == 0);
+    // The second press resets, once.
+    CHECK(tab.Press(Input::kDecide));
+    CHECK(resets == 1);
+    CHECK(tab.view().rows[2].value.empty());
+    // A click: the first selects and asks, the second on it resets.
+    tab.Click(2, 0);
+    CHECK(resets == 1);
+    tab.Click(2, 0);
+    CHECK(resets == 2);
+    // Hiding the tab drops a first press.
+    tab.Press(Input::kDecide);
+    tab.Hide();
+    tab.Show();
+    CHECK(tab.view().rows[2].value.empty());
+    tab.Press(Input::kDecide);
+    CHECK(resets == 2);
+    // A mod switched: the gold line names the reset.
+    tab.Select(0);
+    tab.Press(Input::kLeft);
+    CHECK(tab.view().gold == "Reset the game to use the changes.");
 }

@@ -54,6 +54,11 @@ int Wanted();
 inline constexpr int kWantLongshotMenu = -3;
 // The pause menu's Longshot Settings button: Longshot's own menu opens at the next menu tick, in front or not.
 void WantLongshotMenu();
+// What hos_coop_menu_wanted says for Longshot's own Restart (patch 0072's HOS_COOP_MENU_WANT_RESTART, gpu/vk/hos_coop_menu.h):
+// the menu saves and closes, the window closes, and the game starts again through the kit's start file (rows 472 + 473).
+inline constexpr int kWantRestart = -4;
+// The Mods tab's Reset game row: Longshot's Restart at the next menu tick (as its Gameplay tab's Restart row).
+void WantRestart();
 // Longshot's own menu closed at its next tick, if it is open (F1 taken for co-op's - menu: nothing of Longshot's left over it).
 void WantClose();
 // Longshot's own menu opened (or brought) on the Multiplayer tab at its next tick (F1 where our - menu cannot open now:

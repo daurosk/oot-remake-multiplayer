@@ -138,3 +138,19 @@ TEST_CASE("kit restart: patch 0072 asks the kit first and exits with the code it
     CHECK(ReadText(kRepo / "hookshot" / "patches" / "0011-coop-mods.patch").find("SetEnvironmentVariableW(L\"OOT_COOP_RESTART\"") !=
           std::string::npos);
 }
+
+TEST_CASE("kit restart: the Mods tab's Reset game asks Longshot's own Restart (patch 0072's menu want -4)") {
+    const std::string p = PatchText();
+    CHECK(p.find("+#define HOS_COOP_MENU_WANT_RESTART (-4)") != std::string::npos);
+    const auto branch = p.find("+    } else if (coop_want == HOS_COOP_MENU_WANT_RESTART) {");
+    REQUIRE(branch != std::string::npos);
+    const auto restart = p.find("+        menu_restart_game();", branch);
+    CHECK(restart != std::string::npos);
+    CHECK(p.find("+        save();", branch) < restart);   // (saved first, as Longshot's Restart row)
+    // (the module's number is the patch's; the want comes from the row's own second press)
+    CHECK(ReadText(kRepo / "hookshot" / "src" / "coop_pause.h").find("kWantRestart = -4;") != std::string::npos);
+    CHECK(ReadText(kRepo / "hookshot" / "src" / "coop_mods_tab_module.cpp").find("OnReset([] { CoopPause::WantRestart(); })") !=
+          std::string::npos);
+    // (a new want is a new patch's line, not a change of patch 0012's file: the module's copy has none)
+    CHECK(ReadText(kRepo / "hookshot" / "src" / "hos_coop_menu.h").find("WANT_RESTART") == std::string::npos);
+}

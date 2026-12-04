@@ -1512,7 +1512,8 @@ std::string SwitchLine(bool on) {
 
 std::string ReadyLine(std::string_view seed) {
     return "Randomizer seed " + SeedWord(seed) +
-           " is ready: RESTART the game now and start a NEW save (until then this game plays without it)";
+           " is ready: RESET the game now (Mods tab: Reset game, or Gameplay: Restart) and start a NEW save (until then "
+           "this game plays without it)";
 }
 
 std::string RefreshLine(std::string_view seed) {

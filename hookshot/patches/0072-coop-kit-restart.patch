@@ -27,12 +27,54 @@ folder (Windows: with the .bat in it), Linux: the loop set, and no
 OOT_COOP_LOCAL_HOST (local co-op games on one PC keep the restart as
 before). Every other game (by hand, Nucleus, a test) is unchanged,
 patch 0011's OOT_COOP_RESTART merge included.
+
+The co-op Mods tab's "Reset game" row (row 473) asks for the same restart
+through the module's menu wants: gpu/vk/hos_coop_menu.h gets
+HOS_COOP_MENU_WANT_RESTART (-4) beside 0037's -3, and menu_tick, on it,
+saves the options and the pipeline cache as the Restart row's second press
+does and calls menu_restart_game(), whether the menu is open or not. The
+module asks only after its own row's second press.
 ---
+ gpu/vk/hos_coop_menu.h  |   5 ++
+ gpu/vk/vk_menu.cpp      |   6 +++
  host/hos_coop_restart.h | 107 ++++++++++++++++++++++++++++++++++++++++
  host/hos_relaunch.c     |  90 ++++++++++++++++++++++++++++++++-
- 2 files changed, 195 insertions(+), 2 deletions(-)
+ 4 files changed, 206 insertions(+), 2 deletions(-)
  create mode 100644 host/hos_coop_restart.h
 
+diff --git a/gpu/vk/hos_coop_menu.h b/gpu/vk/hos_coop_menu.h
+index 11818ab5..cf262a2a 100644
+--- a/gpu/vk/hos_coop_menu.h
++++ b/gpu/vk/hos_coop_menu.h
+@@ -85,6 +85,11 @@ typedef int (*hos_coop_menu_input_fn)(int tab, int event, int arg, int arg2);
+ #define HOS_COOP_MENU_WANT_NOTHING (-1)
+ #define HOS_COOP_MENU_WANT_CLOSE (-2)
+ #define HOS_COOP_MENU_WANT_LONGSHOT (-3)
++/* (patch 0072, oot-remake-multiplayer rows 472 + 473) HOS_COOP_MENU_WANT_RESTART: Longshot's own Restart, as its Gameplay
++   tab's Restart row after its second press (the module asks only after its own row's second press): the menu saves, the
++   window closes and the game starts again (host/hos_relaunch.c: through the kit's start file in a kit game). Whether the
++   menu is open or not. */
++#define HOS_COOP_MENU_WANT_RESTART (-4)
+ typedef int (*hos_coop_menu_wanted_fn)(void);
+ 
+ #endif
+diff --git a/gpu/vk/vk_menu.cpp b/gpu/vk/vk_menu.cpp
+index 7e933a76..8fbca145 100644
+--- a/gpu/vk/vk_menu.cpp
++++ b/gpu/vk/vk_menu.cpp
+@@ -5487,6 +5487,12 @@ void menu_tick() {
+         if (!open_now.load()) press[0] = true, press[6] = false;   // (as Insert opens it: no key read, so no focus needed)
+         else page = 0, listening = 0, tune_mode = false;
+         coop_tab = -1, changed = true;
++    } else if (coop_want == HOS_COOP_MENU_WANT_RESTART) {   // (oot-remake-multiplayer, patch 0072) the Mods tab's Reset game
++        save();                     // (as the Restart row's second press: saved first, as the window's own close does not
++        pipeline_cache_save(true);  // force the pipeline cache)
++        page = 0, listening = 0, tune_mode = false, pending = nullptr;
++        menu_restart_game();        // (the menu closes, WM_APP + 9: host/hos_relaunch.c)
++        changed = true;
+     }
+     const bool esc_opens = opts.menu_shortcut == 2 && press[5] && !open_now.load();
+     if (esc_opens) press[5] = false;
 diff --git a/host/hos_coop_restart.h b/host/hos_coop_restart.h
 new file mode 100644
 index 00000000..0fe3e955

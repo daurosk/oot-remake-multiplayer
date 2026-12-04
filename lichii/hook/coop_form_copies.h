@@ -136,8 +136,9 @@ public:
         std::optional<proto::PlayerForm> form;
         std::optional<proto::FormMoves> moves;
     };
-    // A move our form's game took (the request action verb's answer kActionTaken) in `epoch`.
-    void Taken(std::uint32_t epoch, const proto::BossAction& action);
+    // A move our form's game took (the request action verb's answer kActionTaken) in `epoch`, with its variation
+    // (design-form-actions-all P2: the request's plug name; empty: the plain command).
+    void Taken(std::uint32_t epoch, const proto::BossAction& action, std::string_view variant = {});
     std::uint32_t Seq() const { return moves_.seq; }  // the newest taken move's seq (0 none this epoch)
     // Once a frame in a session. `resend`: a player joined (they hear our form now).
     Out Tick(const Ours& ours, bool resend, std::uint64_t now_ms);

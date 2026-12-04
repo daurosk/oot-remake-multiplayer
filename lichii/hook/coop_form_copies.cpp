@@ -109,7 +109,7 @@ bool WorldVerb(std::int32_t verb) {
 
 // ---- Sender ----
 
-void Sender::Taken(std::uint32_t epoch, const proto::BossAction& action) {
+void Sender::Taken(std::uint32_t epoch, const proto::BossAction& action, std::string_view variant) {
     if (epoch == 0) {
         return;
     }
@@ -121,7 +121,7 @@ void Sender::Taken(std::uint32_t epoch, const proto::BossAction& action) {
         moves_sent_ms_ = 0;
     }
     ++moves_.seq;
-    moves_.recent.push_back(proto::FormMove{moves_.seq, action});
+    moves_.recent.push_back(proto::FormMove{moves_.seq, action, std::string(variant)});
     if (moves_.recent.size() > proto::kMaxBossChanges) {
         moves_.recent.erase(moves_.recent.begin());
     }
@@ -296,8 +296,12 @@ Copies::Next Copies::After(std::uint8_t player, std::uint32_t epoch, std::uint32
 }
 
 std::optional<proto::FormMove> Copies::ToAsk(const std::vector<proto::FormMove>& moves, std::uint32_t done) {
-    // (The game's verb enum, coop_enemy_forms.h verb: Walk 1, Run 4, Wait 40: the stick's and the idle moves.)
-    const auto plain = [](std::int32_t v) { return v == 1 || v == 4 || v == 40; };
+    // (The game's verb enum, coop_enemy_forms.h verb: Walk 1, Run 4, Wait 40: the stick's and the idle moves; a
+    // variation of one, the ReDead's scream Walk:Paralysis, is a move that plays: design-form-actions-all P2.)
+    const auto plain = [](const proto::FormMove& m) {
+        const std::int32_t v = m.action.verb;
+        return m.variant.empty() && (v == 1 || v == 4 || v == 40);
+    };
     std::optional<proto::FormMove> pick;
     for (const proto::FormMove& m : moves) {
         if (m.seq <= done) {
@@ -305,10 +309,10 @@ std::optional<proto::FormMove> Copies::ToAsk(const std::vector<proto::FormMove>&
         }
         if (!pick) {
             pick = m;
-        } else if (plain(pick->action.verb) && !plain(m.action.verb)) {
+        } else if (plain(*pick) && !plain(m)) {
             pick = m;  // (the older walk / wait skipped: the newer move goes now)
         }
-        if (!plain(pick->action.verb)) {
+        if (!plain(*pick)) {
             break;  // (a move that plays: asked in order, the next ones after it)
         }
     }

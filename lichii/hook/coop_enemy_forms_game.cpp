@@ -236,7 +236,8 @@ public:
                     driver_.Refused(result != bn::addr::kActionNoSlot);
                 }
                 if (taken) {
-                    CoopFormCopiesGame::OurMoveTaken(asked_);  // row 342 P3: the others' copies ask it too
+                    // row 342 P3: the others' copies ask it too (design-form-actions-all P2: with its variation)
+                    CoopFormCopiesGame::OurMoveTaken(asked_, asked_variant_);
                 }
                 if (asked_slot_ && result != bn::addr::kActionSlotBusy &&
                     (asks_noted_ < 12 || asks_noted_ % 50 == 0)) {

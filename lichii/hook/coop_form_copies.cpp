@@ -438,15 +438,17 @@ Place LeadPlace(const Place& at, const std::optional<Rows>& rows, float m) {
 
 std::optional<Copies::Ask> Copies::RepeatNow(bool live, const std::optional<proto::FormMove>& repeat,
                                              std::optional<std::int32_t> slot, const Place& at,
-                                             const std::optional<Rows>& rows) {
+                                             const std::optional<Rows>& rows, bool lead) {
     if (!live || !repeat || (slot && WorldVerb(*slot))) {
         return std::nullopt;
     }
     Ask a{*repeat, kCopyNode, false};
     a.move.action.flags = 0;  // (no start-over: a repeat only updates the place, fact 2)
     a.move.action.changed = false;
-    const Place p = LeadPlace(at, rows, kRepeatLeadM);
-    a.move.action.places[0] = proto::Vec3{p[0], p[1], p[2]};
+    if (lead) {
+        const Place p = LeadPlace(at, rows, kRepeatLeadM);
+        a.move.action.places[0] = proto::Vec3{p[0], p[1], p[2]};
+    }
     return a;
 }
 

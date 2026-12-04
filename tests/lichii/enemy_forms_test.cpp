@@ -1062,21 +1062,47 @@ Pad LinkPad(float stick, float yaw = 0.0f) {
     return p;
 }
 // Steps frames [from, to] with the slot showing `slot` (0: the taken verb, `start` until the first), answering
-// every ask as taken; the asks made.
+// every ask as taken; the NEW asks made. design-forms-487 R1: a playing move's carry-on re-ask (AskedCarryOn) and
+// the per-frame Wait at rest after a Wait are the same action asked again, not new asks: `carried` (when given)
+// counts them; RunAll keeps every ask.
 std::vector<Move> Run(Driver& d, const Pad& p, std::uint64_t from, std::uint64_t to, std::int32_t slot = 0,
-                      std::int32_t start = verb::kWait) {
+                      std::int32_t start = verb::kWait, std::size_t* carried = nullptr, bool all = false) {
     std::vector<Move> asks;
     std::int32_t now = slot != 0 ? slot : start;
+    bool last_wait = false;
     for (std::uint64_t f = from; f <= to; ++f) {
-        if (auto m = d.Step(p, f, Slot{now, false})) {
+        auto m = d.Step(p, f, Slot{now, false});
+        if (!m) {
+            last_wait = false;
+            continue;
+        }
+        const bool wait = m->verb == verb::kWait && !m->changed;
+        const bool again = d.AskedCarryOn() || (wait && (last_wait || now == verb::kWait));
+        last_wait = wait;
+        if (again && carried) {
+            ++*carried;
+        }
+        if (!again || all) {
             asks.push_back(*m);
-            d.Answer(true, f);
-            if (slot == 0) {
-                now = m->verb;
-            }
+        }
+        d.Answer(true, f);
+        if (slot == 0) {
+            now = m->verb;
         }
     }
     return asks;
+}
+std::vector<Move> RunAll(Driver& d, const Pad& p, std::uint64_t from, std::uint64_t to, std::int32_t slot = 0) {
+    return Run(d, p, from, to, slot, verb::kWait, nullptr, true);
+}
+// One Step that asks nothing NEW (nothing, or a carry-on of the playing move).
+bool NoNewAsk(Driver& d, const Pad& p, std::uint64_t f, Slot slot) {
+    const auto m = d.Step(p, f, slot);
+    if (m && d.AskedCarryOn()) {
+        d.Answer(true, f);
+        return true;
+    }
+    return !m;
 }
 std::size_t Count(const std::vector<Move>& asks, std::int32_t v) {
     std::size_t n = 0;
@@ -1202,8 +1228,8 @@ TEST_CASE("form move P1: a world verb in the slot: nothing asked, no Wait either
     Driver d(Row("CoopForm_Wolfos"));
     Run(d, LinkPad(0.5f), 1, 10);
     for (std::uint64_t f = 11; f <= 40; ++f) {
-        CHECK_FALSE(d.Step(LinkPad(0.5f), f, Slot{33, true}));  // Fall
-        CHECK_FALSE(d.Step(LinkPad(0.0f), f, Slot{33, true}));
+        CHECK(NoNewAsk(d, LinkPad(0.5f), f, Slot{33, true}));  // Fall
+        CHECK(NoNewAsk(d, LinkPad(0.0f), f, Slot{33, true}));
     }
 }
 
@@ -1226,8 +1252,11 @@ TEST_CASE("form move P1 M3: strip / pause menu / text / cutscene turning on with
     REQUIRE(m);
     CHECK(m->verb == verb::kWait);
     d.Answer(true, 6);
-    CHECK_FALSE(d.Step(LinkPad(0.0f), 7, Slot{33, true}));
-    CHECK_FALSE(d.Step(LinkPad(0.0f), 8, Slot{verb::kWait, false}));
+    CHECK(NoNewAsk(d, LinkPad(0.0f), 7, Slot{33, true}));
+    const auto again = d.Step(LinkPad(0.0f), 8, Slot{verb::kWait, false});  // (R1 (2): Wait asked every frame)
+    REQUIRE(again);
+    CHECK(again->verb == verb::kWait);
+    CHECK_FALSE(again->changed);
 }
 
 // fable-gate-0140c-3 S3: a nut's stun on our form (pvp-nut-stun P2 FormHeld) reaches the Driver as Pad::no_input
@@ -1249,7 +1278,9 @@ TEST_CASE("form move P1 S3: a stunned form with the stick held: one Wait, nothin
             CHECK(asks[0].verb == verb::kWait);
         }
         const auto held = Run(d, stunned, 22, 200);
-        CHECK(held.empty());
+        // (R1: a hop playing at the stun runs to its end, then the per-frame Wait: at most that one new Wait, no move)
+        CHECK(Count(held, verb::kWait) == held.size());
+        CHECK(held.size() <= 1);
         const auto after = Run(d, LinkPad(1.0f), 201, 260);
         REQUIRE_FALSE(after.empty());
         CHECK(after[0].verb != verb::kWait);
@@ -1281,6 +1312,10 @@ TEST_CASE("form move P1 C3: a Tektite's stick asks the hop as an ability, the ne
             p.anim_frame = 0.0f;  // (the slot-0 frame does not advance on form bodies)
         }
         if (auto m = d.Step(p, f, Slot{asks.empty() ? verb::kWait : verb::kRun, false})) {
+            if (d.AskedCarryOn()) {
+                d.Answer(true, f);  // (R1: the playing hop asked again)
+                continue;
+            }
             asks.push_back(*m);
             d.Answer(true, f);
             taken_at = f;
@@ -1301,7 +1336,7 @@ TEST_CASE("form move P1 C3: a Tektite's stick asks the hop as an ability, the ne
         Pad p = LinkPad(0.0f);
         p.anim_command = std::string("Jump");
         p.anim_frame = static_cast<float>(f);
-        CHECK_FALSE(e.Step(p, f, Slot{verb::kRun, false}));
+        CHECK(NoNewAsk(e, p, f, Slot{verb::kRun, false}));
     }
     std::optional<Move> wait;
     std::uint64_t at = 0;
@@ -1430,7 +1465,7 @@ TEST_CASE("enemy forms P2 native: one press kept for a move's end when at most k
         p.attack = true;
         REQUIRE(d.Step(p, 10, Slot{verb::kWait, false}));
         d.Answer(true, 10);  // plays to 70
-        CHECK_FALSE(d.Step(p, at, Slot{verb::kBasicAttack, false}));  // pressed while it plays
+        CHECK(NoNewAsk(d, p, at, Slot{verb::kBasicAttack, false}));  // pressed while it plays
         CHECK(Run(d, LinkPad(0.0f), at + 1, 69, verb::kBasicAttack).empty());
         const auto m = d.Step(LinkPad(0.0f), 70, Slot{verb::kBasicAttack, false});
         REQUIRE(m);
@@ -1459,7 +1494,7 @@ TEST_CASE("enemy forms P2 native: a hide kind sinks on A, sunk no locomotion, ri
     CHECK(Run(d, LinkPad(1.0f), 6, 79, verb::kDisappear).empty());  // sinking, then sunk: nothing asked
     Pad b = LinkPad(1.0f);
     b.attack = true;
-    CHECK_FALSE(d.Step(b, 80, Slot{verb::kDisappear, false}));  // B does nothing sunk
+    CHECK(NoNewAsk(d, b, 80, Slot{verb::kDisappear, false}));  // B does nothing sunk
     p = LinkPad(1.0f);
     p.sink = true;
     m = d.Step(p, 90, Slot{verb::kDisappear, false});
@@ -1479,7 +1514,7 @@ TEST_CASE("enemy forms P2 native: a hit reaction plays whole, nothing asked unti
     Pad p = LinkPad(1.0f);
     p.attack = true;
     for (std::uint64_t f = 10; f < 20; ++f) {
-        CHECK_FALSE(d.Step(p, f, Slot{verb::kInterruptSmallHit, true}));
+        CHECK(NoNewAsk(d, p, f, Slot{verb::kInterruptSmallHit, true}));
         p.attack = false;
     }
     const auto m = d.Step(LinkPad(1.0f), 20, Slot{verb::kWait, false});
@@ -1504,10 +1539,12 @@ TEST_CASE("enemy forms P2 native: a made form asks its Appear first, it plays kA
     m = d.Step(LinkPad(1.0f), 2 + Driver::kAppearFrames, Slot{verb::kAppear, false});
     REQUIRE(m);
     CHECK(m->verb == verb::kRun);
-    // A kind without Appear, at rest on a slot already on Wait: nothing to ask.
+    // A kind without Appear, at rest on a slot already on Wait: no Appear, only the per-frame Wait (R1 (2)).
     Driver r(Row("CoopForm_ReDead"));
     r.Start();
-    CHECK_FALSE(r.Step(LinkPad(0.0f), 1, Slot{verb::kWait, false}));
+    const auto rest = r.Step(LinkPad(0.0f), 1, Slot{verb::kWait, false});
+    REQUIRE(rest);
+    CHECK(rest->verb == verb::kWait);
     // A refused Appear is dropped: the next Step asks the want.
     Driver e(k);
     e.Start();
@@ -1633,11 +1670,11 @@ TEST_CASE("forms-0433 F1: a constant frame no longer ends a move, it ends when t
     Driver d = Attacking();
     // Frames 11..13 still the Wait clip (the ask settles), then the move's own clip with a frame that never moves.
     for (std::uint64_t f = 11; f <= 13; ++f) {
-        CHECK_FALSE(d.Step(AnimPad(0.0f, "Wait", 0.0f, true), f, Slot{verb::kBasicAttack, false}));
+        CHECK(NoNewAsk(d, AnimPad(0.0f, "Wait", 0.0f, true), f, Slot{verb::kBasicAttack, false}));
     }
     for (std::uint64_t f = 14; f <= 54; ++f) {
         CAPTURE(f);
-        CHECK_FALSE(d.Step(AnimPad(0.0f, "Attack", 7.0f), f, Slot{verb::kBasicAttack, false}));
+        CHECK(NoNewAsk(d, AnimPad(0.0f, "Attack", 7.0f), f, Slot{verb::kBasicAttack, false}));
     }
     const auto m = d.Step(AnimPad(0.0f, "Wait", 7.0f, true), 55, Slot{verb::kBasicAttack, false});
     REQUIRE(m);
@@ -1658,7 +1695,7 @@ TEST_CASE("forms-0433 F1: a move of several clips ends at the rest clip, not at 
     const char* clips[] = {"Jump_St", "JumpVertical", "Land"};
     for (std::uint64_t f = 11; f <= 40; ++f) {
         CAPTURE(f);
-        CHECK_FALSE(d.Step(AnimPad(0.0f, clips[(f - 11) / 10], 0.0f), f, Slot{verb::kBasicAttack, false}));
+        CHECK(NoNewAsk(d, AnimPad(0.0f, clips[(f - 11) / 10], 0.0f), f, Slot{verb::kBasicAttack, false}));
     }
     REQUIRE(d.Step(AnimPad(0.0f, "Walk", 0.0f, true), 41, Slot{verb::kBasicAttack, false}));
     const auto ended = d.TakeEnded();
@@ -1671,11 +1708,11 @@ TEST_CASE("forms-0433 F1: never before 12 frames, a rest clip with no move clip 
     {
         Driver d = Attacking();
         for (std::uint64_t f = 11; f <= 14; ++f) {
-            CHECK_FALSE(d.Step(AnimPad(0.0f, "Attack", 0.0f), f, Slot{verb::kBasicAttack, false}));
+            CHECK(NoNewAsk(d, AnimPad(0.0f, "Attack", 0.0f), f, Slot{verb::kBasicAttack, false}));
         }
         for (std::uint64_t f = 15; f <= 21; ++f) {
             CAPTURE(f);
-            CHECK_FALSE(d.Step(AnimPad(0.0f, "Wait", 0.0f, true), f, Slot{verb::kBasicAttack, false}));
+            CHECK(NoNewAsk(d, AnimPad(0.0f, "Wait", 0.0f, true), f, Slot{verb::kBasicAttack, false}));
         }
         REQUIRE(d.Step(AnimPad(0.0f, "Wait", 0.0f, true), 22, Slot{verb::kBasicAttack, false}));
         const auto ended = d.TakeEnded();
@@ -1687,7 +1724,7 @@ TEST_CASE("forms-0433 F1: never before 12 frames, a rest clip with no move clip 
         // (design-forms-487 P1 (4) + review-0140-l B1: round 2's 2 x is gone).
         Driver d = Attacking();
         for (std::uint64_t f = 11; f <= 69; ++f) {
-            CHECK_FALSE(d.Step(AnimPad(0.0f, "Wait", 0.0f, true), f, Slot{verb::kBasicAttack, false}));
+            CHECK(NoNewAsk(d, AnimPad(0.0f, "Wait", 0.0f, true), f, Slot{verb::kBasicAttack, false}));
         }
         REQUIRE(d.Step(AnimPad(0.0f, "Wait", 0.0f, true), 70, Slot{verb::kBasicAttack, false}));
         const auto ended = d.TakeEnded();
@@ -1701,12 +1738,12 @@ TEST_CASE("forms-0433 F1 round 2: an empty command is neither rest nor non-rest"
     Driver d = Attacking();
     // Empty names then the rest clip: no move clip was seen, so the rest clip does not end it.
     for (std::uint64_t f = 11; f <= 30; ++f) {
-        CHECK_FALSE(d.Step(AnimPad(0.0f, "", 0.0f), f, Slot{verb::kBasicAttack, false}));
+        CHECK(NoNewAsk(d, AnimPad(0.0f, "", 0.0f), f, Slot{verb::kBasicAttack, false}));
     }
-    CHECK_FALSE(d.Step(AnimPad(0.0f, "Wait", 0.0f, true), 31, Slot{verb::kBasicAttack, false}));
+    CHECK(NoNewAsk(d, AnimPad(0.0f, "Wait", 0.0f, true), 31, Slot{verb::kBasicAttack, false}));
     // The move's clip, an empty frame between, then the rest clip: ends at the rest clip.
-    CHECK_FALSE(d.Step(AnimPad(0.0f, "Attack", 0.0f), 32, Slot{verb::kBasicAttack, false}));
-    CHECK_FALSE(d.Step(AnimPad(0.0f, "", 0.0f), 33, Slot{verb::kBasicAttack, false}));
+    CHECK(NoNewAsk(d, AnimPad(0.0f, "Attack", 0.0f), 32, Slot{verb::kBasicAttack, false}));
+    CHECK(NoNewAsk(d, AnimPad(0.0f, "", 0.0f), 33, Slot{verb::kBasicAttack, false}));
     REQUIRE(d.Step(AnimPad(0.0f, "Wait", 0.0f, true), 34, Slot{verb::kBasicAttack, false}));
     const auto ended = d.TakeEnded();
     CHECK(ended->by == Driver::EndBy::rest);
@@ -1718,7 +1755,7 @@ TEST_CASE("forms-0433 F1: the result word 2 / 3 ends a move from 12 frames") {
     for (std::uint64_t f = 11; f <= 21; ++f) {
         Pad p = AnimPad(0.0f, "Attack", 0.0f);
         p.result_done = f == 15;  // (too early: ignored)
-        CHECK_FALSE(d.Step(p, f, Slot{verb::kBasicAttack, false}));
+        CHECK(NoNewAsk(d, p, f, Slot{verb::kBasicAttack, false}));
     }
     Pad p = AnimPad(0.0f, "Attack", 0.0f);
     p.result_done = true;
@@ -1734,6 +1771,10 @@ TEST_CASE("forms-0433 F1 (row 477): a second press during a move gives exactly o
         Pad p = AnimPad(0.0f, rest ? "Wait" : "Attack", 3.0f, rest);
         p.attack = f == 20 || f == 35;  // (two more presses mid-bite: the newest is kept)
         if (auto m = d.Step(p, f, Slot{d.Playing() ? verb::kBasicAttack : verb::kWait, false})) {
+            if (d.AskedCarryOn()) {
+                d.Answer(true, f);  // (R1: the playing bite asked again)
+                continue;
+            }
             CAPTURE(f);
             CHECK(f >= 51);
             asks.push_back(*m);
@@ -1750,7 +1791,7 @@ TEST_CASE("form move P1: an unread animation and a read one both end by the kind
         Driver d = Attacking();
         for (std::uint64_t f = 11; f <= 69; ++f) {
             CAPTURE(f);
-            CHECK_FALSE(d.Step(AnimPad(0.0f, "Attack", static_cast<float>(f)), f, Slot{verb::kBasicAttack, false}));
+            CHECK(NoNewAsk(d, AnimPad(0.0f, "Attack", static_cast<float>(f)), f, Slot{verb::kBasicAttack, false}));
         }
         REQUIRE(d.Step(AnimPad(0.0f, "Attack", 70.0f), 70, Slot{verb::kBasicAttack, false}));
         const auto ended = d.TakeEnded();
@@ -1783,12 +1824,12 @@ TEST_CASE("forms-487 P1: flag false for 30 frames then true ends the move by the
     Driver d = Attacking();  // (asked at 10; Wolfos attack count 60)
     for (std::uint64_t f = 11; f <= 40; ++f) {
         CAPTURE(f);
-        CHECK_FALSE(d.Step(DonePad("Attack", false), f, Slot{verb::kBasicAttack, false}));
+        CHECK(NoNewAsk(d, DonePad("Attack", false), f, Slot{verb::kBasicAttack, false}));
     }
     // True from 41: the wait runs 41, 42; it ends at 43 (41 + kClipSettleFrames).
     static_assert(Driver::kClipSettleFrames == 2);
-    CHECK_FALSE(d.Step(DonePad("Attack", true), 41, Slot{verb::kBasicAttack, false}));
-    CHECK_FALSE(d.Step(DonePad("Attack", true), 42, Slot{verb::kBasicAttack, false}));
+    CHECK(NoNewAsk(d, DonePad("Attack", true), 41, Slot{verb::kBasicAttack, false}));
+    CHECK(NoNewAsk(d, DonePad("Attack", true), 42, Slot{verb::kBasicAttack, false}));
     const auto m = d.Step(DonePad("Attack", true), 43, Slot{verb::kBasicAttack, false});
     REQUIRE(m);
     CHECK(m->verb == verb::kWait);  // (straight back to standing: no held pose)
@@ -1808,7 +1849,7 @@ TEST_CASE("forms-487 P1: a flag true from the ask on (the command before's) neve
     Driver d = Attacking();
     for (std::uint64_t f = 11; f <= 69; ++f) {
         CAPTURE(f);
-        CHECK_FALSE(d.Step(DonePad("Attack", true), f, Slot{verb::kBasicAttack, false}));
+        CHECK(NoNewAsk(d, DonePad("Attack", true), f, Slot{verb::kBasicAttack, false}));
     }
     REQUIRE(d.Step(DonePad("Attack", true), 70, Slot{verb::kBasicAttack, false}));
     const auto ended = d.TakeEnded();
@@ -1821,7 +1862,7 @@ TEST_CASE("forms-487 P1: an unread flag and a flag false for ever both end by th
     for (const std::optional<bool> done : {std::optional<bool>{}, std::optional<bool>{false}}) {
         Driver d = Attacking();
         for (std::uint64_t f = 11; f <= 69; ++f) {
-            CHECK_FALSE(d.Step(DonePad("Attack", done), f, Slot{verb::kBasicAttack, false}));
+            CHECK(NoNewAsk(d, DonePad("Attack", done), f, Slot{verb::kBasicAttack, false}));
         }
         REQUIRE(d.Step(DonePad("Attack", done), 70, Slot{verb::kBasicAttack, false}));
         const auto ended = d.TakeEnded();
@@ -1833,10 +1874,10 @@ TEST_CASE("forms-487 P1: an unread flag and a flag false for ever both end by th
 
 TEST_CASE("forms-487 P1: a flag true early (after a false) does not end the move before 12 frames") {
     Driver d = Attacking();
-    CHECK_FALSE(d.Step(DonePad("Attack", false), 11, Slot{verb::kBasicAttack, false}));
+    CHECK(NoNewAsk(d, DonePad("Attack", false), 11, Slot{verb::kBasicAttack, false}));
     for (std::uint64_t f = 12; f <= 21; ++f) {  // (move frames 2..11)
         CAPTURE(f);
-        CHECK_FALSE(d.Step(DonePad("Attack", true), f, Slot{verb::kBasicAttack, false}));
+        CHECK(NoNewAsk(d, DonePad("Attack", true), f, Slot{verb::kBasicAttack, false}));
     }
     REQUIRE(d.Step(DonePad("Attack", true), 22, Slot{verb::kBasicAttack, false}));  // frame 12: waited long enough
     const auto ended = d.TakeEnded();
@@ -1847,12 +1888,12 @@ TEST_CASE("forms-487 P1: a flag true early (after a false) does not end the move
 TEST_CASE("forms-487 P1 step 8: a next clip within the settle wait restarts it, each change is told once") {
     Driver d = Attacking();
     for (std::uint64_t f = 11; f <= 30; ++f) {
-        CHECK_FALSE(d.Step(DonePad("Jump_St", false), f, Slot{verb::kBasicAttack, false}));
+        CHECK(NoNewAsk(d, DonePad("Jump_St", false), f, Slot{verb::kBasicAttack, false}));
     }
     CHECK_FALSE(d.TakeClipChange());
-    CHECK_FALSE(d.Step(DonePad("Jump_St", true), 31, Slot{verb::kBasicAttack, false}));  // the start clip is over
+    CHECK(NoNewAsk(d, DonePad("Jump_St", true), 31, Slot{verb::kBasicAttack, false}));  // the start clip is over
     // The move's next clip comes one frame later (its flag false while it plays): no end.
-    CHECK_FALSE(d.Step(DonePad("JumpVertical", false), 32, Slot{verb::kBasicAttack, false}));
+    CHECK(NoNewAsk(d, DonePad("JumpVertical", false), 32, Slot{verb::kBasicAttack, false}));
     const auto change = d.TakeClipChange();
     REQUIRE(change);
     CHECK(change->from == "Jump_St");
@@ -1860,10 +1901,10 @@ TEST_CASE("forms-487 P1 step 8: a next clip within the settle wait restarts it, 
     CHECK(change->frame == 22);
     CHECK_FALSE(d.TakeClipChange());
     for (std::uint64_t f = 33; f <= 50; ++f) {
-        CHECK_FALSE(d.Step(DonePad("JumpVertical", false), f, Slot{verb::kBasicAttack, false}));
+        CHECK(NoNewAsk(d, DonePad("JumpVertical", false), f, Slot{verb::kBasicAttack, false}));
     }
-    CHECK_FALSE(d.Step(DonePad("JumpVertical", true), 51, Slot{verb::kBasicAttack, false}));
-    CHECK_FALSE(d.Step(DonePad("JumpVertical", true), 52, Slot{verb::kBasicAttack, false}));
+    CHECK(NoNewAsk(d, DonePad("JumpVertical", true), 51, Slot{verb::kBasicAttack, false}));
+    CHECK(NoNewAsk(d, DonePad("JumpVertical", true), 52, Slot{verb::kBasicAttack, false}));
     REQUIRE(d.Step(DonePad("JumpVertical", true), 53, Slot{verb::kBasicAttack, false}));
     const auto ended = d.TakeEnded();
     CHECK(ended->by == Driver::EndBy::clip);
@@ -1875,11 +1916,11 @@ TEST_CASE("forms-487 P1 step 8: a next clip within the settle wait restarts it, 
 TEST_CASE("forms-487 P1 step 8: a change on a true frame restarts the wait (the new clip's own finish)") {
     Driver d = Attacking();
     for (std::uint64_t f = 11; f <= 30; ++f) {
-        CHECK_FALSE(d.Step(DonePad("A1", false), f, Slot{verb::kBasicAttack, false}));
+        CHECK(NoNewAsk(d, DonePad("A1", false), f, Slot{verb::kBasicAttack, false}));
     }
-    CHECK_FALSE(d.Step(DonePad("A1", true), 31, Slot{verb::kBasicAttack, false}));
-    CHECK_FALSE(d.Step(DonePad("A2", true), 32, Slot{verb::kBasicAttack, false}));  // (changed: wait from 32)
-    CHECK_FALSE(d.Step(DonePad("A2", true), 33, Slot{verb::kBasicAttack, false}));
+    CHECK(NoNewAsk(d, DonePad("A1", true), 31, Slot{verb::kBasicAttack, false}));
+    CHECK(NoNewAsk(d, DonePad("A2", true), 32, Slot{verb::kBasicAttack, false}));  // (changed: wait from 32)
+    CHECK(NoNewAsk(d, DonePad("A2", true), 33, Slot{verb::kBasicAttack, false}));
     REQUIRE(d.Step(DonePad("A2", true), 34, Slot{verb::kBasicAttack, false}));
     CHECK(d.TakeEnded()->by == Driver::EndBy::clip);
 }
@@ -1892,12 +1933,134 @@ TEST_CASE("forms-487 P1: a hit reaction keeps its own count, the flag does not e
     REQUIRE(d.Step(p, 10, Slot{verb::kWait, false}));
     d.Answer(true, 10);
     REQUIRE(d.Playing());
-    CHECK_FALSE(d.Step(DonePad("Hit", false), 11, Slot{verb::kInterruptSmallHit, false}));
+    CHECK(NoNewAsk(d, DonePad("Hit", false), 11, Slot{verb::kInterruptSmallHit, false}));
     for (std::uint64_t f = 12; f < 10 + Driver::kHitFrames; ++f) {
-        CHECK_FALSE(d.Step(DonePad("Hit", true), f, Slot{verb::kInterruptSmallHit, false}));
+        CHECK(NoNewAsk(d, DonePad("Hit", true), f, Slot{verb::kInterruptSmallHit, false}));
     }
     REQUIRE(d.Step(DonePad("Hit", true), 10 + Driver::kHitFrames, Slot{verb::kInterruptSmallHit, false}));
     CHECK(d.TakeEnded()->by == Driver::EndBy::count);
+}
+
+// design-forms-487 R1 (rows 487 + 488): the game steps an action only in the frames it is asked.
+TEST_CASE("forms-487 R1: a move is asked every frame until its end, start_over and changed only on the first") {
+    Driver d(Row("CoopForm_Wolfos"));
+    Run(d, LinkPad(0.0f), 1, 9);
+    Pad p = LinkPad(0.0f);
+    p.attack = true;
+    const auto first = d.Step(p, 10, Slot{verb::kWait, false});
+    REQUIRE(first);
+    CHECK_FALSE(d.AskedCarryOn());
+    CHECK(first->changed);
+    d.Answer(true, 10);
+    REQUIRE(d.Playing());
+    for (std::uint64_t f = 11; f <= 32; ++f) {
+        CAPTURE(f);
+        const auto m = d.Step(DonePad("Attack", f <= 30 ? std::optional<bool>(false) : std::optional<bool>(true)), f,
+                              Slot{verb::kBasicAttack, false});
+        REQUIRE(m);
+        CHECK(d.AskedCarryOn());
+        CHECK(m->verb == first->verb);
+        CHECK(m->variant == first->variant);
+        CHECK(m->place == first->place);
+        CHECK_FALSE(m->start_over);
+        CHECK_FALSE(m->changed);
+        d.Answer(true, f);
+    }
+    const auto end = d.Step(DonePad("Attack", true), 33, Slot{verb::kBasicAttack, false});
+    REQUIRE(end);
+    CHECK_FALSE(d.AskedCarryOn());
+    CHECK(end->verb == verb::kWait);
+    const auto ended = d.TakeEnded();
+    REQUIRE(ended);
+    CHECK(ended->by == Driver::EndBy::clip);
+    CHECK(ended->asks == 23);  // (the first + 11..32)
+    CHECK_FALSE(ended->carry_stuck);
+}
+
+TEST_CASE("forms-487 R1: a busy or refused carry-on is no end and marks nothing refused") {
+    Driver d = Attacking();
+    REQUIRE(d.Step(DonePad("Attack", false), 11, Slot{verb::kBasicAttack, false}));
+    d.Answer(false, 11);  // (busy: dropped, asked again next frame)
+    REQUIRE(d.Step(DonePad("Attack", false), 12, Slot{verb::kBasicAttack, false}));
+    d.Refused();
+    CHECK(d.Playing());
+    REQUIRE(d.Step(DonePad("Attack", false), 13, Slot{verb::kBasicAttack, false}));
+    CHECK(d.AskedCarryOn());
+    d.Answer(true, 13);
+    CHECK(d.AskOf(Driver::Button::attack, Dir::none));  // (the button is still live)
+}
+
+TEST_CASE("forms-487 R1: at rest Wait is asked every frame, not after the game refused it") {
+    Driver d(Row("CoopForm_Wolfos"));
+    const auto all = RunAll(d, LinkPad(0.0f), 1, 10);
+    REQUIRE(all.size() == 10);
+    for (const Move& m : all) {
+        CHECK(m.verb == verb::kWait);
+        CHECK_FALSE(m.changed);
+        CHECK_FALSE(m.place);
+    }
+    Driver e(Row("CoopForm_Wolfos"));
+    REQUIRE(e.Step(LinkPad(0.0f), 1, Slot{verb::kWalk, false}));
+    e.Refused();
+    for (std::uint64_t f = 2; f <= 30; ++f) {
+        CHECK_FALSE(e.Step(LinkPad(0.0f), f, Slot{verb::kWalk, false}));
+    }
+    // A world verb in the slot (a hit, Fall) is never asked over.
+    Driver w(Row("CoopForm_Wolfos"));
+    for (std::uint64_t f = 1; f <= 10; ++f) {
+        CHECK_FALSE(w.Step(LinkPad(0.0f), f, Slot{33, true}));
+    }
+}
+
+TEST_CASE("forms-487 R1 + B2: a re-asked move not shown stepped ends at 1 x and is asked once from then on") {
+    Driver d = Attacking();  // (Wolfos attack count 60, asked at 10)
+    Pad p = DonePad("Attack", false);
+    p.result_word = 4u;
+    for (std::uint64_t f = 11; f <= 69; ++f) {
+        CAPTURE(f);
+        CHECK(NoNewAsk(d, p, f, Slot{verb::kBasicAttack, false}));
+    }
+    const auto m = d.Step(p, 70, Slot{verb::kBasicAttack, false});
+    REQUIRE(m);
+    CHECK(m->verb == verb::kWait);
+    d.Answer(true, 70);
+    const auto ended = d.TakeEnded();
+    REQUIRE(ended);
+    CHECK(ended->by == Driver::EndBy::count);
+    CHECK(ended->frames == 60);
+    CHECK(ended->carry_stuck);
+    CHECK(ended->asks == 60);
+    CHECK(d.CarryOff(ended->verb, ended->variant));
+    // The next bite: asked once, no carry-on.
+    Pad q = LinkPad(0.0f);
+    q.attack = true;
+    REQUIRE(d.Step(q, 80, Slot{verb::kWait, false}));
+    d.Answer(true, 80);
+    for (std::uint64_t f = 81; f <= 100; ++f) {
+        CHECK_FALSE(d.Step(p, f, Slot{verb::kBasicAttack, false}));
+    }
+}
+
+TEST_CASE("forms-487 R1 + B2: a move shown stepped (a clip change) with the flag false runs past 1 x up to 4 x") {
+    Driver d = Attacking();
+    static_assert(Driver::kHoldBoundTimes == 4);
+    for (std::uint64_t f = 11; f <= 249; ++f) {
+        CAPTURE(f);
+        CHECK(NoNewAsk(d, DonePad(f <= 20 ? "A1" : "A2", false), f, Slot{verb::kBasicAttack, false}));
+    }
+    REQUIRE(d.Step(DonePad("A2", false), 250, Slot{verb::kBasicAttack, false}));
+    const auto ended = d.TakeEnded();
+    REQUIRE(ended);
+    CHECK(ended->by == Driver::EndBy::count);
+    CHECK(ended->frames == 240);
+    CHECK_FALSE(ended->carry_stuck);
+    // A result word other than 4 shows it stepped too; the flag true earlier on this verb as well.
+    Driver e = Attacking();
+    Pad w = DonePad("Attack", false);
+    w.result_word = 1u;
+    for (std::uint64_t f = 11; f <= 100; ++f) {
+        CHECK(NoNewAsk(e, w, f, Slot{verb::kBasicAttack, false}));
+    }
 }
 
 // design-forms-487 P0 (row 488): the DRIFT line's maths.
@@ -2055,7 +2218,7 @@ TEST_CASE("enemy forms actions P1: R by the stick: back step, back flip, side st
     Pad p = LinkPad(0.0f);
     p.evade = true;
     p.dir = Dir::right;
-    CHECK_FALSE(d.Step(p, end - 5, Slot{112, false}));
+    CHECK(NoNewAsk(d, p, end - 5, Slot{112, false}));
     const auto m = d.Step(LinkPad(0.0f), end, Slot{112, false});
     REQUIRE(m);
     CHECK(m->verb == 8);

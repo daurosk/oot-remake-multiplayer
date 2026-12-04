@@ -170,8 +170,10 @@ struct Loco {
 inline constexpr float kGapFrameS = 1.0f / 30.0f;
 inline constexpr float kGapNativeMaxMps = 10.0f;
 float GapBoundM(float native_mps = kGapNativeMaxMps);
-// The received verb is repeated every frame: the kind's walk or run, and not a hop kind; never a variation of it
-// (review-0140-j: the ReDead / Gibdo scream Walk:Paralysis is one ability, asked once).
+// The received verb is a walk the copy leads each frame (RepeatNow's `lead`): the kind's walk or run, and not a hop
+// kind; never a variation of it (review-0140-j: the ReDead / Gibdo scream Walk:Paralysis is an ability).
+// design-forms-487 R1 (6): EVERY received verb is now repeated each frame (Wait and abilities too, as the forming
+// player's own carry-on asks them); this only says whether the repeat's place is the walk's lead.
 bool RepeatsEachFrame(std::int32_t verb, const Loco& kind, std::string_view variant = {});
 // `m` metres ahead of `at` along the facing of `rows` (its forward's flat yaw atan2(rows[2], rows[8]), as the form's
 // caller reads Link's facing); rows unusable or with no flat forward: `at`.
@@ -297,11 +299,12 @@ public:
     // locomotion verb (the kind's walk or run; not a hop kind's, whose move is one whole hop, fact 19) is asked once by
     // AskNow, then again EVERY frame until the next FORM_MOVES verb, with changed 0, no start-over flag and the place
     // kRepeatLeadM ahead of the copy along its player's sampled facing (LeadPlace): only the place is updated, the
-    // copy's own module moves and animates it. Wait and abilities are asked once (no repeat). Nothing while the copy's
-    // slot holds a world verb (WorldVerb), nor while it is not live.
+    // copy's own module moves and animates it. design-forms-487 R1 (6): Wait and abilities are repeated too (`lead`
+    // false): the same verb, plug and places as received, no start-over, changed 0, until the next verb. Nothing while
+    // the copy's slot holds a world verb (WorldVerb), nor while it is not live.
     static std::optional<Ask> RepeatNow(bool live, const std::optional<proto::FormMove>& repeat,
                                         std::optional<std::int32_t> slot, const Place& at,
-                                        const std::optional<Rows>& rows);
+                                        const std::optional<Rows>& rows, bool lead = true);
 
 private:
     struct Player {

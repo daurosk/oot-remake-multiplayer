@@ -296,7 +296,12 @@ std::optional<Driver::EndBy> Driver::AnimEnd(Play& now, const Pad& pad, std::uin
             now.done_from.reset();
         } else if (now.first_not_done && (!now.done_from || changed)) {
             now.done_from = frames;
+            now.done_seen = true;
         }
+    }
+    // review-0140-l B2: shown to be stepped by a clip change or a result word other than 4.
+    if (changed || (pad.result_word && *pad.result_word != 4)) {
+        now.stepped = true;
     }
     if (changed && now.done_from) {
         now.done_from = frames;  // (a change restarts the wait, also on a frame the flag did not read)
@@ -314,9 +319,11 @@ std::optional<Driver::EndBy> Driver::AnimEnd(Play& now, const Pad& pad, std::uin
             return EndBy::rest;
         }
     }
-    // design-forms-487 P1 (4) + review-0140-l B1 (binding): when nothing above ends it the bound is the kind's PLAIN
-    // count (round 2's 2 x held every move of the owner's 06:14 log to it: 10 of 10 'ended by count').
-    return frames >= now.frames ? std::optional<EndBy>(EndBy::count) : std::nullopt;
+    // design-forms-487 R1 (4) + review-0140-l B2 (binding): a stepped move whose clip still plays (flag false now) is
+    // bound by kHoldBoundTimes x the count; any other by the PLAIN count (P1 B1; the restart guard judges there).
+    const bool clip_playing = now.done_last && !*now.done_last;
+    const std::uint64_t bound = now.stepped && clip_playing ? kHoldBoundTimes * now.frames : now.frames;
+    return frames >= bound ? std::optional<EndBy>(EndBy::count) : std::nullopt;
 }
 
 std::array<float, 3> Driver::Ahead(const Pad& pad, float m) const {
@@ -394,21 +401,24 @@ std::optional<Move> Driver::Locomotion(std::int32_t want, std::optional<std::arr
 }
 
 std::optional<Move> Driver::Rest(const std::optional<Slot>& slot) {
-    const Kind& k = *kind_;
-    // M3: the slot may hold our walk / run only in a frame we asked it.
-    const bool ours = slot && (slot->verb == k.walk || (k.run != 0 && slot->verb == k.run));
-    if (ours && !wait_refused_) {
-        return Locomotion(verb::kWait, std::nullopt);
+    (void)slot;
+    // design-forms-487 R1 (2): at rest Wait is asked EVERY frame, like walk (changed 0): the game carries an action on
+    // only in the frames it is asked, so Wait's own slow-down runs (row 488's glide: the last speed was never taken
+    // off). A refused Wait is not asked again (until a taken locomotion); a world verb in the slot is never asked
+    // over (Step returns before this).
+    if (wait_refused_) {
+        return std::nullopt;
     }
-    // The first frame at rest: Wait, unless the slot holds it already (or it was the last locomotion asked).
-    if (loco_ != verb::kWait && !(slot && slot->verb == verb::kWait)) {
-        return Locomotion(verb::kWait, std::nullopt);
-    }
-    return std::nullopt;
+    return Locomotion(verb::kWait, std::nullopt);
+}
+
+bool Driver::CarryOff(std::int32_t verb, std::string_view variant) const {
+    return std::find(carry_off_.begin(), carry_off_.end(), std::make_pair(verb, variant)) != carry_off_.end();
 }
 
 std::optional<Move> Driver::Step(const Pad& pad, std::uint64_t frame, std::optional<Slot> slot) {
     step_frame_ = frame;
+    carry_asked_ = false;
     if (!retry_) {
         asked_pose_ = false;
         asked_leave_.reset();
@@ -446,7 +456,8 @@ std::optional<Move> Driver::Step(const Pad& pad, std::uint64_t frame, std::optio
         if (playing_) {
             ended_ = Ended{playing_->verb,      playing_->variant,    frame - playing_->from, playing_->seen,
                            EndBy::hit,          playing_->command,    playing_->last_frame,   !playing_->read,
-                           playing_->done_last, playing_->first_not_done, playing_->clips};
+                           playing_->done_last, playing_->first_not_done, playing_->clips, playing_->asks,
+                           false,               playing_->carry_refused};
             playing_.reset();
         }
         kept_.reset();
@@ -498,11 +509,33 @@ std::optional<Move> Driver::Step(const Pad& pad, std::uint64_t frame, std::optio
             if (press) {
                 kept_ = Kept{*press, frame, dir};
             }
+            // design-forms-487 R1 (1): the move is asked again every frame while it plays (start_over off, changed 0,
+            // the same verb, plug and place), as an AI asks its current action: the game steps it only then. Not a
+            // hit reaction (its count, as today), not a verb the restart guard took off (R1 (5)).
+            if (now.carry && !now.hit && !CarryOff(now.verb, now.variant)) {
+                Move m = *now.carry;
+                m.start_over = false;
+                m.changed = false;
+                asked_ = m;
+                asked_frames_ = now.frames;
+                carry_asked_ = true;
+                return asked_;
+            }
             return std::nullopt;
+        }
+        // R1 (5) + B2: re-asked, yet at its plain count not shown stepped (no clip change, flag never true, result word
+        // 4 all along): the carry-on did not step it; asked once only for the rest of this form (today's behaviour).
+        const bool stuck = *by == EndBy::count && now.asks > 1 && !now.stepped && !now.done_seen && !now.hit;
+        if (stuck && !CarryOff(now.verb, now.variant)) {
+            carry_off_.emplace_back(now.verb, now.variant);
+        }
+        if (now.done_seen && std::find(flag_true_.begin(), flag_true_.end(), std::make_pair(now.verb, now.variant)) ==
+                                 flag_true_.end()) {
+            flag_true_.emplace_back(now.verb, now.variant);  // (B2: a later move of this verb counts as stepped)
         }
         ended_ = Ended{now.verb,    now.variant,       frames,           now.seen,          *by,
                        now.command, now.last_frame,    !now.read,        now.done_last,     now.first_not_done,
-                       now.clips};
+                       now.clips,   now.asks,          stuck,            now.carry_refused};
         playing_.reset();
         loco_ = 0;  // (the want is asked again now, whatever was asked before the ability)
     }
@@ -567,6 +600,15 @@ void Driver::Answer(bool taken, std::uint64_t frame) {
     if (!asked_) {
         return;
     }
+    if (carry_asked_) {
+        // R1 (1): a carry-on's answer is no new move: taken counts an ask; busy is dropped (asked again next frame).
+        if (playing_ && taken) {
+            ++playing_->asks;
+        }
+        asked_.reset();
+        carry_asked_ = false;
+        return;
+    }
     if (!taken) {
         if (asked_frames_ != 0) {
             retry_ = std::exchange(asked_, std::nullopt);
@@ -604,12 +646,26 @@ void Driver::Answer(bool taken, std::uint64_t frame) {
         play.from = frame;
         play.frames = asked_frames_;
         play.hit = v == verb::kInterruptSmallHit;  // (kHitFrames by its count)
+        play.carry = *asked_;  // design-forms-487 R1 (1): re-asked each frame while it plays
+        play.asks = 1;
+        // B2: a verb whose flag read true earlier in this form counts as stepped.
+        play.stepped = std::find(flag_true_.begin(), flag_true_.end(), std::make_pair(v, asked_->variant)) !=
+                       flag_true_.end();
         playing_ = play;
     }
     asked_.reset();
 }
 
 void Driver::Refused(bool lasting) {
+    if (carry_asked_) {
+        // R1 (1): a refused carry-on is not an end and never marks the button refused (logged once a move).
+        if (playing_) {
+            playing_->carry_refused = true;
+        }
+        asked_.reset();
+        carry_asked_ = false;
+        return;
+    }
     if (asked_ && asked_frames_ != 0 && asked_->verb == verb::kInterruptSmallHit) {
         hit_refused_ = true;  // design-forms-pvp-hit P2: the kind's action root lacks it
     }

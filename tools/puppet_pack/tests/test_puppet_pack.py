@@ -407,6 +407,16 @@ def pvp_calc_file(actor):
     return build.native_copy._own_path(PVP_CALC, actor)
 
 
+PVP_GPT = "GameParameter/GameParameterTable/Player_Child.engine__actor__GameParameterTable.bgyml"
+PVP_GPT_PARENT = "GameParameter/GameParameterTable/Player.engine__actor__GameParameterTable.bgyml"
+
+
+def pvp_navi_files(actor):
+    """The `_Pvp` copy's own GameParameterTable and NaviAttentionParam (row 481 phase 2)."""
+    return [f"GameParameter/GameParameterTable/{actor}.engine__actor__GameParameterTable.bgyml",
+            f"GameParameter/NaviAttentionParam/{actor}.game__navi__NaviAttentionParam.bgyml"]
+
+
 def pvp_ref(k, actor):
     """The `_Pvp` copy's ref for PVP_REFS key `k`: the player's, but its Life (row 367) and Reaction (row 383) are
     its own."""
@@ -449,7 +459,12 @@ def with_pvp(members, variant="Child"):
     actor = byml.loads(out[ap])
     actor["Components"].update(PVP_REFS)
     actor["Components"]["ActorPositionCalculatorRef"] = "?" + PVP_CALC
+    actor["Components"]["GameParameterTableRef"] = "?" + PVP_GPT  # (the romfs: Player_<age> -> $parent Player)
     out[ap] = byml.dumps(actor)
+    out[PVP_GPT_PARENT] = byml.dumps({"Category": "GameParameterTableDefault",
+                                      "Components": {"PlayerGameParam": "?Player/PlayerGameParam/Player.bgyml"}})
+    out[PVP_GPT] = byml.dumps({"$parent": build._work_ref(PVP_GPT_PARENT), "Category": "GameParameterTableDefault",
+                               "Components": {"ImpactIntensityParam": "?GameParameter/I/Player.bgyml"}})
     out[PVP_CALC_PARENT] = byml.dumps({"AttackPosBone": "Root", "AttackPosOffset": {"X": 0.0, "Y": 1.2, "Z": 0.0},
                                        "CursorNoticeIconBasePosBone": "Head", "AttentionPosBone": ""})
     out[PVP_CALC] = byml.dumps({"$parent": build._work_ref(PVP_CALC_PARENT),
@@ -988,6 +1003,20 @@ class BuildPackTest(unittest.TestCase):
             build.pvp_position_calculator(members, {}, actor, "Child")
         with self.assertRaises(build.BuildError):
             build.pvp_position_calculator(members, {"ActorPositionCalculatorRef": "?" + PVP_CALC}, actor, "Teen")
+        # Row 481 phase 2 (design-row481 P2-A, U4 N1): Navi rests over the copy's head. The plain `_Pvp` copy had no
+        # GameParameterTable: its first, own one names only its own NaviAttentionParam (no $parent: every other
+        # GameParameter component stays the class default); the param holds exactly the centre lift and radius.
+        gpt_path, navi_path = pvp_navi_files(actor)
+        self.assertEqual(comps["GameParameterTableRef"], "?" + gpt_path)
+        self.assertEqual(byml.loads(out[gpt_path]), {"Category": "GameParameterTableDefault",
+                                                     "Components": {"NaviAttentionParam": "?" + navi_path}})
+        navi = byml.loads(out[navi_path])
+        self.assertEqual(sorted(navi), ["CenterPosOffset", "CenterPosRadiusOffset"])
+        f32 = lambda v: struct.unpack("<f", struct.pack("<f", v))[0]  # noqa: E731 (byml floats are float32)
+        self.assertEqual(navi["CenterPosOffset"], [{"X": 0.0, "Y": f32(0.6), "Z": 0.0}])
+        self.assertEqual(navi["CenterPosRadiusOffset"], f32(-0.4))
+        self.assertEqual((build.PVP_NAVI_CENTER_Y, build.PVP_NAVI_RADIUS_OFFSET), (0.6, -0.4))
+        self.assertNotIn(PVP_GPT, names)   # the player's own table is not in the copy (it never had one)
         # Row 367: the copy's own Life, nothing in it needs a Player part (the game's Player life helper read
         # [[actor + 0x270] + 0x358] on a puppet and crashed), the damage rates the player's, no save sync.
         life = byml.loads(out[pvp_ref("LifeRef", actor)[1:]])
@@ -1052,8 +1081,9 @@ class BuildPackTest(unittest.TestCase):
         plain = build.build_pack(members, "Child")
         self.assertEqual(plain, build.build_pack(members, "Child", pvp=None))
         comps = byml.loads(plain[1])["Components"]
-        for k in tuple(PVP_REFS) + ("AttentionSenderRef",):
+        for k in tuple(PVP_REFS) + ("AttentionSenderRef", "GameParameterTableRef"):
             self.assertNotIn(k, comps)
+        self.assertFalse([n for n in plain[2] if n.startswith("GameParameter/")])   # row 481: PvP copies only
         self.assertEqual(comps["PhysicsRef"], "?" + build.cloth_paths("CoopPuppet_Child")[0])   # the cloth (row 313)
         self.assertEqual([n for n in plain[2] if n.startswith(("Phive/", "GameBalance/", "Attention/"))
                           and "Cloth" not in n], [build.cloth_paths("CoopPuppet_Child")[1]])
@@ -3223,7 +3253,7 @@ class FullBuildTest(unittest.TestCase):
         for a in m["actors"]:
             if a["actor"].endswith(build.PVP_SUFFIX):
                 sender, clients = build.attention_paths(a["actor"])
-                self.assertEqual(sorted(a["pvp"]), sorted([sender, *clients.values(), *pvp_life_files(a["actor"]), pvp_calc_file(a["actor"]), pvp_ref("ReactionRef", a["actor"])[1:]]),
+                self.assertEqual(sorted(a["pvp"]), sorted([sender, *clients.values(), *pvp_life_files(a["actor"]), pvp_calc_file(a["actor"]), *pvp_navi_files(a["actor"]), pvp_ref("ReactionRef", a["actor"])[1:]]),
                                  a["actor"])
                 self.assertTrue(all(size >= build.PACK_SIZE_MARGIN for size in a["pvp"].values()))
                 self.assertEqual(sorted(a["body"]), pvp_body_files(a["actor"]))  # row 383: + its own Tgt files
@@ -3388,7 +3418,7 @@ class FullBuildTest(unittest.TestCase):
                 self.assertNotIn("liftable", a, a["actor"])
             if a in twins:
                 sender, clients = build.attention_paths(a["actor"])
-                self.assertEqual(sorted(a["pvp"]), sorted([sender, *clients.values(), *pvp_life_files(a["actor"]), pvp_calc_file(a["actor"]), pvp_ref("ReactionRef", a["actor"])[1:]]), a["actor"])
+                self.assertEqual(sorted(a["pvp"]), sorted([sender, *clients.values(), *pvp_life_files(a["actor"]), pvp_calc_file(a["actor"]), *pvp_navi_files(a["actor"]), pvp_ref("ReactionRef", a["actor"])[1:]]), a["actor"])
             else:
                 self.assertNotIn("pvp", a)
 

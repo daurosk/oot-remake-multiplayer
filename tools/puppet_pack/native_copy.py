@@ -509,6 +509,19 @@ def build_native_copy(members, age, collect, flatten, pvp_clients=None, file=Non
             files[path] = data
             comps[POSITION_CALCULATOR_REF] = "?" + path
         report["components"].append(POSITION_CALCULATOR_REF)
+        # Row 481 phase 2 (design-row481 U4 N2): Navi over the twin's head. Its table is Player_<age>'s (the real
+        # Link's): an own cut copy of it ($parent kept) names the twin's own NaviAttentionParam; the player's is untouched.
+        # (A player with no table, never in the romfs: the twin's first table of its own, as the plain `_Pvp` copy's.)
+        from .build import pvp_navi_table, pvp_navi_table_path, GAME_PARAM_TABLE_REF
+        table_src = _ref(comps.get(GAME_PARAM_TABLE_REF)) or None
+        try:
+            navi = pvp_navi_table(members, actor, cut_from=table_src)
+        except BuildError as e:
+            raise NativeCopyError(str(e)) from e
+        for path, (data, _) in navi.items():
+            files[path] = data
+        comps[GAME_PARAM_TABLE_REF] = "?" + (_own_path(table_src, actor) if table_src else pvp_navi_table_path(actor))
+        report["components"].append(GAME_PARAM_TABLE_REF)
         react_src = _ref(comps["ReactionRef"])  # (native_pvp_attention checked it is in the pack)
         comps["ReactionRef"] = _put(files, react_src, actor, pvp_reaction(members, react_src))  # row 383
         report["components"].append("ReactionRef")
@@ -680,8 +693,11 @@ def _add_native_copy(members, age, pvp, pvp_clients, client_chains, dicts, out_r
     for path, src in attention.items():  # the PvP twin's sender and clients: EnemyCommon's room (as add_pvp)
         # (with ATTENTION_SOURCE's files: a sender longer than EnemyCommon's had its entry alone, pack-size-guard)
         table.add_new(path, b.chain_entry(table, client_chains.get(src) or [src], files[path], attention_members))
+    navi_path = b.pvp_navi_param(name)[0] if pvp else None
+    if navi_path in files:  # row 481 phase 2: the twin's NaviAttentionParam in the room of Skulltula's (build)
+        table.add_new(navi_path, b.chain_entry(table, [b.PVP_NAVI_SIZE_FROM], files[navi_path]))
     for path, data in files.items():  # our own params: the room of the game files each was made from
-        if path in (ap_path, info_path) or path in attention or not path.split("/")[-1].startswith(name + "_"):
+        if path in (ap_path, info_path, navi_path) or path in attention or not path.split("/")[-1].startswith(name + "_"):
             continue
         folder, _, own = path.replace(name + "_", "", 1).rpartition("/")
         game = f"{folder}/{pvp_target_game(own)}" if folder else pvp_target_game(own)  # (row 383's Tgt_ files)

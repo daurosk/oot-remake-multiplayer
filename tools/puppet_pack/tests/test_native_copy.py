@@ -40,6 +40,9 @@ ANIM = "Component/AnimationParam/Player_Adult.engine__component__AnimationParam.
 # The player's position calculator chain as the romfs has it (Player_Adult pack: Player -> BattleTargetBase)
 CALC = "Component/ActorPositionCalculatorParam/Player.game__component__ActorPositionCalculatorParam.bgyml"
 CALC_BASE = "Component/ActorPositionCalculatorParam/BattleTargetBase.game__component__ActorPositionCalculatorParam.bgyml"
+# The player's GameParameterTable chain as the romfs has it (Player_Adult pack: Player_Adult -> $parent Player)
+GPT = "GameParameter/GameParameterTable/Player_Adult.engine__actor__GameParameterTable.bgyml"
+GPT_BASE = "GameParameter/GameParameterTable/Player.engine__actor__GameParameterTable.bgyml"
 
 
 def work(member):
@@ -53,7 +56,11 @@ def fake_members():
                               "AffiliationRef": "?" + AFF, "DeathRef": "?" + DEATH,
                               "ModelInfoRef": "?nothing", "PlayerRef": "?Component/PlayerParam/Player.bgyml",
                               "SensorHitRef": "?" + SENSOR_HIT, "ReactionRef": "?" + REACTION,
-                              "TargetRef": "?" + TARGET, "ActorPositionCalculatorRef": "?" + CALC}},
+                              "TargetRef": "?" + TARGET, "ActorPositionCalculatorRef": "?" + CALC,
+                              "GameParameterTableRef": "?" + GPT}},
+        GPT_BASE: {"Category": "GameParameterTableDefault", "Components": {"PlayerGameParam": "?Player/P.bgyml"}},
+        GPT: {"$parent": work(GPT_BASE), "Category": "GameParameterTableDefault",
+              "Components": {"ImpactIntensityParam": "?GameParameter/I/Player.bgyml"}},
         CALC_BASE: {"ActorPositionData": [{"BoneName": "Skl_Root"}]},
         CALC: {"$parent": work(CALC_BASE), "AttackPosBone": "Root", "AttackPosOffset": {"X": 0.0, "Y": 1.2, "Z": 0.0},
                "AttentionPosBone": "", "OtherActorLookPosBone": "Head"},
@@ -520,6 +527,31 @@ class NativePvpTwinTest(unittest.TestCase):
         _, _, plain, _ = make()
         self.assertEqual(plain["Components"]["ActorPositionCalculatorRef"], "?" + CALC)
 
+    def test_own_navi_param(self):
+        # Row 481 phase 2 (design-row481 P2-A, U4 N2): Navi rests over the twin's head. The twin carries Player_<age>'s
+        # table (the real Link's): it gets an own cut copy ($parent kept, only NaviAttentionParam added) naming its
+        # own param; the player's table is never changed and the plain copy keeps it.
+        m, files, doc, report = make(pvp=True)
+        own = build.ref_to_member(doc["Components"]["GameParameterTableRef"])
+        self.assertEqual(own, native_copy._own_path(GPT, "CoopNative_Adult_Pvp"))
+        table = byml.loads(files[own])
+        navi_path = "GameParameter/NaviAttentionParam/CoopNative_Adult_Pvp.game__navi__NaviAttentionParam.bgyml"
+        self.assertEqual(table, {"$parent": work(GPT_BASE), "Category": "GameParameterTableDefault",
+                                 "Components": {"ImpactIntensityParam": "?GameParameter/I/Player.bgyml",
+                                                "NaviAttentionParam": "?" + navi_path}})
+        self.assertEqual(files[navi_path], build.pvp_navi_param("CoopNative_Adult_Pvp")[1])
+        self.assertEqual(sorted(byml.loads(files[navi_path])), ["CenterPosOffset", "CenterPosRadiusOffset"])
+        self.assertEqual((files[GPT], files[GPT_BASE]), (m[GPT], m[GPT_BASE]))   # the player's, byte for byte
+        self.assertIn("GameParameterTableRef", report["components"])
+        _, plain_files, plain, _ = make()
+        self.assertEqual(plain["Components"]["GameParameterTableRef"], "?" + GPT)
+        self.assertFalse([p for p in plain_files if "NaviAttentionParam" in p])
+        # A table ref not in the pack: the twin is left out (as every other missing piece), never a half twin.
+        m = fake_members()
+        del m[GPT]
+        with self.assertRaises(native_copy.NativeCopyError):
+            native_copy.build_native_copy(m, "Adult", build.collect_members, build.flatten_actor_param, CLIENTS)
+
     def test_damage_rates_kept_internal_zero(self):
         _, files, doc, _ = make(pvp=True)
         life = load(files, doc["Components"]["LifeRef"])
@@ -608,6 +640,15 @@ class NativePvpTwinTest(unittest.TestCase):
         dmg_own = build.ref_to_member(load(files, doc["Components"]["LifeRef"])["DamageParameters"])
         self.assertGreaterEqual(table.get(dmg_own), 9000)
         self.assertIsNotNone(table.get(build.actor_param_path("CoopNative_Adult_Pvp")))
+        # Row 481 phase 2: the cut table in the room of the player's table chain, the param in Skulltula's.
+        own_gpt = build.ref_to_member(doc["Components"]["GameParameterTableRef"])
+        self.assertGreaterEqual(table.get(own_gpt), len(files[own_gpt]) + build.PACK_SIZE_MARGIN)
+        navi_path = build.pvp_navi_param("CoopNative_Adult_Pvp")[0]
+        self.assertEqual(table.get(navi_path), len(files[navi_path]) + build.PACK_SIZE_MARGIN)  # (no Skulltula here)
+        _, _, _, table = NativeCopyTest._add(self, None, game={**game, GPT: 6600, GPT_BASE: 6900,
+                                                               build.PVP_NAVI_SIZE_FROM: 5448}, pvp=True)
+        self.assertGreaterEqual(table.get(own_gpt), 6600 + 6900)
+        self.assertEqual(table.get(navi_path), 5448)
 
     def test_no_clients_no_twin(self):
         _, _, _, _ = NativeCopyTest._add(self, None)  # (asserts only CoopNative_Adult is made)

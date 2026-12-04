@@ -20,6 +20,8 @@
 // - Forms off (LICHII_COOP_ENEMY_FORMS=0) or no session: nothing sent, nothing made.
 #pragma once
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -116,6 +118,63 @@ struct Body {
 };
 // The bodies to set to mask 0 now: each with a layer on and settled, each once; an unsettled one waits a frame.
 std::vector<std::uint64_t> BodiesToClear(const std::vector<Body>& now);
+
+// design-form-move P1: the copy takes its player's WHOLE transform (place AND facing), every frame, on every screen.
+// The sampled rotation (coop_puppet.h Remote::rotation, a quaternion) becomes rows by CoopPuppet::QuatToMatrix, the
+// conversion the puppets already use for Pose (coop_puppet.cpp Director plan: t.rotation = QuatToMatrix(*r.rotation)).
+// The actor's transform as the game's setter main+kSetMatrix(actor, 0) applies it: place +0x31c (3 f32), rotation
+// rows +0x328 (9 f32, rows of 3) (coop_form_anchor.cpp: one +0x31c..+0x34b transform). The engine's pending transform
+// +0x358 / +0x364 (coop_puppet.h kActorPositionRequest / kActorRotationRequest).
+using Rows = std::array<float, 9>;
+using Place = std::array<float, 3>;
+inline constexpr std::uint64_t kSnapPosition = 0x31c;
+inline constexpr std::uint64_t kSnapRotation = 0x328;
+inline constexpr std::uint64_t kSnapPositionPending = 0x358;
+inline constexpr std::uint64_t kSnapRotationPending = 0x364;
+inline constexpr float kSnapPlaceM = 0.01f;  // put on its player's place when farther than this
+inline constexpr float kSnapRowEps = 0.001f;  // and when any row value differs by more than this
+// Rows usable: present and all nine finite (rows not finite: place only).
+bool RowsUsable(const std::optional<Rows>& rows);
+// What to write this frame: the place when over kSnapPlaceM off; the rows too (when usable) when the place is
+// written or any row differs from the copy's own by over kSnapRowEps (its own unread: differs). Nothing: no set.
+struct SnapPlan {
+    bool place = false;  // write +0x31c
+    bool rows = false;   // write +0x328 (+ the pending transform, N3)
+};
+std::optional<SnapPlan> SnapNow(const Place& at, const std::optional<Rows>& rows_at, const Place& target,
+                                const std::optional<Rows>& rows_want);
+// The writes of `plan` through `write` (the game guest; a fake in the tests): the place, then the rows, then (N3)
+// the pending transform. true = written: the caller makes the ONE kSetMatrix call. false = the place write failed.
+using WriteFn = std::function<bool(std::uint64_t at, const void* data, std::size_t size)>;
+bool WriteSnap(const WriteFn& write, std::uint64_t actor, const SnapPlan& plan, const Place& target,
+               const std::optional<Rows>& rows_want);
+// design-form-move N3 (unproven extra, REMOVED in this one function when the next play's "follow: off ... gap" max is
+// still over 0.3 m or no smaller): the same place and rows to the engine's pending transform.
+void WritePendingTransform(const WriteFn& write, std::uint64_t actor, const Place& target, const Rows& rows);
+// For the log: the facing yaw in degrees of rows (their forward, column z, on the ground plane).
+float YawDegrees(const Rows& rows);
+
+// design-form-move round 5 P2 (2): the lead of a repeated walk, the same 4 m as the form's own ask (P1 kLeadM: over
+// every kind's DistanceSuccess 0..2 m, fact 19, so the move never arrives while the verb is held).
+inline constexpr float kRepeatLeadM = 4.0f;
+// A kind's locomotion verbs (CoopEnemyForms::Kind walk / run) and whether its move is a hop (Tektites, fact 19).
+struct Loco {
+    std::int32_t walk = 0;
+    std::int32_t run = 0;
+    bool hop = false;
+};
+// design-form-move round 5 P2 (2), gate G6 / M2b: the copy's own step between two sets is a DESIGN QUESTION when its max
+// is over 1.5 x the kind's native speed x the frame time (1/30 s; the gate's example: a Wolfos run is 0.33 m a frame).
+// Until P1's per-kind native table is on this base the fastest kind's speed is used for every kind (review-0140-d-2
+// P2-1): the Wolfos run, 10.0 m/s (design-form-move appendix / design-form-kinds-a section 2) -> 0.5 m.
+inline constexpr float kGapFrameS = 1.0f / 30.0f;
+inline constexpr float kGapNativeMaxMps = 10.0f;
+float GapBoundM(float native_mps = kGapNativeMaxMps);
+// The received verb is repeated every frame: the kind's walk or run, and not a hop kind.
+bool RepeatsEachFrame(std::int32_t verb, const Loco& kind);
+// `m` metres ahead of `at` along the facing of `rows` (its forward's flat yaw atan2(rows[2], rows[8]), as the form's
+// caller reads Link's facing); rows unusable or with no flat forward: `at`.
+Place LeadPlace(const Place& at, const std::optional<Rows>& rows, float m);
 
 // KILL_CREDIT received: the counter to credit when it is for us (`self`, our player number; 0 not known: none) and
 // `counter_of` names one for the dead enemy (CoopEnemyFormsUnlock::CounterFor: a variant folds to the kind it counts).
@@ -215,6 +274,15 @@ public:
         bool changed = false;
     };
     static std::optional<Ask> AskNow(bool live, const std::vector<proto::FormMove>& moves, std::uint32_t done);
+    // design-form-move round 5 P2 (2): the copy repeats the verb as the game's own AI asks (fact 1-2). A received
+    // locomotion verb (the kind's walk or run; not a hop kind's, whose move is one whole hop, fact 19) is asked once by
+    // AskNow, then again EVERY frame until the next FORM_MOVES verb, with changed 0, no start-over flag and the place
+    // kRepeatLeadM ahead of the copy along its player's sampled facing (LeadPlace): only the place is updated, the
+    // copy's own module moves and animates it. Wait and abilities are asked once (no repeat). Nothing while the copy's
+    // slot holds a world verb (WorldVerb), nor while it is not live.
+    static std::optional<Ask> RepeatNow(bool live, const std::optional<proto::FormMove>& repeat,
+                                        std::optional<std::int32_t> slot, const Place& at,
+                                        const std::optional<Rows>& rows);
 
 private:
     struct Player {

@@ -29,6 +29,7 @@
 #include "coop_fairy.h"
 #include "coop_form_copies.h"
 #include "coop_form_grab.h"
+#include "coop_move_probe.h"
 #include "coop_link_sound.h"
 #include "coop_lift_player.h"
 #include "coop_objects.h"
@@ -58,7 +59,34 @@ constexpr std::uint64_t kBodyMask = 0x120, kBodyPendingA = 0x68, kBodyPendingB =
 constexpr std::uint64_t kPendingBit = 1ull << 14;
 constexpr std::int32_t kMaxBodyList = 64;  // (a sanity bound for the read)
 static_assert(fc::Copies::kCopyNode == CoopEnemyFormsGame::kNoNode, "a copy asks as the game's own node-less ask");
-constexpr float kPlaceM = 0.01f;           // put on its player's place when farther than this (every frame, moving)
+// design-form-move P1: the copy's whole transform (fc::SnapNow / WriteSnap name the offsets; they are the puppets').
+static_assert(fc::kSnapPosition == CoopPuppet::addr::kActorPosition);
+// design-form-move round 5 fact 17: the controller's COMMANDED forward speed (what feeds a walk clip): the float at
+// inner+0x1d8, inner = cct+0x28, cct = [[[[[actor+0x270]+0x50]+0x20]+0x10]+8] (the chain CoopMoveProbe::Read walks:
+// QueryPhysicsCctGetForwardSpeedMps main+0x2aa9e40, ExecutePhysicsCctSetForwardSpeedMps main+0x278bcc0). Log only.
+constexpr std::uint64_t kCctInner = 0x28;
+constexpr std::uint64_t kInnerCommandedSpeed = 0x1d8;
+constexpr int kCopyAnimFirst = 6;   // "form copy anim" lines of a copy's first frames
+constexpr int kCopyAnimMax = 24;    // ... and on each verb change, at most this many a copy
+constexpr std::uint64_t kCopyGapEvery = 600;  // "form copy: gap" line every this many sets of a copy (10 s)
+
+// design-form-move round 5 P2 (2): a kind's locomotion verbs and whether its move is a hop (fact 19: Kind::hop, true
+// for the Blue and Red Tektite only, form-move round-5 P1).
+fc::Loco LocoOf(const std::optional<std::string>& enemy) {
+    if (!enemy) {
+        return {};
+    }
+    for (const CoopEnemyForms::Kind& k : CoopEnemyForms::kKinds) {
+        if (k.enemy == *enemy) {
+            return {k.walk, k.run, k.hop};
+        }
+    }
+    return {};
+}
+static_assert(fc::kSnapRotation == CoopPuppet::addr::kActorRotation);
+static_assert(fc::kSnapPositionPending == CoopPuppet::addr::kActorPositionRequest);
+static_assert(fc::kSnapRotationPending == CoopPuppet::addr::kActorRotationRequest);
+constexpr int kTransformSetsSaid = 3;  // "whole transform set" logged for the first sets of a copy
 // design-form-attack A3m: a sensor body's live layer, [[body+0x150]+8] & 0x3f (design-form-attack section 3, read in
 // the game's per-body layer setter main+0x8d53c0, dump c_051.cpp f_71008d53c0), for NC1's log line only.
 constexpr std::uint64_t kBodyLayerCell = 0x150, kLayerWord = 8;
@@ -223,6 +251,7 @@ struct Shared {
         std::array<float, 3> at{};
         bool foe = false;   // A3m: the Foe (its sensors kept)
         bool held = false;  // A3m 1c: its delete is held (our Link rides it): asked Wait once, nothing else
+        std::optional<fc::Rows> rows;  // design-form-move P1: the sampled rotation as rows (none: place only)
     };
     std::uint64_t main_base = 0;
     std::vector<Target> targets;
@@ -311,11 +340,25 @@ public:
             }
             if (!st.snap_done && st.target_known) {
                 st.snap_done = true;
-                const float dx = st.at[0] - st.target[0], dy = st.at[1] - st.target[1], dz = st.at[2] - st.target[2];
-                if (std::sqrt(dx * dx + dy * dy + dz * dz) > kPlaceM &&
-                    guest.Write(st.actor + kActorPosition, st.target.data(), sizeof st.target)) {
-                    // On the player's place through the game's own physics-aware setter (as our form's Link).
+                NoteGap(st);
+                // design-form-move P1: the player's whole transform (place AND facing), then ONE call of the game's
+                // own physics-aware setter (as our form's Link, coop_form_anchor.cpp).
+                const auto plan = fc::SnapNow(st.at, st.rows_at, st.target, st.rows_want);
+                const fc::WriteFn write = [&guest](std::uint64_t at, const void* data, std::size_t size) {
+                    return guest.Write(at, data, size);
+                };
+                if (plan && fc::WriteSnap(write, st.actor, *plan, st.target, st.rows_want)) {
                     st.at = st.target;
+                    if (plan->rows) {
+                        st.rows_at = st.rows_want;
+                        if (st.sets_said < kTransformSetsSaid) {
+                            ++st.sets_said;
+                            char yaw[16];
+                            std::snprintf(yaw, sizeof yaw, "%.1f", fc::YawDegrees(*st.rows_want));
+                            Say("form copy: player " + std::to_string(st.player) +
+                                " whole transform set (facing yaw " + yaw + ")");
+                        }
+                    }
                     CoopPuppet::Call c;
                     c.function = main_ + CoopPuppet::addr::kSetMatrix;
                     c.x[0] = st.actor;
@@ -344,6 +387,8 @@ private:
         std::uint64_t bsa = 0;
         std::array<float, 3> at{};      // the copy's place (this frame's read)
         std::array<float, 3> target{};  // its player's sampled place
+        std::optional<fc::Rows> rows_at;    // the copy's own rotation rows (this frame's read; none: unread)
+        std::optional<fc::Rows> rows_want;  // its player's sampled rotation as rows (none: place only)
         bool target_known = false;
         std::uint32_t done = 0;  // the seq of the newest move asked (fc::Copies::After)
         std::vector<std::uint64_t> clear;  // bodies still to set to layer mask 0 this frame
@@ -358,8 +403,20 @@ private:
         // Said once:
         bool said_live = false;
         bool said_drive = false;
+        int sets_said = 0;              // design-form-move P1 (3): "whole transform set" lines of this copy
+        bool said_no_rotation = false;  // "has no rotation in the sample" (once a copy)
         int refusals = 0;
         std::uint32_t asks_noted = 0;
+        // design-form-move round 5 P2:
+        fc::Loco loco;                            // its player's kind (PLAYER_FORM)
+        std::optional<proto::FormMove> repeat;    // the locomotion move asked every frame (none: Wait / ability)
+        std::int32_t verb_now = 0;                // the verb last asked (new or repeated)
+        int anim_frames_said = 0;                 // "form copy anim" lines of its first frames
+        int anim_said = 0;                        // ... in all
+        std::int32_t anim_verb = 0;               // the verb of the last line
+        std::optional<float> anim_last_frame;     // its AS frame last read
+        std::uint64_t gap_sets = 0;               // sets measured since the last gap line
+        float gap_sum_m = 0, gap_max_m = 0;
     };
 
     void Answer(std::uint64_t result) {
@@ -397,10 +454,14 @@ private:
     void NewFrame(CoopPuppet::Guest& guest) {
         Shared& s = TheShared();
         std::vector<Shared::Target> targets;
+        std::map<std::uint8_t, fc::Loco> locos;
         {
             std::lock_guard lock(s.mutex);
             main_ = s.main_base;
             targets = s.targets;
+            for (const Shared::Target& t : targets) {
+                locos[t.player] = LocoOf(s.copies.FormKindOf(t.player));
+            }
         }
         if (main_ != main_seen_) {
             // A new game (or none): nothing we had is there any more.
@@ -439,6 +500,7 @@ private:
             st.player = t.player;
             st.epoch = t.epoch;
             st.target = t.at;
+            st.rows_want = fc::RowsUsable(t.rows) ? t.rows : std::nullopt;
             st.target_known = !t.held;  // (held: stays where it holds our Link)
             st.foe = t.foe;
             if (!t.held) {
@@ -446,6 +508,7 @@ private:
             }
             st.held = t.held;
             st.snap_done = st.move_done = false;
+            st.loco = locos[t.player];
             std::uint64_t actor = 0;
             if (const auto it = live.find(t.key); it != live.end()) {
                 actor = it->second;
@@ -458,10 +521,24 @@ private:
                 actor = 0;
                 bsa = 0;
             }
+            st.rows_at.reset();
+            if (fc::Rows rows{}; actor != 0 && guest.Read(actor + fc::kSnapRotation, rows.data(), sizeof rows)) {
+                st.rows_at = rows;
+            }
             if (actor != st.actor) {
                 // Made (or made again): its driving starts afresh, from the newest move.
+                if (st.actor != 0) {
+                    SayGap(st);
+                }
                 st.done = 0;
+                st.repeat.reset();
+                st.verb_now = 0;
+                st.anim_frames_said = st.anim_said = 0;
+                st.anim_verb = 0;
+                st.anim_last_frame.reset();
                 st.said_drive = false;
+                st.sets_said = 0;
+                st.said_no_rotation = false;
                 if (actor != 0) {
                     Say("player " + std::to_string(t.player) + "'s copy is live (actor " + Hex(actor) + ", BSA " +
                         Hex(bsa) + ")");
@@ -469,6 +546,10 @@ private:
             }
             st.actor = actor;
             st.bsa = bsa;
+            if (actor != 0 && !st.rows_want && !st.said_no_rotation) {
+                st.said_no_rotation = true;
+                Say("form copy: player " + std::to_string(t.player) + " has no rotation in the sample: place only");
+            }
             st.clear.clear();
             if (actor != 0) {
                 const BodyLists lists = ReadBodies(guest, actor);
@@ -488,6 +569,11 @@ private:
                 }
             }
             next.emplace(t.key, std::move(st));
+        }
+        for (auto& [key, st] : states_) {
+            if (st.actor != 0 && !next.contains(key)) {
+                SayGap(st);  // (the copy went: its last gap line)
+            }
         }
         states_ = std::move(next);
         // design-form-grab phase 1 (G11): held = our Rider rides a live Foe copy; any other ride but a horse's still
@@ -563,18 +649,35 @@ private:
             st.said_drive = true;
             Say("player " + std::to_string(st.player) + "'s copy: their moves drive it now (asked with no AI node)");
         }
-        const auto ask = fc::Copies::AskNow(st.actor != 0, next.moves, st.done);
+        std::optional<fc::Copies::Ask> ask = fc::Copies::AskNow(st.actor != 0, next.moves, st.done);
+        const bool fresh = ask.has_value();
+        if (fresh) {
+            // design-form-move round 5 P2 (2): a locomotion verb is asked again every frame until the next verb.
+            st.repeat = fc::RepeatsEachFrame(ask->move.action.verb, st.loco) ? ask->move
+                                                                              : std::optional<proto::FormMove>{};
+        } else if (st.repeat) {
+            std::optional<std::int32_t> slot;
+            if (std::int32_t v = 0; guest.Read(bn::addr::ActionVerbAt(st.bsa, 0), &v, sizeof v)) {
+                slot = v;
+            }
+            ask = fc::Copies::RepeatNow(st.actor != 0, st.repeat, slot, st.target,
+                                        st.rows_want ? st.rows_want : st.rows_at);
+        }
+        NoteAnim(guest, st, ask ? ask->move.action.verb : st.verb_now);
         if (!ask) {
             return std::nullopt;
         }
         const proto::FormMove& move = ask->move;
-        if (st.asks_noted < 12 || st.asks_noted % 50 == 0) {
+        st.verb_now = move.action.verb;
+        if (fresh && (st.asks_noted < 12 || st.asks_noted % 50 == 0)) {
             std::int32_t slot = -1;
             guest.Read(bn::addr::ActionVerbAt(st.bsa, 0), &slot, sizeof slot);
             Say("form copy: player " + std::to_string(st.player) + " verb " + std::to_string(move.action.verb) +
                 " seq " + std::to_string(move.seq) + " asked (slot was " + std::to_string(slot) + ")");
         }
-        ++st.asks_noted;
+        if (fresh) {
+            ++st.asks_noted;  // (a per-frame repeat is not logged as an ask)
+        }
         proto::BossAction action = move.action;
         action.changed = ask->changed;
         return Ask(guest, key, st, action, move.seq);
@@ -599,6 +702,84 @@ private:
         pending_seq_ = seq;
         pending_verb_ = action.verb;
         return c;
+    }
+
+    // design-form-move round 5 P2 (2), gate G6: the copy's own step between two sets (its place before this frame's
+    // set vs its player's sample).
+    static void NoteGap(State& st) {
+        if (st.actor == 0) {
+            return;
+        }
+        const float dx = st.at[0] - st.target[0], dz = st.at[2] - st.target[2];
+        const float gap = std::sqrt(dx * dx + dz * dz);
+        if (!std::isfinite(gap) || gap > 1.0f) {
+            return;  // (a placement: a jump over 1 m is a plain set, not a step)
+        }
+        ++st.gap_sets;
+        st.gap_sum_m += gap;
+        st.gap_max_m = std::max(st.gap_max_m, gap);
+        if (st.gap_sets >= kCopyGapEvery) {
+            SayGap(st);
+        }
+    }
+    static void SayGap(State& st) {
+        if (st.gap_sets == 0) {
+            return;
+        }
+        char text[96];
+        std::snprintf(text, sizeof text, "mean %.3f m, max %.3f m over %llu sets",
+                      static_cast<double>(st.gap_sum_m / static_cast<float>(st.gap_sets)),
+                      static_cast<double>(st.gap_max_m), static_cast<unsigned long long>(st.gap_sets));
+        const float bound = fc::GapBoundM();
+        char over[96];
+        std::snprintf(over, sizeof over, " (bound %.2f m%s)", static_cast<double>(bound),
+                      st.gap_max_m > bound ? ": over it, DESIGN QUESTION, design-form-move G6" : "");
+        Say("form copy: player " + std::to_string(st.player) + " gap to the sample before each set " + text + over);
+        st.gap_sets = 0;
+        st.gap_sum_m = st.gap_max_m = 0;
+    }
+
+    // design-form-move round 5 P2 (3), N4 (i)/(ii)/(iii): what the copy plays: its AS command, whether its frame
+    // advances, the controller's commanded speed (fact 17) and its move state (CoopMoveProbe: the ground check).
+    void NoteAnim(CoopPuppet::Guest& guest, State& st, std::int32_t verb) {
+        if (st.actor == 0) {
+            return;
+        }
+        const auto frame = CoopPuppet::Director::PlayingFrame(guest, st.actor);
+        const bool advancing = frame && st.anim_last_frame && *frame != *st.anim_last_frame;
+        const bool had_frame = st.anim_last_frame.has_value();
+        st.anim_last_frame = frame;
+        const bool first = st.anim_frames_said < kCopyAnimFirst;
+        const bool changed = verb != st.anim_verb;
+        if (st.anim_said >= kCopyAnimMax || (!first && !changed)) {
+            return;
+        }
+        if (first) {
+            ++st.anim_frames_said;
+        }
+        ++st.anim_said;
+        st.anim_verb = verb;
+        const CoopMoveProbe::ReadWord read = [&guest](std::uint64_t a) -> std::optional<std::uint64_t> {
+            std::uint64_t v = 0;
+            if (!guest.Read(a, &v, sizeof v)) {
+                return std::nullopt;
+            }
+            return v;
+        };
+        const auto move = CoopMoveProbe::Read(read, st.actor);
+        std::string speed = "unread";
+        if (float v = 0; move && guest.Read(move->cct + kCctInner + kInnerCommandedSpeed, &v, sizeof v) &&
+                         std::isfinite(v)) {
+            char text[24];
+            std::snprintf(text, sizeof text, "%.2f m/s", static_cast<double>(v));
+            speed = text;
+        }
+        Say("form copy anim: player " + std::to_string(st.player) + " verb " + std::to_string(verb) +
+            ", AS command " + CoopPuppet::Director::PlayingCommand(guest, st.actor).value_or(std::string("unread")) +
+            ", frame advancing " + (frame && had_frame ? (advancing ? "yes" : "no") : std::string("unread")) +
+            ", cmd speed " + speed + ", ground " +
+            (move ? "move state type " + std::to_string(move->type) : std::string("unread")) +
+            (st.repeat ? " (repeated each frame)" : ""));
     }
 
     Pending pending_ = Pending::none;
@@ -823,9 +1004,14 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, coo
             }
         }
         if (!wants.empty()) {
-            std::map<std::uint8_t, CoopPuppet::Vec3> places;
+            // design-form-move P1 (1): the whole sample, place AND rotation (as rows, the puppets' QuatToMatrix).
+            std::map<std::uint8_t, std::pair<CoopPuppet::Vec3, std::optional<fc::Rows>>> places;
             for (const CoopPuppet::Remote& r : CoopPuppet::Collect(session, server_now_us)) {
-                places[r.number] = r.position;
+                std::optional<fc::Rows> rows;
+                if (r.rotation) {
+                    rows = CoopPuppet::QuatToMatrix(*r.rotation);
+                }
+                places[r.number] = {r.position, rows};
             }
             for (const auto& w : wants) {
                 const auto it = places.find(w.player);
@@ -836,11 +1022,11 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, coo
                 CoopSpawn::Copy c;
                 c.key = key;
                 c.actor = w.actor;
-                c.position = it->second;
+                c.position = it->second.first;
                 c.place = false;  // (the caller moves it)
                 c.real = true;    // the pack's own actor by its name, never a stand-in
                 copies.push_back(std::move(c));
-                targets.push_back({key, w.player, w.epoch, it->second, w.foe, false});
+                targets.push_back({key, w.player, w.epoch, it->second.first, w.foe, false, it->second.second});
                 if (f.asked.insert(key).second) {
                     Say("player " + std::to_string(w.player) + " is a " + w.actor + ": asked at their place");
                 }

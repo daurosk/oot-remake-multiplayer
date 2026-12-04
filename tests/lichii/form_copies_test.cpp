@@ -1,6 +1,10 @@
 // Tests for enemy forms in co-op, the pure part (lichii/hook/coop_form_copies.cpp, row 342 P3).
 #include <doctest/doctest.h>
 
+#include <cmath>
+#include <cstring>
+#include <limits>
+#include <map>
 #include <optional>
 #include <ostream>
 #include <set>
@@ -404,6 +408,254 @@ TEST_CASE("form copies native P1: the kind a player's form is now") {
     CHECK_FALSE(c.FormKindOf(3));
     c.Form(Off(2, 1), 2000);
     CHECK_FALSE(c.FormKindOf(2));  // their Link again
+}
+
+namespace {
+
+// design-form-move P1: a fake guest that records every write (address -> bytes).
+struct FakeGuest {
+    std::map<std::uint64_t, std::vector<std::uint8_t>> writes;
+    bool fail = false;
+    WriteFn Fn() {
+        return [this](std::uint64_t at, const void* data, std::size_t size) {
+            if (fail) {
+                return false;
+            }
+            const auto* b = static_cast<const std::uint8_t*>(data);
+            writes[at].assign(b, b + size);
+            return true;
+        };
+    }
+    template <typename T>
+    std::optional<T> Got(std::uint64_t at) const {
+        const auto it = writes.find(at);
+        if (it == writes.end() || it->second.size() != sizeof(T)) {
+            return std::nullopt;
+        }
+        T v{};
+        std::memcpy(&v, it->second.data(), sizeof v);
+        return v;
+    }
+};
+
+constexpr std::uint64_t kCopyActor = 0x1000;
+constexpr Rows kFacingZ{1, 0, 0, 0, 1, 0, 0, 0, 1};
+constexpr Rows kFacingX{0, 0, 1, 0, 1, 0, -1, 0, 0};  // turned 90 degrees about y
+
+}  // namespace
+
+TEST_CASE("form move P1: the copy takes its player's whole transform") {
+    const Place here{1.0f, 2.0f, 3.0f};
+    const Place there{4.0f, 2.0f, 3.0f};
+
+    SUBCASE("a target with rotation: place, rows and the pending transform written, one setter call") {
+        const auto plan = SnapNow(here, kFacingZ, there, kFacingX);
+        REQUIRE(plan);
+        CHECK(plan->place);
+        CHECK(plan->rows);
+        FakeGuest g;
+        CHECK(WriteSnap(g.Fn(), kCopyActor, *plan, there, kFacingX));  // true = the ONE kSetMatrix call
+        CHECK(g.Got<Place>(kCopyActor + 0x31c) == there);
+        CHECK(g.Got<Rows>(kCopyActor + 0x328) == kFacingX);
+        CHECK(g.Got<Place>(kCopyActor + 0x358) == there);
+        CHECK(g.Got<Rows>(kCopyActor + 0x364) == kFacingX);
+        CHECK(g.writes.size() == 4);
+    }
+    SUBCASE("the player turns on the spot: same place, new rows -> a set") {
+        const auto plan = SnapNow(here, kFacingZ, here, kFacingX);
+        REQUIRE(plan);
+        CHECK(plan->rows);
+        CHECK(plan->place);  // (the setter applies the whole transform: the place is written with the rows)
+        FakeGuest g;
+        CHECK(WriteSnap(g.Fn(), kCopyActor, *plan, here, kFacingX));
+        CHECK(g.Got<Rows>(kCopyActor + 0x328) == kFacingX);
+        CHECK(g.Got<Place>(kCopyActor + 0x31c) == here);
+    }
+    SUBCASE("its own rows unread: they are written") {
+        const auto plan = SnapNow(here, std::nullopt, here, kFacingX);
+        REQUIRE(plan);
+        CHECK(plan->rows);
+    }
+    SUBCASE("no rotation in the sample: place only, no row or pending write") {
+        const auto plan = SnapNow(here, kFacingZ, there, std::nullopt);
+        REQUIRE(plan);
+        CHECK(plan->place);
+        CHECK_FALSE(plan->rows);
+        FakeGuest g;
+        CHECK(WriteSnap(g.Fn(), kCopyActor, *plan, there, std::nullopt));
+        CHECK(g.Got<Place>(kCopyActor + 0x31c) == there);
+        CHECK(g.writes.size() == 1);
+        // ... and standing still with no rotation: nothing.
+        CHECK_FALSE(SnapNow(there, kFacingZ, there, std::nullopt));
+    }
+    SUBCASE("rows not finite: place only") {
+        Rows bad = kFacingX;
+        bad[4] = std::numeric_limits<float>::quiet_NaN();
+        CHECK_FALSE(RowsUsable(bad));
+        const auto plan = SnapNow(here, kFacingZ, there, bad);
+        REQUIRE(plan);
+        CHECK_FALSE(plan->rows);
+        CHECK_FALSE(SnapNow(here, kFacingZ, here, bad));
+    }
+    SUBCASE("place and rows already match (within 0.01 m / 0.001): nothing written") {
+        Rows near = kFacingX;
+        near[0] += 0.0005f;
+        CHECK_FALSE(SnapNow(here, kFacingX, Place{1.005f, 2.0f, 3.0f}, near));
+    }
+    SUBCASE("a row off by more than 0.001 is a set") {
+        Rows off = kFacingX;
+        off[0] += 0.01f;
+        CHECK(SnapNow(here, kFacingX, here, off));
+    }
+    SUBCASE("the place write fails: no setter call, nothing else written") {
+        const auto plan = SnapNow(here, kFacingZ, there, kFacingX);
+        REQUIRE(plan);
+        FakeGuest g;
+        g.fail = true;
+        CHECK_FALSE(WriteSnap(g.Fn(), kCopyActor, *plan, there, kFacingX));
+        CHECK(g.writes.empty());
+    }
+    SUBCASE("the log's facing yaw") {
+        CHECK(YawDegrees(kFacingZ) == doctest::Approx(0.0f));
+        CHECK(YawDegrees(kFacingX) == doctest::Approx(90.0f));
+    }
+}
+
+// design-form-move round 5 P2: the copy repeats a locomotion verb every frame, changed 0, 4 m along the sampled facing.
+namespace {
+// The caller's Move rule (coop_form_copies_game.cpp), frame by frame over `frames`: a new move by AskNow (its seq is
+// then done), else the repeat by RepeatNow. Every ask made, in order.
+struct Copy {
+    Loco loco{1, 4, false};
+    std::uint32_t done = 0;
+    std::optional<proto::FormMove> repeat;
+    std::vector<Copies::Ask> Frame(const std::vector<proto::FormMove>& moves, std::optional<std::int32_t> slot,
+                                   const Place& at, const std::optional<Rows>& rows) {
+        std::vector<Copies::Ask> asks;
+        auto ask = Copies::AskNow(true, moves, done);
+        if (ask) {
+            repeat = RepeatsEachFrame(ask->move.action.verb, loco) ? ask->move : std::optional<proto::FormMove>{};
+            done = ask->move.seq;
+        } else {
+            ask = Copies::RepeatNow(true, repeat, slot, at, rows);
+        }
+        if (ask) {
+            asks.push_back(*ask);
+        }
+        return asks;
+    }
+};
+// Rows facing yaw `deg` (forward = (sin, 0, cos), as rows[2], rows[8]).
+Rows Facing(float deg) {
+    const float y = deg * 3.14159265f / 180.0f;
+    return Rows{std::cos(y), 0, std::sin(y), 0, 1, 0, -std::sin(y), 0, std::cos(y)};
+}
+}  // namespace
+
+TEST_CASE("form move r5 P2: a received Walk: one changed ask, then a changed-0 ask EVERY frame 4 m along the facing") {
+    Copy c;
+    proto::BossAction walk = Act(1, 9.0f);
+    walk.flags = 0x10;  // (a start-over the sender's ask might carry: never on a repeat)
+    const std::vector<proto::FormMove> moves{{1, walk}};
+    const Place at{10, 2, 20};
+    auto asks = c.Frame(moves, 40, at, Facing(90));
+    REQUIRE(asks.size() == 1);
+    CHECK(asks[0].changed);  // (the move's own)
+    CHECK(asks[0].move.action.verb == 1);
+    for (int f = 2; f <= 300; ++f) {
+        CAPTURE(f);
+        asks = c.Frame(moves, 1, at, Facing(90));
+        REQUIRE(asks.size() == 1);
+        CHECK(asks[0].move.action.verb == 1);
+        CHECK_FALSE(asks[0].changed);
+        CHECK_FALSE(asks[0].move.action.changed);
+        CHECK(asks[0].move.action.flags == 0);
+        CHECK(asks[0].node == Copies::kCopyNode);
+        REQUIRE(asks[0].move.action.places[0]);
+        CHECK(asks[0].move.action.places[0]->at(0) == doctest::Approx(14.0f));  // 4 m along +X (yaw 90)
+        CHECK(asks[0].move.action.places[0]->at(1) == doctest::Approx(2.0f));
+        CHECK(asks[0].move.action.places[0]->at(2) == doctest::Approx(20.0f).epsilon(1e-4));
+    }
+    // The player turns: the place follows the sampled facing (yaw 0 = +Z).
+    asks = c.Frame(moves, 1, at, Facing(0));
+    REQUIRE(asks.size() == 1);
+    CHECK(asks[0].move.action.places[0]->at(0) == doctest::Approx(10.0f).epsilon(1e-4));
+    CHECK(asks[0].move.action.places[0]->at(2) == doctest::Approx(24.0f));
+}
+
+TEST_CASE("form move r5 P2: Wait and abilities are asked once, a Wait stops the repeat, a world verb blocks it") {
+    Copy c;
+    std::vector<proto::FormMove> moves{{1, Act(4)}};  // Run
+    const Place at{0, 0, 0};
+    REQUIRE(c.Frame(moves, 40, at, Facing(0)).size() == 1);
+    CHECK(c.Frame(moves, 4, at, Facing(0)).size() == 1);  // repeated
+    // A world verb in the slot (Fall 33, a hit reaction): no ask while it holds.
+    CHECK(c.Frame(moves, 33, at, Facing(0)).empty());
+    CHECK(c.Frame(moves, 32, at, Facing(0)).empty());
+    CHECK(c.Frame(moves, 4, at, Facing(0)).size() == 1);  // (back on its walk: repeated again)
+    // Wait received: one ask, the repeats stop.
+    moves.push_back({2, Act(40)});
+    auto asks = c.Frame(moves, 4, at, Facing(0));
+    REQUIRE(asks.size() == 1);
+    CHECK(asks[0].move.action.verb == 40);
+    for (int f = 0; f < 100; ++f) {
+        CHECK(c.Frame(moves, 40, at, Facing(0)).empty());
+    }
+    // An ability (BasicAttack 20): one ask, never repeated.
+    moves.push_back({3, Act(20)});
+    REQUIRE(c.Frame(moves, 40, at, Facing(0)).size() == 1);
+    for (int f = 0; f < 100; ++f) {
+        CHECK(c.Frame(moves, 20, at, Facing(0)).empty());
+    }
+    // Not live: nothing.
+    const std::optional<proto::FormMove> walk = proto::FormMove{4, Act(1)};
+    CHECK_FALSE(Copies::RepeatNow(false, walk, 1, at, Facing(0)));
+    CHECK_FALSE(Copies::RepeatNow(true, std::nullopt, 1, at, Facing(0)));
+    CHECK(Copies::RepeatNow(true, walk, std::nullopt, at, Facing(0)));  // (slot unread: asked)
+}
+
+TEST_CASE("form move r5 P2: which verbs repeat: the kind's walk and run, never a hop kind's") {
+    const Loco wolfos{1, 4, false};
+    CHECK(RepeatsEachFrame(1, wolfos));
+    CHECK(RepeatsEachFrame(4, wolfos));
+    CHECK_FALSE(RepeatsEachFrame(40, wolfos));
+    CHECK_FALSE(RepeatsEachFrame(20, wolfos));
+    CHECK_FALSE(RepeatsEachFrame(0, Loco{}));
+    const Loco moblin{1, 0, false};  // walk only
+    CHECK(RepeatsEachFrame(1, moblin));
+    CHECK_FALSE(RepeatsEachFrame(4, moblin));
+    const Loco stalfos{4, 0, false};  // its walk is Run
+    CHECK(RepeatsEachFrame(4, stalfos));
+    // A hop kind (Tektite, fact 19): its move is asked once per FORM_MOVES, as an ability.
+    const Loco tektite{4, 0, true};
+    CHECK_FALSE(RepeatsEachFrame(4, tektite));
+    Copy c;
+    c.loco = tektite;
+    const std::vector<proto::FormMove> moves{{1, Act(4)}};
+    REQUIRE(c.Frame(moves, 40, Place{}, Facing(0)).size() == 1);
+    CHECK(c.Frame(moves, 4, Place{}, Facing(0)).empty());
+}
+
+TEST_CASE("form move r5 P2: the lead place: along the facing, the copy's place when the rows say nothing") {
+    const Place at{1, 2, 3};
+    const Place p = LeadPlace(at, Facing(180), kRepeatLeadM);
+    CHECK(p[0] == doctest::Approx(1.0f).epsilon(1e-4));
+    CHECK(p[2] == doctest::Approx(-1.0f));
+    CHECK(LeadPlace(at, std::nullopt, kRepeatLeadM) == at);
+    Rows up{};  // no flat forward
+    up[5] = 1;
+    CHECK(LeadPlace(at, up, kRepeatLeadM) == at);
+    Rows bad = Facing(0);
+    bad[0] = std::numeric_limits<float>::quiet_NaN();
+    CHECK(LeadPlace(at, bad, kRepeatLeadM) == at);
+    CHECK(kRepeatLeadM == 4.0f);
+}
+
+TEST_CASE("form move r5 P2: the gap bound is 1.5 x native x frame time: a normal Wolfos run is not flagged") {
+    CHECK(GapBoundM() == doctest::Approx(0.5f));             // the fastest kind (Wolfos run 10 m/s) at 30 a second
+    CHECK(GapBoundM(6.6f) == doctest::Approx(0.33f));        // the gate's example
+    CHECK_FALSE(0.4f > GapBoundM());                         // a 0.4 m Wolfos run step: no DESIGN QUESTION
+    CHECK(0.6f > GapBoundM());
 }
 
 // design-form-attack A3m step 1: PvP on for a player (as for their _Pvp body) -> their Foe copy when the pack has it;

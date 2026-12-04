@@ -73,6 +73,10 @@ typedef struct HosCoopApi {
        after when not 0. Any thread. */
     int (*setting)(int index, HosCoopSetting *out);
     int (*setting_set)(const char *key, int value, HosCoopSetting *out);
+    /* Added with the local pace (check size covers it; rows 436 + 83): holds this game's frame rate to at most `fps`
+       (host/nn_vi.c hos_vi_coop_cap) until called again; 0 gives back the game's own cap. Only ever LOWERS the cap the
+       Insert menu's row or HOS_FPS_MAX set (a 30 stays 30), applies at the next present and is never saved. 1. Any thread. */
+    int (*frame_cap)(int fps);
 } HosCoopApi;
 
 /* The module's exports (extern "C"). */

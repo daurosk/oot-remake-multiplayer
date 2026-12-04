@@ -4523,7 +4523,8 @@ public:
     s32 pvp_life_ = -1;  // our Link's life at the last GivePvp (after its write); -1: none (a new scene)
     CoopPvp::LinkLifeWatch pvp_watch_;  // pairs a fall with its hit id across one read (GivePvp)
     std::uint32_t pvp_unnamed_ = 0;  // row 388: copy hits whose handle named nothing of ours (logged at powers of 2)
-    std::uint32_t pvp_form_hits_ = 0;  // design-forms-native-463 P1 (c): copy hits by our enemy form
+    std::uint32_t pvp_form_hits_ = 0;  // design-form-attack A3m: copy hits by our enemy form (shown, never sent)
+    std::set<std::string_view> pvp_form_kinds_;  // the kinds whose copy hit was said (once per kind)
     bool pvp_replay_ = true;  // LICHII_COOP_PVP_REPLAY=0: write the life only
     Core::Memory::Memory* memory_ = nullptr;  // set by Share for Collect
     bool cheat_ = false;
@@ -6419,27 +6420,26 @@ private:
             ReaderGuest guest(r);
             // Row 388: any piece our Link holds (not only slot 0's sword) is our Link's hit.
             hit.from.our_link = IsOrHolds(guest, link, attacker);
-            // design-forms-native-463 P1 (c), row 466: our live enemy form's own attack is our player's hit (a sword
-            // strike; the victim's game takes the form kind's reach, review A1).
-            if (!hit.from.our_link) {
-                hit.from.our_form = IsOurForm(guest, attacker);
-                if (hit.from.our_form) {
-                    const auto n_form = ++pvp_form_hits_;
-                    if (n_form <= 16 || (n_form & (n_form - 1)) == 0) {
-                        const auto* kind = CoopEnemyForms::KindOf(CoopEnemyFormsGame::ChosenKind());
-                        LOG_INFO(Core, "coop: pvp native: form hit on P{}'s copy: strike made as our sword's (reach "
-                                       "{:.1f} m on their game, {}; {} so far)", n, kind ? kind->reach_m : 0.0f,
-                                 kind ? kind->enemy : std::string_view("kind not known"), n_form);
-                    }
+            // design-form-attack A3m step 2: our live enemy form's own attack on a copy is ONLY shown here: no strike.
+            // The victim's game shows our form as its Foe copy (CoopFormFoe_<X>), whose swing is the enemy's own hit
+            // on their real Link (design-form-attack Part C mechanism 2). Said once per kind.
+            if (!hit.from.our_link && IsOurForm(guest, attacker)) {
+                ++pvp_form_hits_;
+                const auto* kind = CoopEnemyForms::KindOf(CoopEnemyFormsGame::ChosenKind());
+                const std::string_view enemy = kind ? kind->enemy : std::string_view("kind not known");
+                if (pvp_form_kinds_.insert(enemy).second) {
+                    LOG_INFO(Core, "coop: pvp native: form hit on P{}'s copy ({}): shown only, no strike (their game's "
+                                   "foe copy makes the hit; {} so far)", n, enemy, pvp_form_hits_);
                 }
+                continue;
             }
             // Gap 8: one of our shots, blasts or casts names its made object (or is a cast): sent as a strike.
             std::optional<CoopProjectiles::OwnShots::Shot> shot;
-            if (!hit.from.our_link && !hit.from.our_form) {
+            if (!hit.from.our_link) {
                 shot = CoopProjectiles::TheOwnShots().Find(attacker, CoopEvery::NowUs());
             }
             std::memcpy(hit.attacker_at.data(), &(*rec)[CoopHitReplay::kRecFrom], 12);
-            if (!hit.from.our_link && !hit.from.our_form && !shot) {
+            if (!hit.from.our_link && !shot) {
                 // Row 388: the handle named nothing of ours (an actor of the swing, or a handle already gone): the
                 // record's attacker place at our Link, and no other player's copy or its piece, is our hit.
                 bool other = false;
@@ -6480,7 +6480,7 @@ private:
             hit.amount = step.sum;
             // U2/U7 probe (docs 5.8): the whole record, to find the AttackParam row (its AttackType hash) or the
             // kind words' meaning per attack. Our own hits only (an enemy's is not logged).
-            if (hit.from.our_link || hit.from.our_form || hit.own_shot) {
+            if (hit.from.our_link || hit.own_shot) {
                 std::string words;
                 for (const u32 w : *rec) {
                     words += fmt::format("{:08x} ", w);

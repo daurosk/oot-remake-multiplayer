@@ -15,6 +15,52 @@ std::optional<std::string> CopyActorFor(std::string_view kind) {
     return std::string(kCopyPrefix) + std::string(kind.substr(kEnemyPrefix.size()));
 }
 
+std::optional<std::string> CopyActorFor(std::string_view kind, bool pvp_on, const std::set<std::string>& pack) {
+    const auto plain = CopyActorFor(kind);
+    if (!plain) {
+        return std::nullopt;
+    }
+    if (pvp_on) {
+        std::string foe = std::string(kFoePrefix) + std::string(kind.substr(kEnemyPrefix.size()));
+        if (pack.contains(foe)) {
+            return foe;
+        }
+    }
+    if (pack.contains(*plain)) {
+        return plain;
+    }
+    return std::nullopt;
+}
+
+bool IsFoeActor(std::string_view actor) {
+    return actor.starts_with(kFoePrefix) && actor.size() > kFoePrefix.size();
+}
+
+HoldStep HoldDelete(Hold& h, bool delete_wanted, const RiderView& rider) {
+    if (!delete_wanted) {
+        h = Hold{};
+        return HoldStep::none;
+    }
+    const bool landing = h.held && !rider.rides_any && !rider.idle;  // (released, the Rider not idle yet)
+    if (rider.rides_this || landing) {
+        if (!h.held) {
+            h.held = true;
+            h.frames = 0;
+        }
+        ++h.frames;
+        if (!h.wait_asked) {
+            h.wait_asked = true;
+            return HoldStep::hold_wait;
+        }
+        return h.frames == kHoldLongFrames ? HoldStep::hold_long : HoldStep::hold;
+    }
+    // Free: the delete runs (h.frames still says how long it was held, for the caller's line); then a fresh hold.
+    const std::uint32_t frames = h.frames;
+    h = Hold{};
+    h.frames = frames;
+    return HoldStep::run;
+}
+
 std::set<std::string> PackCopiesIn(std::string_view manifest) {
     std::set<std::string> out;
     const std::size_t key = manifest.find("\"forms\"");
@@ -26,6 +72,13 @@ std::set<std::string> PackCopiesIn(std::string_view manifest) {
         const auto copy = CopyActorFor(f.enemy);
         if (copy && rest.find("\"" + *copy + "\"") != std::string_view::npos) {
             out.insert(*copy);
+        }
+        // (A3m: its Foe, listed by phase A3p's build beside it; a kind with none shows its plain copy.)
+        if (copy) {
+            const std::string foe = std::string(kFoePrefix) + copy->substr(kCopyPrefix.size());
+            if (rest.find("\"" + foe + "\"") != std::string_view::npos) {
+                out.insert(foe);
+            }
         }
     }
     return out;
@@ -149,28 +202,29 @@ void Copies::Clear() {
 }
 
 std::vector<Copies::Want> Copies::Plan(const std::optional<std::string>& scene, const std::set<std::string>& pack,
-                                       std::uint64_t now_ms, std::vector<Want>* gave_up) {
+                                       std::uint64_t now_ms, std::vector<Want>* gave_up,
+                                       const std::set<std::uint8_t>& pvp) {
     std::vector<Want> out;
     for (auto& [number, p] : players_) {
         std::optional<std::string> actor;
         if (p.form && p.form->on && scene && p.form->scene == *scene && now_ms - p.heard_ms < kStaleMs &&
             p.given_up != p.form->epoch) {
-            actor = CopyActorFor(p.form->kind);
-            if (actor && !pack.contains(*actor)) {
-                actor.reset();  // (an old pack, or a kind this pack has no copy of: their Link copy stays)
-            }
+            // (none: an old pack, or a kind this pack has no copy of: their Link copy stays)
+            actor = CopyActorFor(p.form->kind, pvp.contains(number), pack);
         }
         if (!actor) {
             p.wanted = false;
             p.live = false;
             continue;
         }
-        if (!p.wanted) {
+        if (!p.wanted || p.wanted_actor != *actor) {
+            // (A3m: a PvP switch is a new copy, as a kind change is: its own make time, not live yet)
             p.wanted = true;
+            p.wanted_actor = *actor;
             p.wanted_ms = now_ms;
             p.live = false;
         }
-        Want w{number, p.form->epoch, *actor};
+        Want w{number, p.form->epoch, *actor, IsFoeActor(*actor)};
         if (!p.live && now_ms - p.wanted_ms >= kMakeMs) {
             p.given_up = p.form->epoch;
             p.wanted = false;
@@ -190,6 +244,13 @@ void Copies::Live(std::uint8_t player, std::uint32_t epoch, bool live) {
         return;
     }
     it->second.live = live;
+}
+
+void Copies::Delay(std::uint8_t player, std::uint64_t now_ms) {
+    const auto it = players_.find(player);
+    if (it != players_.end() && it->second.wanted && !it->second.live) {
+        it->second.wanted_ms = now_ms;
+    }
 }
 
 std::set<std::uint8_t> Copies::HideLinkOf() const {

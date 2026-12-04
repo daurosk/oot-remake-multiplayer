@@ -38,14 +38,63 @@ namespace proto = coop::protocol;
 inline constexpr std::string_view kEnemyPrefix = "Enemy_";
 inline constexpr std::string_view kFormPrefix = "CoopForm_";
 inline constexpr std::string_view kCopyPrefix = "CoopFormCopy_";
+// design-form-attack A3m (Part C mechanism 2): the copy a VICTIM's game shows of a formed player while PvP is on for
+// them: the pack's CoopFormFoe_<X> (enemy_forms.make_foe_variant, phase A3p): the form's files with the enemy's own
+// attack authoring kept (EnemyAttack sensors, their collection narrowed to the game's Player-only HitToPlayer, the
+// enemy's SensorHitRef and affiliation) and its target sensors NoHit. Repeating the sender's moves, its swing is the
+// enemy's own swing on our real Link: hearts, guard, flinch, grab, all the game's. No amount of ours, no strike.
+inline constexpr std::string_view kFoePrefix = "CoopFormFoe_";
 
 // The copy actor of an enemy kind (Enemy_Stalchild -> CoopFormCopy_Stalchild), as the pack names it
 // (enemy_forms.copy_name of CoopForm_<X>); none for a name that is not Enemy_<X>.
 std::optional<std::string> CopyActorFor(std::string_view kind);
+// design-form-attack A3m step 1: the copy to show of `kind` now. `pvp_on`: PvP is on for that player as for their
+// _Pvp body (CoopPvpNativeGame::Wants: the session's PvP, our glue + pack, their PVP_NATIVE, up). The Foe
+// (CoopFormFoe_<X>) when PvP is on and `pack` has it; else the plain copy when `pack` has it; else none (their Link
+// copy stays). A kind with no Foe in the pack (Enemy_LikeLike: enemy_forms FOE_REFUSED) shows its plain copy.
+std::optional<std::string> CopyActorFor(std::string_view kind, bool pvp_on, const std::set<std::string>& pack);
+bool IsFoeActor(std::string_view actor);
 // The copy actors the installed pack has, from its manifest (coop_puppet.json "forms": tools/puppet_pack/build.py
-// lists each form's copy beside it): only the copies of kinds the hook knows (CoopEnemyForms::kForms), so a kind
-// reaches the others only once it is listed there and its pack has passed the pack's checks.
+// lists each form's copy beside it, and its Foe from phase A3p): only the copies of kinds the hook knows
+// (CoopEnemyForms::kForms), so a kind reaches the others only once it is listed there and its pack has passed the
+// pack's checks.
 std::set<std::string> PackCopiesIn(std::string_view manifest);
+
+// design-form-attack A3m step 1b (review-0140-e change 1, fact C15): which body lists a copy's clear walks. A plain
+// copy: both (entities and sensors: it gives and takes no hit and pushes nobody). A Foe: the ENTITY list only; its
+// sensors stay as the pack made them (attack sensors live, target sensors NoHit by A3p (c)).
+inline bool ClearsSensors(bool is_foe) {
+    return !is_foe;
+}
+
+// design-form-attack A3m step 1c (review-0140-e change 3, facts C17 + C18): a Foe copy our Link RIDES (the game's own
+// grab: the Player rides the enemy, C2) is never deleted or remade under him: deleting under a Rider that is not idle
+// crashed the game (C18). Whatever asks for its delete (PvP off, kind change, back to Link, the player left or
+// changed scene, a remake), the delete is HELD while our Rider rides this copy, and after that while the Rider rides
+// nothing but is not idle yet (the release landing); the copy is asked Wait ONCE (its grab module ends by its own exit:
+// the game's own release, NC3) and takes no other ask. Then the held delete runs once. Still held after
+// kHoldLongFrames (the game's longest hold is the kind's MaxRestraintFrame, ReDead 360): said once, the copy stays
+// (no forced delete, no ride call of ours).
+struct RiderView {
+    bool rides_this = false;  // [rider+0x190] != -1 and the ridden actor ([[rider+0x188]+0x40]) is this copy
+    bool rides_any = false;   // [rider+0x190] != -1
+    bool idle = false;        // [rider+0x38] == 0
+};
+struct Hold {
+    bool held = false;
+    bool wait_asked = false;
+    std::uint32_t frames = 0;
+};
+enum class HoldStep : std::uint8_t {
+    none,      // no delete wanted (or not a Foe): nothing to do
+    run,       // the delete / remake runs now (never held, or released: Hold::frames says how long it was held)
+    hold,      // held this frame
+    hold_wait, // held, and the copy is asked Wait now (once a hold)
+    hold_long, // held for kHoldLongFrames now: said once (the copy stays)
+};
+inline constexpr std::uint32_t kHoldLongFrames = 420;
+// One frame of a copy's delete. `delete_wanted`: something asks for this copy's delete / remake now.
+HoldStep HoldDelete(Hold& h, bool delete_wanted, const RiderView& rider);
 
 // The copy's own AI asks the game keeps running (falling, landing, its hit reactions, death), as for our own form
 // (coop_enemy_forms_game.cpp WorldVerb: Land 32, Fall 33, InterruptSmallHit, InterruptDie). Every other own ask of a
@@ -116,15 +165,22 @@ public:
     struct Want {
         std::uint8_t player = 0;
         std::uint32_t epoch = 0;
-        std::string actor;  // CoopFormCopy_<X>
+        std::string actor;  // CoopFormCopy_<X>, or CoopFormFoe_<X> (A3m: PvP on for that player)
+        bool foe = false;   // actor is the Foe
         bool operator==(const Want&) const = default;
     };
     // Once a frame: the copies to have now. `scene` our scene (none: no copy), `pack` the installed pack's form and
-    // copy actors (coop_puppet.json "forms"). `gave_up` gets the players given up this call (for a log line).
+    // copy actors (coop_puppet.json "forms"), `pvp` the players PvP is on for (A3m: their copy is the Foe when the
+    // pack has it). A PvP switch changes the wanted actor: that copy is remade as a kind change is (its own make
+    // time). `gave_up` gets the players given up this call (for a log line).
     std::vector<Want> Plan(const std::optional<std::string>& scene, const std::set<std::string>& pack,
-                           std::uint64_t now_ms, std::vector<Want>* gave_up = nullptr);
+                           std::uint64_t now_ms, std::vector<Want>* gave_up = nullptr,
+                           const std::set<std::uint8_t>& pvp = {});
     // The game's side: whether `player`'s copy of `epoch` is on our actor list now.
     void Live(std::uint8_t player, std::uint32_t epoch, bool live);
+    // A3m step 1c: `player`'s new copy waits for their held Foe copy's delete (HoldDelete): its make time starts
+    // again each frame of the hold, so a hold is never taken for a copy the game failed to make.
+    void Delay(std::uint8_t player, std::uint64_t now_ms);
     // The players whose Link copy is hidden now: their form's copy is wanted and live.
     std::set<std::uint8_t> HideLinkOf() const;
     // design-forms-native-463 P1 (c, review A1): the enemy kind (PLAYER_FORM's `kind`, "Enemy_Wolfos") `player` is in
@@ -160,7 +216,8 @@ private:
         std::uint64_t heard_ms = 0;
         std::optional<proto::FormMoves> moves;  // the newest of the newest epoch heard
         bool wanted = false;
-        std::uint64_t wanted_ms = 0;  // since when (this epoch, this scene)
+        std::string wanted_actor;     // the actor wanted (a PvP switch changes it: made again)
+        std::uint64_t wanted_ms = 0;  // since when (this epoch, this scene, this actor)
         std::uint32_t given_up = 0;   // the epoch given up (0 none)
         bool live = false;
     };

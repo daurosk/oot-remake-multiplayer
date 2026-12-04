@@ -24,7 +24,7 @@
 #include "coop/presence/presence.hpp"
 #include "coop_dbno_game.h"
 #include "coop_enemy_forms_game.h"  // design-forms-pvp-hit P1: a strike on us while our own enemy form is on
-#include "coop_form_copies_game.h"  // design-forms-native-463 P1 (c, review A1): an attacker's form reach
+#include "coop_form_copies_game.h"  // design-form-attack A3m: a Foe copy's hit on our Link (FoeCopyOf)
 #include "coop_hit_replay.h"
 #include "coop_objects.h"
 #include "coop_projectiles.h"
@@ -228,6 +228,14 @@ std::int32_t OnOurLinkStep(std::uint64_t attacker, const CoopPvpNative::Vec3& fr
     // Our own replay of a strike (CoopObjects::HurtOurLinkNative, the Mover) names our Link as its attacker: never
     // a copy's hit, whatever its attacker place.
     if (const auto link = CoopObjects::OurLinkActor(); link && attacker == *link) {
+        return sum;
+    }
+    // design-form-attack A3m: a formed player's Foe copy hit our Link: the enemy's own swing, taken as the game counted
+    // it (hearts, guard, flinch, grab). No copy body's gate or credit: it is no strike and no _Pvp body's hit.
+    if (const auto foe = CoopFormCopiesGame::FoeCopyOf(attacker)) {
+        if (sum > 0) {
+            CoopFormCopiesGame::NoteFoeHit(*foe, sum);
+        }
         return sum;
     }
     Glue& g = TheGlue();
@@ -550,8 +558,6 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
         view.own = &g.own;
         view.attacker_ring = a != 0 ? &g.copies[a] : nullptr;
         view.attacker_fell_us = g.falls[a].Since();
-        // design-forms-native-463 P1 (c, review A1): an attacker in an enemy form reaches as far as its kind.
-        view.form_reach = a != 0 ? CoopFormCopiesGame::FormReachOf(a) : std::nullopt;
         return view;
     };
     g.mercy.Since(CoopPvp::LastHurt());  // one mercy for both paths (row 309, review-c123-25)

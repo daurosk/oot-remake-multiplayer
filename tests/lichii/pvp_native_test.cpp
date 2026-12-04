@@ -88,19 +88,19 @@ TEST_CASE("pvp native: a copy that is lifted or holding a bomb is not re-made un
 }
 
 TEST_CASE("pvp native: only our Link's hits and our own shots, blasts or casts are sent") {
-    CHECK(StrikeSource(RecordFrom{true, std::nullopt, false, false, false}, 1) == proto::PvpSource::sword);
+    CHECK(StrikeSource(RecordFrom{true, std::nullopt, false, false}, 1) == proto::PvpSource::sword);
     const proto::ObjectId ours{proto::ObjectKind::made, 1, 5};
     const proto::ObjectId theirs{proto::ObjectKind::made, 3, 5};
     const proto::ObjectId placed{proto::ObjectKind::placed, 0, 5};
-    CHECK(StrikeSource(RecordFrom{false, ours, false, false, false}, 1) == proto::PvpSource::shot);
-    CHECK(StrikeSource(RecordFrom{false, ours, true, false, false}, 1) == proto::PvpSource::blast);
-    CHECK_FALSE(StrikeSource(RecordFrom{false, theirs, false, false, false}, 1));
-    CHECK_FALSE(StrikeSource(RecordFrom{false, placed, false, false, false}, 1));
+    CHECK(StrikeSource(RecordFrom{false, ours, false, false}, 1) == proto::PvpSource::shot);
+    CHECK(StrikeSource(RecordFrom{false, ours, true, false}, 1) == proto::PvpSource::blast);
+    CHECK_FALSE(StrikeSource(RecordFrom{false, theirs, false, false}, 1));
+    CHECK_FALSE(StrikeSource(RecordFrom{false, placed, false, false}, 1));
     CHECK_FALSE(StrikeSource(RecordFrom{}, 1));  // an enemy's hit on a copy
-    CHECK_FALSE(StrikeSource(RecordFrom{false, ours, false, false, false}, 0));
+    CHECK_FALSE(StrikeSource(RecordFrom{false, ours, false, false}, 0));
     // Gap 8: Din's Fire, our cast's own actor (no made object): `other`.
-    CHECK(StrikeSource(RecordFrom{false, std::nullopt, false, true, false}, 1) == proto::PvpSource::other);
-    CHECK_FALSE(StrikeSource(RecordFrom{false, std::nullopt, false, true, false}, 0));
+    CHECK(StrikeSource(RecordFrom{false, std::nullopt, false, true}, 1) == proto::PvpSource::other);
+    CHECK_FALSE(StrikeSource(RecordFrom{false, std::nullopt, false, true}, 0));
 }
 
 TEST_CASE("pvp native: gap 8: our arrow's hit on a copy becomes a strike that names its made object") {
@@ -1605,26 +1605,16 @@ TEST_CASE("pvp native (pvp-knockdown): a strike's kind carries the record's stre
     CHECK(s->kind == kind);
 }
 
-// design-forms-native-463 P1 (c), row 466: our enemy form's own attack on a copy is our player's hit (a sword strike);
-// none of our Link, made object, cast or form: nothing is sent.
-TEST_CASE("pvp native: forms native P1: our form's hit is a sword strike") {
-    CHECK(StrikeSource(RecordFrom{false, std::nullopt, false, false, true}, 1) == proto::PvpSource::sword);
-    CHECK_FALSE(StrikeSource(RecordFrom{false, std::nullopt, false, false, false}, 1));
-    // Made into a strike as our sword's.
-    CopyHit hit;
-    hit.victim = 2;
-    hit.from.our_form = true;
-    hit.at = {0.3f, 1.0f, 0};
-    hit.attacker_at = {1, 0, 0};
-    const auto s = MakeStrike(hit, 1, 7, kSeen, Vec3{0, 0, 0});
-    REQUIRE(s);
-    CHECK(s->source == proto::PvpSource::sword);
-    CHECK(s->object == proto::ObjectId{});
+// design-form-attack A3m step 2: our enemy form's hit on a copy is no strike (coop_objects.cpp shows it only; the
+// victim's game shows the form as its Foe copy, whose swing is the enemy's own hit): a record of nothing of ours
+// (no Link, made object or cast) makes no strike source.
+TEST_CASE("pvp native: form attack A3m: no form strike: a record that is not our Link's is no sword strike") {
+    CHECK_FALSE(StrikeSource(RecordFrom{false, std::nullopt, false, false}, 1));
+    CHECK(StrikeSource(RecordFrom{true, std::nullopt, false, false}, 1) == proto::PvpSource::sword);
 }
 
-// Review A1: the reach is judged on the VICTIM's game from its own view of the attacker: an attacker in an enemy form
-// (their PLAYER_FORM's kind) reaches as far as that kind's reach_m, not the 1.3 m sword floor.
-TEST_CASE("pvp native: forms native P1: the victim takes a formed attacker's kind reach") {
+// A3m: the formed attacker's kind reach is gone with the form strike: a sword strike reaches as its weapon's Range.
+TEST_CASE("pvp native: form attack A3m: a sword strike's reach is the weapon's") {
     Scene sc;
     sc.attacker.Clear();
     for (std::uint64_t t = kNow - 900'000; t <= kNow; t += 50'000) sc.attacker.Push(t, Vec3{3, 0, 0});
@@ -1633,18 +1623,9 @@ TEST_CASE("pvp native: forms native P1: the victim takes a formed attacker's kin
     s.from = {3, 0, 0};  // 2.9 m from the hit place: past a sword's reach
     CHECK(Refusal(s, sc.view, kNow) == proto::PvpOutcome::out_of_reach);
     CHECK(StrikeReach(sc.view, s.source) == doctest::Approx(SwordReach(std::nullopt)));
-    sc.view.form_reach = 4.0f;  // a Moblin form
-    CHECK_FALSE(Refusal(s, sc.view, kNow));
+    sc.view.weapon_range = 4.0f;
     CHECK(StrikeReach(sc.view, s.source) == doctest::Approx(4.0f + kJitterM));
-    // The form's reach is taken over the weapon's.
-    sc.view.weapon_range = 1.0f;
     CHECK_FALSE(Refusal(s, sc.view, kNow));
-    // A short form still has the sword's floor.
-    sc.view.form_reach = 0.5f;
-    CHECK(StrikeReach(sc.view, s.source) == doctest::Approx(SwordReach(std::nullopt)));
-    CHECK(Refusal(s, sc.view, kNow) == proto::PvpOutcome::out_of_reach);
-    // Not a sword strike: the form's reach is not used.
-    sc.view.form_reach = 4.0f;
     CHECK(StrikeReach(sc.view, proto::PvpSource::other) == doctest::Approx(SwordReach(std::nullopt)));
 }
 

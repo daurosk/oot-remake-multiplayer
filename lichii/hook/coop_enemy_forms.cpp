@@ -243,36 +243,27 @@ std::optional<Driver::EndBy> Driver::AnimEnd(Play& now, const Pad& pad, std::uin
     if (pad.anim_command || pad.anim_frame) {
         now.read = true;
     }
-    if (frames >= kAnimNoteFrames && !now.command && pad.anim_command) {
-        now.command = pad.anim_command;  // (the clip the ask started, once it settled)
-    } else if (now.command && pad.anim_command && *pad.anim_command != *now.command && !now.seen_end) {
-        now.seen_end = EndBy::command;
+    if (pad.anim_command && !pad.anim_rest) {
+        now.left_rest = true;  // (the move's own clip is on)
+        if (!now.command) {
+            now.command = pad.anim_command;
+        }
     }
     if (pad.anim_frame) {
-        const float f = *pad.anim_frame;
-        if (now.last_frame && f < *now.last_frame && frames > kAnimNoteFrames && !now.seen_end) {
-            now.seen_end = EndBy::frame_back;  // (the clip ended and looped, or another began)
+        now.last_frame = pad.anim_frame;  // (log only: the frame does not advance on form bodies, design-forms-0433)
+    }
+    // design-forms-0433 F1 (2) + (4): back on a rest clip after its own, or the result word says finished; from
+    // kAnimMinFrames. A move of several clips (Jump_St -> JumpVertical -> landing -> Wait) ends at the rest clip.
+    if (frames >= kAnimMinFrames) {
+        if (pad.result_done) {
+            return EndBy::result;
         }
-        now.held = now.last_frame && f == *now.last_frame ? now.held + 1 : 0;
-        now.last_frame = f;
-    } else {
-        now.held = 0;
+        if (now.left_rest && pad.anim_command && pad.anim_rest) {
+            return EndBy::rest;
+        }
     }
-    if (!now.read) {
-        // design-form-move P1 (5): only when the read gives nothing for the kind, its old count (the caller logs
-        // "form anim: UNREAD kind K": a row to fix, not a silent cut). No other count ends an ability.
-        return frames >= now.frames ? std::optional<EndBy>(EndBy::count) : std::nullopt;
-    }
-    if (frames < kAnimMinFrames) {
-        return std::nullopt;
-    }
-    if (now.seen_end) {
-        return now.seen_end;
-    }
-    if (now.held >= kAnimHeldCalls) {
-        return EndBy::frame_held;
-    }
-    return std::nullopt;
+    // F1 (3): the kind's count is the upper bound (a clip never seen in the slot, a held pose, an unread animation).
+    return frames >= now.frames ? std::optional<EndBy>(EndBy::count) : std::nullopt;
 }
 
 std::array<float, 3> Driver::Ahead(const Pad& pad, float m) const {
@@ -400,8 +391,8 @@ std::optional<Move> Driver::Step(const Pad& pad, std::uint64_t frame, std::optio
     // with no place, for kHitFrames; not under the ground (sunk) and never again once the game refused it.
     if (pad.hit && !sunk_ && !hit_refused_) {
         if (playing_) {
-            ended_ = Ended{playing_->verb, playing_->variant, frame - playing_->from, playing_->seen, EndBy::hit,
-                           playing_->command, !playing_->read};
+            ended_ = Ended{playing_->verb,    playing_->variant,    frame - playing_->from, playing_->seen,
+                           EndBy::hit,        playing_->command,    playing_->last_frame,   !playing_->read};
             playing_.reset();
         }
         kept_.reset();
@@ -451,7 +442,7 @@ std::optional<Move> Driver::Step(const Pad& pad, std::uint64_t frame, std::optio
             }
             return std::nullopt;
         }
-        ended_ = Ended{now.verb, now.variant, frames, now.seen, *by, now.command, !now.read};
+        ended_ = Ended{now.verb, now.variant, frames, now.seen, *by, now.command, now.last_frame, !now.read};
         playing_.reset();
         loco_ = 0;  // (the want is asked again now, whatever was asked before the ability)
     }

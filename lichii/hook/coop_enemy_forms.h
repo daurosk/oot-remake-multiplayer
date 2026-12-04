@@ -260,6 +260,12 @@ struct Pad {
     // its AS controller's slot-0 command and frame); none: unread (the ability then ends by the kind's count).
     std::optional<std::string> anim_command;
     std::optional<float> anim_frame;
+    // design-forms-0433 F1 (2): anim_command is one of the form's rest clips this frame (the caller's per-form set of
+    // slot-0 commands seen while no move plays: Wait / Walk / Run / turn clips, seeded with "Wait"). A move is over when,
+    // from kAnimMinFrames, its command was a non-rest one at least once since the ask and is a rest one now.
+    bool anim_rest = false;
+    // design-forms-0433 F1 (4): slot 0's record result word reads 2 or 3 (finished) this frame: the move ends too.
+    bool result_done = false;
     // Link's place (actor +0x31c) and facing: the world yaw atan2(x, z) of his rotation rows' forward
     // (atan2(rows[2], rows[8]), as coop_objects.cpp's pivot reads a yaw and coop_boss_game.cpp's test face writes
     // one). Link is carried on the body with its rows, so these are the body's of the last set. They aim abilities.
@@ -313,9 +319,10 @@ struct Slot {
 //   (start_over when the same verb and variation repeats), at the lock-on target or kAbilityAheadM ahead of Link's
 //   facing; an empty Ask does nothing (no other button's move put there); a needs_target Ask is asked only while
 //   Aimed (P3: ZL holds a target and the Target slot can take its place), else that press does nothing; an Ask the game refused is never asked again for this form (kActionNoSlot excepted).
-//   No locomotion asked meanwhile. The runner (AnimEnd) ends it from the form's own animation, never before
-//   kAnimMinFrames; only when the animation is unread the kind's count (CountFor) ends it (the caller logs "form anim:
-//   UNREAD"). The frame it ends the stick's want is asked. One press made while a move plays is kept for its end when
+//   No locomotion asked meanwhile. The runner (AnimEnd, design-forms-0433 F1) ends it when the form's own animation
+//   is back on a rest clip (Pad::anim_rest) after a non-rest one, or the result word says finished, never before
+//   kAnimMinFrames; else the kind's count (CountFor) ends it (unread animation: the caller logs "form anim: UNREAD").
+//   The frame it ends the stick's want is asked. One press made while a move plays is kept for its end when
 //   at most kPressKeepFrames old.
 // - Poses: each L tap asks the next pose of the row (wrapping); a taken pose with a `leave` holds the body posed:
 //   nothing is asked while the stick rests, and the next L, any other button or a stick want first asks the leave;
@@ -339,11 +346,10 @@ public:
     static_assert(kStickDeadZone < kWalkStick && kWalkStick < kRunStick);
     static constexpr std::uint64_t kHoldFrames = 4;
     static constexpr float kAbilityAheadM = 2.0f;
-    // design-form-move P1 (5): an ability's end from the form's own animation. Its command is noted kAnimNoteFrames
-    // after it was taken; it is over when the command differs from that one, or its frame did not advance for
-    // kAnimHeldCalls hook calls in a row, or went back (the clip ended or looped); never before kAnimMinFrames.
-    static constexpr std::uint64_t kAnimNoteFrames = 3;
-    static constexpr std::uint64_t kAnimHeldCalls = 3;
+    // design-forms-0433 F1: an ability's end from the form's own animation: back to a rest clip (Pad::anim_rest) after
+    // a non-rest one, or the result word 2 / 3 (Pad::result_done); never before kAnimMinFrames; the kind's count is
+    // the upper bound. (The old "frame held 3 calls" / "frame went back" / "command changed" ends are gone: the slot-0
+    // frame does not advance on form bodies, 46 of 46 moves of the 04:33 playtest were cut at 12 frames by it.)
     static constexpr std::uint64_t kAnimMinFrames = 12;
     // design-form-actions-all P3 (built): a needs_target Ask may be asked; the gate is the runtime one (Aimed).
     static constexpr bool kTargetSlotLive = true;
@@ -385,16 +391,17 @@ public:
     // asked again for this form (each form has its own Driver).
     bool HitRefused() const { return hit_refused_; }
     // An ability that ended (for the caller's "form anim" line), taken once.
-    // What ended it (design-form-move P1 (5)): its command changed, its frame held or went back, the kind's count
-    // (animation unread; a hit reaction's kHitFrames), or a hit cut it.
-    enum class EndBy : std::uint8_t { command, frame_held, frame_back, count, hit };
+    // What ended it (design-forms-0433 F1): back to a rest clip, the result word (2 / 3), the kind's count (upper
+    // bound, an unread animation, a hit reaction's kHitFrames), or a hit cut it.
+    enum class EndBy : std::uint8_t { rest, result, count, hit };
     struct Ended {
         std::int32_t verb = 0;
         std::string_view variant{};
         std::uint64_t frames = 0;
         bool seen = false;  // its verb was seen in the slot while it played
         EndBy by = EndBy::count;
-        std::optional<std::string> command;  // the command noted kAnimNoteFrames after it was taken (none: unread)
+        std::optional<std::string> command;  // its first non-rest command (none: unread or only rest clips seen)
+        std::optional<float> frame;          // the slot-0 frame read last (log only)
         bool unread = false;  // the animation was never read while it played (the count ended it: "form anim: UNREAD")
     };
     std::optional<Ended> TakeEnded() { return std::exchange(ended_, std::nullopt); }
@@ -448,12 +455,11 @@ private:
         std::uint64_t frames = 0;  // the kind's count (the end only when the animation is unread)
         bool seen = false;
         bool hit = false;          // a hit reaction: kHitFrames by its count
-        // design-form-move P1 (5): the form's animation while it plays.
-        std::optional<std::string> command;  // noted kAnimNoteFrames after it was taken
-        std::optional<float> last_frame;     // the frame read last call
-        std::uint64_t held = 0;              // calls in a row its frame did not advance
-        bool read = false;                   // the animation was read at least once (else the count ends it)
-        std::optional<EndBy> seen_end;       // a command change / a frame back seen (counts from kAnimMinFrames)
+        // design-forms-0433 F1: the form's animation while it plays.
+        std::optional<std::string> command;  // its first non-rest command (log only)
+        std::optional<float> last_frame;     // the frame read last call (log only)
+        bool left_rest = false;              // a non-rest command was seen since the ask
+        bool read = false;                   // the animation was read at least once (else "UNREAD")
     };
     // The end of the ability that plays, this frame (none: it plays on). Pure in `now` and the pad's animation read.
     static std::optional<EndBy> AnimEnd(Play& now, const Pad& pad, std::uint64_t frames);

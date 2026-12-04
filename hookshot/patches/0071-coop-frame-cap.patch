@@ -1,0 +1,97 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: coop-fetch <coop-fetch@localhost>
+Date: Fri, 4 Dec 2026 04:00:00 +0000
+Subject: [PATCH] Co-op frame cap: the local pace's lower-only hold
+
+A new last field of HosCoopApi, frame_cap(fps), for
+oot-remake-multiplayer's local pace (rows 436 + 83,
+reports/design-unfocus-436.md phase 2): while two to four games run on
+one PC, each game whose own cap is above 60 holds itself to 60, so the
+window in front cannot take the PC with a 90-240 or uncapped rate and
+leave the windows behind uneven leftovers.
+- host/nn_vi.c: hos_vi_coop_cap stores the hold; fps_refresh takes
+  min(hold, the game's own cap) at each present. It can only LOWER the
+  row's or HOS_FPS_MAX's cap (a 30 stays 30), it is never written to
+  the options file, and 0 gives the game's own cap back. The movie rule
+  and the "vi: frame rate cap" lines then work for a held game as for
+  any 60 game.
+- host/hos_coop_api.h: int (*frame_cap)(int fps), after setting_set
+  (the module checks api->size covers it; an older module never calls
+  it).
+- host/coop_bridge.c: bridge_frame_cap hands it to nn_vi.c.
+---
+ host/coop_bridge.c  | 7 +++++++
+ host/hos_coop_api.h | 4 ++++
+ host/nn_vi.c        | 9 ++++++++-
+ 3 files changed, 19 insertions(+), 1 deletion(-)
+
+diff --git a/host/coop_bridge.c b/host/coop_bridge.c
+index f8f0eef6..1673350e 100644
+--- a/host/coop_bridge.c
++++ b/host/coop_bridge.c
+@@ -118,6 +118,12 @@ int rx_control_setting_set(const char *key, int value, HosControlSetting *out);
+ _Static_assert(sizeof(HosCoopSetting) == sizeof(HosControlSetting), "HosCoopSetting is HosControlSetting's fields");
+ _Static_assert(offsetof(HosCoopSetting, value) == offsetof(HosControlSetting, value), "HosCoopSetting.value");
+ _Static_assert(offsetof(HosCoopSetting, fixed) == offsetof(HosControlSetting, fixed), "HosCoopSetting.fixed");
++/* (co-op, rows 436 + 83: the local pace's hold, host/nn_vi.c; lower only, never saved) */
++void hos_vi_coop_cap(int fps);
++static int bridge_frame_cap(int fps) {
++    hos_vi_coop_cap(fps);
++    return 1;
++}
+ static void setting_copy(HosCoopSetting *to, const HosControlSetting *from) {
+     memcpy(to->key, from->key, sizeof to->key), memcpy(to->name, from->name, sizeof to->name);
+     memcpy(to->text, from->text, sizeof to->text), memcpy(to->tab, from->tab, sizeof to->tab);
+@@ -224,6 +230,7 @@ static void load(void) {
+     api.key_down = bridge_key_down;
+     api.scratch = bridge_scratch;
+     api.setting = bridge_setting, api.setting_set = bridge_setting_set;
++    api.frame_cap = bridge_frame_cap;
+     if (!start(&api)) {
+         hos_log("coop: the module stays off");
+         __atomic_store_n(&state, 3, __ATOMIC_RELEASE);
+diff --git a/host/hos_coop_api.h b/host/hos_coop_api.h
+index c45382fc..1b621e18 100644
+--- a/host/hos_coop_api.h
++++ b/host/hos_coop_api.h
+@@ -73,6 +73,10 @@ typedef struct HosCoopApi {
+        after when not 0. Any thread. */
+     int (*setting)(int index, HosCoopSetting *out);
+     int (*setting_set)(const char *key, int value, HosCoopSetting *out);
++    /* Added with the local pace (check size covers it; rows 436 + 83): holds this game's frame rate to at most `fps`
++       (host/nn_vi.c hos_vi_coop_cap) until called again; 0 gives back the game's own cap. Only ever LOWERS the cap the
++       Insert menu's row or HOS_FPS_MAX set (a 30 stays 30), applies at the next present and is never saved. 1. Any thread. */
++    int (*frame_cap)(int fps);
+ } HosCoopApi;
+ 
+ /* The module's exports (extern "C"). */
+diff --git a/host/nn_vi.c b/host/nn_vi.c
+index b1a9efb2..52079a6e 100644
+--- a/host/nn_vi.c
++++ b/host/nn_vi.c
+@@ -158,6 +158,11 @@ enum { FPS_UNCAPPED = 1000, FPS_MOVIE = 240 };   /* (FPS_MOVIE: the pacing while
+ static volatile uint64_t movie_seen_at;
+ static const int64_t MOVIE_STALE_NS = 250000000LL;   /* (a quarter second: three 60 fps frames of grace) */
+ static volatile int fps_now;   /* (the cap this present runs at, 0 before the first: fps_refresh) */
++/* (co-op, rows 436 + 83: the cap the co-op module holds this game to while another game runs on the same PC, 0 none.
++   Set by hos_vi_coop_cap (coop_bridge.c, HosCoopApi.frame_cap), read by fps_refresh at each present; it can only LOWER
++   the game's own cap (the row or HOS_FPS_MAX), never raise it, and it is never saved) */
++static volatile int coop_cap;
++void hos_vi_coop_cap(int fps) { coop_cap = fps < 0 ? 0 : fps; }
+ static int fps_of(int want) { return want == 30 ? 30 : want > 60 ? (want > FPS_UNCAPPED ? FPS_UNCAPPED : want) : 60; }
+ static void fps_refresh(void) {
+     /* (the Insert menu's Frame rate cap, frame_rate_cap=: 0 the console's 60, then 90, 120, 144, 165, 240, 6 Uncapped, -1 the 30 FPS cap; a value
+@@ -180,7 +185,9 @@ static void fps_refresh(void) {
+         }
+     }
+     const int i = env ? 0 : rx_option(HOS_OPT_FPS_CAP, start);
+-    const int row = env ? env : fps_of(i == -1 ? 30 : caps[i >= 0 && i < CAPS ? i : 0]);
++    const int today = env ? env : fps_of(i == -1 ? 30 : caps[i >= 0 && i < CAPS ? i : 0]);
++    const int hold = coop_cap;   /* (co-op: lower only, above) */
++    const int row = hold && fps_of(hold) < today ? fps_of(hold) : today;
+     int v = row;
+     /* (issue #73: while a movie's player is updating, pace at FPS_MOVIE even at the console's cap: its pictures come one
+        per update and the updates follow the frame loop, so a 60 fps loop undersupplies a 59.95-picture-second movie.
+-- 
+2.56.0.windows.4
+

@@ -193,6 +193,7 @@ TEST_CASE("hookshot: patch 0032 hands the module the Insert menu's settings, the
     // The module's table reads them only when the exe's table is that long (an older Hookshot goes without).
     static_assert(offsetof(HosCoopApi, setting) > offsetof(HosCoopApi, scratch));
     static_assert(offsetof(HosCoopApi, setting_set) > offsetof(HosCoopApi, setting));
+    static_assert(offsetof(HosCoopApi, frame_cap) > offsetof(HosCoopApi, setting_set));   // patch 0071: the last field
     static_assert(sizeof(HosCoopSetting) == 32 + 48 + 64 + 16 + 6 * sizeof(int));
 }
 

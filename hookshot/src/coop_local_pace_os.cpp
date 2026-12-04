@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The local pace's OS side (coop_local_pace.h, design-unfocus-436 phase 1): the block the games of this PC share, this
-// game's slot in it, the frame count, this game's own cap, and the log lines. Phase 1 sets no cap: it says what it
-// would do. Windows only; elsewhere every game is alone (phase 4: the POSIX form).
+// game's slot in it, the frame count, this game's own cap, the hold (phase 2: HosCoopApi.frame_cap, patch 0071) and the
+// log lines. Windows only; elsewhere every game is alone (phase 4: the POSIX form).
 #include "coop_local_pace.h"
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <optional>
 #include <string>
 
 #include "common/logging.h"
+#include "hos_coop_api.h"
 #include "coop_longshot_settings.h"
 #include "coop_window_brand.h"
 
@@ -19,6 +21,24 @@
 #endif
 
 namespace CoopLocalPace {
+
+namespace {
+
+std::atomic<const HosCoopApi*> g_api{nullptr};
+
+// The game hands frame_cap (patch 0071): the form of coop_longshot_settings.cpp Available(). (Windows only until
+// phase 4.)
+[[maybe_unused]] bool CapAvailable() {
+    const HosCoopApi* api = g_api.load();
+    return api != nullptr && api->size >= offsetof(HosCoopApi, frame_cap) + sizeof(api->frame_cap) &&
+           api->frame_cap != nullptr;
+}
+
+}  // namespace
+
+void Init(const HosCoopApi* api) {
+    g_api = api;
+}
 
 #ifdef _WIN32
 namespace {
@@ -132,15 +152,57 @@ int ReadOwnCap() {
     return row ? OwnCap(nullptr, &*row) : 60;
 }
 
+// LICHII_COOP_LOCAL_PACE=off (the kit's coop-options.ini line, made the env by coop_title.cpp ApplyKitOptions at
+// start): read at each window, never cached, so no call order has to be proven.
 bool Off() {
-    static const bool off = [] {
-        const char* v = std::getenv("LICHII_COOP_LOCAL_PACE");
-        if (v == nullptr) return false;
-        std::string s(v);
-        for (char& c : s) c = static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
-        return s == "0" || s == "no" || s == "off" || s == "false";
+    const char* v = std::getenv("LICHII_COOP_LOCAL_PACE");
+    if (v == nullptr) return false;
+    std::string s(v);
+    for (char& c : s) c = static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
+    return s == "0" || s == "no" || s == "off" || s == "false";
+}
+
+// The leaf of a process image path, lower case ("C:\...\longshot.exe" -> "longshot.exe").
+std::wstring Leaf(const wchar_t* path, DWORD n) {
+    DWORD start = 0;
+    for (DWORD i = 0; i < n; ++i) {
+        if (path[i] == L'\\' || path[i] == L'/') start = i + 1;
+    }
+    std::wstring out(path + start, path + n);
+    for (wchar_t& c : out) c = static_cast<wchar_t>(c >= L'A' && c <= L'Z' ? c - L'A' + L'a' : c);
+    return out;
+}
+const std::wstring& OurLeaf() {
+    static const std::wstring leaf = [] {
+        wchar_t path[MAX_PATH] = {};
+        const DWORD n = GetModuleFileNameW(nullptr, path, MAX_PATH);
+        return Leaf(path, n);
     }();
-    return off;
+    return leaf;
+}
+
+// Another game's process still runs (a slot with a stale heartbeat only, once a window): it exists, has not exited and
+// runs our image (a reused pid of another program is not a game). Refused or gone: not running (the heartbeat alone
+// decides, as in phase 1).
+bool Running(std::uint32_t pid) {
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (h == nullptr) return false;
+    DWORD code = 0;
+    bool alive = GetExitCodeProcess(h, &code) && code == STILL_ACTIVE;
+    if (alive) {
+        wchar_t path[MAX_PATH] = {};
+        DWORD n = MAX_PATH;
+        alive = QueryFullProcessImageNameW(h, 0, path, &n) && Leaf(path, n) == OurLeaf();
+    }
+    CloseHandle(h);
+    return alive;
+}
+
+// A slot as read now, with `running` asked for another game's stale slot.
+Sample ReadLive(const Slot& s, std::uint64_t now, std::uint32_t my_pid, const Tuning& t) {
+    Sample out = Read(s);
+    if (out.pid != 0 && out.pid != my_pid && !Fresh(out, now, t)) out.running = Running(out.pid) ? 1 : 0;
+    return out;
 }
 
 std::atomic<std::uint32_t> g_frames{0};
@@ -151,7 +213,8 @@ void Window(bool (*in_play)()) {
     static std::uint64_t window_start = 0;
     static int slot = -2;   // -2: not claimed yet, -1: no free slot (logged once)
     static LogClock clock;
-    static int would = 0;
+    static Hold hold;
+    static bool cap_checked = false;
     const std::uint64_t now = GetTickCount64();
     if (window_start == 0) {
         window_start = now;
@@ -167,7 +230,7 @@ void Window(bool (*in_play)()) {
     const std::uint32_t pid = GetCurrentProcessId();
     if (slot == -2) {
         slot = Claim(
-            kSlots, pid, now, [block](int i) { return Read(block[i]); },
+            kSlots, pid, now, [block, now, pid](int i) { return ReadLive(block[i], now, pid, tuning); },
             [block](int i, std::uint32_t expected, std::uint32_t mine) {
                 return InterlockedCompareExchange(&block[i].pid, static_cast<LONG>(mine), static_cast<LONG>(expected)) ==
                        static_cast<LONG>(expected);
@@ -198,16 +261,24 @@ void Window(bool (*in_play)()) {
     mine.beat_ms = static_cast<LONG64>(now);
 
     Sample all[kSlots];
-    for (int i = 0; i < kSlots; ++i) all[i] = Read(block[i]);
+    for (int i = 0; i < kSlots; ++i) all[i] = ReadLive(block[i], now, pid, tuning);
     const int others = Others(now, all, kSlots, pid, tuning);
     if (LineDue(clock, others + 1, now, tuning)) {
         LOG_INFO(Core, "{}", LogLine(now, all, kSlots, me, tuning));
     }
-    const int cap = CapFor(others, me.own_cap, Off(), tuning);
-    if (cap != 0 && cap != would) {
-        LOG_INFO(Core, "{}", WouldLine(cap, me.own_cap));
+    if (!cap_checked) {
+        cap_checked = true;
+        if (!CapAvailable()) {
+            LOG_INFO(Core, "coop: local pace: this game cannot be held to {} (its Hookshot has no frame cap call): it only "
+                           "marks itself", tuning.common_cap);
+        }
     }
-    would = cap;
+    if (!CapAvailable()) return;
+    const bool off = Off();
+    const int n = NextCall(hold, CapFor(others, me.own_cap, off, tuning));
+    if (n == -1) return;
+    g_api.load()->frame_cap(n);
+    LOG_INFO(Core, "{}", n != 0 ? HoldLine(n, me.own_cap) : BackLine(me.own_cap, others, off, tuning));
 }
 
 }  // namespace

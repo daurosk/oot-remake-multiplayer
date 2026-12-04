@@ -53,7 +53,7 @@ struct Kind {
     bool explodes;
     bool flies;
 };
-constexpr std::array<Kind, 10> kKinds{{
+constexpr std::array<Kind, 11> kKinds{{
     {"Item_Bomb", true, true},
     {"Item_Bombchu", true, true},
     {"Item_DekuNut", false, true},
@@ -65,6 +65,10 @@ constexpr std::array<Kind, 10> kKinds{{
     // Issue 151: a cast lure (always a stand-in, see StandInOnly).
     {"Weapon_Lure", false, true},
     {"Weapon_SinkingLure", false, true},
+    // design-farore-puppet: Farore's Wind's point (our WarpMgr's actor). Flies = the server's projectile flag:
+    // nobody else may own it, gone with its owner. No stand-in: the copy is the game's own actor, whose ELink user
+    // plays the steady marker by itself (its always-trigger).
+    {"FaroreWindWarpPoint", false, true},
 }};
 
 const Kind* Find(std::string_view name) {
@@ -172,6 +176,15 @@ bool Flies(std::string_view name) {
     const Kind* k = Find(name);
     return (k != nullptr && k->flies) || CoopEnemyShots::IsEnemyShot(name);
 }
+bool OwnMade(std::string_view name) {
+    return name == "FaroreWindWarpPoint";
+}
+std::string_view OwnMadeEffect(std::string_view actor, std::uint8_t flags) {
+    if (!OwnMade(actor) || (flags & proto::object_spawn::settled) != 0) {
+        return {};
+    }
+    return (flags & proto::object_spawn::arrived) != 0 ? "Farore_WarpMarker_Arrive" : "Farore_WarpMarker_Set";
+}
 bool IsBombFlower(std::string_view name) {
     return name.starts_with("Obj_BombFlower_A_0") || name.starts_with("Obj_BombFlower_Fruit");
 }
@@ -226,6 +239,7 @@ void Sync::Reset() {
     scene_.clear();
     first_walk_ = true;
     old_.clear();
+    first_own_.clear();
     mine_.clear();
     copies_.clear();
     copy_addresses_.clear();
@@ -289,6 +303,7 @@ void Sync::Apply(std::uint64_t now_us) {
             r.held_path.Add({s->state.time.server_time_us, *s->state.position, {}});
             r.animation = s->state.animation;
             r.animation_at = s->state.time.server_time_us;
+            r.effect = std::string(OwnMadeEffect(s->actor, s->flags));  // design-farore-puppet: played once
             copies_.emplace(s->id, std::move(r));
         } else if (const auto* p = std::get_if<proto::ObjectSample>(&m)) {
             auto it = copies_.find(p->id);
@@ -352,6 +367,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
     decided_.clear();
     blow_own_.clear();
     bomb_notes_.clear();
+    own_notes_.clear();
     if (bomb_share_) {
         Bombs(self, now_us, send);  // phase 2: may doom one of ours (handed on)
     }
@@ -399,7 +415,35 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         on_list.insert(s.address);
     }
     if (first_walk_) {
-        old_ = on_list;  // already there when we came: not made by anyone now
+        // Already there when we came: not made by anyone now. design-farore-puppet: but an OwnMade actor that is
+        // not one of our copies (the sync's own, or after a Reset in the same scene the director's live ones) is
+        // our own game's: ours, sent as already there (settled) or as where our Link came out of a warp (arrived).
+        std::set<std::uint64_t> live_copies;
+        for (const auto& [key, address] : copies_live) {
+            if (address != 0) {
+                live_copies.insert(address);
+            }
+        }
+        old_.clear();
+        for (const Seen& s : seen) {
+            if (!OwnMade(s.name) || copy_addresses_.count(s.address) != 0 || live_copies.count(s.address) != 0) {
+                old_.insert(s.address);
+                continue;
+            }
+            const bool near = link_ && Finite(*link_) && Finite(s.position);
+            const float away = near ? Distance(*link_, s.position) : -1.0f;
+            const bool arrived = near && away <= kArrivedAtLinkM;
+            first_own_[s.address] = arrived ? proto::object_spawn::arrived : proto::object_spawn::settled;
+            char line[160];
+            if (near) {
+                std::snprintf(line, sizeof(line), "%s at the first walk, our Link %.1f m away: %s", s.name.c_str(),
+                              double(away), arrived ? "arrived" : "settled");
+            } else {
+                std::snprintf(line, sizeof(line), "%s at the first walk, our Link not known: settled",
+                              s.name.c_str());
+            }
+            own_notes_.emplace_back(line);
+        }
         first_walk_ = false;
     }
 
@@ -635,6 +679,10 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         out.id = m.id;
         out.actor = s.name;
         out.flags = Flies(s.name) ? proto::object_spawn::projectile : 0;
+        if (const auto first = first_own_.find(s.address); first != first_own_.end()) {
+            out.flags |= first->second;  // design-farore-puppet: was there at the first walk (else: just set)
+            first_own_.erase(first);
+        }
         out.state.time = {now_us, 0};
         out.state.position = s.position;
         out.state.velocity = Vec3{};
@@ -733,6 +781,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
     }
     // Addresses the game may give to a new actor later.
     std::erase_if(old_, [&](std::uint64_t a) { return on_list.count(a) == 0; });
+    std::erase_if(first_own_, [&](const auto& f) { return on_list.count(f.first) == 0; });
     std::erase_if(copy_addresses_, [&](std::uint64_t a) { return on_list.count(a) == 0; });
     std::erase_if(local_, [&](const auto& l) {
         return on_list.count(l.first) == 0 || copy_addresses_.count(l.first) != 0;
@@ -2607,6 +2656,9 @@ public:
         TheDirector().SetBlowOwn(sync_.BlowOwn());
         for (const auto& note : sync_.BombNotes()) {
             LOG_INFO(Core, "coop: bombs: {}", note);
+        }
+        for (const auto& note : sync_.OwnNotes()) {
+            LOG_INFO(Core, "coop: spawn: {}", note);  // design-farore-puppet (Not proven 4)
         }
         if (const auto held = std::make_pair(sync_.HeldMine(), sync_.HeldCopies()); held != logged_held_) {
             LOG_INFO(Core, "coop: shots: bombs held: {} of ours, {} copies in other players' hands",

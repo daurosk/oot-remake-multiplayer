@@ -2777,3 +2777,150 @@ TEST_CASE("spawn: row 390: only a bomb's copy is blown on the owner's fuse, a bo
         CHECK(static_cast<bool>(sp.state.fuse) == (sp.actor == "Item_Bomb"));
     }
 }
+
+// design-farore-puppet: Farore's Wind's point (FaroreWindWarpPoint) is a shared actor of the spawn sync.
+namespace {
+const std::string kPoint = "FaroreWindWarpPoint";
+
+proto::ObjectSpawn PointSpawn(std::uint8_t flags, std::string actor = kPoint) {
+    proto::ObjectSpawn spawn;
+    spawn.id = {proto::ObjectKind::made, 1, 91};
+    spawn.actor = std::move(actor);
+    spawn.flags = flags;
+    spawn.state.time = {4'990'000, 0};
+    spawn.state.position = proto::Vec3{10.0f, 1.0f, 2.0f};
+    spawn.state.velocity = proto::Vec3{0.0f, 0.0f, 0.0f};
+    return spawn;
+}
+
+// The copy a received spawn becomes, one walk later.
+Copy CopyOf(const proto::ObjectSpawn& spawn) {
+    CoopSpawn::Sync sync;
+    std::vector<proto::Message> send;
+    std::vector<Copy> copies;
+    const std::map<std::uint64_t, std::uint64_t> none;
+    sync.Tick(kScene, 2, 5'000'000, {}, none, send, copies);
+    sync.Receive(Wire(spawn, 1));
+    sync.Tick(kScene, 2, 5'033'000, {}, none, send, copies);
+    REQUIRE(copies.size() == 1);
+    return copies[0];
+}
+
+// What our first walk of a scene sends for the actors on it, our Link at `link` (none: not known).
+std::vector<proto::ObjectSpawn> FirstWalk(const std::vector<Seen>& seen, std::optional<proto::Vec3> link,
+                                          const std::map<std::uint64_t, std::uint64_t>& live = {}) {
+    CoopSpawn::Sync sync;
+    std::vector<proto::Message> send;
+    std::vector<Copy> copies;
+    sync.SetLink(link);
+    sync.Tick(kScene, 1, 1'000'000, seen, live, send, copies);
+    return Of<proto::ObjectSpawn>(send);
+}
+}  // namespace
+
+TEST_CASE("farore point: shared, own-made, sent with the projectile bit") {
+    CHECK(CoopSpawn::IsShared(kPoint));
+    CHECK(CoopSpawn::Flies(kPoint));
+    CHECK_FALSE(CoopSpawn::Explodes(kPoint));
+    CHECK(CoopSpawn::OwnMade(kPoint));
+    CHECK_FALSE(CoopSpawn::OwnMade("Item_Bomb"));
+    CHECK(CoopSpawn::StandIn(kPoint).empty());
+    CHECK(CoopSpawn::HeldStandIn(kPoint).empty());
+    CHECK(CoopSpawn::EffectStandIn(kPoint).empty());
+    CHECK_FALSE(CoopSpawn::StandInOnly(kPoint));
+}
+
+TEST_CASE("farore point: on the first walk it is sent as already there, another shared actor is not") {
+    const auto spawns = FirstWalk({Made(0x5000, 0.0f), Made(0x6000, 20.0f, kPoint)}, std::nullopt);
+    REQUIRE(spawns.size() == 1);
+    CHECK(spawns[0].actor == kPoint);
+    CHECK(spawns[0].flags == (proto::object_spawn::projectile | proto::object_spawn::settled));
+    CHECK((*spawns[0].state.position)[0] == doctest::Approx(20.0f));
+}
+
+TEST_CASE("farore point: at the first walk beside our Link it is where we came out of a warp") {
+    // Made() puts it at (x, 1, 2).
+    const auto near = FirstWalk({Made(0x6000, 2.0f, kPoint)}, proto::Vec3{0.0f, 1.0f, 2.0f});
+    REQUIRE(near.size() == 1);
+    CHECK(near[0].flags == (proto::object_spawn::projectile | proto::object_spawn::arrived));
+    const auto far = FirstWalk({Made(0x6000, 5.0f, kPoint)}, proto::Vec3{0.0f, 1.0f, 2.0f});
+    REQUIRE(far.size() == 1);
+    CHECK(far[0].flags == (proto::object_spawn::projectile | proto::object_spawn::settled));
+}
+
+TEST_CASE("farore point: first seen on a later walk it is just set (neither bit)") {
+    CoopSpawn::Sync sync;
+    std::vector<proto::Message> send;
+    std::vector<Copy> copies;
+    const std::map<std::uint64_t, std::uint64_t> none;
+    sync.SetLink(proto::Vec3{0.0f, 1.0f, 2.0f});
+    sync.Tick(kScene, 1, 1'000'000, {}, none, send, copies);
+    sync.Tick(kScene, 1, 1'033'000, {Made(0x6000, 1.0f, kPoint)}, none, send, copies);
+    const auto spawns = Of<proto::ObjectSpawn>(send);
+    REQUIRE(spawns.size() == 1);
+    CHECK(spawns[0].flags == proto::object_spawn::projectile);
+    // Still: sampled every half second, never sent again as new.
+    send.clear();
+    sync.Tick(kScene, 1, 1'600'000, {Made(0x6000, 1.0f, kPoint)}, none, send, copies);
+    CHECK(Of<proto::ObjectSpawn>(send).empty());
+    CHECK(Of<proto::ObjectSample>(send).size() == 1);
+}
+
+TEST_CASE("farore point: a copy the director still has after a reset is not taken for ours") {
+    const std::map<std::uint64_t, std::uint64_t> live{{7, 0x6000}};
+    CHECK(FirstWalk({Made(0x6000, 20.0f, kPoint)}, std::nullopt, live).empty());
+    // The same scene again after a reset: the sync's own copy set is empty, the director's word is enough.
+    CoopSpawn::Sync sync;
+    std::vector<proto::Message> send;
+    std::vector<Copy> copies;
+    sync.Tick(kScene, 1, 1'000'000, {}, {}, send, copies);
+    sync.Reset();
+    sync.Tick(kScene, 1, 1'033'000, {Made(0x6000, 20.0f, kPoint), Made(0x7000, 30.0f, kPoint)}, live, send, copies);
+    const auto spawns = Of<proto::ObjectSpawn>(send);
+    REQUIRE(spawns.size() == 1);
+    CHECK((*spawns[0].state.position)[0] == doctest::Approx(30.0f));
+}
+
+TEST_CASE("farore point: the copy plays the set or arrive flash once, none when already there") {
+    using namespace proto::object_spawn;
+    CHECK(CopyOf(PointSpawn(projectile)).effect == "Farore_WarpMarker_Set");
+    CHECK(CopyOf(PointSpawn(projectile | arrived)).effect == "Farore_WarpMarker_Arrive");
+    CHECK(CopyOf(PointSpawn(projectile | settled)).effect.empty());
+    CHECK(CopyOf(PointSpawn(projectile | settled | arrived)).effect.empty());
+    const Copy point = CopyOf(PointSpawn(projectile));
+    CHECK(point.actor == kPoint);
+    CHECK(point.act == Act::show);
+    CHECK(point.sound.empty());
+    // The bits on any other shared actor change nothing.
+    CHECK(CopyOf(PointSpawn(projectile, "Item_Bomb")).effect.empty());
+    CHECK(CopyOf(PointSpawn(projectile | arrived, "Item_Bomb")).effect.empty());
+    CHECK(CoopSpawn::OwnMadeEffect("Item_Bomb", 0).empty());
+}
+
+TEST_CASE("farore point: the owner's remove deletes the copy") {
+    CoopSpawn::Sync sync;
+    std::vector<proto::Message> send;
+    std::vector<Copy> copies;
+    const std::map<std::uint64_t, std::uint64_t> none;
+    std::uint64_t now = 5'000'000;
+    sync.Tick(kScene, 2, now, {}, none, send, copies);
+    const auto spawn = PointSpawn(proto::object_spawn::projectile | proto::object_spawn::settled);
+    sync.Receive(Wire(spawn, 1));
+    now += 33 * kMs;
+    sync.Tick(kScene, 2, now, {}, none, send, copies);
+    REQUIRE(copies.size() == 1);
+    proto::ObjectRemove remove;
+    remove.id = spawn.id;
+    remove.reason = proto::RemoveReason::gone;
+    remove.position = {10.0f, 1.0f, 2.0f};
+    sync.Receive(Wire(remove, 1));
+    bool removed = false;
+    for (int i = 0; i < 30 && !removed; ++i) {
+        copies.clear();
+        now += 33 * kMs;
+        sync.Tick(kScene, 2, now, {}, none, send, copies);
+        removed = copies.empty() || copies[0].act == Act::remove;
+    }
+    CHECK(removed);
+    CHECK(Of<proto::ObjectSpawn>(send).empty());  // never sent back
+}

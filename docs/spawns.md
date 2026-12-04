@@ -11,6 +11,9 @@ Turn it on with `LICHII_COOP_SPAWN=1`. That also patches the svc cave; the spawn
 | `Item_Bomb`, `Item_Bombchu` | explodes (life set to 0); a held bomb is the stand-in `CoopShot_Bomb` until thrown (issue 169) | yes (two-game tests, 2026-11-11) |
 | `Shootable_DekuSeed`, `Item_DekuNut` | is deleted | names seen ([objects.md](objects.md)) |
 | `NormalArrow`, `Weapon_Boomerang`, `Shootable_Hook`, `Shootable_HookLong` | is deleted | names from the data files |
+| `FaroreWindWarpPoint` (Farore's Wind's point; design-farore-puppet) | is deleted | not yet (owner check) |
+
+**Farore's Wind's point.** The caster's own game's point (made by its `WarpMgr`, never placed in a scene, never made for another player's Player) is a shared actor with the projectile flag (nobody else owns it; the server removes it when its caster leaves the scene). The copy is the game's own `FaroreWindWarpPoint` (no stand-in): its ELink user's always-trigger plays the steady marker by itself. `CoopSpawn::OwnMade` makes the first walk of a scene keep it as ours (not "already there"), unless it is one of our copies (the sync's, or the director's live ones after a reset). The spawn's flags say which flash the copy plays once (`Copy::effect`): none = just set (`Farore_WarpMarker_Set`), `arrived` (bit 2: at the first walk within 3 m of our Link, `Sync::kArrivedAtLinkM`) = `Farore_WarpMarker_Arrive`, `settled` (bit 1: at the first walk farther away or Link not known; also added by the server to every spawn it sends again) = no flash. Log: `coop: spawn: FaroreWindWarpPoint at the first walk, our Link N m away: arrived|settled`.
 
 ## How
 

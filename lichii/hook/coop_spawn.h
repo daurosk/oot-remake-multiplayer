@@ -63,6 +63,13 @@ inline bool IsReturnShot(std::string_view name) {
 bool IsShared(std::string_view name);
 bool Explodes(std::string_view name);
 bool Flies(std::string_view name);  // shot or thrown: the projectile flag
+// design-farore-puppet: an actor only our own game's code makes (FaroreWindWarpPoint: our WarpMgr's point, never
+// placed in a scene, never made for another player's Player). Seen at the first walk of a scene it is still ours
+// (sent with object_spawn::settled or arrived), never taken for an old one.
+bool OwnMade(std::string_view name);
+// The ELink key a copy of an OwnMade spawn plays once, from the spawn's flags: none = just set
+// (Farore_WarpMarker_Set), arrived = Farore_WarpMarker_Arrive, settled = nothing. Empty for any other actor.
+std::string_view OwnMadeEffect(std::string_view actor, std::uint8_t flags);
 // Row 332: a bomb flower's fruit (Obj_BombFlower_A_01..04 and the Death Mountain trail's
 // Obj_BombFlower_Fruit_For_Break_*: each pack's own LiftableParam Obj_BombFlower_Fruit, AS
 // Obj_BombFlower_A_01/03 with Lifted, Thrown, Bomb_Blink, Explode, Regrow). The fruit is the placed
@@ -167,6 +174,9 @@ public:
     static constexpr std::uint64_t kCopyLifeUs = 20'000'000; // no remove came: dropped
     static constexpr float kClaimDistance = 1.5f;            // a fresh copy found on the list
     static constexpr unsigned kGoneWalks = 2;
+    // design-farore-puppet (Not proven 4): an OwnMade point at a scene's first walk within this of our Link is
+    // where we came out of a warp (arrived), farther or Link unknown: it was already there (settled).
+    static constexpr float kArrivedAtLinkM = 3.0f;
     // Phase 2: walks a copy made ours is offered to the director to let go.
     static constexpr unsigned kReleaseWalks = 30;
     static constexpr std::uint64_t kExplodeMinUs = CoopProjectiles::kExplodeMinUs;
@@ -204,6 +214,8 @@ public:
     const std::vector<Doomed>& BlowOwn() const { return blow_own_; }
     // What the bomb share did in the last Tick, one line each (for the log).
     const std::vector<std::string>& BombNotes() const { return bomb_notes_; }
+    // design-farore-puppet: our OwnMade actors judged at a scene's first walk in the last Tick (for the log).
+    const std::vector<std::string>& OwnNotes() const { return own_notes_; }
 
     // Projectile copies get the game's setter after each place write
     // (Copy::setter). LICHII_COOP_SHOTS_SETTER=0 turns it off.
@@ -531,6 +543,10 @@ private:
     CoopBombShare::Announce announce_;
     std::vector<Doomed> blow_own_;
     std::vector<std::string> bomb_notes_;
+    // design-farore-puppet: our OwnMade actors on a scene's first walk (address -> the spawn's settled/arrived
+    // bit), used when the spawn is made.
+    std::map<std::uint64_t, std::uint8_t> first_own_;
+    std::vector<std::string> own_notes_;
     // Copies made ours: the director is told to let go of the actor (Act::
     // release) until it has (key to walks asked).
     std::map<std::uint64_t, unsigned> releasing_;

@@ -1849,7 +1849,9 @@ void Session::replay_spawns(ConnectionId id, const Connection& c) {
     if (owner == connections_.end()) continue;
     const std::uint8_t number = owner->second.number;
     send(id, kChannelOwnership,
-         ObjectSpawn{number, oid, o.actor, o.spawn_flags, o.last_state.value_or(ObjectState{})});
+         ObjectSpawn{number, oid, o.actor,
+                     static_cast<std::uint8_t>(o.spawn_flags | object_spawn::settled),  // not new for them
+                     o.last_state.value_or(ObjectState{})});
     // A spawn implies the maker (or the sender) at epoch 0; say so when it
     // is otherwise.
     if (o.epoch != 0 || (o.made && number != oid.maker)) {

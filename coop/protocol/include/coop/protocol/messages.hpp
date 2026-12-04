@@ -1502,6 +1502,12 @@ struct HandoverState {
 
 namespace object_spawn {
 inline constexpr std::uint8_t projectile = 1u << 0;
+// design-farore-puppet: read only for FaroreWindWarpPoint. settled = it was
+// already there (no flash; the server adds it to every spawn it sends again),
+// arrived = its maker came out of a warp at it (the arrive flash). Neither =
+// just set (the set flash).
+inline constexpr std::uint8_t settled = 1u << 1;
+inline constexpr std::uint8_t arrived = 1u << 2;
 }  // namespace object_spawn
 
 // OBJECT_SPAWN: the maker made it (kind made, maker = the sender's number).

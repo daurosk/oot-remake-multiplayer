@@ -899,8 +899,7 @@ TEST_CASE("mods: coop-mods.applied is read again while another game's host write
         CHECK(a.pid == 31337);
     }
     SUBCASE("never valid: gives up after the retries, not valid") {
-        Put(file, "not an applied file
-");
+        Put(file, "not an applied file\n");
         const auto start = std::chrono::steady_clock::now();
         CHECK_FALSE(LoadApplied(t.root).valid);
         const auto took = std::chrono::steady_clock::now() - start;

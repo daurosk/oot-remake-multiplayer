@@ -48,6 +48,28 @@ TEST_CASE("form anchor: entity bodies off the Character layer and back (the laye
     CHECK(off.Back({}).empty());  // the body went: never a call on it
 }
 
+// design-forms-0433 F4 (row 476): our form's own entity bodies off the Player layer (bit 3); Link's instance unchanged.
+TEST_CASE("form anchor: forms-0433 F4, the form's entity bodies off the Player layer") {
+    static_assert(addr::kPlayerBit == 0x8);
+    static_assert((kHitOnlyPlayer & addr::kPlayerBit) != 0);
+    EntityOff form{addr::kPlayerBit};
+    CHECK(form.Bit() == addr::kPlayerBit);
+    const auto calls = form.Off({{0xa0, kHitOnlyPlayer, true}, {0xb0, kDefaultMask, true}, {0xc0, 0, true}});
+    REQUIRE(calls.size() == 2);
+    CHECK(calls[0] == EntityOff::Set{0xa0, 0x208000});
+    CHECK(calls[1] == EntityOff::Set{0xb0, 0x3ffff7});  // (the mask 0 body: none)
+    CHECK(form.Kept() == 2);
+    // Every frame: a mask the game wrote back is cleared again; one already off asks nothing.
+    CHECK(form.Off({{0xa0, 0x208000, true}}).empty());
+    REQUIRE(form.Off({{0xa0, kHitOnlyPlayer, true}}).size() == 1);
+    // Link's instance: still the Character bit only.
+    EntityOff link;
+    CHECK(link.Bit() == addr::kCharacterBit);
+    const auto l = link.Off({{0xa0, kHitOnlyPlayer, true}, {0xb0, kDefaultMask, true}});
+    REQUIRE(l.size() == 1);
+    CHECK(l[0] == EntityOff::Set{0xb0, 0x3fffef});
+}
+
 TEST_CASE("form anchor: the controller's Free move state is asked, kept and given back") {
     using Do = MoveState::Do;
     MoveState m;

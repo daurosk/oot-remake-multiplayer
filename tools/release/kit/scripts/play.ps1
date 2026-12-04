@@ -9,13 +9,16 @@
 # On every start it looks for a newer co-op release and, as auto_update in coop-options.ini
 # says, updates the kit (emulator included) and starts the new kit's play.ps1 with -NoUpdate.
 # Every later play.ps1 must accept -NoUpdate.
+#   -RestartOf <id>  (start.ps1) the game's menu restarted the game (rows 472 + 473, patch 0072): that old game has
+#                    closed; local co-op's players question is not asked (one game restarts). Passed on after an update.
 param(
     [string]$Mode = '',
     [string]$Server = '',
     [string]$Name = '',
     [string]$Port = '',
     [switch]$NoUpdate,
-    [switch]$Hookshot
+    [switch]$Hookshot,
+    [int]$RestartOf = 0
 )
 $ErrorActionPreference = 'Stop'
 # The marker the co-op module looks for: a game started without it (its own start file by hand) says in the chat to use
@@ -166,6 +169,7 @@ if (-not $NoUpdate -and (Test-Path $updater)) {
                     if ($pair[1]) { $next += $pair }
                 }
                 if ($Hookshot) { $next += '-Hookshot' }
+                if ($RestartOf -gt 0) { $next += @('-RestartOf', "$RestartOf") }
                 [void](Suspend-KitStartLog)   # (the new play.ps1 goes on in the start log)
                 & $ps @next -NoUpdate
                 exit $LASTEXITCODE
@@ -335,6 +339,8 @@ public static class KitNoActivate {
 # (LICHII_COOP_COLOR, which the pack step below puts on your own Link) among them. A file of the kit is passed
 # by its full path.
 function Set-KitOptionVariables {
+    # (a restart from the game's menu inherits the first start's option variables: taken away first, kit-paths.ps1)
+    Clear-KitOptionVariables
     $nativeOnce = Update-KitNativeOnce (Join-Path $kit 'coop-options.ini')   # (kit-paths.ps1: 0.13.2, once)
     if ($nativeOnce) { Write-Host $nativeOnce }
     $options = Read-KitOptions (Join-Path $kit 'coop-options.ini')
@@ -352,6 +358,7 @@ function Set-KitOptionVariables {
         }
         Write-Host "Option: $key=$value$tunicNote"
     }
+    Save-KitOptionKeys @($options.Keys)
 }
 if ($Mode -eq 'title') {
     if (-not $Hookshot) { Write-Host 'play.ps1 title is for the Longshot game (Play-OoT-Coop.bat).'; exit 1 }
@@ -666,7 +673,8 @@ if ($Hookshot) {
     # Local co-op (scripts\local-coop.ps1): 2 to 4 players on this PC, one game each, game 1 hosts, the others join it.
     # Asked only for the kit's own start (title mode), never in the autotest's kit mode.
     $localPlayers = 1
-    if ($Mode -eq 'title' -and -not $env:OOT_COOP_TEST_KIT) {
+    # (not at a restart from the game's menu: one game restarts, design-restart-472)
+    if ($Mode -eq 'title' -and -not $env:OOT_COOP_TEST_KIT -and $RestartOf -le 0) {
         . (Join-Path $PSScriptRoot 'local-coop.ps1')
         $localPlayers = Read-KitLocalPlayers $kit
     }

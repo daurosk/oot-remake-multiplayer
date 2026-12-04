@@ -26,7 +26,8 @@ builds a seed beside every other table already (coop_rando StageSizeTables). Whe
 `contents/` by name, e.g. "bestbuddy"), the other mods' entries go into the pack's table, our seeds' not: without
 them a file that mod made larger has no size the game accepts and the game aborts at the start (player report 101).
 A seed folder put in by hand (no `coop-rando.txt`: built with another OOTRR, or made on OOTRR's page) is a mod like
-any other here: merged when it wins, its entries taken when the pack wins.
+any other here: merged when it wins, its entries taken when the pack wins. So is a seed the kit kept as it is
+(`coop-seed-kept.txt`, row 474: it could not be built again on this PC, e.g. a host's seed copied by hand).
 
 The puppet pack's rows in RSDB tables (player report 144/145, merge_rows): before the size tables, each RSDB table the
 pack ships (ActorInfo, GameActorInfo) is merged the same way into the copy of the mod that wins it, our seeds too, and
@@ -185,6 +186,10 @@ def tables_of(path):
 
 
 SEED_MARK = "coop-rando.txt"  # in a seed the game built (coop_rando kPresetFile): a hand-put seed has none
+# Row 474: in a seed the kit KEPT as it is because it could not build it again on this PC (kit-paths.ps1
+# Update-KitRandoSeeds / build.sh: e.g. a host's tab seed copied by hand). Not built beside these tables, so it is
+# merged like a hand-put seed even though it has SEED_MARK.
+KEPT_MARK = "coop-seed-kept.txt"
 
 
 def is_ours(name, path):
@@ -192,7 +197,8 @@ def is_ours(name, path):
     top = fold(name).split("/", 1)[0]
     if top == CONTROL:
         return True
-    return top.startswith("randomizer-") and "/" not in fold(name) and os.path.isfile(os.path.join(path, SEED_MARK))
+    return (top.startswith("randomizer-") and "/" not in fold(name) and os.path.isfile(os.path.join(path, SEED_MARK))
+            and not os.path.isfile(os.path.join(path, KEPT_MARK)))
 
 
 def fnv64_bytes(data):

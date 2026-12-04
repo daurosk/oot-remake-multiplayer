@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The local pace (hookshot/src/coop_local_pace.h, rows 436 + 83, design-unfocus-436 phase 1): the logic without the OS,
+// The local pace (hookshot/src/coop_local_pace.h, rows 436 + 83, design-unfocus-436 phases 1, 2 and 4): the logic without the OS,
 // on a fake clock and a fake shared block.
 #include <doctest/doctest.h>
 
@@ -37,7 +37,7 @@ TEST_CASE("local pace: with another game only caps above 60 come down to 60") {
     CHECK(CapFor(1, 240, false) == 60);
     CHECK(CapFor(1, kUncapped, false) == 60);
     CHECK(CapFor(3, 144, false) == 60);
-    CHECK(CapFor(1, kUncapped, true) == 0);   // local_pace = off
+    CHECK(CapFor(1, kUncapped, true) == 0);   // LICHII_COOP_LOCAL_PACE=off
     // two games: one at 120, one at 30
     CHECK(CapFor(1, 120, false) == 60);
     CHECK(CapFor(1, 30, false) == 0);
@@ -141,5 +141,93 @@ TEST_CASE("local pace: the log lines' words") {
     CHECK(LogLine(5000, slots, kSlots, me) ==
           "coop: local pace: 2 games on this PC; this game 38.4 fps, own cap uncapped (window in front, not in play); "
           "slowest 38.4, fastest 120.0");
-    CHECK(WouldLine(60, 144) == "coop: local pace: would hold this game to 60 (own cap 144) while another game runs on this PC");
+    // Linux (phase 4): the window in front is unknown (front 2): no window words
+    me = Game(10, 5000, 384, 60, true, false);
+    me.front = 2;
+    slots[1] = Game(20, 5000, 598, 60, true, false);
+    slots[1].front = 2;
+    CHECK(LogLine(5000, slots, kSlots, me) ==
+          "coop: local pace: 2 games on this PC; this game 38.4 fps, own cap 60; slowest 38.4, fastest 59.8");
+    me.in_play = 0;
+    CHECK(LogLine(5000, slots, kSlots, me) ==
+          "coop: local pace: 2 games on this PC; this game 38.4 fps, own cap 60 (not in play); slowest 59.8, fastest 59.8");
+    CHECK(HoldLine(60, 144) == "coop: local pace: this game held to 60 (own cap 144) while another game runs on this PC");
+    CHECK(HoldLine(60, kUncapped) ==
+          "coop: local pace: this game held to 60 (own cap uncapped) while another game runs on this PC");
+    CHECK(BackLine(144, 0, false) == "coop: local pace: this game back to its own cap (144): no other game on this PC");
+    CHECK(BackLine(60, 1, false) == "coop: local pace: this game's own cap is now 60: nothing to hold");
+    CHECK(BackLine(30, 2, false) == "coop: local pace: this game's own cap is now 30: nothing to hold");
+    CHECK(BackLine(144, 1, true) == "coop: local pace: this game back to its own cap (144): LICHII_COOP_LOCAL_PACE=off");
+}
+
+// Phase 2 (design-unfocus-436): a game whose frames stopped (load, shader compile, minimized) still counts while its
+// process runs; only its exit or crash ends it.
+TEST_CASE("local pace: a stale heartbeat counts while the process runs") {
+    Sample slots[kSlots] = {Game(10, 20000), Game(20, 10000)};   // game 20: 10 s stale
+    slots[1].running = 1;
+    CHECK(Others(20000, slots, kSlots, 10) == 1);
+    CHECK(CapFor(Others(20000, slots, kSlots, 10), 144, false) == 60);
+    Hold h;
+    CHECK(NextCall(h, 60) == 60);
+    CHECK(NextCall(h, CapFor(Others(20000, slots, kSlots, 10), 144, false)) == -1);   // still held: no call
+    slots[1].running = 0;   // it exited
+    CHECK(Others(20000, slots, kSlots, 10) == 0);
+    CHECK(NextCall(h, CapFor(Others(20000, slots, kSlots, 10), 144, false)) == 0);    // one call with 0
+    CHECK(NextCall(h, CapFor(Others(20000, slots, kSlots, 10), 144, false)) == -1);
+}
+
+TEST_CASE("local pace: a stale slot is claimable only when its process is gone") {
+    Sample block[kSlots] = {Game(20, 1000)};
+    block[0].running = 1;
+    auto cas = [&block](int i, std::uint32_t expected, std::uint32_t mine) {
+        if (block[i].pid != expected) return false;
+        block[i].pid = mine;
+        return true;
+    };
+    auto live = [&block](int i) { return block[i]; };
+    CHECK(Claim(kSlots, 30, 20000, live, cas) == 1);   // 19 s stale but running: not taken
+    CHECK(block[0].pid == 20);
+    block[0].running = 0;
+    block[1] = Sample{};
+    CHECK(Claim(kSlots, 40, 20000, live, cas) == 0);   // stale and gone: taken
+    CHECK(block[0].pid == 40);
+}
+
+TEST_CASE("local pace: frame_cap is called only when the cap changes") {
+    // alone: never a call, whatever the own cap
+    {
+        Hold h;
+        for (int own : {30, 60, 144, kUncapped}) {
+            for (int i = 0; i < 20; ++i) CHECK(NextCall(h, CapFor(0, own, false)) == -1);
+        }
+    }
+    // own cap 60 or 30 with another game: never a call
+    {
+        Hold h;
+        for (int own : {30, 60}) {
+            for (int i = 0; i < 20; ++i) CHECK(NextCall(h, CapFor(1, own, false)) == -1);
+        }
+    }
+    // own 144: a second game appears -> 60 once; 20 more windows -> none; it exits -> 0 once
+    {
+        Hold h;
+        CHECK(NextCall(h, CapFor(0, 144, false)) == -1);
+        CHECK(NextCall(h, CapFor(1, 144, false)) == 60);
+        for (int i = 0; i < 20; ++i) CHECK(NextCall(h, CapFor(1, 144, false)) == -1);
+        CHECK(NextCall(h, CapFor(0, 144, false)) == 0);
+        CHECK(NextCall(h, CapFor(0, 144, false)) == -1);
+    }
+    // held at 60, the player lowers the row to 60 in play -> 0 once; raises it to 144 again -> 60 once
+    {
+        Hold h;
+        CHECK(NextCall(h, CapFor(1, 144, false)) == 60);
+        CHECK(NextCall(h, CapFor(1, 60, false)) == 0);
+        CHECK(NextCall(h, CapFor(1, 60, false)) == -1);
+        CHECK(NextCall(h, CapFor(1, 144, false)) == 60);
+    }
+    // off: never
+    {
+        Hold h;
+        for (int i = 0; i < 20; ++i) CHECK(NextCall(h, CapFor(1, kUncapped, true)) == -1);
+    }
 }

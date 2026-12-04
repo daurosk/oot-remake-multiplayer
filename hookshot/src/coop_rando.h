@@ -426,7 +426,8 @@ std::string NoSeedLine(std::string_view seed, std::string_view why);
 // What the tab and the chat say when the randomizer is switched (by the player, or the host's switch reaching a guest).
 // A seed plays only after a restart, and only from a new save (a save from before has the items of the plain game).
 std::string SwitchLine(bool on);
-// The chat line once the seed is ready to play (built, or switched on): restart now. Said again when this game joins
+// The chat line once the seed is ready to play (built, or switched on): reset now, naming the menu rows that do it (the
+// Mods tab's Reset game, Longshot's Gameplay Restart: both go through the kit's start file, rows 472 + 473). Said again when this game joins
 // a host and every kRepeat until the restart.
 std::string ReadyLine(std::string_view seed);
 // The chat line when a seed in use was made again for the size tables of now (the co-op puppets'): restart.

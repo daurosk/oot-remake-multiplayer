@@ -14,6 +14,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <functional>
 #include <map>
@@ -47,6 +48,10 @@ inline constexpr std::uint64_t kUserValues = 0x98;       // user -> s32 values, 
 inline constexpr std::uint64_t kNamesCount = 0x18, kNamesEntries = 0x20;
 inline constexpr std::uint64_t kNames2Count = 0x8, kNames2Entries = 0x10;
 inline constexpr std::uint64_t kEntryName = 0x8, kEntrySize = 0x10;
+// design-row481 P2-1: the Navi manager's target place, 3 floats (CoopNaviOverride::ManagerAt + this). Written each
+// frame from her target's position component (vec at +0x74), next to the target id at manager + 0xa78 (the same
+// object, x19): main+0x49886c..0x498878, dump c_026.cpp 21759-21761.
+inline constexpr std::uint64_t kManagerTargetPlace = 0xaf0;
 }  // namespace addr
 
 // The properties we copy, in the romfs XLinkPropertyTable's own names (UTF-8).
@@ -260,6 +265,46 @@ inline State WithTarget(State s, std::uint8_t target, const std::optional<std::a
     s.rel = rel;
     return s;
 }
+// design-row481 P2-1 (owner 12-04: his OWN Navi sits beside a player he Z-targets; cause not proven): once every
+// kEveryMs while our Navi's manager has a target (a player body or an enemy), one line: her place minus the manager's
+// target place (the game's own hover point) and, on a player, minus that player's body as shown here. It says whether
+// she is sideways of the game's hover point, and whether enemies differ. Nothing read (no Navi, no manager place):
+// nothing said. Plain logic; the reads are in coop_fairy.cpp ShareNaviState.
+class OwnLog {
+public:
+    static constexpr std::uint64_t kEveryMs = 1000;
+    using V3 = std::array<float, 3>;
+    std::optional<std::string> Line(std::uint64_t now_ms, const NaviLock& t, const std::optional<V3>& navi,
+                                    const std::optional<V3>& target_place, const std::optional<V3>& body) {
+        if (!t.manager || t.navi_id == kNoLock || !navi || !target_place || !Finite(*navi) || !Finite(*target_place)) {
+            return std::nullopt;
+        }
+        if (said_ && now_ms >= last_ms_ && now_ms - last_ms_ < kEveryMs) return std::nullopt;
+        said_ = true;
+        last_ms_ = now_ms;
+        std::string line = "coop: navi own: on " +
+                           (t.player != 0 ? "P" + std::to_string(t.player) : std::string("an enemy/object")) +
+                           " (id " + std::to_string(t.navi_id) + "): off target " + Off(*navi, *target_place);
+        if (t.player != 0) {
+            line += body && Finite(*body) ? ", off body " + Off(*navi, *body) : std::string(", off body (no shown body)");
+        }
+        return line;
+    }
+
+private:
+    static bool Finite(const V3& v) {
+        return std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2]);
+    }
+    static std::string Off(const V3& a, const V3& b) {
+        char buf[96];
+        const float x = a[0] - b[0], y = a[1] - b[1], z = a[2] - b[2];
+        std::snprintf(buf, sizeof buf, "(%.2f %.2f %.2f; %.2f m aside)", x, y, z, std::sqrt(x * x + z * z));
+        return buf;
+    }
+    bool said_ = false;
+    std::uint64_t last_ms_ = 0;
+};
+
 // Theirs: where player `sender`'s fairy goes while their Navi is on a player: that player's body as shown on THIS
 // screen plus `rel`. The target is us (`self`): our own Link's place (`self_place`); anyone else: `shown(target)`.
 // Nothing (no target, a target naming the sender, no place for that body here: not in our scene, hidden, gone): the

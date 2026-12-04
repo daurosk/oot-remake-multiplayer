@@ -337,6 +337,7 @@ void Tab::Say(std::string line) {
 void Tab::Show() {
     if (src_.loader != nullptr) src_.loader->Refresh();
     note_.clear();
+    reset_armed_ = false;
     Clamp();   // (row 355 (d): the row picked where it is now; the rows may have changed while hidden)
 }
 
@@ -350,6 +351,7 @@ const std::string* Tab::PendingFor(const CoopMods::SettingRow& s) const {
 
 void Tab::Hide() {
     DropPending();
+    reset_armed_ = false;
     typing_ = false;
     typed_.clear();
     paste_wanted_ = false;
@@ -406,6 +408,14 @@ std::vector<Tab::Line> Tab::Lines() const {
             l.help = about.empty() ? std::string() : about.front();
             l.own_help = true;   // (already in the player's language where it is the table's)
             out.push_back(std::move(l));
+        }
+        if (restart_) {   // (rows 472 + 473: last, below every mod; pressed twice, as Longshot's Gameplay Restart)
+            Line r;
+            r.row = Make("Reset game", reset_armed_ ? "Press again to confirm" : "", RowKind::kAction);
+            r.act = Act::kReset;
+            r.help = "Closes the game, lets Squadala bring it up to date with your mods and randomizer, and starts it "
+                     "again. Save first.";
+            out.push_back(std::move(r));
         }
         return out;
     }
@@ -670,6 +680,16 @@ void Tab::Decide(const Line& l) {
     case Act::kAbout:
         Change(l, 1);
         return;
+    case Act::kReset:
+        if (!reset_armed_) {
+            reset_armed_ = true;
+            Say("Press again to reset the game. Back cancels.");
+        } else {
+            reset_armed_ = false;
+            Say("Resetting the game...");
+            if (restart_) restart_();
+        }
+        return;
     case Act::kUp:
     case Act::kDown:
         if (!src_.loader->Move(mod_, l.act == Act::kUp ? -1 : 1, &problem)) Say(problem);
@@ -723,6 +743,16 @@ bool Tab::Press(Input input) {
         return true;
     }
     note_.clear();
+    {   // (rows 472 + 473: any press but a second Decide on the Reset game row drops its first press; Back only that)
+        const bool on_reset = selected_ < lines.size() && lines[selected_].act == Act::kReset;
+        if (reset_armed_ && !(input == Input::kDecide && on_reset)) {
+            reset_armed_ = false;
+            if (input == Input::kBack) {
+                Clamp();
+                return true;
+            }
+        }
+    }
     switch (input) {
     case Input::kUp: Move(-1); break;
     case Input::kDown: Move(1); break;
@@ -766,7 +796,7 @@ void Tab::Select(std::size_t row) {
     if (typing_) return;
     const std::vector<Line> lines = Lines();
     if (row < lines.size() && Selectable(lines[row])) {
-        if (row != selected_) DropPending();
+        if (row != selected_) DropPending(), reset_armed_ = false;
         selected_ = row, Remember(lines);
     }
 }
@@ -888,11 +918,12 @@ CoopPauseMenu::View Tab::view() const {
     if (!note_.empty()) {
         v.gold = note_;
     } else if (src_.loader != nullptr && src_.loader->RestartNeeded().needed) {
-        v.gold = CoopI18n::Tr("Restart the game to use the changes.");
+        v.gold = CoopI18n::Tr("Reset the game to use the changes.");
     }
     const bool on_text = !typing_ && selected < lines.size() && IsText(lines[selected]) && !lines[selected].row.fixed;
     v.change = typing_ ? "" : CoopI18n::Tr(on_text ? "Paste" : "Switch");
-    v.confirm = typing_ ? CoopI18n::Tr("Done") : CoopI18n::Tr(mod_.empty() ? "Open" : "Choose");
+    const bool on_reset = !typing_ && selected < lines.size() && lines[selected].act == Act::kReset;
+    v.confirm = typing_ ? CoopI18n::Tr("Done") : CoopI18n::Tr(on_reset ? "Reset" : mod_.empty() ? "Open" : "Choose");
     v.back = CoopI18n::Tr(mod_.empty() && !typing_ ? "Close" : "Back");
     return v;
 }

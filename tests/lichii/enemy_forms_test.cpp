@@ -1269,11 +1269,11 @@ TEST_CASE("form move P1 C3: a Tektite's stick asks the hop as an ability, the ne
     Driver d(k);
     std::vector<Move> asks;
     std::uint64_t taken_at = 0;
-    for (std::uint64_t f = 1; f <= 100; ++f) {  // (hop 1 at 1, hop 2 at 38, hop 2's count ends it at 110)
+    for (std::uint64_t f = 1; f <= 100; ++f) {  // (hop 1 at 1, hop 2 at 38, twice hop 2's count ends it at 182)
         Pad p = LinkPad(0.5f);
         if (d.Playing()) {
             // design-forms-0433 F1: the first hop's clip is Jump for 36 frames, then the rest clip Wait (the runner
-            // ends it there, at 37); the second hop's stays Jump, so its kind's count (72) is its upper bound.
+            // ends it there, at 37); the second hop's stays Jump, so twice its kind's count (144) is its upper bound.
             const float at = static_cast<float>(f - taken_at);
             const bool landed = asks.size() == 1 && at > 36.0f;
             p.anim_command = std::string(landed ? "Wait" : "Jump");
@@ -1683,17 +1683,33 @@ TEST_CASE("forms-0433 F1: never before 12 frames, a rest clip with no move clip 
         CHECK(ended->frames == Driver::kAnimMinFrames);
     }
     {
-        // Only the rest clip ever shows (the move's clip never reached slot 0): the kind's count (60) ends it.
+        // Only the rest clip ever shows (the move's clip never reached slot 0): twice the kind's count (2 x 60) ends it.
         Driver d = Attacking();
-        for (std::uint64_t f = 11; f <= 69; ++f) {
+        for (std::uint64_t f = 11; f <= 129; ++f) {
             CHECK_FALSE(d.Step(AnimPad(0.0f, "Wait", 0.0f, true), f, Slot{verb::kBasicAttack, false}));
         }
-        REQUIRE(d.Step(AnimPad(0.0f, "Wait", 0.0f, true), 70, Slot{verb::kBasicAttack, false}));
+        REQUIRE(d.Step(AnimPad(0.0f, "Wait", 0.0f, true), 130, Slot{verb::kBasicAttack, false}));
         const auto ended = d.TakeEnded();
         CHECK(ended->by == Driver::EndBy::count);
         CHECK_FALSE(ended->unread);
         CHECK_FALSE(ended->command);
     }
+}
+
+TEST_CASE("forms-0433 F1 round 2: an empty command is neither rest nor non-rest") {
+    Driver d = Attacking();
+    // Empty names then the rest clip: no move clip was seen, so the rest clip does not end it.
+    for (std::uint64_t f = 11; f <= 30; ++f) {
+        CHECK_FALSE(d.Step(AnimPad(0.0f, "", 0.0f), f, Slot{verb::kBasicAttack, false}));
+    }
+    CHECK_FALSE(d.Step(AnimPad(0.0f, "Wait", 0.0f, true), 31, Slot{verb::kBasicAttack, false}));
+    // The move's clip, an empty frame between, then the rest clip: ends at the rest clip.
+    CHECK_FALSE(d.Step(AnimPad(0.0f, "Attack", 0.0f), 32, Slot{verb::kBasicAttack, false}));
+    CHECK_FALSE(d.Step(AnimPad(0.0f, "", 0.0f), 33, Slot{verb::kBasicAttack, false}));
+    REQUIRE(d.Step(AnimPad(0.0f, "Wait", 0.0f, true), 34, Slot{verb::kBasicAttack, false}));
+    const auto ended = d.TakeEnded();
+    CHECK(ended->by == Driver::EndBy::rest);
+    CHECK(*ended->command == "Attack");
 }
 
 TEST_CASE("forms-0433 F1: the result word 2 / 3 ends a move from 12 frames") {
@@ -1712,7 +1728,7 @@ TEST_CASE("forms-0433 F1: the result word 2 / 3 ends a move from 12 frames") {
 TEST_CASE("forms-0433 F1 (row 477): a second press during a move gives exactly one more ask, after its end") {
     Driver d = Attacking();
     std::vector<Move> asks;
-    for (std::uint64_t f = 11; f <= 110; ++f) {  // (the kept bite, from 51, shows only Wait: its count ends it at 111)
+    for (std::uint64_t f = 11; f <= 110; ++f) {  // (the kept bite, from 51, shows only Wait: its bound ends it at 171)
         const bool rest = f >= 51;  // (the bite's clip from 11 to 50, then Wait)
         Pad p = AnimPad(0.0f, rest ? "Wait" : "Attack", 3.0f, rest);
         p.attack = f == 20 || f == 35;  // (two more presses mid-bite: the newest is kept)
@@ -1728,14 +1744,14 @@ TEST_CASE("forms-0433 F1 (row 477): a second press during a move gives exactly o
     CHECK(asks[0].start_over);
 }
 
-TEST_CASE("form move P1: an unread animation ends by its kind's count, a read one is bounded by it too") {
+TEST_CASE("form move P1: an unread animation ends by its kind's count, a read one by twice it") {
     {
         Driver d = Attacking();
-        for (std::uint64_t f = 11; f <= 69; ++f) {
+        for (std::uint64_t f = 11; f <= 129; ++f) {
             CAPTURE(f);
             CHECK_FALSE(d.Step(AnimPad(0.0f, "Attack", static_cast<float>(f)), f, Slot{verb::kBasicAttack, false}));
         }
-        REQUIRE(d.Step(AnimPad(0.0f, "Attack", 70.0f), 70, Slot{verb::kBasicAttack, false}));
+        REQUIRE(d.Step(AnimPad(0.0f, "Attack", 130.0f), 130, Slot{verb::kBasicAttack, false}));
         const auto ended = d.TakeEnded();
         CHECK(ended->by == Driver::EndBy::count);
         CHECK_FALSE(ended->unread);

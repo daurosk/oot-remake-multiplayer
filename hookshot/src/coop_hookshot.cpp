@@ -2764,6 +2764,7 @@ bool Start(const HosCoopApi* api) {
     CoopPauseWorld::Init(api);   // row 299's PauseMgr probe (test only: the bridge asks)
     CoopEventRun::Init(api);     // design-pause-run-v2 phase 1: events stop only their own cast (patch 0067)
     CoopLongshotSettings::Init(api);   // Longshot's own settings for the Settings tab (patch 0032; none from an older Hookshot)
+    CoopLocalPace::Init(api);   // rows 436 + 83: the local pace's hold (patch 0071's frame_cap; none from an older Hookshot)
     CoopPause::Init(server);
     CoopTestInput::SetMenuOpener(CoopPause::TestMenu);   // (the autotest's menu step; only a commands file asks it)
     CoopTeleport::SetMenuProbe(GameMenuCovers);   // teleport-load-0130: no map change event under a game menu
@@ -2808,12 +2809,10 @@ void TestState() {
 }
 
 // Rows 436 + 83 (coop_local_pace.h): this game is in play for the local pace's log line: past the title and not in a scene
-// load (Sequence_IsLoadingBanc, read as the native UI's scene load below). Once a second, solo too.
+// load (Sequence_IsLoadingBanc, as the native UI's scene load below keeps it each frame: no second guest read). Once a
+// second, solo too.
 static bool LocalPaceInPlay() {
-    if (g_api == nullptr || CoopTitle::Up()) return false;
-    static const std::uint32_t loading_hash = coop::host::flag_hash("Sequence_IsLoadingBanc");
-    CoopHook::EmulatorMemory memory(g_system.ApplicationMemory(), CoopRuntime::MainBase());
-    return !coop::host::GameFlags(memory).get_bool(loading_hash).value_or(true);
+    return g_api != nullptr && !CoopTitle::Up() && !CoopNativeUi::SceneLoading();
 }
 
 void Frame(void* ctx, int site) {

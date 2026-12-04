@@ -15,10 +15,10 @@
 #  - Every game in a window, side by side (2: each the whole height of its half) or in quarters (3, 4) of the primary
 #    monitor, placed in physical pixels (DPI aware), each drawing a picture of its window's own shape and size
 #    (HOS_OUTPUT_RES / HOS_ASPECT, Hookshot patch 0047: no bars, no 16:9 band in a tall half); games 2..N open without
-#    taking the focus. Each keeps the player's own frame cap, uncapped as a single game (as up to 0.11.12);
-#    coop-options.ini local_fps = 30 or 60 gives every game the same steady cap instead: two to four games can want
-#    more than one PC gives, and Windows hands the window in front the bigger share, so on a weak PC the others get
-#    uneven leftovers (row 83 / #245). Discord's status comes from game 1 only.
+#    taking the focus. While 2+ games run on this PC each holds itself to 60 at most (the module's local pace, patch
+#    0071; rows 436 + 83: no launcher code, LICHII_COOP_LOCAL_PACE=off keeps the player's own cap); a PC that cannot
+#    hold 60 in every window still gives the windows behind uneven leftovers: local_fps = 30 there. Discord's status
+#    comes from game 1 only.
 #  - Nobody's title is pressed: each player loads a save (or presses Continue) as in any join.
 #  - Game 1 closing ends its server, so the others get the usual "the host left".
 

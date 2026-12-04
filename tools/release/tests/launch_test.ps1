@@ -909,10 +909,15 @@ try {
     Write-File (Join-Path $ng 'mods\randomizer-half\romfs\x.bin') 'x'
     Write-File (Join-Path $ng 'mods\oot-remake-randomizer\randomizer-AB.ootrr') '{}'
     Write-File (Join-Path $ng 'mods\oot-remake-randomizer\randomizer-AB.spoiler.txt') 'chests'
+    Write-File (Join-Path $ng 'mods\oot-remake-randomizer\randomizer-AB-keysanity.ootrr') '{}'
+    # (row 474: a tab-built seed copied from another PC, coop-rando.txt but no seed file here: kept, never removed)
+    Write-File (Join-Path $ng 'mods\randomizer-CP-full_open-1234\coop-seed.txt') "CP`n"
+    Write-File (Join-Path $ng 'mods\randomizer-CP-full_open-1234\coop-rando.txt') "full_open`n"
+    Write-File (Join-Path $ng 'mods\randomizer-CP-full_open-1234\spoiler.txt') 'cp chests'
     Write-File (Join-Path $ng 'mods\oot-remake-randomizer\settings.txt') 'on=1'
     Write-File (Join-Path $ng 'mods\hd-textures\romfs\y.bin') 'y'
-    $gone = @(Remove-KitRandoSeeds $ng 'v0.6.0')
-    Check ($gone.Count -eq 2 -and ($gone -join ' ') -match 'randomizer-AB removed for OOTRR v0\.6\.0' -and
+    $gone = @(Remove-KitRandoSeeds $ng 'v0.6.0' 'v0.5.0')
+    Check ($gone.Count -eq 3 -and ($gone -join ' ') -match 'randomizer-AB removed for OOTRR v0\.6\.0' -and
            -not (Test-Path -LiteralPath (Join-Path $ng 'mods\randomizer-AB')) -and
            -not (Test-Path -LiteralPath (Join-Path $ng 'mods\randomizer-AB-keysanity')) -and
            -not (Test-Path -LiteralPath (Join-Path $ng 'mods\oot-remake-randomizer\randomizer-AB.ootrr')) -and
@@ -921,6 +926,12 @@ try {
            (Test-Path -LiteralPath (Join-Path $ng 'mods\oot-remake-randomizer\settings.txt')) -and
            (Test-Path -LiteralPath (Join-Path $ng 'mods\hd-textures\romfs\y.bin')) -and
            (Test-Path -LiteralPath (Join-Path $ng 'mods\randomizer-hand\coop-seed.txt'))) 'new OOTRR: other mods, the control folder, an unbuilt folder and a hand-put seed stay'
+    $cp = Join-Path $ng 'mods\randomizer-CP-full_open-1234'
+    $cpLine = @($gone | Where-Object { $_ -match 'randomizer-CP' })
+    Check ($cpLine.Count -eq 1 -and $cpLine[0] -match 'kept \(made with OOTRR v0\.5\.0, and this PC has no seed file to make it again with v0\.6\.0\)' -and
+           $cpLine[0] -match 'type its seed CP in Mods > Randomizer' -and $cpLine[0] -notmatch 'removed|makes it again at' -and
+           (Read-File (Join-Path $cp 'spoiler.txt')) -eq 'cp chests' -and (Read-File (Join-Path $cp 'coop-rando.txt')) -eq "full_open`n" -and
+           (Read-File (Join-Path $cp 'coop-seed-kept.txt')) -eq '') "new OOTRR (row 474): a copied seed without its seed file here is kept untouched, marked, said [$($cpLine -join ' | ')]"
     Check (@(Remove-KitRandoSeeds (Join-Path $hk 'no-such-game') 'v0.6.0').Count -eq 0) 'new OOTRR: no mods folder -> nothing'
     # Install-KitOotrr (player report 2026-11-19, Velvet: no tools\ootrr\ootrr.exe on every start after Update.bat, the
     # randomizer broken; the old step deleted tools\ootrr before unpacking, so any failure after that left none).
@@ -1575,10 +1586,25 @@ print("Done: 1 file. The mod folder is ready.")
     Check ((@(Get-KitOtherSizeTables (Join-Path $rg 'mods')) | ForEach-Object { $_.Directory.Parent.Parent.Parent.Name }) -join ',' -eq 'coop-puppet') 'rando seeds: the other mods'' size tables are the pack''s (deep), not a seed''s or an off folder''s'
     Check ((@(Get-KitStaleRandoSeeds $rg) -join ',') -eq 'randomizer-AB') 'rando seeds: a seed older than the puppet pack is stale'
     $lines = @(Update-KitRandoSeeds $rg)
-    Check (-not (Test-Path -LiteralPath (Join-Path $rg 'mods\randomizer-AB')) -and $lines.Count -eq 1 -and $lines[0] -match 'removed') 'rando seeds: no OOTRR to build it again -> the seed is removed, said once'
-    Check (@(Get-KitStaleRandoSeeds $rg).Count -eq 0) 'rando seeds: nothing stale after'
+    # (row 474: never removed any more; kept as it is, marked, and the line says so and how to play it)
+    Check ((Read-File (Join-Path $rg "mods\randomizer-AB\$rst")) -eq 'seed' -and $lines.Count -eq 1 -and
+           $lines[0] -match 'seed randomizer-AB kept as it is \(it could not be built again here for the new puppet pack: no OOTRR here\)' -and
+           $lines[0] -match 'type its seed AB with the same Settings' -and $lines[0] -notmatch 'removed|the game builds it' -and
+           (Read-File (Join-Path $rg 'mods\randomizer-AB\coop-seed-kept.txt')) -eq '') "rando seeds: no OOTRR to build it again -> the seed is kept, marked, said once [$($lines -join ' | ')]"
+    Check (@(Get-KitStaleRandoSeeds $rg).Count -eq 0) 'rando seeds: nothing stale after (an empty kept note: not stale this start)'
+    Complete-KitSeedKeptNotes (Join-Path $rg 'mods')
+    Check ((Read-File (Join-Path $rg 'mods\randomizer-AB\coop-seed-kept.txt')) -eq (Get-KitSeedTablesText (Join-Path $rg 'mods')) -and
+           @(Get-KitStaleRandoSeeds $rg).Count -eq 0) 'rando seeds: the merge fills the kept note; the next start: not stale (no module step)'
+    Write-File (Join-Path $rg 'mods\randomizer-AB\coop-seed-tables.txt') 'tables of another PC'
+    Check (@(Get-KitStaleRandoSeeds $rg).Count -eq 0) 'rando seeds: a kept note wins over a copied coop-seed-tables.txt'
+    $kn = [System.IO.File]::ReadAllText((Join-Path $rg 'mods\randomizer-AB\coop-seed-kept.txt'))
+    Complete-KitSeedKeptNotes (Join-Path $rg 'mods')
+    Check ((Read-File (Join-Path $rg 'mods\randomizer-AB\coop-seed-kept.txt')) -eq $kn) 'rando seeds: a filled kept note is not written again by a merge'
+    Write-File (Join-Path $rg "mods\contents\0400486024DEC000\coop-puppet\$rst") 'pack made again'
+    Check ((@(Get-KitStaleRandoSeeds $rg) -join ',') -eq 'randomizer-AB') 'rando seeds: a kept seed is tried again when a table it was kept beside changes'
     Check (Test-Path -LiteralPath (Join-Path $rg "mods\randomizer-hand\$rst")) 'rando seeds: a hand-put seed older than the pack stays'
     Remove-Item -LiteralPath (Join-Path $rg 'mods\randomizer-hand') -Recurse -Force
+    Remove-Item -LiteralPath (Join-Path $rg 'mods\randomizer-AB') -Recurse -Force
     # Built again with OOTRR (a fake: writes the seed as `ootrr build` does): the game's own files OOTRR does not
     # write stay in the seed, so the players still find spoiler.txt and settings.txt (player report 0.11.3).
     Write-File (Join-Path $rg "mods\randomizer-AB\$rst") 'seed'
@@ -1591,6 +1617,16 @@ print("Done: 1 file. The mod folder is ready.")
     (Get-Item (Join-Path $rg "mods\randomizer-AB\$rst")).LastWriteTimeUtc = [datetime]::UtcNow.AddHours(-1)
     $fake = Join-Path $hk 'fake-ootrr.ps1'
     Write-File $fake @'
+# generate <settings> <word> <seed file> --spoiler <spoiler>: a seed file whose "settings" is the one asked (or
+# FAKE_GEN_SETTINGS), and the spoiler FAKE_GEN_SPOILER (else 'chests'); FAKE_GEN_FAIL=1: exit 1, nothing written
+if ($args[0] -eq 'generate') {
+    Add-Content -LiteralPath $env:FAKE_GEN_ARGS -Value ($args -join '|')
+    if ($env:FAKE_GEN_FAIL -eq '1') { exit 1 }
+    $set = if ($env:FAKE_GEN_SETTINGS) { $env:FAKE_GEN_SETTINGS } else { $args[1] }
+    [System.IO.File]::WriteAllText($args[3], "{`"format`": `"ootrr-seed`", `"settings`": `"$set`", `"placements`": {}}")
+    [System.IO.File]::WriteAllText($args[5], $(if ($env:FAKE_GEN_SPOILER) { $env:FAKE_GEN_SPOILER } else { 'chests' }))
+    exit 0
+}
 # build <seed file> <romfs> <load dir> <name> --host hookshot
 $out = Join-Path $args[3] $args[4]
 New-Item -ItemType Directory -Force -Path (Join-Path $out 'romfs\System\Resource') | Out-Null
@@ -1605,6 +1641,62 @@ exit 0
     Check ((Get-Content -Raw -LiteralPath (Join-Path $ab 'spoiler.txt')) -eq 'chests' -and
            (Get-Content -Raw -LiteralPath (Join-Path $ab 'settings.txt')).Trim() -eq 'OOTRR1-XZLA' -and
            (Get-Content -Raw -LiteralPath (Join-Path $ab 'coop-rando.txt')).Trim() -eq 'default') 'rando seeds: built again, spoiler.txt, settings.txt and the preset kept'
+    # Row 474: a host's tab seed copied by hand (coop-rando.txt, settings.txt, spoiler.txt; no seed file in this PC's
+    # control folder), older than the pack. Made again from its settings string + word only when proven the same world.
+    $cpName = 'randomizer-N8B-full_open-e0f7'
+    $cp = Join-Path $rg "mods\$cpName"
+    $cpCtl = Join-Path $rg 'mods\oot-remake-randomizer'
+    $env:FAKE_GEN_ARGS = Join-Path $hk 'fake-gen-args.txt'
+    $putCopy = {
+        param([bool]$Settings = $true, [bool]$Spoiler = $true)
+        if (Test-Path -LiteralPath $cp) { Remove-Item -LiteralPath $cp -Recurse -Force }
+        Remove-Item -LiteralPath (Join-Path $cpCtl "$cpName.ootrr"), (Join-Path $cpCtl "$cpName.spoiler.txt"), $env:FAKE_GEN_ARGS -Force -ErrorAction SilentlyContinue
+        Write-File (Join-Path $cp $rst) 'seed'
+        Write-File (Join-Path $cp 'coop-seed.txt') "N8BDPA24`n"
+        Write-File (Join-Path $cp 'coop-rando.txt') "full_open`n"
+        Write-File (Join-Path $cp 'coop-seed-tables.txt') "tables of the host's PC`n"
+        if ($Spoiler) { Write-File (Join-Path $cp 'spoiler.txt') 'chests' }
+        if ($Settings) { Write-File (Join-Path $cp 'settings.txt') "OOTRR1-FULLOPEN`n" }
+        (Get-Item (Join-Path $cp $rst)).LastWriteTimeUtc = [datetime]::UtcNow.AddHours(-1)
+    }
+    $copyState = { (@(Get-ChildItem -LiteralPath $cp -Recurse -File | Sort-Object FullName | ForEach-Object { "$($_.FullName.Substring($cp.Length))=$((Get-FileHash -LiteralPath $_.FullName).Hash)" }) -join ';') }
+    $keptCase = {
+        param([string]$What, [string]$Why, [hashtable]$Env, [bool]$Settings = $true, [bool]$Spoiler = $true)
+        & $putCopy $Settings $Spoiler
+        $before = & $copyState
+        foreach ($k in $Env.Keys) { Set-Item "Env:\$k" $Env[$k] }
+        try { $l = @(Update-KitRandoSeeds $rg $fake) } finally { foreach ($k in $Env.Keys) { Remove-Item "Env:\$k" -ErrorAction SilentlyContinue } }
+        $after = (& $copyState) -replace ';\\coop-seed-kept\.txt=[0-9A-F]+', ''
+        Check ($after -eq $before -and (Read-File (Join-Path $cp 'coop-seed-kept.txt')) -eq '' -and $l.Count -eq 1 -and
+               $l[0] -match "seed $cpName kept as it is \(it could not be built again here for the new puppet pack: $Why\)" -and
+               $l[0] -match 'type its seed N8BDPA24 with the same Settings' -and $l[0] -notmatch 'removed' -and
+               -not (Test-Path -LiteralPath (Join-Path $cpCtl "$cpName.ootrr"))) "rando seeds (row 474): $What -> kept byte-identical, marked, no seed file left [$($l -join ' | ')]"
+    }
+    & $putCopy
+    $lines = @(Update-KitRandoSeeds $rg $fake)
+    Check ($lines.Count -eq 1 -and $lines[0] -match "seed $cpName built again" -and (Read-File (Join-Path $cp $rst)).Trim() -eq 'new' -and
+           (Read-File $env:FAKE_GEN_ARGS).Trim() -eq "generate|OOTRR1-FULLOPEN|N8BDPA24|$(Join-Path $cpCtl "_seed-build\$cpName.ootrr")|--spoiler|$(Join-Path $cpCtl "_seed-build\$cpName.spoiler.txt")") "rando seeds (row 474): a copied seed without its seed file is made from settings.txt + word, proven, built [$($lines -join ' | ')]"
+    Check ((Test-Path -LiteralPath (Join-Path $cpCtl "$cpName.ootrr")) -and (Read-File (Join-Path $cpCtl "$cpName.spoiler.txt")) -eq 'chests' -and
+           (Read-File (Join-Path $cp 'spoiler.txt')) -eq 'chests' -and (Read-File (Join-Path $cp 'settings.txt')) -eq "OOTRR1-FULLOPEN`n" -and
+           (Read-File (Join-Path $cp 'coop-rando.txt')).Trim() -eq 'full_open' -and -not (Test-Path -LiteralPath (Join-Path $cp 'coop-seed-kept.txt')) -and
+           (Read-File (Join-Path $cp 'coop-seed-tables.txt')) -eq (Get-KitSeedTablesText (Join-Path $rg 'mods')) -and
+           -not (Test-Path -LiteralPath (Join-Path $cpCtl '_seed-old')) -and @(Get-KitStaleRandoSeeds $rg).Count -eq 0) 'rando seeds (row 474): built: seed file + spoiler in the control folder, spoiler/settings from that generate, the preset kept, no kept note, not stale'
+    & $keptCase 'the generate gives another spoiler log' 'not the same seed here' @{ FAKE_GEN_SPOILER = 'other chests' }
+    & $keptCase 'the generate gives another settings string' 'not the same seed here' @{ FAKE_GEN_SETTINGS = 'OOTRR1-OTHER' }
+    & $keptCase 'the generate fails' 'OOTRR could not make it' @{ FAKE_GEN_FAIL = '1' }
+    & $keptCase 'no settings.txt' 'no settings string in it' @{} $false $true
+    & $keptCase 'no spoiler.txt' 'no spoiler log in it' @{} $true $false
+    Check (-not (Test-Path -LiteralPath $env:FAKE_GEN_ARGS)) 'rando seeds (row 474): no settings string / no spoiler -> no generate by name'
+    # case C: the old folder held open (cannot be moved aside) -> the old folder stays as it was, kept
+    & $putCopy
+    $before = & $copyState
+    $held = [System.IO.File]::Open((Join-Path $cp 'spoiler.txt'), 'Open', 'Read', 'Read')
+    try { $lines = @(Update-KitRandoSeeds $rg $fake) } finally { $held.Close() }
+    $after = (& $copyState) -replace ';\\coop-seed-kept\.txt=[0-9A-F]+', ''
+    Check ($after -eq $before -and $lines.Count -eq 1 -and $lines[0] -match 'kept as it is \(it could not be built again here for the new puppet pack: it could not be put in place\)' -and
+           -not (Test-Path -LiteralPath (Join-Path $cpCtl '_seed-old'))) "rando seeds (row 474): a move that fails keeps the old folder whole [$($lines -join ' | ')]"
+    Remove-Item -LiteralPath $cp -Recurse -Force
+    Remove-Item Env:\FAKE_GEN_ARGS -ErrorAction SilentlyContinue
     $env:OOT_COOP_OFFLINE = $offlineWas
     Check ((Test-KitPuppetPackStale (Join-Path $hk 'none\coop_puppet.json') (Join-Path $hk 'no-tool')) -and
         -not (Test-KitPuppetPackStale $pack (Join-Path $hk 'no-tool'))) 'pack stale: a missing pack yes, a current one no'

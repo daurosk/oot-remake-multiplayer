@@ -455,3 +455,36 @@ TEST_CASE("navi state: Place puts her over the target as shown here: us, another
     CHECK(Place(states.Fresh(1100).at(4), 4, 2, ours, shown).has_value());
     CHECK_FALSE(Place(states.Fresh(1000 + States::kStaleMs).at(4), 4, 2, ours, shown).has_value());
 }
+
+TEST_CASE("navi state: design-row481 P2-1, the 'navi own:' line once a second on a player or an enemy") {
+    OwnLog log;
+    NaviLock t;
+    t.manager = true;
+    t.navi_id = 77;
+    t.player = 3;
+    const std::array<float, 3> navi{10.5f, 2.4f, 5.0f}, hover{10.0f, 1.2f, 5.0f}, body{10.0f, 0.0f, 5.0f};
+    auto line = log.Line(1000, t, navi, hover, body);
+    REQUIRE(line.has_value());
+    CHECK(line->find("navi own: on P3 (id 77): off target (0.50 1.20 0.00; 0.50 m aside)") != std::string::npos);
+    CHECK(line->find("off body (0.50 2.40 0.00; 0.50 m aside)") != std::string::npos);
+    CHECK_FALSE(log.Line(1500, t, navi, hover, body).has_value());  // once a second
+    // An enemy lock: the same line, no body part.
+    t.player = 0;
+    line = log.Line(2000, t, navi, hover, std::nullopt);
+    REQUIRE(line.has_value());
+    CHECK(line->find("on an enemy/object (id 77): off target") != std::string::npos);
+    CHECK(line->find("off body") == std::string::npos);
+    // A player whose body is not shown here: said so.
+    t.player = 3;
+    line = log.Line(3000, t, navi, hover, std::nullopt);
+    REQUIRE(line.has_value());
+    CHECK(line->find("off body (no shown body)") != std::string::npos);
+    // No target, no manager, nothing read: nothing said.
+    t.navi_id = kNoLock;
+    CHECK_FALSE(log.Line(5000, t, navi, hover, body).has_value());
+    t.navi_id = 77;
+    CHECK_FALSE(log.Line(5000, t, std::nullopt, hover, body).has_value());
+    CHECK_FALSE(log.Line(5000, t, navi, std::nullopt, body).has_value());
+    t.manager = false;
+    CHECK_FALSE(log.Line(5000, t, navi, hover, body).has_value());
+}

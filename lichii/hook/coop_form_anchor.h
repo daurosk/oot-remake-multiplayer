@@ -70,6 +70,13 @@ inline constexpr std::uint64_t kBodyPendingBit = 1ull << 14;
 // HitToPlayerAndAnimal 0x80024, door Tgt FilterAttack), so they never needed his entity bodies.
 inline constexpr std::uint64_t kLayerCharacter = 4;
 inline constexpr std::uint64_t kCharacterBit = 1ull << kLayerCharacter;
+// design-forms-0433 F4 (row 476): the same table's index 3 = Player, the layer Link's entity bodies are on. Many forms
+// have an entity body whose mask is HitOnlyPlayer (0x208008: Enemy_Wolfos_Body_0, Enemy_LikeLike_SmallBody, Iron
+// Knuckle Body_2/3, Stalfos Body_1, Lizalfos_AntiOverlapPlayer ...; pack scan reports/design-form-move-tools/
+// forms0433_layers.py): it still asks to hit our hidden Link, who is set inside the form every frame (push + shake).
+// While our form is live the Anchor takes this bit off the FORM's entity bodies.
+inline constexpr std::uint64_t kEntityLayerPlayer = 3;
+inline constexpr std::uint64_t kPlayerBit = 1ull << kEntityLayerPlayer;
 // A body's layer as the game's per-body layer setter main+0x8d53c0(body, layer) reads it before it writes (dump
 // generated/main/c_051.cpp f_71008d53c0): a change pending ([body+0x60] set and its +0x100 bit 12) -> the u32 at
 // [body+0x60]+0x90, else [[body+0x150]+8] & 0x3f. Layer numbers: PhiveConfig LayerSensorCollection ([7] PlayerAttack,
@@ -116,9 +123,12 @@ inline bool SelfLock(std::uint32_t lock_id, std::uint32_t form_id) {
 }
 
 // Link's entity bodies off the Character layer (mask & ~kCharacterBit) and back: f876719d1's reviewed BodyOff rules,
-// on the entity list only.
+// on the entity list only. design-forms-0433 F4: the bit is a constructor value (kCharacterBit for Link; kPlayerBit
+// for our form's own entity bodies).
 class EntityOff {
 public:
+    explicit EntityOff(std::uint64_t bit = addr::kCharacterBit) : bit_(bit) {}
+    std::uint64_t Bit() const { return bit_; }
     struct Body {
         std::uint64_t body = 0;
         std::uint64_t mask = 0;  // body+0x120
@@ -136,6 +146,7 @@ public:
     void Reset() { kept_.clear(); }
 
 private:
+    std::uint64_t bit_;
     std::vector<Set> kept_;
 };
 
@@ -219,7 +230,8 @@ private:
         std::uint64_t value_at = 0;
     };
     std::vector<Slot> NoHitSlots(CoopPuppet::Guest& guest) const;
-    std::vector<EntityOff::Body> Entities(CoopPuppet::Guest& guest) const;
+    // An actor's ENTITY bodies (Link's, or design-forms-0433 F4 our form's), each with its mask as the node reads it.
+    static std::vector<EntityOff::Body> Entities(CoopPuppet::Guest& guest, std::uint64_t actor);
     std::optional<std::int32_t> StateNow(CoopPuppet::Guest& guest) const;
     void CheckSelfLock(CoopPuppet::Guest& guest);
     void Hide(CoopPuppet::Guest& guest);
@@ -248,6 +260,10 @@ private:
     CoopEnemyForms::BodyHide body_;
     CoopEnemyForms::NoHit no_hit_;
     EntityOff entities_;
+    // design-forms-0433 F4: our form's own entity bodies off the Player layer, every frame while it is live; nothing
+    // given back (the form actor is deleted at its end); reset at each form change.
+    EntityOff form_entities_{addr::kPlayerBit};
+    bool form_entities_said_ = false;  // this form's "off the Player layer" line was logged
     MoveState state_;
     std::vector<CoopCharColours::GearPiece> gear_;
     std::vector<CoopPuppet::Call> calls_;  // the setter calls still to make this frame

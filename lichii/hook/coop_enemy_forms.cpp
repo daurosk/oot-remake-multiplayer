@@ -240,10 +240,12 @@ std::optional<Driver::EndBy> Driver::AnimEnd(Play& now, const Pad& pad, std::uin
     if (now.hit) {
         return frames >= now.frames ? std::optional<EndBy>(EndBy::count) : std::nullopt;
     }
-    if (pad.anim_command || pad.anim_frame) {
+    // design-forms-0433 F1 (2), round 2: an empty command is neither rest nor non-rest (that frame is skipped).
+    const bool named = pad.anim_command && !pad.anim_command->empty();
+    if (named || pad.anim_frame) {
         now.read = true;
     }
-    if (pad.anim_command && !pad.anim_rest) {
+    if (named && !pad.anim_rest) {
         now.left_rest = true;  // (the move's own clip is on)
         if (!now.command) {
             now.command = pad.anim_command;
@@ -258,12 +260,15 @@ std::optional<Driver::EndBy> Driver::AnimEnd(Play& now, const Pad& pad, std::uin
         if (pad.result_done) {
             return EndBy::result;
         }
-        if (now.left_rest && pad.anim_command && pad.anim_rest) {
+        if (now.left_rest && named && pad.anim_rest) {
             return EndBy::rest;
         }
     }
-    // F1 (3): the kind's count is the upper bound (a clip never seen in the slot, a held pose, an unread animation).
-    return frames >= now.frames ? std::optional<EndBy>(EndBy::count) : std::nullopt;
+    // F1 (3), round 2: TWICE the kind's count is the upper bound of a read move (the counts were never checked against
+    // a played move; a clip never seen in the slot, a held pose, a form whose rest set is still empty); an unread
+    // animation keeps the plain count.
+    const std::uint64_t bound = now.read ? kCountBoundTimes * now.frames : now.frames;
+    return frames >= bound ? std::optional<EndBy>(EndBy::count) : std::nullopt;
 }
 
 std::array<float, 3> Driver::Ahead(const Pad& pad, float m) const {

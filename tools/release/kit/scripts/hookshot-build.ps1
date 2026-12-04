@@ -1009,7 +1009,7 @@ $ootrr = Install-KitOotrr $kit $exeDir $downloads
 foreach ($l in $ootrr.Lines) { Write-Host "  $l" -ForegroundColor $(if ($ootrr.Ok -or $ootrr.Why -eq 'offline') { 'Gray' } else { 'Yellow' }) }
 # (another release than the one before: its seeds are other worlds, Remove-KitRandoSeeds)
 if ($ootrr.Ok -and $ootrr.Had -and $ootrr.Had -ne $ootrr.Release) {
-    foreach ($l in @(Remove-KitRandoSeeds $exeDir $ootrr.Release)) { Write-Host "  $l" }
+    foreach ($l in @(Remove-KitRandoSeeds $exeDir $ootrr.Release $ootrr.Had)) { Write-Host "  $l" }
 }
 
 # The puppet pack (Invoke-PuppetPackStep above), from the same game files.

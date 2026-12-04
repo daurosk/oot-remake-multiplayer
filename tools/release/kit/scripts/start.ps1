@@ -10,6 +10,10 @@ $consoleMode = Join-Path $PSScriptRoot 'console-mode.ps1'
 if (Test-Path -LiteralPath $consoleMode) { . $consoleMode; [void](Disable-KitQuickEdit) }
 . (Join-Path $PSScriptRoot 'start-checks.ps1')
 . (Join-Path $PSScriptRoot 'kit-paths.ps1')
+# Restart from the game's menu (rows 472 + 473, reports/design-restart-472.md): the game started this file and gave its
+# own process id (OOT_COOP_RESTART_OF, the game's host/hos_relaunch.c, patch 0072). Taken out at once, so the game this
+# start makes does not get it; every step below runs as at a double-click.
+$restartOf = Get-KitRestartOf
 $kit = Split-Path -Parent $PSScriptRoot
 $ps = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
 
@@ -31,6 +35,14 @@ if (Test-KitInZip $kit) {
         'then open that folder and double-click "Start Squadala.bat" there.')
 }
 
+# The old game saves and closes as this window opens: waited for before the start lock (its game folder and log are in use)
+if ($restartOf -gt 0) {
+    Write-Host 'Restart from the game''s menu: Squadala starts the game again (the same steps as a double-click on Start Squadala).'
+    if (-not (Wait-KitProcessGone $restartOf 30)) {
+        Stop-Start @('The game did not close. Close it, then start Start Squadala.')
+    }
+}
+
 # 2. One start at a time for this folder.
 $lock = Enter-KitStartLock $kit
 if (-not $lock) { Stop-Start @('Squadala is already starting in another window (it may be building the game). Wait for that window.') }
@@ -41,7 +53,9 @@ if (-not $lock) { Stop-Start @('Squadala is already starting in another window (
 # ask the question before the game starts (C2-2: only its answer starts more games). Every key read of the start keeps
 # such a digit (kit-paths.ps1 Save-KitLocalDigit, row 302); a quick start keeps the hint up 3 s (local-coop.ps1).
 $localCoop = Join-Path $PSScriptRoot 'local-coop.ps1'
-if (Test-Path -LiteralPath $localCoop) { try { . $localCoop; Show-KitLocalPlayersHint $kit } catch { } }
+# (not at a restart from the game's menu: one game restarts, no players question; play.ps1 -RestartOf)
+if ($restartOf -le 0 -and (Test-Path -LiteralPath $localCoop)) { try { . $localCoop; Show-KitLocalPlayersHint $kit } catch { } }
+elseif ($restartOf -gt 0) { $env:OOT_COOP_LOCAL_PRESSED = ''; $env:OOT_COOP_LOCAL_HINT_AT = '' }   # (the first start's hint, inherited)
 
 # 3. Files an antivirus or a broken unzip took.
 $missing = @(Get-KitMissingFiles $kit)
@@ -123,6 +137,7 @@ try {
 $env:OOT_COOP_KIT = $kit
 $next = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $PSScriptRoot 'play.ps1'), '-Mode', 'choose', '-Hookshot')
 if ($NoUpdate) { $next += '-NoUpdate' }
+if ($restartOf -gt 0) { $next += @('-RestartOf', "$restartOf") }
 [void](Suspend-KitStartLog)   # (play.ps1 writes the file itself from here: one writer at a time)
 & $ps @next
 $code = $LASTEXITCODE

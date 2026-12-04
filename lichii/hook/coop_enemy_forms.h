@@ -351,6 +351,8 @@ public:
     // the upper bound. (The old "frame held 3 calls" / "frame went back" / "command changed" ends are gone: the slot-0
     // frame does not advance on form bodies, 46 of 46 moves of the 04:33 playtest were cut at 12 frames by it.)
     static constexpr std::uint64_t kAnimMinFrames = 12;
+    // design-forms-0433 F1 (3), round 2: a read move's upper bound is this many times its kind's count.
+    static constexpr std::uint64_t kCountBoundTimes = 2;
     // design-form-actions-all P3 (built): a needs_target Ask may be asked; the gate is the runtime one (Aimed).
     static constexpr bool kTargetSlotLive = true;
     // P3: a needs_target Ask may be asked this frame: ZL holds a target and the caller can write its place into the
@@ -452,7 +454,7 @@ private:
         std::int32_t verb = 0;
         std::string_view variant{};
         std::uint64_t from = 0;    // the frame it was taken
-        std::uint64_t frames = 0;  // the kind's count (the end only when the animation is unread)
+        std::uint64_t frames = 0;  // the kind's count (the upper bound: twice it when the animation is read)
         bool seen = false;
         bool hit = false;          // a hit reaction: kHitFrames by its count
         // design-forms-0433 F1: the form's animation while it plays.

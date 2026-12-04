@@ -481,8 +481,10 @@ private:
             loco_frames_ = 0;
             loco_noted_ = 0;
             anim_noted_ = 0;
-            rest_cmds_.assign({std::string("Wait")});  // design-forms-0433 F1 (2): seeded with Wait
-            move_cmds_.clear();
+            rest_cmds_.clear();  // design-forms-0433 F1 (2): learned afresh per form (no typed name)
+            rest_candidate_.clear();
+            rest_run_ = 0;
+            move_end_at_.reset();
             drift_.Reset();
             drift_noted_ = 0;
             key_ = key;
@@ -988,31 +990,35 @@ private:
                                   camera ? std::optional<std::array<float, 16>>(camera->clip_from_world) : std::nullopt,
                                   sx, sy);
         // design-form-move P1 (5): the form's own animation (its AS controller's slot-0 command and frame).
-        // design-forms-0433 F1 (2): read every frame; while no move plays and the slot holds the kind's own locomotion
-        // (Wait / walk / run, no world verb) its command is one of the form's rest clips; a command seen inside a move
-        // as a non-rest one is never taken as rest (a cut move's clip still showing after its end is not learned).
+        // design-forms-0433 F1 (2), round 2: read every frame. A command is learned as one of the form's rest clips
+        // only after kRestLearnFrames frames in a row as slot 0's command while the action slot holds Wait or the
+        // kind's walk / run (no world verb), no move plays and no move ended in the last kRestLearnFrames frames; an
+        // empty or unread command is neither rest nor non-rest (that frame is skipped). No name is typed in.
         const auto command = form_ != 0 ? CoopPuppet::Director::PlayingCommand(guest, form_) : std::nullopt;
-        const auto is_rest = [this](const std::string& c) {
-            return std::find(rest_cmds_.begin(), rest_cmds_.end(), c) != rest_cmds_.end();
-        };
+        const bool named = command && !command->empty();
+        const bool rest_now =
+            named && std::find(rest_cmds_.begin(), rest_cmds_.end(), *command) != rest_cmds_.end();
         if (driver_.Playing()) {
+            rest_run_ = 0;
             p.anim_command = command;
             p.anim_frame = CoopPuppet::Director::PlayingFrame(guest, form_);
-            p.anim_rest = command && is_rest(*command);
-            if (command && !p.anim_rest &&
-                std::find(move_cmds_.begin(), move_cmds_.end(), *command) == move_cmds_.end() && move_cmds_.size() < 32) {
-                move_cmds_.push_back(*command);
-            }
+            p.anim_rest = rest_now;
             p.result_done = result_word_ && (*result_word_ == 2 || *result_word_ == 3);  // F1 (4)
-        } else if (command && slot_ && !slot_->world &&
+        } else if (named && slot_ && !slot_->world &&
                    (slot_->verb == ef::verb::kWait || slot_->verb == kind_->walk ||
                     (kind_->run != 0 && slot_->verb == kind_->run)) &&
-                   !is_rest(*command) &&
-                   std::find(move_cmds_.begin(), move_cmds_.end(), *command) == move_cmds_.end() &&
-                   rest_cmds_.size() < 16) {
-            rest_cmds_.push_back(*command);
-            Say("form anim: rest clip " + *command + " (kind " + std::string(kind_->actor) + ", slot verb " +
-                std::to_string(slot_->verb) + ")");
+                   (!move_end_at_ || frame_no_ - *move_end_at_ >= kRestLearnFrames)) {
+            if (*command != rest_candidate_) {
+                rest_candidate_ = *command;
+                rest_run_ = 0;
+            }
+            if (++rest_run_ == kRestLearnFrames && !rest_now && rest_cmds_.size() < 16) {
+                rest_cmds_.push_back(*command);
+                Say("form anim: rest clip " + *command + " (kind " + std::string(kind_->actor) + ", slot verb " +
+                    std::to_string(slot_->verb) + ", " + std::to_string(kRestLearnFrames) + " frames)");
+            }
+        } else if (named || !command) {
+            rest_run_ = 0;  // (an empty name is skipped: it neither breaks nor adds to the run)
         }
         p.hit = s.hit.exchange(false, std::memory_order_acq_rel);  // design-forms-pvp-hit P2
         if (p.hit && driver_.HitRefused() && hit_refused_noted_++ == 0) {
@@ -1037,6 +1043,7 @@ private:
         }
         const auto move = driver_.Step(p, frame_no_, slot_);
         if (const auto ended = driver_.TakeEnded()) {
+            move_end_at_ = frame_no_;  // (F1 (2): no rest clip learned within kRestLearnFrames of a move's end)
             // An ability's end (design-form-move P1 (5), N2's check: its animation; else the kind's count, a row), with
             // the slot record's result word (design-form-actions-all F7 / N1: +0x78, 2 or 3 = finished, read each frame).
             const std::string word = "; result word " + ResultText(result_word_) +
@@ -1224,10 +1231,12 @@ private:
     std::uint64_t loco_frames_ = 0;       // frames this form with the stick held ("form loco" every 300th)
     int loco_noted_ = 0;  // "form loco" lines this form
     int anim_noted_ = 0;  // "form anim" lines this form
-    // design-forms-0433 F1 (2): the form's rest clips (slot-0 commands seen while no move plays; seeded "Wait") and
-    // the commands seen inside a move as non-rest ones (never learned as rest).
-    std::vector<std::string> rest_cmds_{std::string("Wait")};
-    std::vector<std::string> move_cmds_;
+    // design-forms-0433 F1 (2), round 2: the form's rest clips, learned per form (see the Pad fill).
+    static constexpr std::uint64_t kRestLearnFrames = 20;
+    std::vector<std::string> rest_cmds_;
+    std::string rest_candidate_;              // the command counted toward a rest clip ...
+    std::uint64_t rest_run_ = 0;              // ... frames in a row
+    std::optional<std::uint64_t> move_end_at_;  // the frame the last move ended
     // design-forms-0433 F4: the body moving with no stick and no move (log only).
     struct Drift {
         static constexpr float kSpeed = 0.3f;         // m/s

@@ -59,6 +59,19 @@ const std::vector<Threshold>& Thresholds() {
     return kThresholds;
 }
 
+bool SharedKill(std::string_view actor) {
+    if (!actor.starts_with("Enemy_DungeonBoss_") && !actor.starts_with("Enemy_MiddleBoss_")) {
+        return false;
+    }
+    const auto c = CounterFor(actor);
+    if (!c) {
+        return false;
+    }
+    const auto it = std::lower_bound(kThresholds.begin(), kThresholds.end(), c->counter,
+                                     [](const Threshold& t, std::string_view n) { return t.counter < n; });
+    return it != kThresholds.end() && it->counter == c->counter && it->once && !it->endless;
+}
+
 std::int32_t NeededFor(std::string_view kind) {
     const auto c = CounterFor(kind);
     if (!c) {
@@ -210,29 +223,29 @@ bool Credits::Add(std::uint32_t hash) {
     return true;
 }
 
-std::vector<std::uint32_t> Credits::Apply(const ReadInt& read, const WriteInt& write) {
-    std::vector<std::uint32_t> done;
+std::vector<Credits::Added> Credits::Apply(const ReadInt& read, const WriteInt& write) {
+    // design-form-unlock-counts phase 2b: each credit adds 1 ("read n, write n + 1"); k credits of one counter in
+    // one call are one write of n + k. The count gate (coop_kill_gate.h) refuses our own game's count of a kill
+    // credited to another player, so a credit is never a second count of one death.
+    std::vector<Added> done;
     std::deque<std::uint32_t> keep;
-    std::map<std::uint32_t, bool> written;  // (two credits of one counter in one call: one write)
+    std::vector<std::pair<std::uint32_t, std::int32_t>> order;  // each counter once, in the order it came, + its credits
     for (const auto hash : waiting_) {
-        if (written.count(hash) != 0) {
-            continue;
+        const auto it = std::find_if(order.begin(), order.end(), [hash](const auto& p) { return p.first == hash; });
+        if (it == order.end()) {
+            order.emplace_back(hash, 1);
+        } else {
+            ++it->second;
         }
+    }
+    for (const auto& [hash, k] : order) {
         const auto n = read ? read(hash) : std::nullopt;
-        if (!n) {
-            keep.push_back(hash);
+        const std::int32_t from = n ? std::max(*n, 0) : 0;
+        if (!n || !write || !write(hash, from + k)) {
+            keep.insert(keep.end(), static_cast<std::size_t>(k), hash);  // (the game's queue was full: next call)
             continue;
         }
-        if (*n > 0) {
-            written[hash] = false;  // already counted (the game's own death here, or an earlier credit): no write
-            continue;
-        }
-        if (!write || !write(hash, 1)) {
-            keep.push_back(hash);
-            continue;
-        }
-        written[hash] = true;
-        done.push_back(hash);
+        done.push_back(Added{hash, from, from + k});
     }
     waiting_ = std::move(keep);
     return done;
@@ -256,15 +269,16 @@ std::vector<std::string> Frame(bool switch_on, bool in_play, const std::vector<s
         s.next_read_ms = 0;
         return lines;
     }
-    for (const auto hash : s.credits.Apply(read, write)) {
+    for (const auto& added : s.credits.Apply(read, write)) {
         std::string_view name = "?";
         for (const auto& c : kCounters) {
-            if (c.hash == hash) {
+            if (c.hash == added.hash) {
                 name = c.counter;
                 break;
             }
         }
-        lines.push_back("another game's kill credited to us: DefeatedEnemyNum." + std::string(name) + " 0 -> 1");
+        lines.push_back("a kill credited to us: DefeatedEnemyNum." + std::string(name) + " " + std::to_string(added.from) +
+                        " -> " + std::to_string(added.to));
         s.next_read_ms = 0;  // (read it back at once)
     }
     if (now_ms < s.next_read_ms) {

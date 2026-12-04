@@ -3772,8 +3772,21 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
             const std::string attacker_name = name_of(attacker);
             const std::string scene = CoopKillGate::TheTable().Scene();
             const CoopKillGate::Table::Entry entry = CoopKillGate::TheTable().Look(actor);
+            const bool enemy_shot = attacker != 0 && CoopEnemyShots::IsEnemyShot(attacker_name);
+            // v3.3 (phase 2b step 2x): a shot our own live form made (our Dodongo form's fire) is our hit.
+            std::string_view form_enemy;
+            if (enemy_shot && CoopEnemyFormsGame::OurFormOn()) {
+                const std::string_view form = CoopEnemyFormsGame::CameraKind();  // the live form's actor
+                for (const auto& kind : CoopEnemyForms::kKinds) {
+                    if (!form.empty() && kind.actor == form) {
+                        form_enemy = kind.enemy;
+                        break;
+                    }
+                }
+            }
             const CoopKillGate::Attacker who = CoopKillGate::Classify(
-                attacker, attacker_name, attacker != 0 && CoopEnemyShots::IsEnemyShot(attacker_name));
+                attacker, attacker_name, enemy_shot,
+                enemy_shot && CoopKillGate::OwnFormShot(CoopEnemyShots::MakersOf(attacker_name), form_enemy));
             const CoopKillGate::Verdict verdict = CoopKillGate::Decide(CoopKillGate::Facts{
                 .switch_on = CoopEnemyFormsGame::SwitchOn(),
                 .hall = CoopKillGate::IsHall(scene),

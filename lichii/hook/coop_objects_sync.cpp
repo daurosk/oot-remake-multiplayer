@@ -6,9 +6,11 @@
 #include "coop_bomb_share.h"
 #include "coop_boss.h"
 #include "coop_dungeon.h"
+#include "coop_enemy_forms_unlock.h"
 #include "coop_enemy_shots.h"
 #include "coop_gold_mode.h"
 #include "coop_guard.h"
+#include "coop_kill_gate.h"
 #include "coop_pickups.h"
 #include "coop_world.h"
 
@@ -1438,6 +1440,7 @@ Sync::Object* Sync::OwnHatchling(const proto::Vec3& at, std::uint64_t now_us) {
 void Sync::Reset() {
     scene_.clear();
     objects_.clear();
+    CoopKillGate::TheTable().Forget();  // design-form-unlock-counts 2b: none of these actors is ours to judge now
     taken_.clear();  // a new scene's actors were made knowing every key
     chest_animations_.clear();
     chest_shown_.clear();
@@ -4076,6 +4079,9 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         fish_sent_ = std::move(fish);
         fish_at_ = now_us;
     }
+    // design-form-unlock-counts 2b: the count gate's table (copies, credited kills), after this pass's owners and
+    // DAMAGE (Apply) are in.
+    PublishKillGate(self);
 }
 
 proto::FishLureEntry Sync::FishClaim(const Object& o, std::uint8_t self,
@@ -4212,6 +4218,12 @@ void Sync::Flush(std::uint8_t self, std::uint64_t now_us, std::vector<Object>& g
             const bool caught = o.fish && player_ && Distance(o.position, *player_) <= kCatchNearM;
             if (caught) {
                 notes_.emplace_back("caught here: " + o.name);
+            }
+            // design-form-unlock-counts 2b: a kept-dead boss is everyone's. Its death, said or not (a life written
+            // to 0 says it at once: DeadByWrite).
+            if (o.reacts && ((o.life && *o.life <= 0 && ZeroIsDeath(o)) ||
+                             (o.animation && IsDeathAnimation(o.animation->name)))) {
+                ShareKill(o, self, now_us, send);
             }
             if (((o.reacts && died) || caught) && o.id.kind == proto::ObjectKind::placed) {
                 proto::ObjectRemove r;
@@ -5211,12 +5223,62 @@ void Sync::NoteBroodDeaths(const std::map<std::uint64_t, const Seen*>& now_seen)
 }
 
 void Sync::CreditKill(Object& o, std::uint8_t killer, std::uint8_t self, std::vector<proto::Message>& send) {
-    if (!credit_kills || o.kill_credited || killer == 0 || killer == self || killer > proto::kMaxPlayers || !o.name.starts_with("Enemy_") ||
-        o.name.size() > proto::kMaxActorNameChars) {
+    // One killer per enemy: the first DAMAGE that took its life to 0 here (design-form-unlock-counts 4.4).
+    if (!credit_kills || !o.kill_credited.empty() || killer == 0 || killer == self || killer > proto::kMaxPlayers ||
+        !o.name.starts_with("Enemy_") || o.name.size() > proto::kMaxActorNameChars) {
         return;
     }
-    o.kill_credited = true;
+    if (CoopKillGate::IsHall(scene_)) {
+        // design-form-unlock-counts 2b step 5: no kill counts in the Boss Rush hall, for anyone (the gate's rule 2).
+        notes_.emplace_back("kill credit: none in the hall (" + scene_ + "): " + o.name);
+        return;
+    }
+    o.kill_credited.insert(killer);
+    // design-form-unlock-counts 2b step 1 (review n2): marked in the same call, before our enemy's death procedure
+    // can run, so the count gate refuses our own game's count of it (rule 4); the killer's game adds it.
+    CoopKillGate::TheTable().MarkCredited(o.address);
     send.push_back(proto::KillCredit{proto::kPlayerSelf, killer, o.name});
+}
+
+void Sync::CreditOurCounter(const std::string& enemy) {
+    if (const auto c = CoopEnemyFormsUnlock::CounterFor(enemy)) {
+        CoopEnemyFormsUnlock::Credit(c->hash);
+    }
+}
+
+void Sync::PublishKillGate(std::uint8_t self) const {
+    std::vector<CoopKillGate::Table::Member> members;
+    for (const auto& [address, o] : objects_) {
+        if (address == 0 || !o.name.starts_with("Enemy_")) {
+            continue;
+        }
+        const auto owner = owners_.find(o.id);
+        const bool copy = owner != owners_.end() && owner->second.player != 0 && owner->second.player != self;
+        members.push_back(CoopKillGate::Table::Member{address, copy, !copy && !o.kill_credited.empty()});
+    }
+    CoopKillGate::TheTable().Publish(members);
+}
+
+void Sync::ShareKill(Object& o, std::uint8_t self, std::uint64_t now_us, std::vector<proto::Message>& send) {
+    if (!credit_kills || !o.name.starts_with("Enemy_") || o.name.size() > proto::kMaxActorNameChars ||
+        !CoopEnemyFormsUnlock::SharedKill(o.name) || CoopKillGate::IsHall(scene_)) {
+        return;
+    }
+    const bool theirs = !o.kill_credited.empty();  // another player's last hit: the gate refused our own count (rule 4)
+    const bool ours = o.ours_hit_at != 0;          // our own hit: our game counted it (rule 6)
+    if (!theirs && !ours) {
+        return;  // no player's hit: nobody (rule 5)
+    }
+    for (const std::uint8_t p : PlayersInOurScene(self, now_us)) {
+        if (p <= proto::kMaxPlayers && o.kill_credited.insert(p).second) {
+            send.push_back(proto::KillCredit{proto::kPlayerSelf, p, o.name});
+        }
+    }
+    if (theirs && credit_self) {
+        credit_self(o.name);
+    }
+    notes_.emplace_back(std::string("shared kill (a boss the game keeps dead): credited to every player in the scene") +
+                        (theirs ? " and to us" : "") + ": " + o.name);
 }
 
 void Sync::DeadByWrite(Object& o, std::uint16_t epoch, std::uint64_t now_us,

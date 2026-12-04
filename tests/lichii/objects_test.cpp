@@ -22,6 +22,7 @@
 #include "coop_copy_gate.h"
 #include "coop_boss_native.h"  // (row 178: Table::kFallBelowStart)
 #include "coop_guard.h"
+#include "coop_kill_gate.h"
 #include "coop_hold.h"
 #include "coop_objects_sync.h"
 #include "coop_sensor_claim.h"
@@ -10504,5 +10505,167 @@ TEST_CASE("objects: phase 4: the owner replays a stun not handed over in 300 ms,
         CHECK(writes[0].hurt == 0);
         REQUIRE(writes[0].record);
         CHECK(*writes[0].record == rec);
+    }
+}
+
+// ---- design-form-unlock-counts phase 2b: who gets the kill (KILL_CREDIT + the count gate's table) ----
+
+namespace {
+// The count gate's answer for the actor as the wrap's handler would ask it (forms on, outside the hall unless said, a
+// player's last hit).
+CoopKillGate::Verdict GateFor(std::uint64_t actor, std::string_view scene = kScene) {
+    const CoopKillGate::Table::Entry e = CoopKillGate::TheTable().Look(actor);
+    return CoopKillGate::Decide(CoopKillGate::Facts{.switch_on = true,
+                                                    .hall = CoopKillGate::IsHall(scene),
+                                                    .copy = e.copy,
+                                                    .credited = e.credited,
+                                                    .attacker = CoopKillGate::Attacker::player});
+}
+proto::Damage Hit(const proto::ObjectId& id, std::uint8_t from, std::int32_t amount) {
+    proto::Damage d;
+    d.player_number = from;
+    d.id = id;
+    d.amount = amount;
+    return d;
+}
+}  // namespace
+
+TEST_CASE("kill credit 2b: our enemy killed by P: one KILL_CREDIT to P, marked in the gate in the same pass, our count refused") {
+    Sync sync;
+    sync.credit_kills = true;
+    Tick(sync, 0, {Enemy(0x100, 0x11, 3, 0.0f, "Enemy_Stalchild_Big")});
+    const proto::ObjectId id = *sync.IdOf(0x100);
+    Own(sync, id, 1);
+    Tick(sync, 5 * kMs, {Enemy(0x100, 0x11, 3, 0.0f, "Enemy_Stalchild_Big")});
+    CHECK(GateFor(0x100).why == CoopKillGate::Why::count);  // ours, nobody credited yet
+    sync.Receive(Hit(id, 2, 5));
+    const auto step = Tick(sync, 10 * kMs, {Enemy(0x100, 0x11, 3, 0.0f, "Enemy_Stalchild_Big")});
+    const auto credit = All<proto::KillCredit>(step);
+    REQUIRE(credit.size() == 1);
+    CHECK(credit[0].killer == 2);
+    // The walk still reads life 3 (our write of 0 is not in yet): our game's death procedure has not run, and the
+    // gate already refuses its count (review n2: MarkCredited inside CreditKill, not at the next walk).
+    CHECK(CoopKillGate::TheTable().Look(0x100).credited);
+    CHECK(GateFor(0x100).why == CoopKillGate::Why::credited);
+    CHECK_FALSE(GateFor(0x100).counted);
+    // A second lethal DAMAGE (a third player's, same frame): one killer per enemy.
+    sync.Receive(Hit(id, 3, 5));
+    CHECK(All<proto::KillCredit>(Tick(sync, 20 * kMs, {Enemy(0x100, 0x11, 0, 0.0f, "Enemy_Stalchild_Big")})).empty());
+    CHECK(CoopKillGate::TheTable().Look(0x100).credited);  // (kept by the walk's publish)
+}
+
+TEST_CASE("kill credit 2b: killed by us or untouched: no credit and our count stands, a copy's count is refused") {
+    Sync sync;
+    sync.credit_kills = true;
+    Tick(sync, 0, {Enemy(0x100, 0x11, 1), Enemy(0x200, 0x12, 1, 5.0f, "Enemy_Wolfos")});
+    const proto::ObjectId mine = *sync.IdOf(0x100);
+    const proto::ObjectId theirs = *sync.IdOf(0x200);
+    Own(sync, mine, 1);
+    Own(sync, theirs, 2);
+    auto step = Tick(sync, 10 * kMs, {Enemy(0x100, 0x11, 0), Enemy(0x200, 0x12, 1, 5.0f, "Enemy_Wolfos")});
+    CHECK(All<proto::KillCredit>(step).empty());
+    CHECK(GateFor(0x100).why == CoopKillGate::Why::count);
+    CHECK(CoopKillGate::TheTable().Look(0x200).copy);
+    CHECK(GateFor(0x200).why == CoopKillGate::Why::copy);
+    CHECK_FALSE(GateFor(0x200).counted);
+    // Not Enemy_: never in the table. 0x100 and 0x200 left the walk (two walks miss them): dropped.
+    Tick(sync, 20 * kMs, {Enemy(0x300, 0x13, 1, 9.0f, "Obj_Pot")});
+    Tick(sync, 25 * kMs, {Enemy(0x300, 0x13, 1, 9.0f, "Obj_Pot")});
+    CHECK_FALSE(CoopKillGate::TheTable().Look(0x300).copy);
+    CHECK(CoopKillGate::TheTable().Size() == 0);
+    // The scene changes (Reset): the table is forgotten.
+    Tick(sync, 30 * kMs, {Enemy(0x200, 0x12, 1, 5.0f, "Enemy_Wolfos")});
+    REQUIRE(CoopKillGate::TheTable().Size() == 1);
+    Tick(sync, 40 * kMs, {}, 1, "Spot_Other");
+    CHECK(CoopKillGate::TheTable().Size() == 0);
+}
+
+TEST_CASE("kill credit 2b: no credit in the hall (Boss Rush), for anyone") {
+    REQUIRE(CoopKillGate::IsHall("WolfosStage"));
+    Sync sync;
+    sync.credit_kills = true;
+    Tick(sync, 0, {Enemy(0x100, 0x11, 3, 0.0f, "Enemy_Wolfos")}, 1, "WolfosStage");
+    const proto::ObjectId id = *sync.IdOf(0x100);
+    Own(sync, id, 1);
+    sync.Receive(Hit(id, 2, 5));
+    const auto step = Tick(sync, 10 * kMs, {Enemy(0x100, 0x11, 3, 0.0f, "Enemy_Wolfos")}, 1, "WolfosStage");
+    CHECK(All<proto::KillCredit>(step).empty());
+    CHECK_FALSE(CoopKillGate::TheTable().Look(0x100).credited);
+    CHECK(GateFor(0x100, "WolfosStage").why == CoopKillGate::Why::hall);
+}
+
+TEST_CASE("kill credit 2b: a kept-dead boss killed by P: one credit per player in the scene, P once, us by ourselves") {
+    const std::string boss = "Enemy_MiddleBoss_IronKnuckle_Nabooru";
+    Sync sync;
+    sync.credit_kills = true;
+    std::vector<std::string> self_credits;
+    sync.credit_self = [&](const std::string& enemy) { self_credits.push_back(enemy); };
+    Tick(sync, 0, {Enemy(0x100, 0x11, 3, 0.0f, boss)});
+    const proto::ObjectId id = *sync.IdOf(0x100);
+    Own(sync, id, 1);
+    sync.Receive(Where(2, kScene, 5 * kMs));
+    sync.Receive(Where(3, kScene, 5 * kMs));
+    sync.Receive(Where(4, "Spot_Other", 5 * kMs));  // another scene: not in the area
+    sync.Receive(Hit(id, 2, 5));
+    auto step = Tick(sync, 10 * kMs, {Enemy(0x100, 0x11, 3, 0.0f, boss)});
+    auto credit = All<proto::KillCredit>(step);
+    REQUIRE(credit.size() == 1);
+    CHECK(credit[0].killer == 2);  // the killer, by the last hit
+    Tick(sync, 20 * kMs, {Enemy(0x100, 0x11, 0, 0.0f, boss)});
+    credit = All<proto::KillCredit>(Tick(sync, 30 * kMs, {}));  // its actor went (two walks miss it): the death point
+    REQUIRE(credit.empty());
+    credit = All<proto::KillCredit>(Tick(sync, 40 * kMs, {}));
+    REQUIRE(credit.size() == 1);
+    CHECK(credit[0].killer == 3);  // every other player in the scene, the killer never twice, 4 not
+    CHECK(credit[0].enemy == boss);
+    CHECK(self_credits == std::vector<std::string>{boss});  // our own count was refused (rule 4): credited by us
+}
+
+TEST_CASE("kill credit 2b: a kept-dead boss we killed: everyone in the scene, not us again, untouched: nobody") {
+    const std::string boss = "Enemy_MiddleBoss_IronKnuckle_Nabooru";
+    for (const bool hit : {true, false}) {
+        CAPTURE(hit);
+        Sync sync;
+        sync.credit_kills = true;
+        std::vector<std::string> self_credits;
+        sync.credit_self = [&](const std::string& enemy) { self_credits.push_back(enemy); };
+        Tick(sync, 0, {Enemy(0x100, 0x11, 3, 0.0f, boss)});
+        Own(sync, *sync.IdOf(0x100), 1);
+        sync.Receive(Where(2, kScene, 5 * kMs));
+        sync.Receive(Where(3, kScene, 5 * kMs));
+        Seen dying = Enemy(0x100, 0x11, 0, 0.0f, boss);
+        if (hit) dying.hit_ours = true;
+        Tick(sync, 10 * kMs, {dying});
+        Tick(sync, 15 * kMs, {});
+        const auto credit = All<proto::KillCredit>(Tick(sync, 20 * kMs, {}));
+        if (hit) {
+            REQUIRE(credit.size() == 2);
+            CHECK(credit[0].killer == 2);
+            CHECK(credit[1].killer == 3);
+        } else {
+            CHECK(credit.empty());  // no player's hit: nobody
+        }
+        CHECK(self_credits.empty());  // our game counted its own (rule 6), or nobody did
+    }
+}
+
+TEST_CASE("kill credit 2b: an endless or coming-back kind killed by P is the last hitter's alone") {
+    for (const std::string name : {"Enemy_Stalchild_Big", "Enemy_MiddleBoss_Lizalfos"}) {
+        CAPTURE(name);
+        Sync sync;
+        sync.credit_kills = true;
+        int self_credits = 0;
+        sync.credit_self = [&](const std::string&) { ++self_credits; };
+        Tick(sync, 0, {Enemy(0x100, 0x11, 3, 0.0f, name)});
+        const proto::ObjectId id = *sync.IdOf(0x100);
+        Own(sync, id, 1);
+        sync.Receive(Where(2, kScene, 5 * kMs));
+        sync.Receive(Where(3, kScene, 5 * kMs));
+        sync.Receive(Hit(id, 2, 5));
+        CHECK(All<proto::KillCredit>(Tick(sync, 10 * kMs, {Enemy(0x100, 0x11, 3, 0.0f, name)})).size() == 1);
+        Tick(sync, 20 * kMs, {Enemy(0x100, 0x11, 0, 0.0f, name)});
+        CHECK(All<proto::KillCredit>(Tick(sync, 30 * kMs, {})).empty());
+        CHECK(All<proto::KillCredit>(Tick(sync, 40 * kMs, {})).empty());
+        CHECK(self_credits == 0);
     }
 }

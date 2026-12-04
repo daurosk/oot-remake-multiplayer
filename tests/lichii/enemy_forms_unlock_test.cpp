@@ -145,7 +145,7 @@ TEST_CASE("forms gate: a kind with no counter (a boss, a typo) is never unlocked
     CHECK_FALSE(b.Read({"Enemy_Stalchild"}, nullptr));  // no reader: nothing
 }
 
-TEST_CASE("forms gate: another game's kill for us sets our counter 0 -> 1 once, the game's own way") {
+TEST_CASE("forms gate: each kill another game credits to us adds 1, the game's own way (design phase 2b)") {
     Save save;
     const std::uint32_t stal = Hash("Enemy_Stalchild");
     save.ints = {{stal, 0}};
@@ -158,15 +158,28 @@ TEST_CASE("forms gate: another game's kill for us sets our counter 0 -> 1 once, 
     CHECK(c.Apply(save.Reader(), save.Writer()).empty());
     CHECK(c.Waiting() == 2);
     save.full = false;
-    CHECK(c.Apply(save.Reader(), save.Writer()).size() == 1);  // two credits of one counter at 0: one write of 1
-    CHECK(save.ints[stal] == 1);
+    // Two credits of one counter in one call: one write of n + 2.
+    CHECK(c.Apply(save.Reader(), save.Writer()) == std::vector<Credits::Added>{{stal, 0, 2}});
+    CHECK(save.ints[stal] == 2);
     CHECK(c.Waiting() == 0);
-    SUBCASE("already counted (a copy's own death here, or an earlier credit): no write") {
+    SUBCASE("a counter above 0 still gets its 1 (read n, write n + 1)") {
         save.ints[stal] = 3;
         CHECK(c.Add(stal));
-        CHECK(c.Apply(save.Reader(), save.Writer()).empty());
-        CHECK(save.ints[stal] == 3);
+        CHECK(c.Apply(save.Reader(), save.Writer()) == std::vector<Credits::Added>{{stal, 3, 4}});
+        CHECK(save.ints[stal] == 4);
         CHECK(c.Waiting() == 0);
+        CHECK(c.Add(stal));  // a second credit later: 5
+        CHECK(c.Apply(save.Reader(), save.Writer()).size() == 1);
+        CHECK(save.ints[stal] == 5);
+    }
+    SUBCASE("two counters in one call: each its own write, in the order they came") {
+        const std::uint32_t wolf = Hash("Enemy_Wolfos");
+        save.ints[wolf] = 1;
+        CHECK(c.Add(wolf));
+        CHECK(c.Add(stal));
+        CHECK(c.Add(wolf));
+        CHECK(c.Apply(save.Reader(), save.Writer()) ==
+              std::vector<Credits::Added>{{wolf, 1, 3}, {stal, 2, 3}});
     }
     SUBCASE("the save left: waiting credits are dropped") {
         CHECK(c.Add(stal));
@@ -215,8 +228,11 @@ TEST_CASE("forms gate: Frame reads every kReadMs, nothing with forms off or no s
     // A credit is written in the next frame and read back at once.
     CHECK(Credit(stal));
     CHECK_FALSE(Credit(12345u));
-    CHECK(Frame(true, true, kinds, read, save.Writer(), 1000 + kReadMs + 1, false).empty());  // counted already: no write
-    CHECK(save.ints[stal] == NeededFor("Enemy_Stalchild"));
+    // design phase 2b: a credit adds 1 above the number too (one line: the credit; still unlocked).
+    const auto credited = Frame(true, true, kinds, read, save.Writer(), 1000 + kReadMs + 1, false);
+    REQUIRE(credited.size() == 1);
+    CHECK(credited[0] == "a kill credited to us: DefeatedEnemyNum.Enemy_Stalchild 50 -> 51");
+    CHECK(save.ints[stal] == NeededFor("Enemy_Stalchild") + 1);
     // A credit waiting when the save leaves is not written into the next save.
     save.ints[stal] = 0;
     CHECK(Credit(stal));
@@ -457,13 +473,13 @@ TEST_CASE("unlock notice book: with all ON a counter rise is new once per kind u
     CHECK(off.TakeNew().empty());
 }
 
-TEST_CASE("unlock notice book: a kill credited by another game (Credits::Apply 0 -> 1) shows at the next read") {
+TEST_CASE("unlock notice book: a kill credited by another game (Credits::Apply + 1) shows at the next read") {
     Two t;
     Book b;
     Credits c;
     b.Read(t.kinds, t.save.Reader());
     REQUIRE(c.Add(t.stal));
-    CHECK(c.Apply(t.save.Reader(), t.save.Writer()) == std::vector<std::uint32_t>{t.stal});
+    CHECK(c.Apply(t.save.Reader(), t.save.Writer()) == std::vector<Credits::Added>{{t.stal, 0, 1}});
     b.Read(t.kinds, t.save.Reader());
     CHECK(b.ProgressOf("Enemy_Stalfos")->kills == 1);
     CHECK(b.TakeNew().empty());  // (1 of 8: on the way)
@@ -602,4 +618,26 @@ TEST_CASE("unlock counts: the module's ProgressOf, the unlock line's n/needed, t
     CHECK(lines[0] == "unlocked kinds (kills/needed on this save): Enemy_Moblin 4/4 (were none)");
     CHECK(TakeBaselineLine() == std::optional<std::string>("form unlock notice: baseline (1 kinds on, 1 earned)"));
     Frame(false, false, kinds, save.Reader(), save.Writer(), 40, false);
+}
+
+TEST_CASE("forms gate: SharedKill only for a boss or mini-boss the game keeps dead (design phase 2b)") {
+    CHECK(SharedKill("Enemy_MiddleBoss_IronKnuckle_Nabooru"));  // its row: once, not endless
+    // Mini-bosses that come back (not `once`): the last hitter only.
+    CHECK_FALSE(SharedKill("Enemy_MiddleBoss_Lizalfos"));
+    CHECK_FALSE(SharedKill("Enemy_MiddleBoss_BigOcto"));
+    CHECK_FALSE(SharedKill("Enemy_MiddleBoss_DarkLink"));
+    CHECK_FALSE(SharedKill("Enemy_Guay_Boss"));        // not boss-named (and its counter's row is endless)
+    CHECK_FALSE(SharedKill("Enemy_IronKnuckle_Black"));  // not boss-named
+    CHECK_FALSE(SharedKill("Enemy_MiddleBoss_NoSuchThing"));  // no counter
+    CHECK_FALSE(SharedKill(""));
+    for (const auto& t : Thresholds()) {
+        if (t.endless) {
+            CHECK_FALSE(SharedKill(t.counter));
+        }
+        if (SharedKill(t.counter)) {
+            CHECK(t.once);
+            const bool boss_named = t.counter.starts_with("Enemy_DungeonBoss_") || t.counter.starts_with("Enemy_MiddleBoss_");
+            CHECK(boss_named);
+        }
+    }
 }

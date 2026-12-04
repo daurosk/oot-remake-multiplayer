@@ -29,7 +29,8 @@ enum class Why : std::uint8_t {
     hall,           // 2. our scene is one of the Boss Rush hall's 27 scenes: no
     copy,           // 3. the actor is our copy of another game's enemy: no (its owner game decides who gets it)
     credited,       // 4. our enemy whose kill went to another player (CreditKill): no (that player's KILL_CREDIT adds it)
-    no_player_hit,  // 5. its last taken hit's attacker is not a player's (another enemy, an enemy shot): no
+    no_player_hit,  // 5. its last taken hit's attacker is not a player's (another enemy, an enemy shot not our own
+                    //    form's): no
     count,          // 6. else: the game's count
 };
 const char* NameOf(Why why);
@@ -41,11 +42,16 @@ enum class Attacker : std::uint8_t {
     player,      // anything else: our Link, his held piece, a bomb, our own shots, our form (CoopForm_*), a boulder
     enemy,       // an Enemy_* actor
     enemy_shot,  // an enemy's or boss's shot (CoopEnemyShots::IsEnemyShot)
+    own_form_shot,  // v3.3 (phase 2b step 2x): an enemy shot OUR OWN FORM made (our Dodongo form's fire): a player's
 };
 const char* NameOf(Attacker attacker);
 // `attacker` the actor the game names as the last taken hit's attacker (0: none), `name` its actor name, `enemy_shot`
-// CoopEnemyShots::IsEnemyShot(name).
-Attacker Classify(std::uint64_t attacker, std::string_view name, bool enemy_shot);
+// CoopEnemyShots::IsEnemyShot(name), `own_form_shot` OwnFormShot(its makers, our form's enemy) (only read for an enemy
+// shot). Known flaw, accepted (design v3.3): a REAL Dodongo's fire killing an enemy while we are a Dodongo counts for us.
+Attacker Classify(std::uint64_t attacker, std::string_view name, bool enemy_shot, bool own_form_shot = false);
+// Whether a shot whose makers' names start with `makers` (CoopEnemyShots::MakersOf) is one our live form makes:
+// `form_enemy` the live form's source enemy (kKinds `enemy`, e.g. Enemy_Dodongo; empty: we are not formed).
+bool OwnFormShot(std::span<const std::string_view> makers, std::string_view form_enemy);
 
 // Rule 5's "none" half (DESIGN QUESTION form-unlock-counts 12-04): an attacker the game no longer names is ALSO what a
 // bomb or arrow kill reads once the bomb or arrow is gone, and the never-hit value of Life+0x1b94 is unread (Not

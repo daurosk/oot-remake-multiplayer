@@ -44,21 +44,31 @@ const char* NameOf(Attacker attacker) {
         return "enemy";
     case Attacker::enemy_shot:
         return "enemy_shot";
+    case Attacker::own_form_shot:
+        return "own_form_shot";
     }
     return "?";
 }
 
-Attacker Classify(std::uint64_t attacker, std::string_view name, bool enemy_shot) {
+Attacker Classify(std::uint64_t attacker, std::string_view name, bool enemy_shot, bool own_form_shot) {
     if (attacker == 0) {
         return Attacker::none;
     }
     if (enemy_shot) {
-        return Attacker::enemy_shot;
+        return own_form_shot ? Attacker::own_form_shot : Attacker::enemy_shot;
     }
     if (name.starts_with("Enemy_")) {
         return Attacker::enemy;
     }
     return Attacker::player;
+}
+
+bool OwnFormShot(std::span<const std::string_view> makers, std::string_view form_enemy) {
+    if (form_enemy.empty()) {
+        return false;
+    }
+    return std::any_of(makers.begin(), makers.end(),
+                       [form_enemy](std::string_view m) { return !m.empty() && form_enemy.starts_with(m); });
 }
 
 Verdict Decide(const Facts& f) {
@@ -106,6 +116,9 @@ std::string Line(std::string_view name, std::uint64_t actor, std::string_view sc
         out += NameOf(attacker);
     } else {
         out += attacker_name;
+        if (attacker == Attacker::own_form_shot) {
+            out += "(own_form_shot)";  // (v3.3: a shot our own form made, counted as our hit)
+        }
     }
     char rest[48];
     std::snprintf(rest, sizeof rest, " taken=%u counted=%d", static_cast<unsigned>(taken), verdict.counted ? 1 : 0);

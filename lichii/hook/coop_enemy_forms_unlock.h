@@ -16,9 +16,10 @@
 // 0x800 -> 0x94ba80 adds 1 to the param's hash through main+0x1100a00), and no step there checks who killed the enemy.
 // So a kill made while in a form counts as the player's with no help (the form's hit takes the enemy's life, the
 // enemy's own death runs in our game). A kill that lands in another game (an enemy that game owns, killed by our hit)
-// runs the death there, not here: that game tells ours (forms-sync-342's KILL_CREDIT) and Credit() sets 1 here the
-// game's own way (the Int's queued set, coop::host::GameFlags::set_int), only while the counter is still 0: a kill our
-// game already counted (a copy's own death here) or a credit sent twice writes nothing.
+// runs the death there, not here: that game tells ours (forms-sync-342's KILL_CREDIT) and Credit() adds 1 here the
+// game's own way (the Int's queued set, coop::host::GameFlags::set_int: read n, write n + 1; design-form-unlock-counts
+// phase 2b). The count gate (coop_kill_gate.h, Hookshot) refuses a copy's own death here and the owner game's own
+// count of a kill credited away, so a credit is the only count of that death.
 //
 // Threads: Frame runs on the module frame (present thread); Unlocked, UnlockedKinds, Generation and Credit may be
 // called from any thread.
@@ -82,6 +83,11 @@ struct Threshold {
 const std::vector<Threshold>& Thresholds();
 // A kind with no row (never for a form kind: the tests hold every one to a row).
 inline constexpr std::int32_t kNeededDefault = 3;
+// design-form-unlock-counts phase 2b, the SHARED KILL: a boss or mini-boss the game keeps dead (its name starts
+// `Enemy_DungeonBoss_` or `Enemy_MiddleBoss_`, its counter's row is `once` and not `endless`): every player in the
+// owner game's scene gets the kill when a player's hit killed it. Everything else (Stalchild, the mini-bosses that come
+// back, Enemy_Guay_Boss): the last hitter only.
+bool SharedKill(std::string_view actor);
 // The kills that unlock `kind` (an actor: its counter's row); kNeededDefault when it has no counter or no row.
 std::int32_t NeededFor(std::string_view kind);
 // A kind's kills on the loaded save (the last value read) and the kills it needs.
@@ -145,9 +151,16 @@ public:
     static constexpr std::size_t kMax = 64;
     // False (dropped): not a counter, or kMax already wait.
     bool Add(std::uint32_t hash);
-    // Each waiting counter still at 0 (or below) is set to 1; one above 0 is left as it is (already counted). A read
-    // or write that fails keeps it for the next call (the game's queue was full). Returns the hashes written.
-    std::vector<std::uint32_t> Apply(const ReadInt& read, const WriteInt& write);
+    // One counter written: its value before and after.
+    struct Added {
+        std::uint32_t hash = 0;
+        std::int32_t from = 0;
+        std::int32_t to = 0;
+        bool operator==(const Added&) const = default;
+    };
+    // Each waiting credit adds 1 to its counter (read n, write n + 1; k credits of one counter: one write of n + k).
+    // A read or write that fails keeps them for the next call (the game's queue was full). Returns the counters written.
+    std::vector<Added> Apply(const ReadInt& read, const WriteInt& write);
     std::size_t Waiting() const { return waiting_.size(); }
     // The save left (title, load): its waiting credits are dropped, never written into the next save.
     void Clear() { waiting_.clear(); }

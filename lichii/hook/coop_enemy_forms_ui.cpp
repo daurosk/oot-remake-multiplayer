@@ -278,22 +278,29 @@ Strip::Out Strip::Decide(const StripPad& p, std::uint64_t now_ms, bool armed, st
         o.down_to_game = p.down;
         return o;
     }
-    // The stick past kStickOn left / right (until back under kStickOff) is a direction, as the D-pad's.
-    if (std::fabs(p.stick_x) >= kStickOn) {
+    // A stick past kStickOn left / right (until back under kStickOff) is a direction, as the D-pad's: the right stick
+    // (row 467: the thumb that is free while the left one holds D-pad Down) or the left one, whichever is further out.
+    const float stick_x = std::fabs(p.stick_rx) > std::fabs(p.stick_x) ? p.stick_rx : p.stick_x;
+    if (std::fabs(stick_x) >= kStickOn) {
         stick_out_ = true;
-    } else if (std::fabs(p.stick_x) < kStickOff) {
+    } else if (std::fabs(stick_x) < kStickOff) {
         stick_out_ = false;
     }
-    const Dir stick_dir = stick_out_ ? (p.stick_x < 0 ? Dir::left : Dir::right) : Dir::none;
+    const Dir stick_dir = stick_out_ ? (stick_x < 0 ? Dir::left : Dir::right) : Dir::none;
     const Dir pad_dir = p.left != p.right ? (p.left ? Dir::left : Dir::right) : Dir::none;
     const Dir dir = pad_dir != Dir::none ? pad_dir : stick_dir;
-    if (!p.down && open_) {
-        // forms-p0-452 (row 452): open, letting go of D-pad Down does nothing (the thumb goes to the stick); the
-        // hold is over, so a new hold of kOpenMs closes it. The strip stays ours while it is open.
-        since_ms_.reset();
-        spent_ = false;
-    } else if (!p.down) {
-        if (since_ms_ && !spent_ && in_form) {
+    if (!p.down) {
+        if (open_) {
+            // Row 467 (owner 12-04, "like how it works with equipment swap": the game's R item choice shows only while
+            // R is held, ls32-src/host/oot_menu.c:436): letting go of D-pad Down takes the slot under the cursor; a
+            // let go with no move is the slot it opened on, what the player is now: no change.
+            o.closed = true;
+            o.closed_by = "let go";
+            if (!is_now(cursor_)) {
+                o.pick = cursor_;
+            }
+            Close();
+        } else if (since_ms_ && !spent_ && in_form) {
             o.pick = 0;  // a tap in a form: back to Link
         } else if (since_ms_ && !spent_ && !ours_) {
             // A tap held back from the game: the game's from now (Step), as long as the player held it (give-revive-0130:
@@ -310,13 +317,7 @@ Strip::Out Strip::Decide(const StripPad& p, std::uint64_t now_ms, bool armed, st
             spent_ = true;  // nothing to take: the whole hold is the game's from its first read
         }
     }
-    if (open_ && since_ms_ && !spent_ && now_ms - *since_ms_ >= kOpenMs) {
-        // A new hold of D-pad Down while open: closed with no change; the rest of this hold stays ours.
-        spent_ = true;
-        Close();
-        o.closed = true;
-        o.closed_by = "a new D-pad Down hold";
-    } else if (!open_ && since_ms_ && !spent_ && now_ms - *since_ms_ >= kOpenMs) {
+    if (!open_ && since_ms_ && !spent_ && now_ms - *since_ms_ >= kOpenMs) {
         spent_ = true;
         if (count >= 2) {
             open_ = true;

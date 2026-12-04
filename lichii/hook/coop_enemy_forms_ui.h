@@ -137,6 +137,7 @@ struct StripPad {
     bool cancel = false;  // B
     bool select = false;  // A (P-MENU: a new press while open takes the slot under the cursor, as the guide says)
     float stick_x = 0;    // the left stick, -1 left .. 1 right
+    float stick_rx = 0;   // the right stick, -1 left .. 1 right (row 467: moves the open strip too)
 };
 
 // The pad bits the strip takes from the game (the glue clears Out::eat_mask; hookshot's pad bits:
@@ -149,16 +150,18 @@ inline constexpr std::uint64_t up = 1ull << 13;
 inline constexpr std::uint64_t right = 1ull << 14;
 inline constexpr std::uint64_t down = 1ull << 15;
 inline constexpr std::uint64_t stick_l_dirs = 0xFull << 16;
+inline constexpr std::uint64_t stick_r_dirs = 0xFull << 20;  // (coop_enemy_forms_game.h pad::stick_r_dirs)
 inline constexpr std::uint64_t kDpad = left | up | right | down;
 // While the hold is the strip's (open, or closed by B / a turn back with Down still held).
-inline constexpr std::uint64_t kEatenWhileOpen = a | b | kDpad | stick_l_dirs;
+inline constexpr std::uint64_t kEatenWhileOpen = a | b | kDpad | stick_l_dirs | stick_r_dirs;
 // The buttons that stay kept from the game after the strip let them go, until each is let go (a D-pad Right still
 // held when D-pad Down is let go must not reach the game as a new press: forms-strip-fix, Navi's talk on rc17).
 inline constexpr std::uint64_t kKeptUntilLetGo = a | b | left | up | right;
 }  // namespace pad
 
-// Hold D-pad Down to open; it stays open after the let go (forms-p0-452, row 452: the thumb goes to the stick); move
-// with the stick or the D-pad; A takes, B closes. One Step per pad read.
+// Hold D-pad Down to open, move with the right stick (or the D-pad / left stick), let go to take: the game's own
+// equipment swap (row 467, owner 12-04; its R item choice shows while R is held, ls32-src/host/oot_menu.c:436).
+// One Step per pad read.
 //
 // - Not armed (CoopEnemyForms::DownArmed false: a menu, an event, adult Link, forms off, nothing to take): D-pad
 //   Down is the game's as it comes, an open strip closes with no pick.
@@ -173,12 +176,12 @@ inline constexpr std::uint64_t kKeptUntilLetGo = a | b | left | up | right;
 //   kept until each is let go (pad::kKeptUntilLetGo), so a button still held at the let go is never a new press.
 // - In a form (in_form): the pad is the form's (the glue keeps it from Link), so D-pad Down is never the
 //   game's; a tap (let go before kOpenMs) is back to Link, a hold opens the strip on the current form.
-// - Open: D-pad Left / Right or the stick past kStickOn (back under kStickOff = centred) step the cursor; held, again
-//   after kRepeatFirstMs, then every kRepeatMs (the D-pad first when both); it stops at both ends, as the game's list.
-//   Letting go of D-pad Down does nothing: it stays open, and A, B, the D-pad and the left stick stay ours the whole
-//   time it is open. A new press of A takes the slot under the cursor (a pick only when it is not the current one;
-//   P-MENU: the screen's Select guide shows the A letter) and closes it; a new press of B closes it with no pick; a
-//   new hold of D-pad Down for kOpenMs closes it with no pick (a B / A already held when it opened must be let go
+// - Open (only while D-pad Down stays held): D-pad Left / Right or a stick past kStickOn (the right one, row 467, or
+//   the left; back under kStickOff = centred) step the cursor; held, again after kRepeatFirstMs, then every kRepeatMs
+//   (the D-pad first when both); it stops at both ends, as the game's list. A, B, the D-pad and both sticks are ours
+//   while it is open. Letting go of D-pad Down takes the slot under the cursor (a pick only when it is not the
+//   current one: a let go with no move is no change); so does a new press of A (P-MENU: the screen's Select guide
+//   shows the A letter); a new press of B closes it with no pick (a B / A already held when it opened must be let go
 //   first, review-a105-4); the rest of a hold that closed it is ours.
 class Strip {
 public:
@@ -198,7 +201,7 @@ public:
         bool open = false;          // the strip shows
         bool opened = false;        // it opened this read
         bool closed = false;        // it closed this read (with or without a pick)
-        const char* closed_by = ""; // why, for the log (forms-p0-452): "A", "B", "a new D-pad Down hold", "not armed"
+        const char* closed_by = ""; // why, for the log (forms-p0-452): "let go", "A", "B", "not armed"
         bool moved = false;         // the cursor moved this read (the game's cursor sound)
         std::size_t cursor = 0;     // the slot under the cursor (open only)
         std::optional<std::size_t> pick;  // take entries[*pick] now

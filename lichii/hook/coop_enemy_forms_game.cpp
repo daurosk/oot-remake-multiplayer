@@ -714,12 +714,11 @@ std::optional<ui::SwapView> StripView(StripWordFn word, std::string_view game_co
     }
 }
 
-// forms-p0-452 (row 452): one line when the swap menu opens or closes, so the owner's log shows it stays open after
-// the let go and what closed it.
+// forms-p0-452 / row 467: one line when the swap menu opens or closes, so the owner's log shows what closed it.
 void SayStrip(const ui::Strip::Out& o) {
     if (o.opened) {
         Say("swap menu: opened on slot " + std::to_string(o.cursor) +
-            " (stays open after the let go; left stick or D-pad Left/Right move it, A takes, B closes)");
+            " (while D-pad Down is held; right stick or D-pad Left/Right move it, let go takes, B closes)");
     }
     if (o.closed) {
         Say(std::string("swap menu: closed by ") + o.closed_by +
@@ -744,6 +743,7 @@ std::uint64_t OnPad(std::uint64_t buttons, std::int32_t stick[4], std::uint64_t 
     p.cancel = (buttons & ui::pad::b) != 0;
     p.select = (buttons & ui::pad::a) != 0;   // (P-MENU: A picks while the swap screen is open)
     p.stick_x = static_cast<float>(stick[0]) / pad::kStickMax;
+    p.stick_rx = static_cast<float>(stick[2]) / pad::kStickMax;  // (row 467; nn_hid.c host_stick[2] = right x)
     if (s.can_show.load(std::memory_order_acquire)) {
         const auto o = s.strip.Step(p, now_ms, s.strip_armed.load(std::memory_order_acquire), s.entries.size(),
                                     s.in_form, s.current);
@@ -760,6 +760,7 @@ std::uint64_t OnPad(std::uint64_t buttons, std::int32_t stick[4], std::uint64_t 
         if (o.eat) {
             // (the hold is the strip's: its B, the D-pad and the left stick are not the game's)
             stick[0] = stick[1] = 0;
+            stick[2] = stick[3] = 0;  // (row 467: the right stick moves the strip, not the camera)
         }
         // P1's toggle stays idle meanwhile, unarmed with the real button: a hold under way when the banner goes is
         // never counted as a new one (review-a105-4 b).

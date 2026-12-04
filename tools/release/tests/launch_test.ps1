@@ -241,9 +241,9 @@ try {
     # puppets-missing-0121: 0.13.0 rc1's pack (made with --puppet-liftable) showed no young Link of the others: made again
     # while the kit's command does not ask for lifting; and the kit's command asks for neither body nor lifting.
     Check (@(Get-KitPackArgs '' '' '') -contains '--puppet-carry') 'the kit''s pack command: --puppet-carry (row 7, puppet-carry-0121: the pose on <copy>_Carry twins)'
-    # Row 342 redo P0 (forms-342-next): enemy forms are packed only for a kit whose module carries hookshot\ENEMY-FORMS.txt
+    # Row 342 redo P0 (forms-342-next): the marker's own flag, only for a kit whose module carries hookshot\ENEMY-FORMS.txt
     # (make_kit_hookshot.ps1, from the build's CMakeCache); never from the player's PC's settings.
-    Check (-not (@(Get-KitPackArgs '' '' '') -contains '--enemy-forms')) 'the kit''s pack command has no --enemy-forms (forms out of 0.13.0)'
+    Check (@(Get-KitPackArgs '' '' '') -contains '--enemy-forms') 'the kit''s pack command: --enemy-forms (enemy forms on from 0.14.0)'
     $formsHs = Join-Path $ph 'forms-hookshot'
     New-Item -ItemType Directory -Force -Path $formsHs | Out-Null
     $env:COOP_ENEMY_FORMS_BUILT = '1'

@@ -19,7 +19,7 @@ namespace {
 
 constexpr std::uint64_t kMain = 0x80020000;
 constexpr std::uint64_t kBlock = 0x90000000, kManager = 0x91000000, kScreens = 0x92000000, kSwap = 0x93000000,
-                        kLayout = 0x94000000, kVtable = 0x95000000, kPart = 0x96000000, kTable = 0x97000000,
+                        kLayout = 0x94000000, kPart = 0x96000000, kTable = 0x97000000,
                         kOpenFn = 0x804d6100, kCloseFn = 0x802f6990;
 
 std::uint64_t At(std::uint64_t off) { return kMain + off; }

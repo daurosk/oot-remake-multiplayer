@@ -43,15 +43,34 @@ TEST_CASE("pickups: the one-time list of the kit's start (row 219)") {
     REQUIRE(own);
     CHECK(own->served.empty());
     std::string why;
-    for (const char* bad : {"", "coop-one-time-keys 2\nserved - -\n", "coop-one-time-keys 1\npickup 10\n",
+    for (const char* bad : {"", "coop-one-time-keys 3\nserved - -\n", "coop-one-time-keys 1\npickup 10\n",
                             "coop-one-time-keys 1\nserved - -\npickup zz\n", "coop-one-time-keys 1\nserved - -\npickup 0\n",
                             "coop-one-time-keys 1\nserved - -\nkey 10\n", "coop-one-time-keys 1\nserved x 12\n",
-                            "coop-one-time-keys 1\nserved - -\nholder 11112222333344445\n"}) {
+                            "coop-one-time-keys 1\nserved - -\nholder 11112222333344445\n",
+                            "coop-one-time-keys 2\nserved - -\nflag 0\n", "coop-one-time-keys 2\nserved - -\nflag 123456789\n",
+                            "coop-one-time-keys 2\nserved - -\nflag \n", "coop-one-time-keys 2\nserved - -\nflag xy\n",
+                            "coop-one-time-keys 2\nserved - -\ntwin 0\n"}) {
         CAPTURE(bad);
         why.clear();
         CHECK_FALSE(CoopPickups::ParseOneTime(bad, &why));
         CHECK_FALSE(why.empty());
     }
+}
+
+TEST_CASE("pickups: an OOTRR 0.9.0 seed's gold twins in the one-time list (row 471)") {
+    const auto list = CoopPickups::ParseOneTime(
+        "coop-one-time-keys 2\ngame 1\nserved seed/romfs/GameData/GameDataList.byml.zs 00000000000000aa\n"
+        "pickup 10\nholder 13\ntwin 9f0e1d2c3b4a5968\ntwin 21\nflag 8a7b6c5d\nflag ff\n");
+    REQUIRE(list);
+    CHECK(list->pickups == std::vector<std::uint64_t>{0x10});
+    CHECK(list->holders == std::vector<std::uint64_t>{0x13});
+    CHECK(list->twins == std::vector<std::uint64_t>{0x9f0e1d2c3b4a5968ull, 0x21});
+    CHECK(list->flags == std::vector<std::uint32_t>{0x8a7b6c5du, 0xffu});
+    // An older kit's list (head 1) still reads, with no twins.
+    const auto old = CoopPickups::ParseOneTime("coop-one-time-keys 1\ngame 1\nserved - -\npickup 10\n");
+    REQUIRE(old);
+    CHECK(old->twins.empty());
+    CHECK(old->flags.empty());
 }
 
 TEST_CASE("pickups: a one-time list's holders only while its served list is the same (row 219)") {
@@ -61,19 +80,23 @@ TEST_CASE("pickups: a one-time list's holders only while its served list is the 
     WriteFile(dir / served, "the seed's list");
     const std::string head = "coop-one-time-keys 1\ngame 1\nserved " + served + " ";
     WriteFile(dir / CoopPickups::kOneTimeFile,
-              head + CoopPickups::Fnv64Hex("the seed's list") + "\npickup 10\nholder 13\n");
+              head + CoopPickups::Fnv64Hex("the seed's list") + "\npickup 10\nholder 13\ntwin 21\nflag 8a7b6c5d\n");
     std::string note;
     auto list = CoopPickups::LoadOneTime(Utf8(dir / CoopPickups::kOneTimeFile), note);
     REQUIRE(list);
     CHECK(note.empty());
     CHECK(list->holders == std::vector<std::uint64_t>{0x13});
+    CHECK(list->twins == std::vector<std::uint64_t>{0x21});
+    CHECK(list->flags == std::vector<std::uint32_t>{0x8a7b6c5du});
     // A seed built or removed since the kit's start: its pots may reset again, so they are not shared.
     WriteFile(dir / served, "another seed's list");
     list = CoopPickups::LoadOneTime(Utf8(dir / CoopPickups::kOneTimeFile), note);
     REQUIRE(list);
     CHECK(list->pickups == std::vector<std::uint64_t>{0x10});
     CHECK(list->holders.empty());
-    CHECK(note.find("1 one-time holders left out") != std::string::npos);
+    CHECK(list->twins.empty());  // (row 471: another seed's gold twins are not the served game's)
+    CHECK(list->flags.empty());
+    CHECK(note.find("1 one-time holders, 1 gold-twin pickups and 1 gold-twin flags left out") != std::string::npos);
     std::filesystem::remove_all(dir);
     CHECK_FALSE(CoopPickups::LoadOneTime(Utf8(dir / CoopPickups::kOneTimeFile), note));
     CHECK(note.find("no ") == 0);
@@ -83,15 +106,20 @@ TEST_CASE("pickups: the listed placements, holders apart, until a reset") {
     CoopPickups::OneTime list;
     list.pickups = {0x10};
     list.holders = {0x13};
+    list.twins = {0x21};
+    list.flags = {0x8a7b6c5du};
     CoopPickups::SetOneTime(list);
     CHECK(CoopPickups::IsOneTime(0x10));
     CHECK(CoopPickups::IsOneTime(0x13));
     CHECK_FALSE(CoopPickups::IsOneTimeHolder(0x10));
     CHECK(CoopPickups::IsOneTimeHolder(0x13));
+    CHECK(CoopPickups::IsOneTime(0x21));  // row 471: a gold twin's pickup goes by key, but it is no breakable
+    CHECK_FALSE(CoopPickups::IsOneTimeHolder(0x21));
     CHECK_FALSE(CoopPickups::IsOneTime(0x11));
     CoopPickups::Reset();
     CHECK_FALSE(CoopPickups::IsOneTime(0x10));
     CHECK_FALSE(CoopPickups::IsOneTimeHolder(0x13));
+    CHECK_FALSE(CoopPickups::IsOneTime(0x21));
 }
 
 TEST_CASE("pickups: the one-time pickups by name") {

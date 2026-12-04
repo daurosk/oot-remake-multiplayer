@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -485,8 +486,15 @@ private:
             rest_candidate_.clear();
             rest_run_ = 0;
             move_end_at_.reset();
+            if (drift_.said && kind_ != nullptr) {
+                DriftEnded("form end", drift_.run);
+            }
             drift_.Reset();
             drift_noted_ = 0;
+            drift_ended_noted_ = 0;
+            drift_at_.clear();
+            drift_off_.clear();
+            prev_body_ms_.reset();
             key_ = key;
             kind_ = &ef::kKinds[std::min(s.form_kind.load(std::memory_order_acquire), ef::kKinds.size() - 1)];
             driver_ = ef::Driver(*kind_);
@@ -565,7 +573,13 @@ private:
             if (guest.Read(form + CoopPuppet::addr::kActorRotation, r.data(), sizeof r)) {
                 rows = r;
             }
-            BodySpeed();
+            BodySpeed(now_ms);
+            // design-forms-487 P0: the form's place and facing, and our Link's offset from it as the game's physics
+            // left him (read above, before Begin puts him on the form), for the DRIFT lines.
+            form_facing_ = rows ? ef::FacingDeg(*rows) : std::nullopt;
+            DriftKeep(at_read ? std::optional<std::array<float, 2>>(std::array<float, 2>{
+                                    link_at_[0] - form_at_[0], link_at_[2] - form_at_[2]})
+                              : std::nullopt);
         }
         const bool keep_hidden = s.switching.load(std::memory_order_acquire);
         anchor_.Begin(guest, main, link_, form, form_at_, rows, keep_hidden);
@@ -787,18 +801,26 @@ private:
     // The body's ground speed for the "form loco" line and N9's STALLED check (log only, design-form-move P1 (7)):
     // its place change since the last frame at 60 game frames a second. A step over kStepJumpM is a placement (a
     // door, a void respawn), not a walk: no speed from it.
+    // design-forms-487 P0: over the frame's real time step (now_ms since the last call, when 1..kStepMaxMs) instead of
+    // a fixed 60 a second (the owner's 06:14 session ran about 47 calls a second: speeds read 1.28 x high);
+    // speed_real_ says which (the loco and DRIFT lines print it). Reaches N9's STALLED check too (it only tests > 0).
     static constexpr float kStepJumpM = 1.0f;
-    void BodySpeed() {
+    static constexpr std::uint64_t kStepMaxMs = 250;
+    void BodySpeed(std::uint64_t now_ms) {
         body_speed_ = 0;
+        const std::uint64_t dt = prev_body_ms_ && now_ms > *prev_body_ms_ ? now_ms - *prev_body_ms_ : 0;
+        speed_real_ = dt >= 1 && dt <= kStepMaxMs;
         if (prev_body_at_) {
             const float dx = form_at_[0] - (*prev_body_at_)[0], dz = form_at_[2] - (*prev_body_at_)[2];
             const float step = std::sqrt(dx * dx + dz * dz);
             if (std::isfinite(step) && step <= kStepJumpM) {
-                body_speed_ = step * 60.0f;
+                body_speed_ = speed_real_ ? step * 1000.0f / static_cast<float>(dt) : step * 60.0f;
             }
         }
         prev_body_at_ = form_at_;
+        prev_body_ms_ = now_ms;
     }
+    std::string SpeedClock() const { return speed_real_ ? " (real time)" : " (at 60 a second)"; }
 
     // The kinds' own speeds for the "form loco" line only (design-form-kinds-a R4 / section 2, design-form-kinds-b
     // section 2: MovementParam WalkSpeed / RunSpeed, m/s): what "body speed" should settle at. Never used to move.
@@ -869,6 +891,8 @@ private:
             return "count";
         case ef::Driver::EndBy::hit:
             return "hit";
+        case ef::Driver::EndBy::clip:
+            return "flag (the game's command finished)";  // design-forms-487 P1
         }
         return "?";
     }
@@ -998,12 +1022,29 @@ private:
         const bool named = command && !command->empty();
         const bool rest_now =
             named && std::find(rest_cmds_.begin(), rest_cmds_.end(), *command) != rest_cmds_.end();
+        if (!driver_.Playing()) {
+            move_frames_ = 0;  // (design-forms-487 P1 (6): the move's frame for the "finished read" line)
+        }
         if (driver_.Playing()) {
             rest_run_ = 0;
             p.anim_command = command;
             p.anim_frame = CoopPuppet::Director::PlayingFrame(guest, form_);
             p.anim_rest = rest_now;
             p.result_done = result_word_ && (*result_word_ == 2 || *result_word_ == 3);  // F1 (4)
+            // design-forms-487 P1 (2): the game's own "current command finished" (main+0x815660's read, slot 0).
+            const auto fin = CoopPuppet::Director::PlayingFinished(guest, main, form_);
+            p.anim_done = fin.finished;
+            // P1 (6): once per kind and command (at most kFinishedNotes a form), at the move's frame kAnimMinFrames.
+            if (++move_frames_ == ef::Driver::kAnimMinFrames && named && finished_noted_.size() < kFinishedNotes &&
+                std::find(finished_noted_.begin(), finished_noted_.end(), *command) == finished_noted_.end()) {
+                finished_noted_.push_back(*command);
+                Say("form anim: finished read: kind " + std::string(kind_->actor) + ", command " + *command +
+                    (fin.player ? ", sel " + std::to_string(fin.sel) + ", node default " +
+                                      (fin.node_default ? "yes" : "no") + ", cur same " + (fin.cur_same ? "yes" : "no") +
+                                      ", flag " + (fin.flag ? std::to_string(*fin.flag) : std::string("unread"))
+                                : std::string(", slot player unread")) +
+                    ", finished " + (fin.finished ? (*fin.finished ? "yes" : "no") : "unread"));
+            }
         } else if (named && slot_ && !slot_->world &&
                    (slot_->verb == ef::verb::kWait || slot_->verb == kind_->walk ||
                     (kind_->run != 0 && slot_->verb == kind_->run)) &&
@@ -1042,7 +1083,30 @@ private:
                 (lock_at_ ? SlotText(aim) : std::string("no lock-on target")) + "): the press does nothing");
         }
         const auto move = driver_.Step(p, frame_no_, slot_);
+        // design-forms-487 P1 step 8: each change of slot 0's command during a move (at most kClipNotesMove a move,
+        // kClipNotesForm a form).
+        if (const auto change = driver_.TakeClipChange()) {
+            if (clip_move_noted_ < kClipNotesMove && clip_noted_ < kClipNotesForm) {
+                ++clip_move_noted_;
+                ++clip_noted_;
+                Say("form anim: verb " + VerbText(asked_verb_, asked_variant_) + " clip " + change->from + " -> " +
+                    change->to + " at frame " + std::to_string(change->frame));
+            }
+        }
         if (const auto ended = driver_.TakeEnded()) {
+            clip_move_noted_ = 0;
+            move_frames_ = 0;
+            // design-forms-487 P1 (6) + step 8: the game's finished flag and the move's clips, on the end line.
+            std::string clips;
+            for (const auto& c : ended->clips) {
+                clips += (clips.empty() ? "" : ", ") + c;
+            }
+            const std::string flag =
+                "; clip done " +
+                (ended->clip_done ? std::string(*ended->clip_done ? "yes" : "no") : std::string("unread")) +
+                (ended->first_not_done ? ", first not-done at frame " + std::to_string(*ended->first_not_done)
+                                       : std::string(", never not-done")) +
+                "; clips: " + (clips.empty() ? std::string("none read") : clips);
             move_end_at_ = frame_no_;  // (F1 (2): no rest clip learned within kRestLearnFrames of a move's end)
             // An ability's end (design-form-move P1 (5), N2's check: its animation; else the kind's count, a row), with
             // the slot record's result word (design-form-actions-all F7 / N1: +0x78, 2 or 3 = finished, read each frame).
@@ -1053,14 +1117,14 @@ private:
             if (ended->unread) {
                 Say(std::string("form anim: UNREAD kind ") + std::string(kind_->actor) + ": verb " +
                     VerbText(ended->verb, ended->variant) + " ended by its kind's count (" +
-                    std::to_string(ended->frames) + " frames)" + word);
+                    std::to_string(ended->frames) + " frames)" + word + flag);
             } else if (anim_noted_ < 24) {
                 ++anim_noted_;
                 Say("form anim: verb " + VerbText(ended->verb, ended->variant) + " command " +
                     ended->command.value_or(std::string("none (rest clips only)")) + ", " +
                     std::to_string(ended->frames) + " frames, ended by " + EndName(ended->by) + ", slot frame " +
                     (ended->frame ? Fixed(*ended->frame) : std::string("unread")) + (ended->seen ? "" : ", never seen in the slot") +
-                    "; result " + ResultWord(guest, bsa_) + word + "; next " +
+                    "; result " + ResultWord(guest, bsa_) + word + flag + "; next " +
                     (move ? std::to_string(move->verb) : std::string("none")));
             }
             if (!move && slot_ && slot_->verb == ef::verb::kWait && sent_.Take(ef::verb::kWait, true)) {
@@ -1155,13 +1219,26 @@ private:
         }
         // design-forms-0433 F4 (row 476, log only): stick under the dead zone, no move playing, body over kDriftSpeed
         // for kDriftFrames: "form loco: DRIFT", at most 8 a form.
-        if (drift_.Step(!held && !driver_.Playing() && !(slot_ && slot_->world), body_speed_) && drift_noted_ < 8) {
+        // design-forms-487 P0 (row 488, read only): the line names what pushes (heading vs facing, Link's offset, the
+        // form's masks read back, Link's controller state); a "DRIFT ended" line when it stops (at most 8 each a form).
+        const bool moving = driver_.Playing() || (slot_ && slot_->world);
+        const bool was_drifting = drift_.said;
+        const std::uint64_t run_before = drift_.run;
+        if (drift_.Step(!held && !moving, body_speed_) && drift_noted_ < 8) {
             ++drift_noted_;
             Say("form loco: DRIFT kind " + std::string(k.actor) + ": stick " + Fixed(p.stick) +
                 (p.no_input ? " (no input)" : "") + ", slot verb " +
                 (slot_ ? std::to_string(slot_->verb) : std::string("unread")) + ", clip " +
                 CoopPuppet::Director::PlayingCommand(guest, form_).value_or(std::string("unread")) + ", body speed " +
-                Fixed(body_speed_) + " m/s for " + std::to_string(Drift::kFrames) + " frames");
+                Fixed(body_speed_) + " m/s" + SpeedClock() + " for " + std::to_string(Drift::kFrames) +
+                " frames; heading " + DriftHeading() + ", facing " + Deg(form_facing_) + "; " + LinkOffText() +
+                "; form masks now " + MasksText(guest) + "; Link controller state " + LinkStateText(guest));
+        }
+        if (drift_.run == 1) {
+            drift_from_ = form_at_;  // (where this run started: the ended line's distance and heading)
+        }
+        if (was_drifting && !drift_.said) {
+            DriftEnded(held ? "stick" : moving ? "move" : "slow", run_before);
         }
         if (!held) {
             return;
@@ -1177,7 +1254,7 @@ private:
             (move ? std::to_string(move->verb) : std::string("none")) + ", slot verb " +
             (slot_ ? std::to_string(slot_->verb) : std::string("unread")) + ", AS command " +
             CoopPuppet::Director::PlayingCommand(guest, form_).value_or(std::string("unread")) + ", body speed " +
-            Fixed(body_speed_) + " m/s, native " + std::string(NativeSpeed(k.actor)) + ", cmd " +
+            Fixed(body_speed_) + " m/s" + SpeedClock() + ", native " + std::string(NativeSpeed(k.actor)) + ", cmd " +
             (cmd ? Fixed(*cmd) : std::string("unread")) + ", result " + ResultWord(guest, bsa_));
     }
 
@@ -1231,6 +1308,15 @@ private:
     std::uint64_t loco_frames_ = 0;       // frames this form with the stick held ("form loco" every 300th)
     int loco_noted_ = 0;  // "form loco" lines this form
     int anim_noted_ = 0;  // "form anim" lines this form
+    // design-forms-487 P1 (6): the commands a "finished read" line was said for (this form), and the move's frame.
+    static constexpr std::size_t kFinishedNotes = 12;
+    std::vector<std::string> finished_noted_;
+    std::uint64_t move_frames_ = 0;
+    // P1 step 8: "clip A -> B" lines, this move and this form.
+    static constexpr int kClipNotesMove = 6;
+    static constexpr int kClipNotesForm = 40;
+    int clip_move_noted_ = 0;
+    int clip_noted_ = 0;
     // design-forms-0433 F1 (2), round 2: the form's rest clips, learned per form (see the Pad fill).
     static constexpr std::uint64_t kRestLearnFrames = 20;
     std::vector<std::string> rest_cmds_;
@@ -1260,6 +1346,89 @@ private:
     };
     Drift drift_;
     int drift_noted_ = 0;
+    // design-forms-487 P0 (row 488): the DRIFT lines' readings (log only).
+    static constexpr std::size_t kDriftKeep = Drift::kFrames;
+    std::deque<std::array<float, 3>> drift_at_;                  // the form's place, the last kDriftKeep + 1 frames
+    std::deque<std::optional<std::array<float, 2>>> drift_off_;  // Link - form (x, z) at each frame's start
+    std::array<float, 3> drift_from_{};                          // the form's place at the run's first frame
+    std::optional<float> form_facing_;                           // the form's facing this frame (degrees)
+    int drift_ended_noted_ = 0;
+    std::optional<std::uint64_t> prev_body_ms_;  // BodySpeed's last call
+    bool speed_real_ = false;                    // body_speed_ was over the real time step
+
+    void DriftKeep(const std::optional<std::array<float, 2>>& off) {
+        drift_at_.push_back(form_at_);
+        while (drift_at_.size() > kDriftKeep + 1) {
+            drift_at_.pop_front();
+        }
+        drift_off_.push_back(off);
+        while (drift_off_.size() > kDriftKeep) {
+            drift_off_.pop_front();
+        }
+    }
+    static std::string Deg(const std::optional<float>& d) {
+        if (!d) {
+            return "none";
+        }
+        char text[16];
+        std::snprintf(text, sizeof text, "%.0f", static_cast<double>(*d));
+        return text;
+    }
+    std::string DriftHeading() const {
+        if (drift_at_.size() < 2) {
+            return "none";
+        }
+        return Deg(ef::BearingDeg(drift_at_.back()[0] - drift_at_.front()[0], drift_at_.back()[2] - drift_at_.front()[2]));
+    }
+    // "Link was D m off at bearing B": the mean of the kept frames' offsets (Link at each frame's start - the form).
+    std::string LinkOffText() const {
+        float x = 0, z = 0;
+        int n = 0;
+        for (const auto& o : drift_off_) {
+            if (o) {
+                x += (*o)[0];
+                z += (*o)[1];
+                ++n;
+            }
+        }
+        if (n == 0) {
+            return "Link's place unread";
+        }
+        x /= static_cast<float>(n);
+        z /= static_cast<float>(n);
+        char text[32];
+        std::snprintf(text, sizeof text, "%.3f", std::sqrt(static_cast<double>(x * x + z * z)));
+        return std::string("Link was ") + text + " m off at bearing " + Deg(ef::BearingDeg(x, z)) + " (mean of " +
+               std::to_string(n) + " frames)";
+    }
+    std::string MasksText(CoopPuppet::Guest& guest) const {
+        const auto bodies = CoopFormAnchor::Anchor::BodiesOf(guest, form_);
+        if (bodies.empty()) {
+            return "unread";
+        }
+        std::string out;
+        std::size_t pending = 0;
+        for (const auto& b : bodies) {
+            out += (out.empty() ? "" : " ") + Hex(b.mask);
+            pending += b.settled ? 0 : 1;
+        }
+        return out + " (pending " + std::to_string(pending) + " of " + std::to_string(bodies.size()) + ")";
+    }
+    std::string LinkStateText(CoopPuppet::Guest& guest) const {
+        const auto st = anchor_.LinkState(guest);
+        return st ? std::to_string(*st) : std::string("unread");
+    }
+    void DriftEnded(const char* by, std::uint64_t frames) {
+        if (drift_ended_noted_ >= 8) {
+            return;
+        }
+        ++drift_ended_noted_;
+        const float dx = form_at_[0] - drift_from_[0], dz = form_at_[2] - drift_from_[2];
+        char m[24];
+        std::snprintf(m, sizeof m, "%.2f", std::sqrt(static_cast<double>(dx * dx + dz * dz)));
+        Say("form loco: DRIFT ended: " + std::to_string(frames) + " frames, " + m + " m, heading " +
+            Deg(ef::BearingDeg(dx, dz)) + ", facing " + Deg(form_facing_) + " (ended by: " + by + ")");
+    }
     int hit_noted_ = 0;          // design-forms-pvp-hit P2: the reaction lines
     int hit_refused_noted_ = 0;
     std::optional<std::array<float, 3>> lock_at_;  // Link's lock-on target's place this frame (P3)

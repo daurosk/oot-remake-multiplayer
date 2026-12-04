@@ -266,6 +266,10 @@ struct Pad {
     bool anim_rest = false;
     // design-forms-0433 F1 (4): slot 0's record result word reads 2 or 3 (finished) this frame: the move ends too.
     bool result_done = false;
+    // design-forms-487 P1: the game's own "current command finished" answer for slot 0 this frame
+    // (CoopPuppet::Director::PlayingFinished, main+0x815660's read); none: unread. A move ends when it read false
+    // at least once since the ask and reads true now (from kAnimMinFrames).
+    std::optional<bool> anim_done;
     // Link's place (actor +0x31c) and facing: the world yaw atan2(x, z) of his rotation rows' forward
     // (atan2(rows[2], rows[8]), as coop_objects.cpp's pivot reads a yaw and coop_boss_game.cpp's test face writes
     // one). Link is carried on the body with its rows, so these are the body's of the last set. They aim abilities.
@@ -351,8 +355,20 @@ public:
     // the upper bound. (The old "frame held 3 calls" / "frame went back" / "command changed" ends are gone: the slot-0
     // frame does not advance on form bodies, 46 of 46 moves of the 04:33 playtest were cut at 12 frames by it.)
     static constexpr std::uint64_t kAnimMinFrames = 12;
-    // design-forms-0433 F1 (3), round 2: a read move's upper bound is this many times its kind's count.
-    static constexpr std::uint64_t kCountBoundTimes = 2;
+    // design-forms-487 P1 (4) + review-0140-l B1: a move's upper bound is its kind's plain count (round 2's 2 x is
+    // gone). The game's finished flag (Pad::anim_done) ends it first: after a false read, true on
+    // kClipSettleFrames frames with no change of command (P1 step 8: a move's next clip comes within a frame or two).
+    static constexpr std::uint64_t kClipSettleFrames = 2;
+    // P1 step 8: the commands a move's end line lists (at most).
+    static constexpr std::size_t kClipsKept = 6;
+    // P1 step 8: a change of slot 0's command while a move plays (for the caller's "clip A -> B" line).
+    struct ClipChange {
+        std::string from;
+        std::string to;
+        std::uint64_t frame = 0;  // the move's frame
+    };
+    // The newest change since the last call, taken once (none: no change).
+    std::optional<ClipChange> TakeClipChange() { return std::exchange(clip_change_, std::nullopt); }
     // design-form-actions-all P3 (built): a needs_target Ask may be asked; the gate is the runtime one (Aimed).
     static constexpr bool kTargetSlotLive = true;
     // P3: a needs_target Ask may be asked this frame: ZL holds a target and the caller can write its place into the
@@ -394,8 +410,9 @@ public:
     bool HitRefused() const { return hit_refused_; }
     // An ability that ended (for the caller's "form anim" line), taken once.
     // What ended it (design-forms-0433 F1): back to a rest clip, the result word (2 / 3), the kind's count (upper
-    // bound, an unread animation, a hit reaction's kHitFrames), or a hit cut it.
-    enum class EndBy : std::uint8_t { rest, result, count, hit };
+    // bound, an unread animation, a hit reaction's kHitFrames), or a hit cut it; design-forms-487 P1: the game's own
+    // "current command finished" flag (clip).
+    enum class EndBy : std::uint8_t { rest, result, count, hit, clip };
     struct Ended {
         std::int32_t verb = 0;
         std::string_view variant{};
@@ -405,6 +422,11 @@ public:
         std::optional<std::string> command;  // its first non-rest command (none: unread or only rest clips seen)
         std::optional<float> frame;          // the slot-0 frame read last (log only)
         bool unread = false;  // the animation was never read while it played (the count ended it: "form anim: UNREAD")
+        // design-forms-487 P1 (6): the finished flag's last read (none: never read) and the move's frame it first read
+        // false (none: never).
+        std::optional<bool> clip_done;
+        std::optional<std::uint64_t> first_not_done;
+        std::vector<std::string> clips;  // P1 step 8: slot 0's commands while it played, in turn (at most kClipsKept)
     };
     std::optional<Ended> TakeEnded() { return std::exchange(ended_, std::nullopt); }
 
@@ -454,7 +476,7 @@ private:
         std::int32_t verb = 0;
         std::string_view variant{};
         std::uint64_t from = 0;    // the frame it was taken
-        std::uint64_t frames = 0;  // the kind's count (the upper bound: twice it when the animation is read)
+        std::uint64_t frames = 0;  // the kind's count (the upper bound)
         bool seen = false;
         bool hit = false;          // a hit reaction: kHitFrames by its count
         // design-forms-0433 F1: the form's animation while it plays.
@@ -462,11 +484,19 @@ private:
         std::optional<float> last_frame;     // the frame read last call (log only)
         bool left_rest = false;              // a non-rest command was seen since the ask
         bool read = false;                   // the animation was read at least once (else "UNREAD")
+        // design-forms-487 P1: the game's finished flag while it plays.
+        std::optional<bool> done_last;               // its last read (log only)
+        std::optional<std::uint64_t> first_not_done;  // the frame it first read false (the clip end is armed)
+        std::optional<std::uint64_t> done_from;       // armed and true since this frame, no command change since
+        std::optional<std::string> clip_now;          // P1 step 8: slot 0's command last read
+        std::vector<std::string> clips;               // ... each command in turn (at most kClipsKept)
+        std::optional<ClipChange> change;             // ... this frame's change (moved to clip_change_ by Step)
     };
     // The end of the ability that plays, this frame (none: it plays on). Pure in `now` and the pad's animation read.
     static std::optional<EndBy> AnimEnd(Play& now, const Pad& pad, std::uint64_t frames);
     std::optional<Play> playing_;
     std::optional<Ended> ended_;
+    std::optional<ClipChange> clip_change_;
     struct Kept {
         Button button = Button::attack;
         std::uint64_t frame = 0;
@@ -523,6 +553,13 @@ private:
 // design-form-move P1 (2): the player's stick length, 0..1, from the pad's raw stick (`full`: its full deflection,
 // CoopEnemyFormsGame pad::kStickMax). Not a number or no full: 0.
 float StickLength(std::int32_t x, std::int32_t y, float full);
+// design-forms-487 P0 (row 488, log only): the compass angle in degrees, 0..360, of a flat step (dx along world x, dz
+// along world z), in the yaw convention of this file (atan2(x, z): 0 = +z, 90 = +x). None: shorter than kBearingMinM
+// or not finite.
+inline constexpr float kBearingMinM = 0.001f;
+std::optional<float> BearingDeg(float dx, float dz);
+// The yaw of a 3x3 rotation's forward (rows[2] = sin, rows[8] = cos, as Link's facing is read) in the same degrees.
+std::optional<float> FacingDeg(const std::array<float, 9>& rows);
 
 // The stick on the ground as the game's camera sees it: the world yaw (atan2(x, z)) the stick
 // points to and its length (0..1). `clip_from_world` is the drawn frame's matrix (CoopCamera::Frame, row-major):

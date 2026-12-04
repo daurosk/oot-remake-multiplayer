@@ -236,6 +236,22 @@ float StickLength(std::int32_t x, std::int32_t y, float full) {
     return std::isfinite(l) ? static_cast<float>(std::min(l, 1.0)) : 0.0f;
 }
 
+std::optional<float> BearingDeg(float dx, float dz) {
+    const double l = std::hypot(static_cast<double>(dx), static_cast<double>(dz));
+    if (!std::isfinite(l) || l < kBearingMinM) {
+        return std::nullopt;
+    }
+    double d = std::atan2(static_cast<double>(dx), static_cast<double>(dz)) * 180.0 / 3.14159265358979323846;
+    if (d < 0) {
+        d += 360.0;
+    }
+    return d >= 360.0 ? 0.0f : static_cast<float>(d);
+}
+
+std::optional<float> FacingDeg(const std::array<float, 9>& rows) {
+    return BearingDeg(rows[2], rows[8]);
+}
+
 std::optional<Driver::EndBy> Driver::AnimEnd(Play& now, const Pad& pad, std::uint64_t frames) {
     if (now.hit) {
         return frames >= now.frames ? std::optional<EndBy>(EndBy::count) : std::nullopt;
@@ -252,7 +268,38 @@ std::optional<Driver::EndBy> Driver::AnimEnd(Play& now, const Pad& pad, std::uin
         }
     }
     if (pad.anim_frame) {
-        now.last_frame = pad.anim_frame;  // (log only: the frame does not advance on form bodies, design-forms-0433)
+        now.last_frame = pad.anim_frame;  // (log only: slot +0xe8 is the default morph length, design-forms-487)
+    }
+    // design-forms-487 P1 step 8 (addendum): each change of slot 0's command while the move plays (log: the caller's
+    // "clip A -> B" line and the end line's clip list); a change restarts the clip end's wait.
+    bool changed = false;
+    if (named) {
+        if (now.clip_now && *now.clip_now != *pad.anim_command) {
+            changed = true;
+            now.change = ClipChange{*now.clip_now, *pad.anim_command, frames};
+        }
+        if (!now.clip_now || changed) {
+            now.clip_now = pad.anim_command;
+            if (now.clips.size() < kClipsKept) {
+                now.clips.push_back(*pad.anim_command);
+            }
+        }
+    }
+    // design-forms-487 P1 (3): the game's own finished flag; a false read arms the clip end (a true read before it is
+    // the command before the ask's). A true read then starts kClipSettleFrames of wait for a next clip of the move.
+    if (pad.anim_done) {
+        now.done_last = pad.anim_done;
+        if (!*pad.anim_done) {
+            if (!now.first_not_done) {
+                now.first_not_done = frames;
+            }
+            now.done_from.reset();
+        } else if (now.first_not_done && (!now.done_from || changed)) {
+            now.done_from = frames;
+        }
+    }
+    if (changed && now.done_from) {
+        now.done_from = frames;  // (a change restarts the wait, also on a frame the flag did not read)
     }
     // design-forms-0433 F1 (2) + (4): back on a rest clip after its own, or the result word says finished; from
     // kAnimMinFrames. A move of several clips (Jump_St -> JumpVertical -> landing -> Wait) ends at the rest clip.
@@ -260,15 +307,16 @@ std::optional<Driver::EndBy> Driver::AnimEnd(Play& now, const Pad& pad, std::uin
         if (pad.result_done) {
             return EndBy::result;
         }
+        if (now.done_from && pad.anim_done && *pad.anim_done && frames - *now.done_from >= kClipSettleFrames) {
+            return EndBy::clip;
+        }
         if (now.left_rest && named && pad.anim_rest) {
             return EndBy::rest;
         }
     }
-    // F1 (3), round 2: TWICE the kind's count is the upper bound of a read move (the counts were never checked against
-    // a played move; a clip never seen in the slot, a held pose, a form whose rest set is still empty); an unread
-    // animation keeps the plain count.
-    const std::uint64_t bound = now.read ? kCountBoundTimes * now.frames : now.frames;
-    return frames >= bound ? std::optional<EndBy>(EndBy::count) : std::nullopt;
+    // design-forms-487 P1 (4) + review-0140-l B1 (binding): when nothing above ends it the bound is the kind's PLAIN
+    // count (round 2's 2 x held every move of the owner's 06:14 log to it: 10 of 10 'ended by count').
+    return frames >= now.frames ? std::optional<EndBy>(EndBy::count) : std::nullopt;
 }
 
 std::array<float, 3> Driver::Ahead(const Pad& pad, float m) const {
@@ -396,8 +444,9 @@ std::optional<Move> Driver::Step(const Pad& pad, std::uint64_t frame, std::optio
     // with no place, for kHitFrames; not under the ground (sunk) and never again once the game refused it.
     if (pad.hit && !sunk_ && !hit_refused_) {
         if (playing_) {
-            ended_ = Ended{playing_->verb,    playing_->variant,    frame - playing_->from, playing_->seen,
-                           EndBy::hit,        playing_->command,    playing_->last_frame,   !playing_->read};
+            ended_ = Ended{playing_->verb,      playing_->variant,    frame - playing_->from, playing_->seen,
+                           EndBy::hit,          playing_->command,    playing_->last_frame,   !playing_->read,
+                           playing_->done_last, playing_->first_not_done, playing_->clips};
             playing_.reset();
         }
         kept_.reset();
@@ -441,13 +490,19 @@ std::optional<Move> Driver::Step(const Pad& pad, std::uint64_t frame, std::optio
         }
         const std::uint64_t frames = frame - now.from;
         const auto by = AnimEnd(now, pad, frames);
+        if (now.change) {
+            clip_change_ = std::move(now.change);
+            now.change.reset();
+        }
         if (!by) {
             if (press) {
                 kept_ = Kept{*press, frame, dir};
             }
             return std::nullopt;
         }
-        ended_ = Ended{now.verb, now.variant, frames, now.seen, *by, now.command, now.last_frame, !now.read};
+        ended_ = Ended{now.verb,    now.variant,       frames,           now.seen,          *by,
+                       now.command, now.last_frame,    !now.read,        now.done_last,     now.first_not_done,
+                       now.clips};
         playing_.reset();
         loco_ = 0;  // (the want is asked again now, whatever was asked before the ability)
     }

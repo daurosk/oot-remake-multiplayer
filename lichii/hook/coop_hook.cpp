@@ -133,6 +133,7 @@
 #include "coop_ride.h"
 #include "coop_enemy_forms.h"
 #include "coop_enemy_forms_game.h"
+#include "coop_kill_gate.h"  // design-form-unlock-counts 2a: our scene for the hall rule
 #include "coop_enemy_forms_unlock.h"
 #include "coop_form_unlock_notice.h"
 #include "coop_form_copies_game.h"
@@ -2859,6 +2860,7 @@ private:
             view.position = reading->position;
             view.scene = reading->scene;
             view.age = reading->age;
+            if (reading->scene) CoopKillGate::TheTable().SetScene(*reading->scene);  // (the count gate's hall rule)
             ApplyEventOwner(*reading);
             // PLAYER_STATUS's in_menu/paused (coop/host/sampler.hpp status_bits; docs/puppet.md "Away"; dead is the
             // reader's own, PlayerReader::read_life): the game's menu screens (Longshot's patch 0018: one of them in
@@ -4236,6 +4238,14 @@ void LocalFrameOff(Core::System& system, bool writes) {
         // Solo: only what InPlay and Facts need.
         const auto position = reader.read_position();
         facts = {position.has_value(), position, position && reader.read_age() == coop::protocol::Age::adult};
+    }
+    // design-form-unlock-counts 2a: the count gate's hall rule holds solo too (our scene, while forms are on).
+    if (CoopEnemyFormsGame::SwitchOn()) {
+        if (full && full->scene) {
+            CoopKillGate::TheTable().SetScene(*full->scene);
+        } else if (const auto scene = reader.read_scene()) {
+            CoopKillGate::TheTable().SetScene(*scene);
+        }
     }
     if (writes) {
         CoopLocalGame::Frame(facts);

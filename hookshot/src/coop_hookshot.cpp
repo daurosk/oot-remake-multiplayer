@@ -177,6 +177,8 @@
 #include "hos_coop_crawl_camera.h"
 #include "hos_coop_event_pause.h"
 #include "hos_coop_event_veto.h"
+#include "hos_coop_kill_count.h"
+#include "coop_kill_gate.h"
 #include "hos_coop_local_layers.h"
 #include "hos_coop_navi_glow.h"
 #include "coop_navi_glow.h"
@@ -3004,6 +3006,10 @@ int World(std::uint32_t event, std::uint64_t a, std::uint64_t b) {
                      WrapIn(HOS_COOP_WRAP_EVENT_VETO)
                          ? "wrapped (another player's copy never holds our NPC talks, signs and chests)"
                          : "not wrapped in this hookshot.exe (patch 0069): a native copy refuses our NPC talks and chests");
+            LOG_INFO(Core, "coop: enemy forms: the game's kill count add {}",
+                     WrapIn(HOS_COOP_WRAP_KILL_COUNT)
+                         ? "wrapped (no kill counts in the Boss Rush hall, for a copy, or with another enemy's hit)"
+                         : "not wrapped in this hookshot.exe (patch 0070): every death the game counts adds a kill");
             LOG_INFO(Core, "coop: world hooks: hookshot.exe has level {} (this module {}), wraps {:#x}{}", level.version,
                      HOS_COOP_WORLD_VERSION, level.wraps,
                      level.version < HOS_COOP_WORLD_VERSION ? ": an older Hookshot build, some hooks are missing" : "");
@@ -3706,6 +3712,67 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
             if (const std::uint8_t copy = CoopNativeGuard::DropVetoVote(read, x[0], local_table)) {
                 CoopNativeGuard::NoteVetoDropped(copy);
                 x[0] = 0;
+                return 1;
+            }
+        }
+        return 0;
+    }
+    if (id == HOS_COOP_WRAP_KILL_COUNT) {
+        // design-form-unlock-counts phase 2a (patch 0070, hos_coop_kill_count.h): the game's one add to an enemy kind's
+        // saved kill counter (x0 a component, [x0+0x18] its actor; it adds only while bit 0x800 of [x0+0x2c] is set,
+        // and clears it). The count gate (coop_kill_gate.h) decides at phase 0: "no" clears the bit as the game's
+        // function would and the function is not run. Bit clear: nothing (the function returns at once). Phase 1:
+        // nothing. One log line per decision (kills are rare).
+        if (phase == 0) {
+            const auto read = [](std::uint64_t a, void* out, std::size_t n) { return CoopRuntime::Read(a, out, n); };
+            constexpr std::uint64_t kCountBits = 0x2c;
+            constexpr std::uint16_t kCountBit = 0x800;
+            constexpr std::uint64_t kComponentActor = 0x18;
+            std::uint16_t bits = 0;
+            if (x[0] == 0 || !read(x[0] + kCountBits, &bits, sizeof bits) || (bits & kCountBit) == 0) {
+                return 0;
+            }
+            const auto name_of = [&read](std::uint64_t actor) {
+                std::uint64_t text = 0;
+                char buf[64] = {};
+                if (actor != 0 && read(actor + CoopFairy::addr::kActorName, &text, sizeof text) && text != 0 &&
+                    read(text, buf, sizeof buf - 1)) {
+                    buf[sizeof buf - 1] = 0;
+                    return std::string(buf);
+                }
+                return std::string();
+            };
+            std::uint64_t actor = 0;
+            read(x[0] + kComponentActor, &actor, sizeof actor);
+            std::uint64_t attacker = 0;
+            std::uint32_t taken = CoopHitReplay::kNoId;
+            std::uint64_t table = 0;
+            std::uint64_t life = 0;
+            if (actor != 0 && read(actor + CoopHitReplay::kActorComponents, &table, sizeof table) && table != 0 &&
+                read(table + CoopHitReplay::kComponentLife, &life, sizeof life) && life != 0) {
+                attacker = CoopHitReplay::ResolveLifeAttacker(life, read);
+                read(life + CoopHitReplay::kLifeLastRecordId, &taken, sizeof taken);
+            }
+            const std::string attacker_name = name_of(attacker);
+            const std::string scene = CoopKillGate::TheTable().Scene();
+            const CoopKillGate::Table::Entry entry = CoopKillGate::TheTable().Look(actor);
+            const CoopKillGate::Attacker who = CoopKillGate::Classify(
+                attacker, attacker_name, attacker != 0 && CoopEnemyShots::IsEnemyShot(attacker_name));
+            const CoopKillGate::Verdict verdict = CoopKillGate::Decide(CoopKillGate::Facts{
+                .switch_on = CoopEnemyFormsGame::SwitchOn(),
+                .hall = CoopKillGate::IsHall(scene),
+                .copy = entry.copy,
+                .credited = entry.credited,
+                .attacker = who,
+            });
+            if (verdict.why == CoopKillGate::Why::off) {
+                return 0;  // (forms off: the game's own add, nothing of ours, no line)
+            }
+            LOG_INFO(Core, "coop: enemy forms: {}",
+                     CoopKillGate::Line(name_of(actor), actor, scene, verdict, attacker_name, who, taken));
+            if (!verdict.counted) {
+                const std::uint16_t cleared = static_cast<std::uint16_t>(bits & ~kCountBit);
+                CoopRuntime::Write(x[0] + kCountBits, &cleared, sizeof cleared);
                 return 1;
             }
         }

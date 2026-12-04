@@ -135,6 +135,7 @@ add_executable(coop_tests
   lichii/enemy_forms_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_enemy_forms.cpp
   lichii/enemy_forms_unlock_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_enemy_forms_unlock.cpp
   lichii/form_unlock_notice_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_form_unlock_notice.cpp
+  lichii/kill_gate_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_kill_gate.cpp
   lichii/enemy_forms_ui_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_enemy_forms_ui.cpp
   lichii/form_copies_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_form_copies.cpp
   lichii/form_camera_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_form_camera.cpp

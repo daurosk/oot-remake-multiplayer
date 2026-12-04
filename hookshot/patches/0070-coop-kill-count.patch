@@ -1,0 +1,75 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: coop-fetch <coop-fetch@localhost>
+Date: Fri, 4 Dec 2026 03:00:00 +0000
+Subject: [PATCH] Co-op kill count: the game's kill count add to the module
+
+One more wrapped game function in patch 0005's table
+(nx2/coop_world_wraps.py WRAPS; its id in host/hos_coop_kill_count.h),
+for oot-remake-multiplayer's form unlock counts
+(reports/design-form-unlock-counts.md phase 2a, the count gate):
+- 46: main+0x94ba80, the game's one add to an enemy kind's saved kill
+  counter DefeatedEnemyNum.<kind> (called from the death procedure at
+  main+0x2de76ec and from main+0x94ba60; x0 a component, [x0+0x18] its
+  actor). It runs only while bit 0x800 of the halfword [x0+0x2c] is
+  set, clears that bit, and adds 1 with no killer check.
+The module answers at phase 0: a kill in the Boss Rush hall, of another
+game's enemy copy, credited to another player or with another enemy's
+hit is not added (the module clears the bit, the function is not run);
+every other call, and every game with forms off, gets the game's own
+add. The first two words are ldrh; tbz (not a prologue), as 0005's row
+3 (ldr; tbnz): a wrap wraps the call, the function's text is unchanged.
+The row goes after 0069's row 45. Nothing else changes: the wrap
+machinery, the checks (build id, first words) and the hello's bits are
+0005's.
+---
+ host/hos_coop_kill_count.h | 23 +++++++++++++++++++++++
+ nx2/coop_world_wraps.py    |  5 +++++
+ 2 files changed, 28 insertions(+)
+ create mode 100644 host/hos_coop_kill_count.h
+
+diff --git a/host/hos_coop_kill_count.h b/host/hos_coop_kill_count.h
+new file mode 100644
+index 0000000..0000000
+--- /dev/null
++++ b/host/hos_coop_kill_count.h
+@@ -0,0 +1,23 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later
++   The game's kill count add, on Hookshot (oot-remake-multiplayer, reports/design-form-unlock-counts.md phase 2a: the
++   count gate; a kill in the Boss Rush hall, of another game's enemy copy, or with no player's hit adds nothing).
++
++   One wrapped game function more in the one wrap table (patch 0005's nx2/coop_world_wraps.py WRAPS; the id is in the
++   one wrap space of hos_coop_world.h). Patch 0070 adds its row and this file (Hookshot's host/hos_coop_kill_count.h
++   is the same file). The module's hos_coop_wrap gets it; Hookshot announces it in HOS_COOP_WORLD_HELLO's bits. The row:
++     (46, 0x94ba80, (0x79405808, 0x36581248, 0xd503237f, 0xd10103ff, 0xa9027bfd, 0xf9001bf3)),
++   Plain C. */
++#ifndef HOS_COOP_KILL_COUNT_H
++#define HOS_COOP_KILL_COUNT_H
++
++/* main+0x94ba80: the ONE place the game adds an enemy kill to its saved counter DefeatedEnemyNum.<kind> (called from
++   the death procedure at main+0x2de76ec and from its thin caller main+0x94ba60). x0 is a component, [x0+0x18] its
++   actor. It returns at once unless bit 0x800 of the halfword [x0+0x2c] is set (ldrh w8, [x0, #0x2c]; tbz w8, #0xb),
++   clears that bit (and w8, w8, #0xfffff7ff; strh), then reads the actor's component table [[x0+0x18]+0x270] and adds
++   1 to the kind's counter; it never asks who killed it. At phase 0, when the bit is set, the module asks its count
++   gate (coop_kill_gate.h): "count" -> the game's function runs untouched; "no" -> the module clears bit 0x800 as the
++   function would and answers 1, so the function is not run (it returns nothing). Bit clear: nothing (the function
++   runs and returns at once). Every solo game with forms off gets the game's own add. */
++#define HOS_COOP_WRAP_KILL_COUNT 46u
++
++#endif
+diff --git a/nx2/coop_world_wraps.py b/nx2/coop_world_wraps.py
+index 0000000..0000000 100644
+--- a/nx2/coop_world_wraps.py
++++ b/nx2/coop_world_wraps.py
+@@ -34,5 +34,10 @@ WRAPS = (
+     # remote native copy's Player the module answers 0 ("not busy") at phase 0 (return 1); every other Player runs it
+     (45, 0xe559b0, (0xd503237f, 0xd100c3ff, 0xa9017bfd, 0xa9024ff4, 0x910043fd, 0xaa0003f4)),  # pacibsp; sub sp, sp, #0x30; stp x29, x30, [sp, #0x10]; stp x20, x19, [sp, #0x20]; add x29, sp, #0x10; mov x20, x0
++    # HOS_COOP_WRAP_KILL_COUNT (patch 0070): the game's one kill count add (DefeatedEnemyNum.<kind>; x0 a component,
++    # [x0+0x18] its actor; runs only while bit 0x800 of [x0+0x2c] is set, which it clears). The module's count gate
++    # answers at phase 0: a kill in the Boss Rush hall, of another game's copy or with no player's hit is not added
++    # (bit cleared, return 1); every other call runs it
++    (46, 0x94ba80, (0x79405808, 0x36581248, 0xd503237f, 0xd10103ff, 0xa9027bfd, 0xf9001bf3)),  # ldrh w8, [x0, #0x2c]; tbz w8, #0xb; pacibsp; sub sp, sp, #0x40; stp x29, x30, [sp, #0x20]; str x19, [sp, #0x30]
+     # HOS_COOP_WRAP_BRAIN_VERB (patch 0013): a BSA component's brain verb is set (13 callers: the AI node
+     # OneShotBSABrainVerbSetter, the plug setter, death, events). x0 the BSA, w1 the verb, w2 force, x3 the asking node.
+     # A boss's phase: the module sends the owner's and puts it into the other games' copies of that boss
+-- 
+2.56.0.windows.4

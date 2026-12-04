@@ -1,0 +1,167 @@
+// Tests for the count gate (lichii/hook/coop_kill_gate.cpp, design-form-unlock-counts v3.1 phase 2a).
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <array>
+#include <string>
+#include <string_view>
+#include <thread>
+
+#include "coop_kill_gate.h"
+
+using namespace CoopKillGate;
+
+namespace {
+Facts On() {
+    Facts f;
+    f.switch_on = true;
+    f.attacker = Attacker::player;
+    return f;
+}
+}  // namespace
+
+TEST_CASE("kill gate: a player's last hit on our own enemy outside the hall counts (rule 6)") {
+    const Verdict v = Decide(On());
+    CHECK(v.why == Why::count);
+    CHECK(v.counted);
+}
+
+TEST_CASE("kill gate: forms off is always the game's own answer, whatever else holds (rule 1)") {
+    Facts f;
+    f.switch_on = false;
+    f.hall = true;
+    f.copy = true;
+    f.credited = true;
+    f.attacker = Attacker::enemy;
+    const Verdict v = Decide(f);
+    CHECK(v.why == Why::off);
+    CHECK(v.counted);
+}
+
+TEST_CASE("kill gate: the rules in order: hall beats copy beats credited beats another enemy's hit") {
+    Facts f = On();
+    f.hall = f.copy = f.credited = true;
+    f.attacker = Attacker::enemy;
+    CHECK(Decide(f).why == Why::hall);
+    f.hall = false;
+    CHECK(Decide(f).why == Why::copy);
+    f.copy = false;
+    CHECK(Decide(f).why == Why::credited);
+    f.credited = false;
+    CHECK(Decide(f).why == Why::no_player_hit);
+    f.attacker = Attacker::player;
+    CHECK(Decide(f).why == Why::count);
+    for (const bool hall : {false, true}) {
+        for (const bool copy : {false, true}) {
+            for (const bool credited : {false, true}) {
+                Facts g = On();
+                g.hall = hall;
+                g.copy = copy;
+                g.credited = credited;
+                CHECK(Decide(g).counted == !(hall || copy || credited));
+            }
+        }
+    }
+}
+
+TEST_CASE("kill gate: last hit by another enemy or an enemy shot -> no, by a bomb, our shot or our form -> count (rule 5)") {
+    Facts f = On();
+    f.attacker = Classify(0x1000, "Enemy_Dodongo", false);
+    CHECK(f.attacker == Attacker::enemy);
+    CHECK_FALSE(Decide(f).counted);
+    CHECK(Decide(f).why == Why::no_player_hit);
+    f.attacker = Classify(0x1000, "Enemy_Octorok_Rock", true);  // (IsEnemyShot first: an enemy's shot by its name)
+    CHECK(f.attacker == Attacker::enemy_shot);
+    CHECK_FALSE(Decide(f).counted);
+    for (const std::string_view ours : {"Player", "Obj_Bomb", "Obj_Arrow", "CoopForm_Wolfos", "Obj_DekuSeed"}) {
+        f.attacker = Classify(0x1000, ours, false);
+        CHECK(f.attacker == Attacker::player);
+        CHECK(Decide(f).counted);
+    }
+}
+
+TEST_CASE("kill gate: no attacker the game still names (never hit, or the bomb is gone) is counted and logged") {
+    // DESIGN QUESTION form-unlock-counts 12-04: ResolveAttacker gives 0 for a gone bomb or arrow too, and the
+    // never-hit value is unread (Not proven 2): the design's fallback, rule 5's "none" half as a log word only.
+    CHECK(Classify(0, "Enemy_Dodongo", true) == Attacker::none);
+    Facts f = On();
+    f.attacker = Attacker::none;
+    CHECK(Decide(f).counted == !kRefuseNoAttacker);
+    CHECK_FALSE(kRefuseNoAttacker);
+}
+
+TEST_CASE("kill gate: the hall is the 27 generated DreamWorld scenes, sorted, and nothing else") {
+    const auto hall = HallScenes();
+    REQUIRE(hall.size() == 27);
+    CHECK(std::is_sorted(hall.begin(), hall.end()));
+    CHECK(std::adjacent_find(hall.begin(), hall.end()) == hall.end());
+    for (const std::string_view s : hall) {
+        CHECK(IsHall(s));
+    }
+    CHECK(IsHall("WolfosStage"));
+    CHECK(IsHall("BossRushIntervalRoom"));
+    CHECK(IsHall("EnemyMuseum"));
+    CHECK(std::count_if(hall.begin(), hall.end(), [](std::string_view s) { return s.ends_with("Stage"); }) == 25);
+    CHECK_FALSE(IsHall("HyruleField_Adult"));
+    CHECK_FALSE(IsHall("GerudoTrainingGround"));
+    CHECK_FALSE(IsHall("SacredForestMeadow_Child"));
+    CHECK_FALSE(IsHall(""));
+    CHECK_FALSE(IsHall("wolfosstage"));  // (exact, case and all: the game's scene names)
+}
+
+TEST_CASE("kill gate: the table: copies and credited marks, a mark before the walk is kept, a gone actor dropped") {
+    Table t;
+    CHECK(t.Size() == 0);
+    CHECK_FALSE(t.Look(0x10).copy);
+    CHECK_FALSE(t.Look(0x10).credited);  // (empty: solo, nothing is a copy or credited)
+    t.MarkCredited(0x20);  // CreditKill ran before the walk listed it
+    CHECK(t.Look(0x20).credited);
+    const std::array<Table::Member, 3> walk{Table::Member{0x10, true, false}, Table::Member{0x20, false, false},
+                                            Table::Member{0, true, true}};
+    t.Publish(walk);
+    CHECK(t.Size() == 2);  // (actor 0 left out)
+    CHECK(t.Look(0x10).copy);
+    CHECK_FALSE(t.Look(0x10).credited);
+    CHECK(t.Look(0x20).credited);  // (kept across the walk)
+    CHECK_FALSE(t.Look(0x20).copy);
+    const std::array<Table::Member, 1> later{Table::Member{0x10, true, false}};
+    t.Publish(later);
+    CHECK_FALSE(t.Look(0x20).credited);  // (gone from the walk: dropped; a new actor at that address starts clean)
+    t.MarkCredited(0);
+    CHECK(t.Size() == 1);
+    t.Forget();
+    CHECK(t.Size() == 0);
+}
+
+TEST_CASE("kill gate: the scene is kept for the game thread's read, the table is safe across threads") {
+    Table t;
+    CHECK(t.Scene().empty());
+    t.SetScene("DinolfosStage");
+    CHECK(t.Scene() == "DinolfosStage");
+    CHECK(IsHall(t.Scene()));
+    std::thread writer([&t] {
+        for (int i = 0; i < 2000; ++i) {
+            t.SetScene(i % 2 ? "HyruleField_Adult" : "WolfosStage");
+            t.MarkCredited(0x100 + i);
+        }
+    });
+    for (int i = 0; i < 2000; ++i) {
+        const std::string s = t.Scene();
+        CHECK((s == "DinolfosStage" || s == "HyruleField_Adult" || s == "WolfosStage"));
+        (void)t.Look(0x100 + i);
+    }
+    writer.join();
+}
+
+TEST_CASE("kill gate: the log line names the actor, the scene, the reason, the attacker and the taken id") {
+    CHECK(Line("Enemy_Wolfos", 0x10, "WolfosStage", Verdict{Why::hall, false}, "Player", Attacker::player, 7) ==
+          "kill-gate Enemy_Wolfos scene=WolfosStage why=hall attacker=Player taken=7 counted=0");
+    CHECK(Line("", 0xabc, "", Verdict{Why::count, true}, "", Attacker::none, 0xffffffffu) ==
+          "kill-gate 0xabc scene=? why=count attacker=none taken=4294967295 counted=1");
+    CHECK(Line("Enemy_Stalchild", 1, "HyruleField_Adult", Verdict{Why::no_player_hit, false}, "Enemy_Dodongo",
+               Attacker::enemy, 3) ==
+          "kill-gate Enemy_Stalchild scene=HyruleField_Adult why=no_player_hit attacker=Enemy_Dodongo taken=3 counted=0");
+    CHECK(std::string(NameOf(Why::credited)) == "credited");
+    CHECK(std::string(NameOf(Why::copy)) == "copy");
+    CHECK(std::string(NameOf(Attacker::enemy_shot)) == "enemy_shot");
+}

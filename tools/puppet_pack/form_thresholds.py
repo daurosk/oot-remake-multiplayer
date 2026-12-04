@@ -49,6 +49,10 @@ MAKERS = {
     "Enemy_FlockGuayManager": "Enemy_Guay",
 }
 LEFT_OUT = "DreamWorld"  # the enemy museum and the boss-rush stages: not met in play
+# design-form-unlock-counts phase 2a (the count gate's rule 2): every scene of the DreamWorld folder (the Boss Rush's 25
+# fight stages, BossRushIntervalRoom, EnemyMuseum) is a hall scene where no kill counts. A scene's files are
+# <scene>_Dynamic / <scene>_Static; the game's scene name is <scene> (coop::host::scene_from_path of its Banc path).
+SCENE_PARTS = ("_Dynamic", "_Static")
 NO_RESPAWN = "/NoRespawn.game__component__ActorGameDataSetting"
 ENDLESS_NEEDED = 50
 MIN_NEEDED = 3
@@ -154,6 +158,31 @@ def read_romfs(romfs, counters):
     return rows_of(counters, counts, placed, endless, no_respawn)
 
 
+def hall_scenes(banc_paths):
+    """The scene names (sorted, once each) of the files under a Banc/DreamWorld folder, from romfs-relative paths."""
+    out = set()
+    for path in banc_paths:
+        parts = path.replace("\\", "/").split("/")
+        if LEFT_OUT not in parts[:-1]:
+            continue
+        stem = parts[-1].split(".", 1)[0]
+        for part in SCENE_PARTS:
+            if stem.endswith(part):
+                stem = stem[: -len(part)]
+                break
+        if stem:
+            out.add(stem)
+    return sorted(out)
+
+
+def render_hall(scenes):
+    lines = ["// Written by tools/puppet_pack/form_thresholds.py from the game's romfs (the scenes under Banc/DreamWorld:",
+             "// the Boss Rush hall, design-form-unlock-counts phase 2a rule 2). Do not edit: run the tool again.",
+             "// Read by coop_kill_gate.cpp (kHallScenes): a kill in one of these scenes never counts."]
+    lines += [f'"{s}",' for s in scenes]
+    return "\n".join(lines) + "\n"
+
+
 def render(rows):
     lines = ["// Written by tools/puppet_pack/form_thresholds.py from the game's romfs (placements per kill counter,",
              "// design-form-unlock-counts / design-342-forms-appendix.md E.2). Do not edit: run the tool again.",
@@ -169,10 +198,17 @@ def main(argv=None):
     ap.add_argument("--romfs", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--counters", default=COUNTERS_INC)
+    ap.add_argument("--hall-out", help="the hall scenes' file (default: coop_hall_scenes.inc beside --out)")
     a = ap.parse_args(argv)
     rows = read_romfs(a.romfs, read_counters(a.counters))
     with open(a.out, "w", encoding="utf-8", newline="\n") as f:
         f.write(render(rows))
+    hall_out = a.hall_out or os.path.join(os.path.dirname(os.path.abspath(a.out)), "coop_hall_scenes.inc")
+    banc = glob.glob(os.path.join(a.romfs, "Banc", "**", "*.bcett.byml.zs"), recursive=True)
+    hall = hall_scenes(os.path.relpath(p, a.romfs) for p in banc)
+    with open(hall_out, "w", encoding="utf-8", newline="\n") as f:
+        f.write(render_hall(hall))
+    print(f"{len(hall)} hall scenes -> {hall_out}")
     for r in rows:
         print(f"{r[0]:<34} supply {r[2]:>3} endless {int(r[3])} once {int(r[4])} -> {r[5]}")
     print(f"{len(rows)} counters -> {a.out}")

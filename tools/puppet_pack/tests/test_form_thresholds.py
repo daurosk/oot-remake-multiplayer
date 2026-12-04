@@ -15,7 +15,8 @@ from puppet_pack.boss_beaten import murmur3  # noqa: E402
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 INC = os.path.join(REPO, "lichii", "hook", "coop_form_thresholds.inc")
-KINDS_H = os.path.join(REPO, "lichii", "hook", "coop_enemy_forms_kinds.h")
+HALL_INC = os.path.join(REPO, "lichii", "hook", "coop_hall_scenes.inc")
+KINDS_H =os.path.join(REPO, "lichii", "hook", "coop_enemy_forms_kinds.h")
 
 COUNTERS = {
     "Enemy_Stalchild": ("Enemy_Stalchild", 1),
@@ -89,6 +90,19 @@ class Tally(unittest.TestCase):
         text = ft.render([("Enemy_Wolfos", 3, 14, False, False, 8)])
         self.assertIn('{"Enemy_Wolfos", 3u, 14, false, false, 8},', text)
 
+    def test_hall_scenes_only_from_dreamworld(self):
+        # (phase 2a rule 2) a synthetic DreamWorld folder -> its scene names, once each, sorted; none from other folders
+        paths = [os.path.join("Banc", "DreamWorld", "WolfosStage_Dynamic.bcett.byml.zs"),
+                 os.path.join("Banc", "DreamWorld", "WolfosStage_Static.bcett.byml.zs"),
+                 "Banc/DreamWorld/EnemyMuseum_Static.bcett.byml.zs",
+                 "Banc/DreamWorld/BossRushIntervalRoom_Dynamic.bcett.byml.zs",
+                 "Banc/HyruleField/HyruleField_Adult_Dynamic.bcett.byml.zs",
+                 "Banc/GerudoTrainingGround/GerudoTrainingGround_Static.bcett.byml.zs",
+                 "Banc/Other/DreamWorld.bcett.byml.zs"]
+        self.assertEqual(ft.hall_scenes(paths), ["BossRushIntervalRoom", "EnemyMuseum", "WolfosStage"])
+        text = ft.render_hall(["EnemyMuseum", "WolfosStage"])
+        self.assertIn('\n"EnemyMuseum",\n"WolfosStage",\n', text)
+
 
 class TheFile(unittest.TestCase):
     """The committed .inc (written from the romfs): every row hashes, every form kind has a row; prints the table."""
@@ -130,6 +144,16 @@ class TheFile(unittest.TestCase):
                            ("Enemy_TorchSlug", 12), ("Enemy_Wolfos", 8), ("Enemy_LikeLike", 5),
                            ("Enemy_Dodongo", 4), ("Enemy_IronKnuckle_Black", 3), ("Enemy_MiddleBoss_BigOcto", 3)):
             self.assertEqual(by[counter], n, counter)
+
+    def test_hall_file(self):
+        # The committed hall list: the Boss Rush's 25 fight stages + the interval room + the Enemy Museum, sorted.
+        with open(HALL_INC, encoding="utf-8") as f:
+            scenes = re.findall(r'^"([^"]+)",$', f.read(), re.M)
+        self.assertEqual(len(scenes), 27)
+        self.assertEqual(scenes, sorted(set(scenes)))
+        for s in ("BossRushIntervalRoom", "EnemyMuseum", "GohmaStage", "WolfosWhiteStage", "StalfosWeakStage"):
+            self.assertIn(s, scenes)
+        self.assertEqual(sum(s.endswith("Stage") for s in scenes), 25)
 
 
 if __name__ == "__main__":

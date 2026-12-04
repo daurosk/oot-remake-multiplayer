@@ -49,6 +49,7 @@
 #include "hos_coop_crawl_camera.h"
 #include "hos_coop_event_pause.h"
 #include "hos_coop_event_veto.h"
+#include "hos_coop_kill_count.h"
 #include "hos_coop_attention_pick.h"
 #include "hos_coop_crawl_turn.h"
 #include "hos_coop_steer_move.h"
@@ -1525,6 +1526,33 @@ TEST_CASE("hookshot: the Player's event veto slot (patch 0069, native-veto) is o
     CHECK(branch.find("CoopObjects::OurLinkActor()") != std::string::npos);
     // Counted in the 'calls per wrap id' line (ids up to 63).
     CHECK(module.find("std::array<std::atomic<std::uint64_t>, 64> g_wrap_entry_calls{};") != std::string::npos);
+}
+
+TEST_CASE("hookshot: the game's kill count add (patch 0070, form-unlock-counts 2a) is one row after 0069's, the count gate answers there") {
+    const std::string patch = ReadFile(kRepo / "hookshot" / "patches" / "0070-coop-kill-count.patch");
+    CHECK(NewFile(patch, "host/hos_coop_kill_count.h") == ReadFile(kRepo / "hookshot" / "src" / "hos_coop_kill_count.h"));
+    // main+0x94ba80's first words, from dump/main.plain (text at file offset 0x100): ldrh w8, [x0, #0x2c]; tbz w8, #0xb;
+    // pacibsp; sub sp, sp, #0x40; stp x29, x30, [sp, #0x20]; str x19, [sp, #0x30] (not a prologue first, as row 3).
+    CHECK(patch.find("+    (46, 0x94ba80, (0x79405808, 0x36581248, 0xd503237f, 0xd10103ff, 0xa9027bfd, 0xf9001bf3)),") !=
+          std::string::npos);
+    CHECK(patch.find("     (45, 0xe559b0,") != std::string::npos);  // after 0069's row 45
+    CHECK(HOS_COOP_WRAP_KILL_COUNT == 46);  // 45 (0069) taken; in the hello's 64 bits
+    const std::string module = ReadFile(kRepo / "hookshot" / "src" / "coop_hookshot.cpp");
+    const std::size_t from = module.find("if (id == HOS_COOP_WRAP_KILL_COUNT) {");
+    REQUIRE(from != std::string::npos);
+    const std::size_t to = NextWrapBranch(module, from);
+    REQUIRE(to != std::string::npos);
+    const std::string branch = module.substr(from, to - from);
+    // Bit 0x800 of [x0+0x2c] clear: nothing. The gate decides; "no" clears the bit as the game would and skips it.
+    CHECK(branch.find("(bits & kCountBit) == 0") != std::string::npos);
+    CHECK(branch.find("CoopKillGate::Decide(") != std::string::npos);
+    CHECK(branch.find("CoopKillGate::IsHall(scene)") != std::string::npos);
+    CHECK(branch.find("CoopEnemyFormsGame::SwitchOn()") != std::string::npos);
+    CHECK(branch.find("bits & ~kCountBit") != std::string::npos);
+    CHECK(branch.find("CoopRuntime::Write(x[0] + kCountBits") < branch.find("return 1;"));
+    CHECK(branch.find("CoopKillGate::Line(") != std::string::npos);
+    CHECK(module.find("id == HOS_COOP_WRAP_KILL_COUNT", to) == std::string::npos);  // (no second branch)
+    CHECK(module.find("WrapIn(HOS_COOP_WRAP_KILL_COUNT)") != std::string::npos);  // the hello's log line
 }
 
 TEST_CASE("hookshot: the per-player hook finds Link by his components, not slot 100's fixed offset (patch 0065, puppet-split-423-2)") {

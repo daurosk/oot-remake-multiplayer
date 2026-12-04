@@ -31,7 +31,8 @@ bool Struck();
 // Phase 3 (the PvP glue, PVP_RESULT about player `player`, not us): `on` starts the stun look on our copy of them for
 // kStunMs (a nut's stun taken), off ends it (a damaging hit landed on them). The look itself is written by Next on
 // the calc thread (CoopColors::PlayerStuns: our own Link while our Link round is on, the copies for their time).
-void CopyLook(std::uint8_t player, bool on);
+// `on_pose` (F1, a boomerang): shown only while our copy of them plays the paralysis pose.
+void CopyLook(std::uint8_t player, bool on, bool on_pose = false);
 
 // The PvP glue, once a frame: ends the round on PvP off, a scene change, our Link down, our form on (a Link round;
 // a form round whose form went off goes on as a Link round), our Link lifted by another player (`carried`, gate S1: the carry owns him, no Wait); `anim` (our

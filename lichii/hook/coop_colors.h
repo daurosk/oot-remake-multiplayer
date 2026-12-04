@@ -181,15 +181,34 @@ using HurtLooks = ModelLooks<Hurt>;
 // (from their PVP_RESULT: a nut's stun taken, for its time). The bodies are looked up each frame (a copy's shown
 // body may change), and a body that had the look and has it no more (the stun over, or another body shown now) gets
 // the 0 once. Not thread-safe: one owner (CoopPvpStunGame, under its lock).
+// F1: an AS command name that is the Player's paralysis pose (the standing Paralysis_St* of Paralyze 149,
+// reports/down-crawl-b.md:76; coop_objects_sync.cpp reads 'Paralysis' as a no-life stun the same way).
+inline bool IsParalysisPose(std::string_view anim) { return anim.find("Paralysis") != std::string_view::npos; }
+
 class PlayerStuns {
 public:
     static constexpr Stun kLook{1.0f, 1.0f};
-    // Player `key`'s look for `ms` from `now_ms` (a new stun restarts its time).
-    void Start(std::uint8_t key, std::uint64_t now_ms, std::uint64_t ms) { until_ms_[key] = now_ms + ms; }
+    // Player `key`'s look for `ms` from `now_ms` (a new stun restarts its time). `on_pose` (F1, a boomerang: the
+    // victim's game may have refused the round): shown only while the body's pose is the paralysis pose (Wants'
+    // `pose_ok`), and over once the pose left it after it was seen.
+    void Start(std::uint8_t key, std::uint64_t now_ms, std::uint64_t ms, bool on_pose = false) {
+        until_ms_[key] = now_ms + ms;
+        if (on_pose) {
+            on_pose_[key] = false;  // (not seen yet)
+        } else {
+            on_pose_.erase(key);
+        }
+    }
     // Player `key`'s look until End (our own Link: while the round is on).
     void Keep(std::uint8_t key) { until_ms_[key] = kForever; }
-    void End(std::uint8_t key) { until_ms_.erase(key); }
-    void EndAll() { until_ms_.clear(); }
+    void End(std::uint8_t key) {
+        until_ms_.erase(key);
+        on_pose_.erase(key);
+    }
+    void EndAll() {
+        until_ms_.clear();
+        on_pose_.clear();
+    }
     bool On(std::uint8_t key, std::uint64_t now_ms) const {
         const auto it = until_ms_.find(key);
         return it != until_ms_.end() && now_ms < it->second;
@@ -199,12 +218,31 @@ public:
     // none now), the 0 on each body that had it last frame and has it no more. Ended times are dropped.
     template <class BodyOf>
     std::vector<ModelLooks<Stun>::Want> Wants(std::uint64_t now_ms, const BodyOf& body_of) {
+        return Wants(now_ms, body_of, [](std::uint8_t) { return true; });
+    }
+    // `pose_ok(key)`: the player's body shows the paralysis pose now (read only for `on_pose` looks).
+    template <class BodyOf, class PoseOk>
+    std::vector<ModelLooks<Stun>::Want> Wants(std::uint64_t now_ms, const BodyOf& body_of, const PoseOk& pose_ok) {
         std::vector<ModelLooks<Stun>::Want> out;
         std::set<std::uint64_t> shown;
         for (auto it = until_ms_.begin(); it != until_ms_.end();) {
             if (now_ms >= it->second) {
+                on_pose_.erase(it->first);
                 it = until_ms_.erase(it);
                 continue;
+            }
+            if (const auto p = on_pose_.find(it->first); p != on_pose_.end()) {
+                if (pose_ok(it->first)) {
+                    p->second = true;
+                } else {
+                    if (p->second) {  // the pose left paralysis: free again
+                        on_pose_.erase(p);
+                        it = until_ms_.erase(it);
+                    } else {
+                        ++it;  // not frozen (yet): no look
+                    }
+                    continue;
+                }
             }
             const std::uint64_t body = body_of(it->first);
             if (body != 0 && shown.insert(body).second) {
@@ -224,6 +262,7 @@ public:
 private:
     static constexpr std::uint64_t kForever = ~std::uint64_t{0};
     std::map<std::uint8_t, std::uint64_t> until_ms_;
+    std::map<std::uint8_t, bool> on_pose_;  // F1: looks shown only on the paralysis pose (true: seen it)
     std::set<std::uint64_t> shown_;  // bodies given the look last frame
 };
 

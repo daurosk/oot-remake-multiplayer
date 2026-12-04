@@ -1969,6 +1969,38 @@ TEST_CASE("pvp nut stun phase 4: a boomerang keeps its damage and also stuns, th
     r.amount = 1;
     r.kind[0] = kBoomerangKind0;
     r.kind[1] = kBoomerangKind1;
-    CHECK(CopyStunOf(r, 3) == CopyStunLook::start);
-    CHECK(CopyStunOf(r, 1) == CopyStunLook::start);
+    CHECK(CopyStunOf(r, 3) == CopyStunLook::start_on_pose);
+    CHECK(CopyStunOf(r, 1) == CopyStunLook::start_on_pose);
+}
+
+TEST_CASE("pvp nut stun F2: the thrower starts the look on its copy for its own hook stun taken with 0") {
+    HookStunsSent sent;
+    sent.Sent(2, 7);
+    sent.Sent(3, 8);
+    proto::PvpResult r;
+    r.player_number = 2;
+    r.attacker = 1;
+    r.seq = 7;
+    r.outcome = proto::PvpOutcome::taken;
+    r.amount = 0;
+    CHECK_FALSE(sent.Taken(r, 3));  // not ours
+    CHECK(sent.Taken(r, 1));
+    CHECK_FALSE(sent.Taken(r, 1));  // once
+    proto::PvpResult refused = r;
+    refused.player_number = 3;
+    refused.seq = 8;
+    refused.outcome = proto::PvpOutcome::invincible;  // the victim's stun mercy: no look
+    CHECK_FALSE(sent.Taken(refused, 1));
+    proto::PvpResult other = r;
+    other.seq = 9;  // a strike that was no hook stun
+    CHECK_FALSE(sent.Taken(other, 1));
+    for (std::uint32_t q = 0; q < 40; ++q) {
+        sent.Sent(4, 100 + q);  // only the newest kKept are kept
+    }
+    proto::PvpResult old = r;
+    old.player_number = 4;
+    old.seq = 100;
+    CHECK_FALSE(sent.Taken(old, 1));
+    old.seq = 139;
+    CHECK(sent.Taken(old, 1));
 }

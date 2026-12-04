@@ -102,6 +102,7 @@ struct Glue {
     std::uint64_t say_at_us = 0;
     std::uint32_t wants_logged = 0;
     std::uint32_t seq = 0;  // our strikes' count; the victim's SeqGate forgets us when we leave
+    CoopPvpNative::HookStunsSent hook_stuns;  // design-pvp-nut-stun F2: our hook stuns, for the look on our copy
     PlaceRing own;
     std::array<PlaceRing, proto::kMaxPlayers + 1> copies;
     std::array<std::uint64_t, proto::kMaxPlayers + 1> copy_pushed_us{};
@@ -392,6 +393,7 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
     if (reset) {
         g.seq_gate.Reset();
         g.seq = 0;  // the victims forget us when we leave or join again: we count from 1 again
+        g.hook_stuns.Clear();
         g.swing_once = {};
         // review-b213-1: every per-connection table starts again with the seq (an old (victim, seq) must never
         // match a new answer), and the refusal counts are this connection's.
@@ -678,6 +680,10 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
             continue;
         }
         g.seq = strike->seq;
+        if (strike->source == proto::PvpSource::shot && strike->amount == 0 &&
+            hit.cause == static_cast<std::uint8_t>(proto::DamageCause::hookshot)) {
+            g.hook_stuns.Sent(strike->victim, strike->seq);  // F2: its taken / 0 result starts the look on our copy
+        }
         if (const auto key = CoopPvpNative::KeyOfStrike(
                 strike->source, hit.cause != 0 ? std::optional<std::uint8_t>(hit.cause) : std::nullopt)) {
             std::lock_guard lock(g.ledger_mutex);
@@ -905,10 +911,18 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
             LOG_INFO(Core, "coop: pvp stun: P{} was stunned by P{}'s nut (strike {}): stun look on our copy {} ms",
                      r.player_number, r.attacker, r.seq, CoopPvpStun::kStunMs);
             break;
+        case CoopPvpNative::CopyStunLook::start_on_pose:
+            CoopPvpStunGame::CopyLook(r.player_number, true, true);  // F1: only while the copy shows Paralysis
+            break;
         case CoopPvpNative::CopyStunLook::end:
             CoopPvpStunGame::CopyLook(r.player_number, false);
             break;
         case CoopPvpNative::CopyStunLook::none:
+            if (g.hook_stuns.Taken(r, self)) {
+                CoopPvpStunGame::CopyLook(r.player_number, true);  // F2: our hook's stun, taken
+                LOG_INFO(Core, "coop: pvp stun: P{} was stunned by our hook (strike {}): stun look on our copy {} ms",
+                         r.player_number, r.seq, CoopPvpStun::kStunMs);
+            }
             break;
         }
         switch (CoopPvpNative::PlayResult(r, self)) {

@@ -144,7 +144,21 @@ void ShowLooks(State& s, CoopPuppet::Guest& guest, std::uint64_t now_ms) {
         }
         return false;
     };
-    s.looks.Show(guest, s.stuns.Wants(now_ms, body_of), alive);
+    // F1: a boomerang's look only while the player's puppet plays the paralysis pose (the director's slots: this is
+    // the calc thread, where Slots() is read).
+    std::optional<std::vector<CoopPuppet::Director::SlotView>> slots;
+    const auto pose_ok = [&](std::uint8_t key) {
+        if (!slots) {
+            slots = director.Slots();
+        }
+        for (const auto& slot : *slots) {
+            if (slot.number == key && CoopColors::IsParalysisPose(slot.anim_name)) {
+                return true;
+            }
+        }
+        return false;
+    };
+    s.looks.Show(guest, s.stuns.Wants(now_ms, body_of, pose_ok), alive);
     if (const auto line = s.looks.Say(now_ms * 1000)) {
         LOG_INFO(Core, "coop: pvp stun: {}", *line);
     }
@@ -188,14 +202,14 @@ bool Start(std::uint8_t attacker, std::uint32_t seq, bool form, bool after_hit) 
     return true;
 }
 
-void CopyLook(std::uint8_t player, bool on) {
+void CopyLook(std::uint8_t player, bool on, bool on_pose) {
     if (player == 0) {
         return;
     }
     State& s = S();
     std::lock_guard lock(s.mutex);
     if (on) {
-        s.stuns.Start(player, SteadyMs(), CoopPvpStun::kStunMs);
+        s.stuns.Start(player, SteadyMs(), CoopPvpStun::kStunMs, on_pose);
     } else {
         s.stuns.End(player);
     }

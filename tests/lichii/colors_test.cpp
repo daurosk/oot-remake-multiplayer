@@ -710,3 +710,34 @@ TEST_CASE("player stuns: our own Link kept until ended, an early end, a body swa
     CHECK(std::none_of(w.begin(), w.end(), [](const auto& x) { return x.look.has_value(); }));
     CHECK_FALSE(p.Any());
 }
+
+TEST_CASE("player stuns F1: a boomerang's look shows only on the paralysis pose, and ends once the pose leaves it") {
+    using CoopColors::PlayerStuns;
+    CHECK(CoopColors::IsParalysisPose("Paralysis_St"));
+    CHECK_FALSE(CoopColors::IsParalysisPose("Wait"));
+    PlayerStuns p;
+    const auto body_of = [](std::uint8_t k) -> std::uint64_t { return k == 2 ? 0x200 : 0; };
+    bool frozen = false;
+    const auto pose_ok = [&](std::uint8_t) { return frozen; };
+    p.Start(2, 0, 2000, true);
+    CHECK(p.Wants(10, body_of, pose_ok).empty());  // the flinch first (or the round was refused): no look
+    CHECK(p.Wants(200, body_of, pose_ok).empty());
+    frozen = true;
+    auto w = p.Wants(300, body_of, pose_ok);
+    REQUIRE(w.size() == 1);
+    CHECK(w[0].look);
+    frozen = false;  // free again: the 0, then nothing
+    w = p.Wants(1200, body_of, pose_ok);
+    REQUIRE(w.size() == 1);
+    CHECK_FALSE(w[0].look);
+    CHECK(p.Wants(1300, body_of, pose_ok).empty());
+    CHECK_FALSE(p.Any());
+    // refused round: the pose never comes, the time ends, nothing was ever written
+    p.Start(2, 5000, 2000, true);
+    CHECK(p.Wants(5100, body_of, pose_ok).empty());
+    CHECK(p.Wants(7100, body_of, pose_ok).empty());
+    CHECK_FALSE(p.Any());
+    // a nut's look needs no pose
+    p.Start(2, 8000, 2000);
+    CHECK(p.Wants(8100, body_of, pose_ok).size() == 1);
+}

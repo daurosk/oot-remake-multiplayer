@@ -193,6 +193,33 @@ struct HookHit {
     bool hook_made = false;          // that hook (A: the attacker, B: the one out) names a made object
 };
 enum class HookRule : std::uint8_t { not_hook, stun, today };
+
+// F2 (design appendix): a hook's stun has no words in PVP_RESULT, so the thrower remembers the hook stuns it sent
+// (a shot of cause hookshot, amount 0: rule A or B) and starts the look on its own copy of the victim when that
+// strike's result says taken / amount 0. Third games see the frozen pose only.
+class HookStunsSent {
+public:
+    static constexpr std::size_t kKept = 16;
+    void Sent(std::uint8_t victim, std::uint32_t seq) {
+        if (sent_.size() >= kKept) sent_.erase(sent_.begin());
+        sent_.push_back({victim, seq});
+    }
+    // A result for one of ours: true once when it is one of our hook stuns, taken with 0 (then forgotten).
+    bool Taken(const proto::PvpResult& r, std::uint8_t self) {
+        if (self == 0 || r.attacker != self) return false;
+        for (auto it = sent_.begin(); it != sent_.end(); ++it) {
+            if (it->first == r.player_number && it->second == r.seq) {
+                sent_.erase(it);
+                return r.outcome == proto::PvpOutcome::taken && r.amount == 0;
+            }
+        }
+        return false;
+    }
+    void Clear() { sent_.clear(); }
+
+private:
+    std::vector<std::pair<std::uint8_t, std::uint32_t>> sent_;
+};
 inline HookRule HookRuleOf(const HookHit& h) {
     if (h.attacker_our_hook) return h.counted == 0 && h.hook_made ? HookRule::stun : HookRule::today;
     if (h.our_link && h.hook_out) {
@@ -2000,16 +2027,19 @@ inline ResultPlay PlayResult(const proto::PvpResult& r, std::uint8_t self) {
 // victim's path B answers a stun so, IsStunStrike) starts it for kStunMs; a damaging strike that landed on them ends
 // it (their game ends the stun on the hit's flinch, coop_pvp_stun.h StunEnds). Our own results (we are the victim)
 // are none: our look follows our own round.
-enum class CopyStunLook : std::uint8_t { none, start, end };
+// F1 (design appendix): `start_on_pose` = a boomerang's: the victim's game may have refused the round (its mercy, a
+// carry), so the look shows only while the copy's pose is the paralysis pose (CoopColors::PlayerStuns on_pose).
+enum class CopyStunLook : std::uint8_t { none, start, end, start_on_pose };
 inline CopyStunLook CopyStunOf(const proto::PvpResult& r, std::uint8_t self) {
     if (self == 0 || r.player_number == self || r.player_number == 0) return CopyStunLook::none;
     if (r.outcome == proto::PvpOutcome::taken && r.amount == 0 && IsNutFlashWords(r.kind[0], r.kind[1])) {
         return CopyStunLook::start;
     }
-    // Phase 4: the boomerang's taken hit stuns too (StunAfterHit). (A hook's stun has no words: not seen here.)
+    // Phase 4: the boomerang's taken hit may stun too (StunAfterHit): on the pose only (F1). (A hook's stun has no
+    // words: the thrower's HookStunsSent starts it, F2.)
     if (r.outcome == proto::PvpOutcome::taken && r.amount > 0 &&
         StunKindOf(r.kind[0], r.kind[1]) == StunKind::boomerang) {
-        return CopyStunLook::start;
+        return CopyStunLook::start_on_pose;
     }
     const bool landed = r.outcome == proto::PvpOutcome::taken || r.outcome == proto::PvpOutcome::guard_broken;
     return landed && r.amount > 0 ? CopyStunLook::end : CopyStunLook::none;

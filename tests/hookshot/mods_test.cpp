@@ -6,12 +6,14 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <memory>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "mod_temp.h"
@@ -813,6 +815,98 @@ TEST_CASE("mods: an applied file from another process is an earlier run's") {
     Loader loader(t.root, {nullptr, 6, nullptr, nullptr});
     loader.Start();
     CHECK_FALSE(loader.ExeReadsList());
+}
+
+TEST_CASE("mods: an applied file from another game that runs now is this run's (local co-op, row 486)") {
+    // Local co-op games share one mods folder (junctions), so the host started last overwrites coop-mods.applied.
+    TempMods t("coop-mods-sibling-test");
+    t.Romfs("a");
+    t.Romfs("b");
+    constexpr unsigned long kOther = 57812;
+    {
+        char line[400];
+        std::string text;
+        hos_coop_mods_applied_head(line, sizeof line, kOther);
+        text += line;
+        hos_coop_mods_applied_row(line, sizeof line, "a", 1);
+        text += line;
+        hos_coop_mods_applied_row(line, sizeof line, "b", -1);   // switched off in the Mods tab
+        text += line;
+        Put(t.root / HOS_COOP_MODS_APPLIED_FILE, text);
+    }
+    SUBCASE("the other game runs: its list is ours") {
+        std::vector<std::string> log;
+        std::vector<unsigned long> asked;
+        Loader loader(t.root, {[&](const std::string& l) { log.push_back(l); }, 24716,
+                               [&](unsigned long pid) { asked.push_back(pid); return pid == kOther; }, nullptr});
+        loader.Start();
+        CHECK(loader.ExeReadsList());
+        CHECK(loader.Indexed() == std::vector<std::string>{"a"});
+        CHECK(std::find(asked.begin(), asked.end(), kOther) != asked.end());
+        REQUIRE(log.size() >= 2);
+        CHECK(log[0] == "2 mods in " + ToUtf8(t.root));   // no "does not read the Mods tab's list" tail
+        CHECK(log[1] == "coop-mods.applied is from another game on this PC that runs now (process 57812, the same mods "
+                        "folder): its list is this game's too");
+        for (const Row& r : loader.Rows()) {
+            CAPTURE(r.name);
+            CHECK(r.on_now == (r.name == "a"));
+            CHECK(r.can_switch);
+            CHECK(r.can_move);
+            CHECK(r.note.find("built before the mod loader") == std::string::npos);
+        }
+        std::string problem;
+        CHECK(loader.SetOn("a", false, &problem));
+    }
+    SUBCASE("the other game is gone: an earlier run's file, as before") {
+        std::vector<std::string> log;
+        Loader loader(t.root, {[&](const std::string& l) { log.push_back(l); }, 24716,
+                               [](unsigned long) { return false; }, nullptr});
+        loader.Start();
+        CHECK_FALSE(loader.ExeReadsList());
+        REQUIRE_FALSE(log.empty());
+        CHECK(log[0].find("does not read the Mods tab's list") != std::string::npos);
+        for (const std::string& l : log) CHECK(l.find("another game on this PC") == std::string::npos);
+        std::string problem;
+        CHECK_FALSE(loader.SetOn("a", false, &problem));
+        CHECK(problem.find("build the game again") != std::string::npos);
+        const auto rows = loader.Rows();
+        const auto b = std::find_if(rows.begin(), rows.end(), [](const Row& r) { return r.name == "b"; });
+        REQUIRE(b != rows.end());
+        CHECK(b->on_now);   // every folder the game sees counts as on
+        CHECK_FALSE(b->can_switch);
+    }
+}
+
+TEST_CASE("mods: coop-mods.applied is read again while another game's host writes it") {
+    TempMods t("coop-mods-applied-retry-test");
+    const fs::path file = t.root / HOS_COOP_MODS_APPLIED_FILE;
+    SUBCASE("no file: no wait") {
+        const auto start = std::chrono::steady_clock::now();
+        CHECK_FALSE(LoadApplied(t.root).valid);
+        CHECK(std::chrono::steady_clock::now() - start < std::chrono::milliseconds(40));
+    }
+    SUBCASE("empty at first (the instant of CREATE_ALWAYS), whole a moment later") {
+        Put(file, "");
+        std::thread writer([&] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(120));
+            char line[100];
+            hos_coop_mods_applied_head(line, sizeof line, 31337);
+            Put(file, line);
+        });
+        const Applied a = LoadApplied(t.root);
+        writer.join();
+        CHECK(a.valid);
+        CHECK(a.pid == 31337);
+    }
+    SUBCASE("never valid: gives up after the retries, not valid") {
+        Put(file, "not an applied file
+");
+        const auto start = std::chrono::steady_clock::now();
+        CHECK_FALSE(LoadApplied(t.root).valid);
+        const auto took = std::chrono::steady_clock::now() - start;
+        CHECK(took >= std::chrono::milliseconds(450));
+        CHECK(took < std::chrono::seconds(5));
+    }
 }
 
 TEST_CASE("mods: in co-op the host's value of a shared setting is shown locked and heard by the mod") {

@@ -43,6 +43,10 @@
 #endif
 #include <windows.h>
 #else
+#include <cerrno>
+#include <csignal>
+#include <limits>
+#include <sys/types.h>
 #include <unistd.h>
 #endif
 
@@ -183,8 +187,10 @@ bool ProcessRuns(unsigned long pid) {
     CloseHandle(p);
     return runs;
 #else
-    (void)pid;
-    return false;
+    if (pid == 0 || pid > static_cast<unsigned long>(std::numeric_limits<pid_t>::max())) {
+        return false;
+    }
+    return kill(static_cast<pid_t>(pid), 0) == 0 || errno == EPERM;  // EPERM: it runs, as another user
 #endif
 }
 

@@ -5,11 +5,13 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
 #include <memory>
 #include <system_error>
+#include <thread>
 
 #include <monocypher.h>
 
@@ -884,8 +886,20 @@ Applied ParseApplied(std::string_view text) {
 }
 
 Applied LoadApplied(const fs::path& mods_root) {
-    const auto text = ReadFile(mods_root / HOS_COOP_MODS_APPLIED_FILE, HOS_COOP_MODS_TEXT_MAX * 2);
-    return text ? ParseApplied(*text) : Applied{};
+    const fs::path path = mods_root / HOS_COOP_MODS_APPLIED_FILE;
+    constexpr int kTries = 11;  // the first read + 10 retries
+    for (int i = 0;; ++i) {
+        const auto text = ReadFile(path, HOS_COOP_MODS_TEXT_MAX * 2);
+        Applied a = text ? ParseApplied(*text) : Applied{};
+        std::error_code ec;
+        // The host writes it with share mode 0 (CREATE_ALWAYS), so a read never sees half a file: only "cannot open"
+        // or an empty/short file at the instant of CREATE_ALWAYS. Keep each read short (it can make that host's
+        // create fail, which leaves the sibling's file: still this run's by the sibling rule in Loader::Start).
+        if (a.valid || i + 1 >= kTries || !fs::exists(path, ec)) {
+            return a;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
 }
 
 std::string StartingText(const Starting& s) {

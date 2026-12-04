@@ -956,6 +956,7 @@ class FoeTest(unittest.TestCase):
     FOE_CS = "Phive/ControllerSetParam/CoopFormFoe_Stalchild.phive__ControllerSetParam.bgyml"
     FOE_TGT_0 = SENSOR + "CoopFormFoe_Stalchild_Enemy_Stalchild_Tgt_0.phive__RigidBodySensorParam.bgyml"
     FOE_ATK_COLL = CCOL + "CoopFormFoe_Stalchild_EnemyAttackReceipt.phive__ContactCollectionSensorParam.bgyml"
+    FOE_ATK_1 = SENSOR + "CoopFormFoe_Stalchild_Enemy_Stalchild_Atk_1.phive__RigidBodySensorParam.bgyml"
 
     def foe(self, m=None):
         m = m or enemy_members()
@@ -984,7 +985,13 @@ class FoeTest(unittest.TestCase):
         self.assertEqual(byml.loads(foe[self.FOE_PHYS])["ControllerSetPath"], w(self.FOE_CS))
         self.assertEqual([(e["Name"], e["FilePath"]) for e in cs["RigidBodySensorNamePathAry"]],
                          [("TgtBody", w(self.FOE_TGT_0)), ("Punch_R", w(ATK_0)), ("Punch_L", w(ATK_0)),
-                          ("Arm_00", w(ATK_1))])  # the enemy's own attack sensor files
+                          ("Arm_00", w(self.FOE_ATK_1))])  # the enemy's own attack sensor file; Arm_00: 1a-2
+        # 1a-2: Arm_00 (its parent's own mask EnemyAttackReceipt, as Enemy_ReDead's arms) -> only that key HitToPlayer
+        self.assertEqual(byml.loads(foe[self.FOE_ATK_1]), {"LayerSensor": "EnemyAttack",
+                                                           "EnableLayerHitMask": "HitToPlayer", "ShapeName": "Atk_AtkArm"})
+        # n2: the form's own collections (the sword's, the Player's) are not the Foe's
+        self.assertNotIn(enemy_forms.FORM_ATTACK_COLLECTION, foe)
+        self.assertNotIn(enemy_forms.FORM_TARGET_COLLECTION, foe)
         self.assertEqual([(e["Name"], e["FilePath"]) for e in cs["CColSensorNamePathAry"]],
                          [("Tgt", w(ENEMY_HIT_ALL)), ("Atk", w(self.FOE_ATK_COLL)), ("TgtArm", w(ENEMY_RECEIPT))])
         self.assertEqual(byml.loads(foe[self.FOE_ATK_COLL]),
@@ -1008,6 +1015,39 @@ class FoeTest(unittest.TestCase):
         _, copy = enemy_forms.make_copy_variant(files, "CoopForm_Stalchild", build.actor_param_path)
         self.assertNotIn("AttentionSenderRef",
                          byml.loads(copy["Actor/CoopFormCopy_Stalchild.engine__actor__ActorParam.bgyml"])["Components"])
+
+    def test_a_sensor_already_player_only_is_the_enemys_own(self):
+        # (Enemy_BabyDodongo's _Atk: own mask HitToPlayer already -> untouched)
+        m = enemy_members()
+        m[ATK_BASE] = byml.dumps({"LayerSensor": "EnemyAttack", "EnableLayerHitMask": "HitToPlayer"})
+        _, _, _, foe = self.foe(m)
+        self.assertNotIn(self.FOE_ATK_1, foe)
+
+    def test_the_foe_is_never_liftable(self):
+        # K2b: an enemy with its own LiftableRef: the form keeps it, the Foe (as the plain copy) has none
+        m = enemy_members()
+        base = byml.loads(m[BASE])
+        base["Components"]["LiftableRef"] = "?Component/Liftable/X.game__component__LiftableParam.bgyml"
+        m[BASE] = byml.dumps(base)
+        _, files, _, foe = self.foe(m)
+        self.assertIn("LiftableRef", byml.loads(files["Actor/CoopForm_Stalchild.engine__actor__ActorParam.bgyml"])["Components"])
+        self.assertNotIn("LiftableRef", byml.loads(foe[self.FOE_AP])["Components"])
+
+    def test_the_foe_check_catches_each_left_over(self):
+        _, _, name, foe = self.foe()
+        ok = enemy_forms.check_foe(foe, name, build.actor_param_path, build.ref_to_member, shared_members())
+        self.assertEqual(ok, 3)
+        cases = [(self.FOE_ATK_1, {"LayerSensor": "EnemyAttack", "EnableLayerHitMask": "EnemyAttackReceipt"}, "own mask"),
+                 (self.FOE_TGT_0, {"LayerSensor": "Enemy"}, "not NoHit"),
+                 (self.FOE_ATK_COLL, {"LayerHitMask": "EnemyAttackReceipt"}, "not HitToPlayer"),
+                 (self.FOE_AP, {"Components": {**byml.loads(foe[self.FOE_AP])["Components"], "LiftableRef": "?x"}},
+                  "LiftableRef")]
+        for path, doc, why in cases:
+            with self.subTest(why=why):
+                bad = dict(foe)
+                bad[path] = byml.dumps(doc)
+                with self.assertRaisesRegex(enemy_forms.FormError, why):
+                    enemy_forms.check_foe(bad, name, build.actor_param_path, build.ref_to_member, shared_members())
 
     def test_like_like_has_no_foe(self):
         self.assertIn("NC4", enemy_forms.foe_refused("Enemy_LikeLike"))

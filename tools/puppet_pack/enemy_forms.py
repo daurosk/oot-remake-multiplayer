@@ -928,7 +928,10 @@ MALS_SUFFIX = ".sarc.zs"
 # (a) its attack sensors are the enemy's own files (EnemyAttack, their own masks); its attack collection is its own copy of the
 #     enemy's with only `LayerHitMask: HitToPlayer` (PhiveConfig LayerHitMaskSensorCollection HitToPlayer = Player,
 #     CustomReceiver; the game's own Player-only mask, Enemy_BabyDodongo's _Atk: EnemyAttackReceipt also reaches TgtHitAll and
-#     Tree, C16); its SensorHitRef is the enemy's own;
+#     Tree, C16); its SensorHitRef is the enemy's own; (1a-2, review-0140-e-2 n1: which of a sensor's own EnableLayerHitMask
+#     and its collection's mask wins is not read) an attack sensor with its own mask other than HitToPlayer (Enemy_ReDead /
+#     Enemy_Gibdo _AtkCondition, _Arm_00-03, _Stomach: EnemyAttackReceipt) gets the Foe's own copy with only that key
+#     HitToPlayer (a subset: it can only narrow, layer Player stays);
 # (b) its AffiliationRef is the enemy's own;
 # (c) every target sensor `LayerSensor: NoHit` (a Foe takes no hit: that player's `_Pvp` body does);
 # (d) DropRef, ActorGameDataSetting, PerceptionReceiverRef stay dropped; AttentionSenderRef is the enemy's own (D3 step 1: the
@@ -941,6 +944,8 @@ FOE_REFUSED = (
 FOE_ATTACK_MASK = "HitToPlayer"
 FOE_TARGET_LAYER = "NoHit"
 FOE_KEEP_COMPONENTS = ("SensorHitRef", "AffiliationRef", "AttentionSenderRef")  # the enemy's own
+# K2b (fable-gate-0140c-2): a Foe is never liftable either (as COPY_DROP_COMPONENTS' LiftableRef: no kind has one today).
+FOE_DROP_COMPONENTS = ("LiftableRef",)
 
 
 def foe_name(form_name):
@@ -959,7 +964,7 @@ def foe_refused(source):
 def foe_plan(members, source, form_name, flatten, ref_to_member, shared=None):
     """The Foe's own files' names: {"physics", "controller": (enemy member, Foe member), "targets": {enemy sensor: Foe
     sensor}, "collections": {enemy collection member: Foe collection member} (each EnemyAttackReceipt one an attack sensor
-    uses)}, from A1's attack_plan of the enemy."""
+    uses), "masks": {enemy attack sensor: Foe sensor} (1a-2)}, from A1's attack_plan of the enemy."""
     name = foe_name(form_name)
     plan = attack_plan(members, source, name, flatten, ref_to_member, shared)
     cs = _merged(plan["controller"][0], ref_to_member, members)
@@ -969,8 +974,10 @@ def foe_plan(members, source, form_name, flatten, ref_to_member, shared=None):
         if e.get("Name") in plan["collections"] and src not in collections:
             stem = src.split("/")[-1].split(".")[0]
             collections[src] = f"Phive/ContactCollectionSensorParam/{name}_{stem}.phive__ContactCollectionSensorParam.bgyml"
+    masks = {src: own for src, own in plan["sensors"].items()
+             if _merged(src, ref_to_member, members).get(FORM_SENSOR_OWN_MASK) not in (None, FOE_ATTACK_MASK)}
     return {"name": name, "physics": plan["physics"], "controller": plan["controller"], "targets": plan["targets"],
-            "collections": collections, "attack_names": plan["collections"]}
+            "collections": collections, "attack_names": plan["collections"], "masks": masks}
 
 
 def make_foe_variant(files, form_name, members, source, flatten, ref_to_member, actor_param_path, shared=None):
@@ -986,6 +993,7 @@ def make_foe_variant(files, form_name, members, source, flatten, ref_to_member, 
     plan = foe_plan(members, source, form_name, flatten, ref_to_member, shared)
     name = plan["name"]
     form_own = set(attack_sources(members, source, form_name, flatten, ref_to_member, shared))
+    form_own |= {k for k in (FORM_ATTACK_COLLECTION, FORM_TARGET_COLLECTION) if k not in members}  # (n2: the form's only)
     out = {k: v for k, v in files.items() if k != form_ap and k not in form_own}
     enemy = dict(flatten(members, source))
     comps = dict((byml.loads(files[form_ap]) or {}).get("Components") or {})
@@ -994,6 +1002,8 @@ def make_foe_variant(files, form_name, members, source, flatten, ref_to_member, 
             comps[key] = enemy[key]
         else:
             comps.pop(key, None)
+    for key in FOE_DROP_COMPONENTS:
+        comps.pop(key, None)
     for src, own in plan["collections"].items():
         doc = _merged(src, ref_to_member, members, shared)
         doc["LayerHitMask"] = FOE_ATTACK_MASK
@@ -1002,13 +1012,18 @@ def make_foe_variant(files, form_name, members, source, flatten, ref_to_member, 
         doc = _merged(src, ref_to_member, members)
         doc["LayerSensor"] = FOE_TARGET_LAYER
         out[own] = byml.dumps(doc)
+    for src, own in plan["masks"].items():
+        doc = _merged(src, ref_to_member, members)
+        doc[FORM_SENSOR_OWN_MASK] = FOE_ATTACK_MASK
+        out[own] = byml.dumps(doc)
+    own_sensors = {**plan["targets"], **plan["masks"]}
     # (the enemy's own attack sensor files are in the form's pack already: it keeps every enemy file but its AI)
     cs_src, _ = plan["controller"]
     cs_own = f"{CONTROLLER_SET_DIR}{name}{CONTROLLER_SET_SUFFIX}"
     cs = _merged(cs_src, ref_to_member, members)
     cs["RigidBodySensorNamePathAry"] = [
-        dict(e, FilePath=_work(plan["targets"][ref_to_member(e.get("FilePath"))]))
-        if isinstance(e, dict) and ref_to_member(e.get("FilePath")) in plan["targets"] else e
+        dict(e, FilePath=_work(own_sensors[ref_to_member(e.get("FilePath"))]))
+        if isinstance(e, dict) and ref_to_member(e.get("FilePath")) in own_sensors else e
         for e in cs.get("RigidBodySensorNamePathAry") or []]
     cs["CColSensorNamePathAry"] = [
         dict(e, FilePath=_work(plan["collections"][ref_to_member(e.get("FilePath"))]))
@@ -1022,7 +1037,44 @@ def make_foe_variant(files, form_name, members, source, flatten, ref_to_member, 
     out[phys_own] = byml.dumps(phys)
     comps["PhysicsRef"] = "?" + phys_own
     out[actor_param_path(name)] = byml.dumps({"Components": comps})
+    check_foe(out, name, actor_param_path, ref_to_member, shared)
     return name, out
+
+
+def check_foe(files, name, actor_param_path, ref_to_member, shared=None):
+    """Raise FormError unless the Foe `files` has its own ControllerSet whose target sensors are all NoHit, whose attack
+    sensors are EnemyAttack with no own mask but HitToPlayer (1a-2), whose attack collections are not EnemyAttackReceipt,
+    and no LiftableRef (K2b). Returns its attack sensor bodies."""
+    shared = shared or {}
+    comps = (byml.loads(files[actor_param_path(name)]) or {}).get("Components") or {}
+    if any(k in comps for k in FOE_DROP_COMPONENTS):
+        raise FormError(f"{name} keeps {', '.join(k for k in FOE_DROP_COMPONENTS if k in comps)}")
+    phys = ref_to_member(comps.get("PhysicsRef"))
+    cs_path = ref_to_member(_merged(phys, ref_to_member, files).get("ControllerSetPath")) if phys in files else None
+    if cs_path != f"{CONTROLLER_SET_DIR}{name}{CONTROLLER_SET_SUFFIX}" or cs_path not in files:
+        raise FormError(f"{name}'s ControllerSet is not its own ({cs_path})")
+    cs = _merged(cs_path, ref_to_member, files)
+    attack = 0
+    for e in cs.get("RigidBodySensorNamePathAry") or []:
+        path = ref_to_member(e.get("FilePath")) if isinstance(e, dict) else None
+        if not path or path not in files:
+            continue
+        sensor = _merged(path, ref_to_member, files, shared)
+        if sensor.get("LayerSensor") == FORM_TARGET_FROM:
+            raise FormError(f"{name}'s target sensor {e.get('Name')} is not NoHit")
+        if sensor.get("LayerSensor") == FORM_ATTACK_FROM:
+            if sensor.get(FORM_SENSOR_OWN_MASK) not in (None, FOE_ATTACK_MASK):
+                raise FormError(f"{name}'s attack sensor {e.get('Name')} keeps its own mask "
+                                f"{sensor.get(FORM_SENSOR_OWN_MASK)}")
+            attack += 1
+    for e in cs.get("CColSensorNamePathAry") or []:
+        path = ref_to_member(e.get("FilePath")) if isinstance(e, dict) else None
+        if path and (path in files or path in shared):
+            if _merged(path, ref_to_member, files, shared).get("LayerHitMask") == FORM_ATTACK_RECEIPT:
+                raise FormError(f"{name}'s attack collection {e.get('Name')} is not {FOE_ATTACK_MASK}")
+    if not attack:
+        raise FormError(f"{name} has no {FORM_ATTACK_FROM} sensor")
+    return attack
 
 
 def foe_sources(members, source, form_name, flatten, ref_to_member, shared=None):
@@ -1033,7 +1085,7 @@ def foe_sources(members, source, form_name, flatten, ref_to_member, shared=None)
     chain = lambda src: [p for p, _ in _chain(src, ref_to_member, *packs)[0]]  # noqa: E731
     out = {f"{PHYSICS_DIR}{name}{PHYSICS_SUFFIX}": chain(plan["physics"][0]),
            f"{CONTROLLER_SET_DIR}{name}{CONTROLLER_SET_SUFFIX}": chain(plan["controller"][0])}
-    for src, own in list(plan["targets"].items()) + list(plan["collections"].items()):
+    for src, own in list(plan["targets"].items()) + list(plan["collections"].items()) + list(plan["masks"].items()):
         out[own] = chain(src)
     return out
 

@@ -123,7 +123,28 @@ inline constexpr std::array<std::uint64_t, 4> kControllerPath{0x270, 0x40, 0x18,
 inline constexpr std::uint64_t kSlotCount = 0x18;
 inline constexpr std::uint64_t kSlots = 0x20;
 inline constexpr std::uint64_t kSlotName = 0x10;
+// design-forms-487: on form (enemy) bodies this is NOT the clip's frame but the slot's DefaultMorphFrame (the blend
+// length, kPlayDefaultMorph's note above): a constant 10.00 on all 10 form moves of the owner's 06:14 log. Its other
+// readers (Frame() for Link's puppets, dbno, ride, spawn, navi probe) are unchanged; reports/forms-487.md lists them.
 inline constexpr std::uint64_t kSlotFrame = 0xe8;
+// design-forms-487 P1: the game's own QueryASIsCurrentCommandFinished (its work function main+0x815660, table slot
+// main+0x4a60458; name main+0x3cb2f5a, used by the kinds' modules to end a start clip, Enemy_Wolfos.txt:50, 90).
+// From the controller: slot S = [[C+kSlots] + 0x48 * index] (index < [C+kSlotCount]); player P = [S+kSlotPlayer];
+// cur = [P+kPlayerCurrent] (0: finished); sel = s8 [P+kPlayerSelect] (negative: finished; the game reads the base
+// entry for sel > 3, the module does not answer then); node = [P+kPlayerNodes + 8*sel] (0: finished), state =
+// [P+kPlayerStates + 8*sel]; node != cur: a blend from the command before still runs (main+0x814cf0, not finished);
+// node's virtual function +kNodeFinishedFn equal to the pointer at main+kDefaultFinishedFnSlot: finished = bit 0 of
+// the byte [state+kStateFinished]; any other node type answers by virtual calls (unread here). review-0140-l n1: with
+// bit 0 clear the game asks the current node's +0x48 again when the query node's parameter byte ([node+48] -> u8) is
+// 1 (L_71008157e0): this read can say "not finished" where the game says finished, never the other way.
+inline constexpr std::uint64_t kSlotPlayer = 0x48;
+inline constexpr std::uint64_t kPlayerCurrent = 0x50;
+inline constexpr std::uint64_t kPlayerSelect = 0x95;
+inline constexpr std::uint64_t kPlayerNodes = 0x08;
+inline constexpr std::uint64_t kPlayerStates = 0x28;
+inline constexpr std::uint64_t kNodeFinishedFn = 0x50;
+inline constexpr std::uint64_t kDefaultFinishedFnSlot = 0x4c97d08;
+inline constexpr std::uint64_t kStateFinished = 0xa0;
 // ExecuteASSyncPartialAnimation's call: 0x3abec10(actor, from slot, to slot,
 // node 0, 0) plays the command of one slot on another (request skip-if-same
 // 1, the source's rate) through 0x37b59c0. Link's upper body and other
@@ -958,6 +979,22 @@ public:
     static std::optional<float> PlayingFrame(Guest& guest, std::uint64_t actor) {
         const std::uint64_t controller = actor != 0 ? Controller(guest, actor) : 0;
         return controller != 0 ? Frame(guest, controller) : std::nullopt;
+    }
+    // design-forms-487 P1: the game's own "current command finished" answer for slot 0 (addr::kSlotPlayer's note),
+    // read only. `finished` none: unread (a link did not read, sel > 3, a node of another type). The rest is for the
+    // caller's one "finished read" log line.
+    struct FinishedRead {
+        bool player = false;          // the slot's player P read
+        std::int32_t sel = -1;        // s8 [P+0x95] (-1 also when P did not read)
+        bool node_default = false;    // the node's +0x50 is the game's default one
+        bool cur_same = false;        // node == cur
+        std::optional<std::uint8_t> flag;  // the byte [state+0xa0] (default node, node == cur)
+        std::optional<bool> finished;
+    };
+    static FinishedRead CommandFinished(Guest& guest, std::uint64_t main_base, std::uint64_t controller);
+    static FinishedRead PlayingFinished(Guest& guest, std::uint64_t main_base, std::uint64_t actor) {
+        const std::uint64_t controller = actor != 0 ? Controller(guest, actor) : 0;
+        return controller != 0 ? CommandFinished(guest, main_base, controller) : FinishedRead{};
     }
 
 private:

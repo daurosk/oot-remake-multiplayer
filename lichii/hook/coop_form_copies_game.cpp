@@ -782,16 +782,13 @@ private:
         st.gap_sum_m = st.gap_max_m = 0;
     }
 
-    // design-form-move round 5 P2 (3), N4 (i)/(ii)/(iii): what the copy plays: its AS command, whether its frame
-    // advances, the controller's commanded speed (fact 17) and its move state (CoopMoveProbe: the ground check).
+    // design-form-move round 5 P2 (3), N4 (i)/(iii): what the copy plays: its AS command, the controller's commanded speed (fact 17) and its move state (CoopMoveProbe: the ground check).
     void NoteAnim(CoopPuppet::Guest& guest, State& st, std::int32_t verb) {
         if (st.actor == 0) {
             return;
         }
-        const auto frame = CoopPuppet::Director::PlayingFrame(guest, st.actor);
-        const bool advancing = frame && st.anim_last_frame && *frame != *st.anim_last_frame;
-        const bool had_frame = st.anim_last_frame.has_value();
-        st.anim_last_frame = frame;
+        // (design-forms-487: no "frame advancing" any more: slot +0xe8 is the default morph length, a constant on
+        // form bodies, so it read "no" on 64 of 64 lines)
         const bool first = st.anim_frames_said < kCopyAnimFirst;
         const bool changed = verb != st.anim_verb;
         if (st.anim_said >= kCopyAnimMax || (!first && !changed)) {
@@ -819,7 +816,6 @@ private:
         }
         Say("form copy anim: player " + std::to_string(st.player) + " verb " + std::to_string(verb) +
             ", AS command " + CoopPuppet::Director::PlayingCommand(guest, st.actor).value_or(std::string("unread")) +
-            ", frame advancing " + (frame && had_frame ? (advancing ? "yes" : "no") : std::string("unread")) +
             ", cmd speed " + speed + ", ground " +
             (move ? "move state type " + std::to_string(move->type) : std::string("unread")) +
             (st.repeat ? " (repeated each frame)" : ""));

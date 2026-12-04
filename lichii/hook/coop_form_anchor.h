@@ -190,9 +190,12 @@ public:
     // nothing of ours is called on them). `form`: the live form's actor (0: none, Link given back), `form_at` its
     // place (actor +0x31c). `form_rows`: the form's 3x3 rotation rows (actor +0x328, CoopPuppet::addr::kActorRotation),
     // copied onto Link with the place so he faces as the form does (design-forms-control-452 P3 facing, 12-03: the
-    // setter takes the whole +0x31c..+0x34b transform); none or not finite: the place only.
+    // setter takes the whole +0x31c..+0x34b transform); none or not finite: the place only. `keep_hidden`
+    // (design-form-unlock-counts phase 4, form to form): with no form, a Link hidden by the last form stays hidden (no
+    // Show: no "anchor: off") until the next form is live; never hides a Link that is shown.
     void Begin(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t link, std::uint64_t form,
-               const std::array<float, 3>& form_at, const std::optional<std::array<float, 9>>& form_rows = std::nullopt);
+               const std::array<float, 3>& form_at, const std::optional<std::array<float, 9>>& form_rows = std::nullopt,
+               bool keep_hidden = false);
     // The next game call this frame (none: nothing more this frame).
     std::optional<CoopPuppet::Call> Next(CoopPuppet::Guest& guest);
     void Answer(std::uint64_t result);

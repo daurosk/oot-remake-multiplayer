@@ -541,3 +541,39 @@ TEST_CASE("form follow: a sensor left on EnemyAttack or Enemy is named in the la
     CHECK(SensorLayersLine({}) ==
           "follow: the form's sensor layers: (0 attack sensors on PlayerAttack, 0 target sensors on Player)");
 }
+
+TEST_CASE("form anchor: form to form (keep_hidden) keeps Link hidden with no form, never hides a shown Link") {
+    Mem g;
+    Lay(g);
+    std::vector<std::string> said;
+    Anchor a([&](const std::string& s) { said.push_back(s); });
+    const std::array<float, 3> at{1.0f, 2.0f, 3.0f};
+    const auto shown = [&] {
+        return (g.Get<std::uint32_t>(kLink + 0x4ac) & CoopEnemyForms::BodyHide::kBits) == CoopEnemyForms::BodyHide::kBits;
+    };
+    const auto offs = [&] {
+        return std::count_if(said.begin(), said.end(), [](const std::string& s) { return s.rfind("anchor: off", 0) == 0; });
+    };
+    // keep_hidden with Link shown (no form yet): nothing hidden, no call.
+    a.Begin(g, kMain, kLink, 0, at, std::nullopt, true);
+    CHECK_FALSE(a.Hidden());
+    CHECK_FALSE(a.Next(g));
+    CHECK(shown());
+    Frame(g, a, kForm, at);  // (a form: Link hidden)
+    REQUIRE(a.Hidden());
+    REQUIRE_FALSE(shown());
+    // The form went while a switch is under way: Link stays hidden, nothing given back, no "anchor: off".
+    a.Begin(g, kMain, kLink, 0, at, std::nullopt, true);
+    CHECK(a.Hidden());
+    CHECK_FALSE(shown());
+    a.Begin(g, kMain, kLink, 0, at, std::nullopt, true);
+    CHECK(a.Hidden());
+    // The next form is live: on as before.
+    Frame(g, a, kForm, at);
+    CHECK(a.Hidden());
+    CHECK(offs() == 0);
+    // The switch ended with no form: shown at once.
+    a.Begin(g, kMain, kLink, 0, at, std::nullopt, false);
+    CHECK_FALSE(a.Hidden());
+    CHECK(shown());
+}

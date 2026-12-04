@@ -18,6 +18,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -173,6 +174,58 @@ std::string Describe(const Stun& look);
 std::string Describe(const Hurt& look);
 using StunLooks = ModelLooks<Stun>;
 using HurtLooks = ModelLooks<Hurt>;
+
+// design-pvp-nut-stun phase 3: the stun look on PLAYERS (a Deku Nut's stun, coop_pvp_stun.h): the game's own blue
+// stun look (Stun, the row 344 fields the setter main+0x2e1e970 writes) at ratio 1 on a stunned player's body, 0
+// when the stun ends. Key 0 is our own Link (held while our stun round is on); 1-16 are our copies of other players
+// (from their PVP_RESULT: a nut's stun taken, for its time). The bodies are looked up each frame (a copy's shown
+// body may change), and a body that had the look and has it no more (the stun over, or another body shown now) gets
+// the 0 once. Not thread-safe: one owner (CoopPvpStunGame, under its lock).
+class PlayerStuns {
+public:
+    static constexpr Stun kLook{1.0f, 1.0f};
+    // Player `key`'s look for `ms` from `now_ms` (a new stun restarts its time).
+    void Start(std::uint8_t key, std::uint64_t now_ms, std::uint64_t ms) { until_ms_[key] = now_ms + ms; }
+    // Player `key`'s look until End (our own Link: while the round is on).
+    void Keep(std::uint8_t key) { until_ms_[key] = kForever; }
+    void End(std::uint8_t key) { until_ms_.erase(key); }
+    void EndAll() { until_ms_.clear(); }
+    bool On(std::uint8_t key, std::uint64_t now_ms) const {
+        const auto it = until_ms_.find(key);
+        return it != until_ms_.end() && now_ms < it->second;
+    }
+    bool Any() const { return !until_ms_.empty() || !shown_.empty(); }
+    // This frame's wants for ModelLooks<Stun>::Show: the look on each stunned player's body (`body_of(key)`, 0 =
+    // none now), the 0 on each body that had it last frame and has it no more. Ended times are dropped.
+    template <class BodyOf>
+    std::vector<ModelLooks<Stun>::Want> Wants(std::uint64_t now_ms, const BodyOf& body_of) {
+        std::vector<ModelLooks<Stun>::Want> out;
+        std::set<std::uint64_t> shown;
+        for (auto it = until_ms_.begin(); it != until_ms_.end();) {
+            if (now_ms >= it->second) {
+                it = until_ms_.erase(it);
+                continue;
+            }
+            const std::uint64_t body = body_of(it->first);
+            if (body != 0 && shown.insert(body).second) {
+                out.push_back({body, kLook});
+            }
+            ++it;
+        }
+        for (const std::uint64_t body : shown_) {
+            if (!shown.contains(body)) {
+                out.push_back({body, std::nullopt});  // the 0 (ModelLooks writes it only where ours was)
+            }
+        }
+        shown_ = std::move(shown);
+        return out;
+    }
+
+private:
+    static constexpr std::uint64_t kForever = ~std::uint64_t{0};
+    std::map<std::uint8_t, std::uint64_t> until_ms_;
+    std::set<std::uint64_t> shown_;  // bodies given the look last frame
+};
 
 // design-enemy-sync phase 5, N5: where the frozen (ice arrow), burning (fire arrow, Din's Fire) and shocked looks
 // live is not known (not at model + 0x20, + 0x90 or + 0x94: those are the hurt, damage and stun looks above), so they

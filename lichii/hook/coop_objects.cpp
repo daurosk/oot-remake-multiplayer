@@ -78,6 +78,8 @@
 #include "coop_pvp_game.h"
 #include "coop_pvp_native.h"
 #include "coop_pvp_native_game.h"
+#include "coop_pvp_stun.h"  // kPvpHitWaitMs (shared with the boomerang's stun, design-pvp-nut-stun phase 4)
+#include "coop_pvp_stun_game.h"
 #include "coop_navi_override.h"
 #include "coop_navi_state.h"
 #include "coop_camera.h"
@@ -250,6 +252,7 @@ constexpr int kSwitchShareCallerOrder = CoopCallerOrders::kSwitchShare;  // room
 constexpr int kKeptShieldCallerOrder = CoopCallerOrders::kKeptShield;  // row 160 (b): kept kills' copies
 constexpr int kPvpShieldCallerOrder = CoopCallerOrders::kPvpShield;  // phase 4: the _Pvp copies' Life held alive
 constexpr int kPvpBladeCallerOrder = CoopCallerOrders::kPvpBlade;  // gap 4: the _Pvp copies' swords' attack layer
+constexpr int kPvpStunCallerOrder = CoopCallerOrders::kPvpStun;  // design-pvp-nut-stun (coop_pvp_stun_game.h)
 constexpr int kDbnoBodyCallerOrder = CoopCallerOrders::kDbnoBody;  // down but not out: our downed Link's crawl, shield, unseen (coop_dbno_body.h)
 
 std::string EnvText(const char* name);  // below EnvOn  // after the live events (60) and the teleport's (61)
@@ -2682,7 +2685,7 @@ std::vector<PvpAsk>& PvpAsks() {
     return asks;
 }
 constexpr u64 kLinkLifeStaleMs = 1500;
-constexpr u64 kPvpHitWaitMs = 400;  // the game's own hit, before the life is written
+constexpr u64 kPvpHitWaitMs = CoopPvpStun::kPvpHitWaitMs;  // the game's own hit, before the life is written (400)
 
 class Objects {
 public:
@@ -4525,6 +4528,8 @@ public:
     std::uint32_t pvp_unnamed_ = 0;  // row 388: copy hits whose handle named nothing of ours (logged at powers of 2)
     std::uint32_t pvp_form_hits_ = 0;  // design-form-attack A3m: copy hits by our enemy form (shown, never sent)
     std::set<std::string_view> pvp_form_kinds_;  // the kinds whose copy hit was said (once per kind)
+    std::uint32_t pvp_nut_flashes_ = 0;  // design-pvp-nut-stun: our nut flashes on copies
+    std::uint32_t pvp_hook_hits_ = 0;  // design-pvp-nut-stun phase 4: our hook's hits on copies (the N5 line)
     bool pvp_replay_ = true;  // LICHII_COOP_PVP_REPLAY=0: write the life only
     Core::Memory::Memory* memory_ = nullptr;  // set by Share for Collect
     bool cheat_ = false;
@@ -6478,6 +6483,72 @@ private:
             hit.kind = CoopPvpNative::StrikeKind(hit.kind, (*rec)[CoopHitReplay::kRecStrength]);
             std::memcpy(hit.at.data(), &(*rec)[CoopHitReplay::kRecPlace], 12);
             hit.amount = step.sum;
+            // design-pvp-nut-stun: our nut's flash (its kind words, counted 0; the game names our Link as the attacker,
+            // fact 7) is sent as a shot naming our newest nut (fact 16): the victim's stun, never a sword strike.
+            if (hit.from.our_link && !hit.from.made && CoopPvpNative::IsNutFlash(hit.kind[0], hit.kind[1], hit.amount)) {
+                hit.from.stun = true;
+                const auto nut = CoopProjectiles::TheOwnShots().NewestOf(
+                    static_cast<std::uint8_t>(coop::protocol::DamageCause::nut), CoopEvery::NowUs());
+                if (nut && nut->made) {
+                    hit.from.made = nut->made;
+                    hit.cause = nut->cause;
+                }
+                const auto n_nut = ++pvp_nut_flashes_;
+                if (n_nut <= 32 || (n_nut & (n_nut - 1)) == 0) {
+                    if (hit.from.made) {
+                        LOG_INFO(Core, "coop: pvp native: nut flash on P{}'s copy: sent as a stun (our nut {}; {} so "
+                                       "far)", n, hit.from.made->value, n_nut);
+                    } else {
+                        LOG_INFO(Core, "coop: pvp native: nut flash on P{}'s copy: no nut of ours known in the last "
+                                       "1.5 s: not sent ({} so far)", n, n_nut);
+                    }
+                }
+            }
+            // design-pvp-nut-stun phase 4: the hookshot's tip (no damage: a stun like the nut's), known by the code
+            // path, not by kind words (none logged yet): (A) the attacker is our hook, (B) our Link counted 0 while
+            // our hook is out (HookRuleOf). The N5 line on every hook hit says which case the game took.
+            if (!hit.from.stun) {
+                const auto hook_cause = static_cast<std::uint8_t>(coop::protocol::DamageCause::hookshot);
+                const bool our_hook = shot && shot->cause == hook_cause;
+                std::optional<CoopProjectiles::OwnShots::Shot> out;
+                if (!our_hook && hit.from.our_link) {
+                    out = CoopProjectiles::TheOwnShots().NewestOf(hook_cause, CoopEvery::NowUs(),
+                                                                  CoopPvpNative::kHookOutUs);
+                }
+                CoopPvpNative::HookHit hh;
+                hh.attacker_our_hook = our_hook;
+                hh.our_link = hit.from.our_link;
+                hh.counted = hit.amount;
+                hh.nut_kind = CoopPvpNative::IsNutFlashWords(hit.kind[0], hit.kind[1]);
+                hh.hook_out = out.has_value();
+                hh.hook_made = our_hook ? shot->made.has_value() : (out && out->made.has_value());
+                const auto rule = CoopPvpNative::HookRuleOf(hh);
+                if (rule == CoopPvpNative::HookRule::stun && !our_hook) {
+                    hit.from.stun = true;  // (B): a shot naming that hook (StrikeSource), amount 0
+                    hit.from.made = out->made;
+                    hit.cause = out->cause;
+                }
+                if (rule != CoopPvpNative::HookRule::not_hook) {
+                    const auto n_hook = ++pvp_hook_hits_;
+                    if (n_hook <= 32 || (n_hook & (n_hook - 1)) == 0) {
+                        const auto made = our_hook ? shot->made : (out ? out->made : std::nullopt);
+                        LOG_INFO(Core, "coop: pvp stun: hook hit on P{}'s copy: attacker {}, kind [{:08x} {:08x}], "
+                                       "counted {}, our hook out {} -> {} ({} so far)", n,
+                                 our_hook ? "our hook" : "our Link", hit.kind[0], hit.kind[1], hit.amount,
+                                 our_hook || out ? "yes" : "no",
+                                 rule == CoopPvpNative::HookRule::stun
+                                     ? fmt::format("sent as a stun (hook #{})", made ? made->value : 0)
+                                     : std::string("sent as today"),
+                                 n_hook);
+                    }
+                }
+            }
+            // phase 4 (N6): a boomerang record on a copy, by name (the victim starts its stun from these words)
+            if (hit.from.our_link && CoopPvpNative::StunKindOf(hit.kind[0], hit.kind[1]) ==
+                                         CoopPvpNative::StunKind::boomerang) {
+                LOG_INFO(Core, "coop: pvp stun: boomerang hit on P{}'s copy (counted {}): sent as today, the victim "
+                               "also stuns", n, hit.amount);
+            }
             // U2/U7 probe (docs 5.8): the whole record, to find the AttackParam row (its AttackType hash) or the
             // kind words' meaning per attack. Our own hits only (an enemy's is not logged).
             if (hit.from.our_link || hit.own_shot) {
@@ -6529,6 +6600,11 @@ private:
             CoopSvc::AddCaller(kDbnoBodyCallerOrder, [](CoopPuppet::Guest& guest, bool after_call,
                                                         std::uint64_t result, std::uint64_t now_ms) {
                 return CoopDbno::Body::TheCrawl().Next(guest, after_call, result, now_ms, TheBossMain().load());
+            });
+            // design-pvp-nut-stun: a nut's stun of our Link (Paralyze, held, then Wait); asks nothing without a stun.
+            CoopSvc::AddCaller(kPvpStunCallerOrder, [](CoopPuppet::Guest& guest, bool after_call,
+                                                       std::uint64_t result, std::uint64_t now_ms) {
+                return CoopPvpStunGame::Next(guest, after_call, result, now_ms, TheBossMain().load());
             });
             return true;
         }();

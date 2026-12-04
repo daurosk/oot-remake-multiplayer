@@ -82,6 +82,7 @@
 #include "coop_carried_pose.h"
 #include "coop_dbno_game.h"
 #include "coop_pvp_native.h"
+#include "coop_pvp_stun_game.h"
 #include "coop_enemy_forms_game.h"
 #include "coop_form_unlock_notice.h"
 #include "coop_form_camera.h"
@@ -4086,6 +4087,12 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
         // Down but not out (coop_dbno_body.h): while our Link is down it stays in the game's Crawl; the
         // game's other actions for it (a hit's reaction, walk, items) are skipped, answered as taken.
         if (crawl.Skip(x[0], r, t_own_call)) {
+            x[0] = CoopBossNative::addr::kActionTaken;
+            return 1;
+        }
+        // design-pvp-nut-stun: while a nut's stun holds our Link in the game's Paralyze, the game's other actions on its
+        // slot are skipped (the world's and the body's reactions run). After the crawl's: a downed Link is never stunned.
+        if (CoopPvpStunGame::Skip(x[0], r, t_own_call, crawl.IsOurs(x[0]))) {
             x[0] = CoopBossNative::addr::kActionTaken;
             return 1;
         }

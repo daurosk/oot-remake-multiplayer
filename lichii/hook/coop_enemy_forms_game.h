@@ -95,6 +95,11 @@ inline constexpr float kStickMax = 32767.0f;       // (the play-test bridge's Mo
 constexpr std::uint64_t LinkInForm(std::uint64_t buttons) {
     return buttons & (plus | minus | stick_l_dirs | stick_r_dirs | zl);
 }
+// design-pvp-nut-stun phase 2: a stunned form gets no input: of LinkInForm only the camera stick, ZL and the pause
+// buttons stay (the left stick, which moves Link and so the form, is zeroed by OnPad too).
+constexpr std::uint64_t StunnedInForm(std::uint64_t buttons) {
+    return buttons & (plus | minus | stick_r_dirs | zl);
+}
 }  // namespace pad
 
 // LICHII_COOP_ENEMY_FORMS as the forms read it (on unless "0"; read once). Always false while CoopEnemyForms::kBuilt

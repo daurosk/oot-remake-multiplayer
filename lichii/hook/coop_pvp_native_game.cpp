@@ -26,10 +26,13 @@
 #include "coop_enemy_forms_game.h"  // design-forms-pvp-hit P1: a strike on us while our own enemy form is on
 #include "coop_form_copies_game.h"  // design-form-attack A3m: a Foe copy's hit on our Link (FoeCopyOf)
 #include "coop_hit_replay.h"
+#include "coop_lift_player_game.h"  // design-pvp-nut-stun gate S1: a carried Link is not stunned
 #include "coop_objects.h"
 #include "coop_projectiles.h"
 #include "coop_puppet.h"
 #include "coop_pvp_game.h"
+#include "coop_pvp_stun.h"  // design-pvp-nut-stun: a nut's stun of our Link (kStunMs)
+#include "coop_pvp_stun_game.h"  // design-pvp-nut-stun: a nut's stun of our Link
 #include "coop_spawn.h"
 
 namespace CoopPvpNativeGame {
@@ -550,6 +553,11 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
     }
     const auto dbno = CoopDbno::Shown();
     const bool downed = dbno && dbno->kind == CoopDbno::View::Kind::downed;
+    // design-pvp-nut-stun: a stun of our Link ends on PvP off, a scene change, our Link down or lifted, our form on.
+    CoopPvpStunGame::Frame(pvp_on, scene, downed, CoopEnemyFormsGame::OurFormOn(), CoopLiftPlayerGame::Carried(),
+                           reading && reading->animation
+                               ? std::optional<std::string_view>(reading->animation->name)
+                               : std::nullopt);
     const auto view_of = [&](std::uint8_t a) {
         CoopPvpNative::StrikeView view;
         view.local = local;
@@ -748,7 +756,10 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
             g.mercy.Since(CoopPvp::LastHurt());  // closes the native gate only (row 388: no mercy refusal)
             const auto d =
                 CoopPvpNative::DecidePathB(s, pvp_on, view, in, g.tables, g.seq_gate, g.mercy, now_us,
-                                           &g.native_ledger, legacy_paid, &g.known_counts);
+                                           &g.native_ledger, legacy_paid, &g.known_counts,
+                                           CoopPvpNative::StunGate{CoopPvpStunGame::Refuses(),
+                                                                   CoopLiftPlayerGame::Carried(),
+                                                                   object_cause.value_or(0)});
             if (!d) {
                 continue;  // not ours, a repeated seq, PvP off: no answer
             }
@@ -789,12 +800,43 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
                          g.outcomes[static_cast<std::size_t>(proto::PvpOutcome::kept_off)], g.judged);
             }
             const auto apply = CoopPvpNative::ApplyPathB(*d, CoopEnemyFormsGame::OurFormOn());
-            if (apply == CoopPvpNative::PathBApply::form_hurt) {
+            if (apply == CoopPvpNative::PathBApply::stun) {
+                // design-pvp-nut-stun: no life, no record replayed, no NoteHurt: our Link's own Paralyze for
+                // kStunMs. Phase 2: with our form on, the form's input door is shut for kStunMs and it flinches once
+                // (AskReaction, streamed to the others' copies by FORM_MOVES); no heart lost either way.
+                if (CoopEnemyFormsGame::OurFormOn()) {
+                    if (CoopPvpStunGame::Start(a, s.seq, true)) {
+                        CoopEnemyFormsGame::AskReaction();
+                        LOG_INFO(Core, "coop: pvp native: P{}'s strike {} is a nut's stun: our form flinches and is "
+                                       "held {} ms", a, s.seq, CoopPvpStun::kStunMs);
+                    } else {
+                        LOG_INFO(Core, "coop: pvp native: P{}'s strike {} is a nut's stun: one runs or just ended, "
+                                       "our form not held again", a, s.seq);
+                    }
+                } else if (CoopPvpStunGame::Start(a, s.seq)) {
+                    LOG_INFO(Core, "coop: pvp native: P{}'s strike {} is a {}'s stun: our Link is held {} ms", a, s.seq,
+                             CoopPvpNative::IsNutFlashWords(s.kind[0], s.kind[1]) ? "nut" : "hook",
+                             CoopPvpStun::kStunMs);
+                } else {
+                    LOG_INFO(Core, "coop: pvp native: P{}'s strike {} is a nut's stun: one runs or just ended, not "
+                                   "held again", a, s.seq);
+                }
+            } else if (apply == CoopPvpNative::PathBApply::form_hurt) {
                 // design-forms-pvp-hit P1: our enemy form is us (our Link's sensors no-hit): the form's own damage
                 // door, as a hit on the form takes Link's hearts (written if the game takes no hit within 0.4 s).
                 CoopPvp::NoteHurt(now_us);
                 CoopObjects::HurtOurLink(d->take, s.at, s.from);
                 CoopEnemyFormsGame::AskReaction();  // design-forms-pvp-hit P2: the form flinches on every screen
+                if (CoopPvpStunGame::Struck()) {
+                    // design-pvp-nut-stun phase 2: a struck stunned form flinches and is free (as a Link round ends on
+                    // a reaction verb)
+                    LOG_INFO(Core, "coop: pvp stun: P{}'s strike {} hit our held form: the stun ends", a, s.seq);
+                } else if (CoopPvpNative::StunAfterHit(s, *d, CoopLiftPlayerGame::Carried())) {
+                    // phase 4: a boomerang also holds our form (its damage taken above either way, s1)
+                    LOG_INFO(Core, "coop: pvp stun: boomerang on our form (P{}'s strike {}): {}", a, s.seq,
+                             CoopPvpStunGame::Start(a, s.seq, true) ? "held 2000 ms"
+                                                                   : "one runs or just ended: damage only");
+                }
                 const std::int32_t before = d->result.life + d->take;
                 LOG_INFO(Core, "coop: pvp: strike on our form: {} quarters, life {} -> {} (P{}'s strike {}, {})", d->take,
                          before, d->result.life, a, s.seq,
@@ -805,6 +847,14 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
                 if (d->take > 0) CoopPvp::NoteHurt(now_us);  // today's PVP_HIT path's mercy too
                 CoopObjects::HurtOurLinkNative(d->take, s.at, s.from, s.kind);
                 local.life = d->result.life;
+                if (CoopPvpNative::StunAfterHit(s, *d, CoopLiftPlayerGame::Carried())) {
+                    // design-pvp-nut-stun phase 4: the boomerang keeps its damage (above) and also stuns: the round
+                    // starts now, the hit's own flinch passes once (after_hit). The mercy refuses only the round (s1).
+                    LOG_INFO(Core, "coop: pvp stun: boomerang on our Link (P{}'s strike {}, took {}): {}", a, s.seq,
+                             d->take,
+                             CoopPvpStunGame::Start(a, s.seq, false, true) ? "held 2000 ms after its flinch"
+                                                                          : "one runs or just ended: damage only");
+                }
             }
             LOG_INFO(Core, "coop: pvp native: P{}'s strike {}: outcome {}, take {} ({}; attacker's game counted {}), "
                            "life {}; strength {:#010x}", a, s.seq, static_cast<int>(d->result.outcome), d->take,
@@ -847,6 +897,19 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
                 LOG_INFO(Core, "coop: pvp native: P{} judges our strikes of item kind {} natively: our PVP_HIT of that "
                                "kind for it is not sent from now on", r.player_number, static_cast<int>(*key));
             }
+        }
+        // design-pvp-nut-stun phase 3: the stun look on our copy of the victim (attacker's and third games)
+        switch (CoopPvpNative::CopyStunOf(r, self)) {
+        case CoopPvpNative::CopyStunLook::start:
+            CoopPvpStunGame::CopyLook(r.player_number, true);
+            LOG_INFO(Core, "coop: pvp stun: P{} was stunned by P{}'s nut (strike {}): stun look on our copy {} ms",
+                     r.player_number, r.attacker, r.seq, CoopPvpStun::kStunMs);
+            break;
+        case CoopPvpNative::CopyStunLook::end:
+            CoopPvpStunGame::CopyLook(r.player_number, false);
+            break;
+        case CoopPvpNative::CopyStunLook::none:
+            break;
         }
         switch (CoopPvpNative::PlayResult(r, self)) {
         case CoopPvpNative::ResultPlay::replay_on_copy:

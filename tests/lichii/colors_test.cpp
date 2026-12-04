@@ -632,3 +632,81 @@ TEST_CASE("design-enemy-sync phase 5 (N5): the look probe says at most kMaxDumps
     CHECK(lines == P::kMaxDumps);
     CHECK(probe.Dumps() == P::kMaxDumps);
 }
+
+// design-pvp-nut-stun phase 3: the stun look on players (CoopColors::PlayerStuns).
+TEST_CASE("player stuns: ratio 1 on the stunned body for the stun time, the 0 once after") {
+    using CoopColors::PlayerStuns;
+    PlayerStuns p;
+    std::map<std::uint8_t, std::uint64_t> bodies{{0, 0x100}, {2, 0x200}, {3, 0x300}};
+    const auto body_of = [&](std::uint8_t k) -> std::uint64_t {
+        const auto it = bodies.find(k);
+        return it == bodies.end() ? 0 : it->second;
+    };
+    CHECK_FALSE(p.Any());
+    CHECK(p.Wants(0, body_of).empty());
+    p.Start(2, 1000, 2000);
+    CHECK(p.On(2, 1000));
+    for (std::uint64_t t = 1000; t < 3000; t += 250) {
+        const auto w = p.Wants(t, body_of);
+        REQUIRE(w.size() == 1);
+        CHECK(w[0].actor == 0x200);
+        REQUIRE(w[0].look);
+        CHECK(w[0].look->ratio == 1.0f);
+        CHECK(w[0].look->shown == 1.0f);
+    }
+    auto w = p.Wants(3000, body_of);  // its time is over: the 0
+    REQUIRE(w.size() == 1);
+    CHECK(w[0].actor == 0x200);
+    CHECK_FALSE(w[0].look);
+    CHECK_FALSE(p.On(2, 3000));
+    CHECK(p.Wants(3016, body_of).empty());  // once
+    CHECK_FALSE(p.Any());
+}
+
+TEST_CASE("player stuns: our own Link kept until ended, an early end, a body swap and a body gone") {
+    using CoopColors::PlayerStuns;
+    PlayerStuns p;
+    std::map<std::uint8_t, std::uint64_t> bodies{{0, 0x100}, {2, 0x200}};
+    const auto body_of = [&](std::uint8_t k) -> std::uint64_t {
+        const auto it = bodies.find(k);
+        return it == bodies.end() ? 0 : it->second;
+    };
+    p.Keep(0);
+    CHECK(p.Wants(1'000'000'000, body_of).size() == 1);
+    p.End(0);
+    auto w = p.Wants(1'000'000'016, body_of);
+    REQUIRE(w.size() == 1);
+    CHECK(w[0].actor == 0x100);
+    CHECK_FALSE(w[0].look);
+    // a copy's shown body changes (twin <-> donor): the look moves, the old body gets its 0
+    p.Start(2, 0, 2000);
+    CHECK(p.Wants(10, body_of).size() == 1);
+    bodies[2] = 0x222;
+    w = p.Wants(20, body_of);
+    REQUIRE(w.size() == 2);
+    CHECK(w[0].actor == 0x222);
+    CHECK(w[0].look);
+    CHECK(w[1].actor == 0x200);
+    CHECK_FALSE(w[1].look);
+    // no body now (a load, left): nothing for it, the last one gets its 0
+    bodies.erase(2);
+    w = p.Wants(30, body_of);
+    REQUIRE(w.size() == 1);
+    CHECK(w[0].actor == 0x222);
+    CHECK_FALSE(w[0].look);
+    // a damaging hit ends it early; EndAll (PvP off) ends every one
+    bodies[2] = 0x200;
+    p.Wants(40, body_of);
+    p.End(2);
+    w = p.Wants(50, body_of);
+    REQUIRE(w.size() == 1);
+    CHECK_FALSE(w[0].look);
+    p.Start(2, 60, 2000);
+    p.Keep(0);
+    CHECK(p.Wants(70, body_of).size() == 2);
+    p.EndAll();
+    w = p.Wants(80, body_of);
+    CHECK(w.size() == 2);
+    CHECK(std::none_of(w.begin(), w.end(), [](const auto& x) { return x.look.has_value(); }));
+    CHECK_FALSE(p.Any());
+}

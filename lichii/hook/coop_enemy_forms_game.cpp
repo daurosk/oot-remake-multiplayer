@@ -41,6 +41,7 @@
 #include "coop_lift_prompt.h"
 #include "coop_objects.h"
 #include "coop_puppet.h"
+#include "coop_pvp_stun_game.h"  // design-pvp-nut-stun phase 2: a stunned form gets no input
 #include "coop_spawn.h"
 #include "coop_svc.h"
 
@@ -953,6 +954,15 @@ std::uint64_t OnPad(std::uint64_t buttons, std::int32_t stick[4], std::uint64_t 
     const bool attack = (buttons & (pad::b | pad::y)) != 0;
     const bool sink = (buttons & pad::a) != 0;
     const bool second = (buttons & pad::r) != 0;
+    if (CoopPvpStunGame::FormHeld()) {
+        // design-pvp-nut-stun phase 2: a nut's stun holds our form: no move, no attack, no A (the held flags follow
+        // the buttons, so a press kept through the stun does not fire when it ends); camera, ZL and pause stay.
+        s.attack_held = attack;
+        s.sink_held = sink;
+        s.second_held = second;
+        stick[0] = stick[1] = 0;
+        return pad::StunnedInForm(buttons);
+    }
     s.attack = s.attack || (attack && !s.attack_held);
     if (sink && !s.sink_held) {
         s.a_leave.store(true, std::memory_order_release);

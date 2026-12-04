@@ -286,6 +286,11 @@ public:
     bool Was(std::uint64_t address, std::uint64_t now_us) const;
     // The shot, blast or cast at `address`, kept as Was keeps it; nothing when it is none of ours.
     std::optional<Shot> Find(std::uint64_t address, std::uint64_t now_us) const;
+    // design-pvp-nut-stun fact 16: the newest of our shots of this DamageCause that names a made object (kept as
+    // Find keeps it), or nothing. A nut's flash names our Link as its attacker (not the nut), so its strike takes
+    // our newest nut's made object (the codec's rule: a shot names its object).
+    // `keep_us` (design-pvp-nut-stun phase 4, the hook rule's kHookOutUs): a shorter window than kKeepUs.
+    std::optional<Shot> NewestOf(std::uint8_t cause, std::uint64_t now_us, std::uint64_t keep_us = kKeepUs) const;
     void Reset();
 
 private:

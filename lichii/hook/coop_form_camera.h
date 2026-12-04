@@ -11,8 +11,10 @@
 // Pure: no game memory. Y is up (coop_puppet.cpp parked[1] += kNativeParkLift; coop_fairy.cpp local[1] bob).
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <optional>
+#include <string>
 
 namespace CoopFormCamera {
 
@@ -75,5 +77,36 @@ private:
 };
 
 Glide& TheGlide();
+
+// design-form-move P1 (6): the view onto the body. Link is carried on the form, one setter call a frame; the game's
+// camera follows Link. In the view hook, BEFORE the stretch above, while a form is live and no event runs:
+// d = body place - Link place (both read there, the same moment), E += d, T += d, so the view is the one of a Link
+// standing exactly on the body (design (c)). d over kMaxShiftM or not finite, an event, or a null pointer: no shift.
+// `moved` gets |d| when shifted. Pure.
+inline constexpr double kMaxShiftM = 3.0;
+bool ShiftOnto(double eye[3], double target[3], const std::array<float, 3>& body, const std::array<float, 3>& link,
+               bool event, double* moved = nullptr);
+
+// design-form-move P1 (3), fact 10: the camera's yaw = the flat direction of T - E (world yaw atan2(x, z), as the
+// Driver's places). None: not finite, or the eye straight above / below the target.
+std::optional<float> ViewYaw(const double eye[3], const double target[3]);
+// The last view's yaw, published by the view hook (game thread) for the forms caller (calc thread): an atomic.
+void PublishViewYaw(std::optional<float> yaw);
+std::optional<float> LatestViewYaw();
+
+// The "form view: shift mean M max X m over F frames" line, one per form (design-form-move P1 (7)): Step once a view
+// with the form actor now (0: none) and the shift used (none: not shifted). A line when the form it counted ends or
+// changes. Game thread only.
+class ShiftLog {
+public:
+    std::optional<std::string> Step(std::uint64_t form, std::optional<double> moved);
+
+private:
+    std::uint64_t form_ = 0;
+    std::uint64_t frames_ = 0;
+    double sum_ = 0;
+    double max_ = 0;
+};
+ShiftLog& TheShiftLog();
 
 }  // namespace CoopFormCamera

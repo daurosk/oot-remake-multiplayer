@@ -2,7 +2,10 @@
 #include "coop_form_camera.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <cstdio>
+#include <limits>
 
 namespace CoopFormCamera {
 
@@ -92,6 +95,83 @@ bool Glide::TakeSettled(std::uint64_t now_ms) {
 Glide& TheGlide() {
     static Glide g;
     return g;
+}
+
+bool ShiftOnto(double eye[3], double target[3], const std::array<float, 3>& body, const std::array<float, 3>& link,
+               bool event, double* moved) {
+    if (event || eye == nullptr || target == nullptr) {
+        return false;
+    }
+    double d[3];
+    for (int i = 0; i < 3; ++i) {
+        d[i] = static_cast<double>(body[i]) - static_cast<double>(link[i]);
+        if (!std::isfinite(d[i]) || !std::isfinite(eye[i]) || !std::isfinite(target[i])) {
+            return false;
+        }
+    }
+    const double length = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    if (!(length <= kMaxShiftM)) {
+        return false;
+    }
+    for (int i = 0; i < 3; ++i) {
+        eye[i] += d[i];
+        target[i] += d[i];
+    }
+    if (moved != nullptr) {
+        *moved = length;
+    }
+    return true;
+}
+
+std::optional<float> ViewYaw(const double eye[3], const double target[3]) {
+    if (eye == nullptr || target == nullptr) {
+        return std::nullopt;
+    }
+    const double x = target[0] - eye[0], z = target[2] - eye[2];
+    if (!std::isfinite(x) || !std::isfinite(z) || !(std::hypot(x, z) > 1e-6)) {
+        return std::nullopt;
+    }
+    return static_cast<float>(std::atan2(x, z));
+}
+
+namespace {
+std::atomic<float> g_view_yaw{std::numeric_limits<float>::quiet_NaN()};  // NaN: none
+}  // namespace
+
+void PublishViewYaw(std::optional<float> yaw) {
+    g_view_yaw.store(yaw ? *yaw : std::numeric_limits<float>::quiet_NaN(), std::memory_order_release);
+}
+
+std::optional<float> LatestViewYaw() {
+    const float v = g_view_yaw.load(std::memory_order_acquire);
+    return std::isfinite(v) ? std::optional<float>(v) : std::nullopt;
+}
+
+std::optional<std::string> ShiftLog::Step(std::uint64_t form, std::optional<double> moved) {
+    std::optional<std::string> line;
+    if (form != form_) {
+        if (form_ != 0) {
+            char text[160];
+            std::snprintf(text, sizeof text, "form view: shift mean %.2f max %.2f m over %llu frames",
+                          frames_ != 0 ? sum_ / static_cast<double>(frames_) : 0.0, max_,
+                          static_cast<unsigned long long>(frames_));
+            line = text;
+        }
+        form_ = form;
+        frames_ = 0;
+        sum_ = max_ = 0;
+    }
+    if (form_ != 0 && moved && std::isfinite(*moved)) {
+        ++frames_;
+        sum_ += *moved;
+        max_ = std::max(max_, *moved);
+    }
+    return line;
+}
+
+ShiftLog& TheShiftLog() {
+    static ShiftLog l;
+    return l;
 }
 
 }  // namespace CoopFormCamera

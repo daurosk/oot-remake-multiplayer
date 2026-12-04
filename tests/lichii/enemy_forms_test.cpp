@@ -1,8 +1,12 @@
 // Tests for enemy forms' pure part (lichii/hook/coop_enemy_forms.cpp, row 342).
 #include <doctest/doctest.h>
 
+#include <array>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <optional>
 #include <ostream>
 #include <set>
@@ -634,7 +638,7 @@ TEST_CASE("enemy forms kinds: one row per kind, row 0 is P1's Stalchild, kForms 
     CHECK(Driver().kind().actor == "CoopForm_Stalchild");
     // Verbs (the game's enum, coop_enemy_forms_kinds.h top): each is one the enemy's own AI asks.
     CHECK(KindOf("CoopForm_Moblin_Club") == nullptr);  // none of its AI asks Walk or Run
-    CHECK(s.run == verb::kRun);                         // P1 as shipped (enemy_forms.py P1_KEPT)
+    CHECK(s.run == 0);  // design-form-move P1 (3) R1: no Run clip in its AS (enemy_forms.py P1_KEPT now empty)
     CHECK(Row("CoopForm_Moblin").attack == 116);       // RushAttack
     CHECK(Row("CoopForm_Moblin").a_verb == 118);       // DodgeAttack
     CHECK(Row("CoopForm_Moblin").run == 0);            // no Run asked
@@ -696,7 +700,8 @@ TEST_CASE("enemy forms kinds P4: each new kind maps only moves its own AI asks (
     CHECK(iron.attack == verb::kBasicAttack);
     CHECK(iron.a_verb == 118);  // DodgeAttack
     CHECK(iron.r_verb == 0);
-    CHECK(Row("CoopForm_TorchSlug").run == verb::kRun);
+    CHECK(Row("CoopForm_TorchSlug").walk == verb::kRun);  // design-form-move P1 (3) R2: its Walk is a wander
+    CHECK(Row("CoopForm_TorchSlug").run == 0);
     for (const char* walker : {"CoopForm_LikeLike", "CoopForm_ReDead", "CoopForm_Gibdo"}) {
         CAPTURE(walker);
         const Kind& k = Row(walker);
@@ -809,8 +814,9 @@ TEST_CASE("enemy forms kinds P6: each new kind maps only moves its own AI asks (
     for (const char* tek : {"CoopForm_Tektite_Blue", "CoopForm_Tektite_Red"}) {
         CAPTURE(tek);
         const Kind& k = Row(tek);
-        CHECK(k.walk == verb::kWalk);
-        CHECK(k.run == verb::kRun);
+        CHECK(k.walk == verb::kRun);  // design-form-move P1 (3) C3: the stick's hop (plain Run = one hop)
+        CHECK(k.run == 0);
+        CHECK(k.hop);
         CHECK(k.attack == 13);  // Jump: no attack asked, B jumps
         CHECK(k.a_verb == 0);
         CHECK(k.r_verb == 0);
@@ -859,13 +865,13 @@ TEST_CASE("enemy forms P2: a do-action prompt ends the form only with A") {
     CHECK(LeaveFor(w) == Leave::none);  // A with no prompt: the form's own A move
 }
 
-// design-forms-control-452 P3 (row 456): ZL is Link's; design-forms-native-463 P2 (1): so is the left stick.
-TEST_CASE("enemy forms P2 native: in a form Link keeps both sticks, ZL and the pause buttons only") {
+// design-forms-control-452 P3 (row 456): ZL is Link's; design-form-move P1 (2): the left stick is the form's.
+TEST_CASE("form move P1: in a form Link keeps the camera stick, ZL and the pause buttons only") {
     namespace gp = CoopEnemyFormsGame::pad;
     CHECK(gp::zl == (1ull << 8));  // hookshot/src/coop_pause_tab.h kPadZL
     const std::uint64_t all = gp::a | gp::b | gp::y | gp::r | gp::zl | gp::plus | gp::minus | gp::down |
                               gp::stick_l | gp::stick_r | gp::stick_l_dirs | gp::stick_r_dirs;
-    CHECK(gp::LinkInForm(all) == (gp::zl | gp::plus | gp::minus | gp::stick_l_dirs | gp::stick_r_dirs));
+    CHECK(gp::LinkInForm(all) == (gp::zl | gp::plus | gp::minus | gp::stick_r_dirs));
     CHECK(gp::LinkInForm(gp::a | gp::b | gp::r) == 0);
     // design-ootrr-buttons: the forms button is the left stick press (Longshot B_LS = 4, B_RS = 5,
     // ls32-src/host/nn_hid.c:51); in a form neither press nor the D-pad reaches Link (B0 Not proven 2, rule R2).
@@ -891,15 +897,18 @@ TEST_CASE("enemy forms P4: leaving, the Session stops wanting the form in the sa
     CHECK_FALSE(out.want);  // the form is deleted the frame Link is given back (the Follow's Show, Begin(form 0))
 }
 
-// design-forms-native-463 P2: Link drives, the body follows. The Driver picks the body's verb from Link's measured
-// speed (held kHoldFrames, asked once per change) and plays abilities for their kind's frame count.
+// design-form-move P1: the enemy walks itself. The Driver asks the kind's Walk / Run EVERY frame the stick is held
+// (changed 0, a place kLeadM from the body along the stick), Wait once on let go (M3), hops as abilities, and ends an
+// ability by the form's own animation (unread here: the kind's frame count).
 namespace {
-Pad LinkPad(float speed, float facing = 0.0f) {
+// The stick at `stick` pointing along world yaw `yaw`, the body at the origin (Link carried on it, facing `yaw`).
+Pad LinkPad(float stick, float yaw = 0.0f) {
     Pad p;
-    p.speed = speed;
-    p.top = 6.0f;  // T: stand under 0.3 m/s, run from 3.6 m/s
+    p.stick = stick;  // 0: at rest, 0.5: walk, 1.0: run
     p.link_at = {0, 0, 0};
-    p.facing_yaw = facing;
+    p.facing_yaw = yaw;
+    p.body_at = std::array<float, 3>{0, 0, 0};
+    p.stick_yaw = yaw;
     return p;
 }
 // Steps frames [from, to] with the slot showing `slot` (0: the taken verb, `start` until the first), answering
@@ -919,105 +928,295 @@ std::vector<Move> Run(Driver& d, const Pad& p, std::uint64_t from, std::uint64_t
     }
     return asks;
 }
+std::size_t Count(const std::vector<Move>& asks, std::int32_t v) {
+    std::size_t n = 0;
+    for (const Move& m : asks) {
+        n += m.verb == v ? 1 : 0;
+    }
+    return n;
+}
 }  // namespace
 
-TEST_CASE("enemy forms P2 native: the thresholds come from Link's top speed, in one place") {
-    CHECK(Driver::TopFor(std::nullopt) == Driver::kTopStartMps);
-    CHECK(Driver::TopFor(1.0f) == Driver::kTopStartMps);  // under kTopMinMps: not used yet
-    CHECK(Driver::TopFor(8.0f) == 8.0f);
-    // review-forms-native-p2 A1: T is measured only in a form, over a full window: an Epona ride as plain Link (12 m/s)
-    // never sets it, so a running form still runs afterwards.
-    std::optional<float> top;
-    top = Driver::TopAfter(top, 12.0f, true, false);  // Epona, no form
-    CHECK_FALSE(top);
-    CHECK(Driver::TopFor(top) == Driver::kTopStartMps);
-    top = Driver::TopAfter(top, 5.0f, false, true);  // in a form, the window not full yet
-    CHECK_FALSE(top);
-    top = Driver::TopAfter(top, 5.0f, true, true);
-    REQUIRE(top);
-    CHECK(*top == 5.0f);
-    top = Driver::TopAfter(top, 4.0f, true, true);  // slower: kept
-    CHECK(*top == 5.0f);
-    top = Driver::TopAfter(top, 12.0f, true, false);  // out of the form again
-    CHECK(*top == 5.0f);
-    CHECK(Driver(Row("CoopForm_Wolfos")).WantFor(4.9f, Driver::TopFor(top)) == verb::kRun);
-    CHECK_FALSE(Driver::TopAfter(std::nullopt, std::nanf(""), true, true));
+TEST_CASE("form move P1: the stick picks the verb: the game's 0.75 run, left under 0.60, the module's dead zone") {
+    CHECK(Driver::kRunStick == 0.75f);
+    CHECK(Driver::kWalkStick == 0.60f);
+    CHECK(Driver::kStickDeadZone == 0.25f);
+    CHECK(Driver::kLeadM == 4.0f);
     Driver w(Row("CoopForm_Wolfos"));  // Walk 1, Run 4
-    CHECK(w.WantFor(0.0f, 6.0f) == verb::kWait);
-    CHECK(w.WantFor(0.29f, 6.0f) == verb::kWait);
-    CHECK(w.WantFor(0.3f, 6.0f) == verb::kWalk);
-    CHECK(w.WantFor(3.59f, 6.0f) == verb::kWalk);
-    CHECK(w.WantFor(3.61f, 6.0f) == verb::kRun);
-    CHECK(w.WantFor(std::nanf(""), 6.0f) == verb::kWait);
-    CHECK(Driver(Row("CoopForm_Moblin")).WantFor(5.0f, 6.0f) == verb::kWalk);  // no Run: walks at every speed
-    CHECK(Driver(Row("CoopForm_Stalfos")).WantFor(1.0f, 6.0f) == verb::kRun);  // no Walk: its `walk` is Run
+    CHECK(w.WantFor(0.0f) == verb::kWait);
+    CHECK(w.WantFor(Driver::kStickDeadZone) == verb::kWait);
+    CHECK(w.WantFor(0.26f) == verb::kWalk);
+    CHECK(w.WantFor(0.74f) == verb::kWalk);
+    CHECK(w.WantFor(0.75f) == verb::kRun);
+    CHECK(w.WantFor(1.0f) == verb::kRun);
+    CHECK(w.WantFor(std::nanf("")) == verb::kWait);
+    // Gate KA3: a held Run is left only under kWalkStick.
+    CHECK(w.WantFor(0.70f, verb::kRun) == verb::kRun);
+    CHECK(w.WantFor(0.60f, verb::kRun) == verb::kRun);
+    CHECK(w.WantFor(0.59f, verb::kRun) == verb::kWalk);
+    CHECK(w.WantFor(0.70f, verb::kWalk) == verb::kWalk);
+    CHECK(Driver(Row("CoopForm_Moblin")).WantFor(1.0f) == verb::kWalk);  // no Run: walks at every stick
+    CHECK(Driver(Row("CoopForm_Stalfos")).WantFor(0.5f) == verb::kRun);  // no Walk: its `walk` is Run
 }
 
-TEST_CASE("enemy forms P2 native: standing asks Wait once, walking Walk once, running Run once, no re-ask") {
+TEST_CASE("form move P1: at rest one Wait, held: Walk EVERY frame with changed 0 and a place 4 m along the stick") {
     Driver d(Row("CoopForm_Wolfos"));
-    auto asks = Run(d, LinkPad(0.0f), 1, 300);
+    auto asks = Run(d, LinkPad(0.0f), 1, 300, 0, verb::kWalk);  // (the slot on our walk: M3's Wait, then nothing)
     REQUIRE(asks.size() == 1);
     CHECK(asks[0].verb == verb::kWait);
     CHECK_FALSE(asks[0].place);
-    CHECK_FALSE(asks[0].start_over);
-    // He walks: asked once his speed held kHoldFrames, at a place far ahead along his facing.
-    asks = Run(d, LinkPad(1.0f), 301, 600);
-    REQUIRE(asks.size() == 1);
-    CHECK(asks[0].verb == verb::kWalk);
-    REQUIRE(asks[0].place);
-    CHECK((*asks[0].place)[2] == doctest::Approx(Driver::kAheadM));
-    CHECK_FALSE(asks[0].start_over);
-    // (asked at the 4th frame of the new want)
-    Driver e(Row("CoopForm_Wolfos"));
-    Run(e, LinkPad(0.0f), 1, 10);
-    CHECK(Run(e, LinkPad(1.0f), 11, 13).empty());
-    CHECK(Run(e, LinkPad(1.0f), 14, 14).size() == 1);
-    // He runs, facing +X: Run once, ahead along +X.
-    asks = Run(d, LinkPad(5.0f, 1.5707964f), 601, 900, 0, verb::kWalk);
-    REQUIRE(asks.size() == 1);
-    CHECK(asks[0].verb == verb::kRun);
-    CHECK((*asks[0].place)[0] == doctest::Approx(Driver::kAheadM));
-    CHECK((*asks[0].place)[2] == doctest::Approx(0.0f).epsilon(1e-3));
-    // He stops: Wait once.
-    asks = Run(d, LinkPad(0.0f), 901, 1200, 0, verb::kRun);
+    CHECK_FALSE(asks[0].changed);
+    // Stick 0.5 straight along world yaw 0, the body at (3, 1, -7): Walk every frame, 4 m along +z from the body.
+    Pad walk = LinkPad(0.5f);
+    walk.body_at = std::array<float, 3>{3, 1, -7};
+    asks = Run(d, walk, 301, 400);
+    REQUIRE(asks.size() == 100);
+    for (const Move& m : asks) {
+        CHECK(m.verb == verb::kWalk);
+        CHECK_FALSE(m.changed);
+        CHECK_FALSE(m.start_over);
+        REQUIRE(m.place);
+        CHECK((*m.place)[0] == doctest::Approx(3.0f));
+        CHECK((*m.place)[1] == doctest::Approx(1.0f));
+        CHECK((*m.place)[2] == doctest::Approx(-3.0f));
+    }
+    // Let go: Wait that same frame, once.
+    asks = Run(d, LinkPad(0.0f), 401, 401, 0, verb::kWalk);
     REQUIRE(asks.size() == 1);
     CHECK(asks[0].verb == verb::kWait);
+    CHECK(Run(d, LinkPad(0.0f), 402, 600).empty());
 }
 
-TEST_CASE("enemy forms P2 native: a want shorter than kHoldFrames is never asked") {
-    Driver d(Row("CoopForm_Wolfos"));
-    Run(d, LinkPad(0.0f), 1, 10);
-    CHECK(Run(d, LinkPad(1.0f), 11, 13).empty());  // a 3-frame step
-    CHECK(Run(d, LinkPad(0.0f), 14, 100).empty());  // back to standing: still Wait, nothing asked
+TEST_CASE("form move P1: full stick asks each kind's own fastest move (R5 rows)") {
+    const auto first = [](const char* actor, float stick) {
+        Driver d(Row(actor));
+        const auto asks = Run(d, LinkPad(stick), 1, 5);
+        REQUIRE(!asks.empty());
+        return asks.front().verb;
+    };
+    CHECK(first("CoopForm_Wolfos", 1.0f) == verb::kRun);
+    CHECK(first("CoopForm_Moblin", 1.0f) == verb::kWalk);
+    CHECK(first("CoopForm_Stalfos", 1.0f) == verb::kRun);  // verb 4
+    CHECK(first("CoopForm_Stalchild", 1.0f) == verb::kWalk);  // R1: no Run
+    CHECK(first("CoopForm_TorchSlug", 0.5f) == verb::kRun);  // R2: walk = 4
+    CHECK(first("CoopForm_TorchSlug", 1.0f) == verb::kRun);
+    CHECK(Row("CoopForm_Stalchild").run == 0);
+    CHECK(Row("CoopForm_TorchSlug").walk == verb::kRun);
+    CHECK(Row("CoopForm_TorchSlug").run == 0);
 }
 
-TEST_CASE("enemy forms P2 native: the slot left the want: asked again at most every kReaskFrames (N2)") {
+TEST_CASE("form move P1: Walk <-> Run switches after kHoldFrames, from rest at once") {
     Driver d(Row("CoopForm_Wolfos"));
-    Run(d, LinkPad(0.0f), 1, 10);
-    auto asks = Run(d, LinkPad(1.0f), 11, 14);
-    REQUIRE(asks.size() == 1);  // Walk taken at 14
-    // The slot shows Wait (the body did not keep its walk): one re-ask at 44, one at 74.
-    asks = Run(d, LinkPad(1.0f), 15, 99, verb::kWait);
-    REQUIRE(asks.size() == 2);
+    auto asks = Run(d, LinkPad(0.5f), 1, 10);
+    REQUIRE(asks.size() == 10);
+    CHECK(asks.front().verb == verb::kWalk);  // (from Wait: the first frame)
+    asks = Run(d, LinkPad(1.0f), 11, 14);
+    REQUIRE(asks.size() == 4);
     CHECK(asks[0].verb == verb::kWalk);
-    CHECK(asks[1].verb == verb::kWalk);
-    CHECK_FALSE(asks[0].start_over);
-    // The walk seen in the slot and then gone while still wanted: the "form walk" line's record, once.
-    Driver e(Row("CoopForm_Wolfos"));
-    Run(e, LinkPad(0.0f), 1, 10);
-    Run(e, LinkPad(1.0f), 11, 20);  // Walk taken at 14, seen in the slot since
-    CHECK_FALSE(e.TakeWalkLeft());
-    e.Step(LinkPad(1.0f), 21, Slot{verb::kWait, false});
-    const auto left = e.TakeWalkLeft();
-    REQUIRE(left);
-    CHECK(left->verb == verb::kWalk);
-    CHECK(left->frames == 7);
-    CHECK(left->now == verb::kWait);
-    e.Step(LinkPad(1.0f), 22, Slot{verb::kWait, false});
-    CHECK_FALSE(e.TakeWalkLeft());
+    CHECK(asks[2].verb == verb::kWalk);
+    CHECK(asks[3].verb == verb::kRun);  // the 4th frame of the new want
+    CHECK(Count(Run(d, LinkPad(0.7f), 15, 40), verb::kRun) == 26);  // 0.70 holds Run
+    asks = Run(d, LinkPad(0.5f), 41, 44);
+    CHECK(asks[2].verb == verb::kRun);
+    CHECK(asks[3].verb == verb::kWalk);
 }
 
-TEST_CASE("enemy forms P2 native: an ability plays its frames with no locomotion asked, then the want") {
+TEST_CASE("form move P1: the camera's yaw turns the place, no yaw or no body place: no walk asked") {
+    Driver d(Row("CoopForm_Wolfos"));
+    auto asks = Run(d, LinkPad(0.5f, 1.5707964f), 1, 1);
+    REQUIRE(asks.size() == 1);
+    REQUIRE(asks[0].place);
+    CHECK((*asks[0].place)[0] == doctest::Approx(4.0f));
+    CHECK((*asks[0].place)[2] == doctest::Approx(0.0f).epsilon(1e-4));
+    Driver e(Row("CoopForm_Wolfos"));
+    Pad p = LinkPad(0.5f);
+    p.stick_yaw.reset();
+    asks = Run(e, p, 1, 30, 0, verb::kWalk);
+    REQUIRE(asks.size() == 1);
+    CHECK(asks[0].verb == verb::kWait);  // (a place on the body would be a zero-length direction, design N1)
+    p = LinkPad(0.5f);
+    p.body_at.reset();
+    CHECK(Run(e, p, 31, 60).empty());
+    // MoveYaw: a frame looking along +z with +x on the screen's right.
+    std::array<float, 16> m{};
+    m[0] = 1.0f;   // clip x grows with world x (right)
+    m[14] = 1.0f;  // clip w grows with world z (forward)
+    CHECK(*MoveYaw(std::nullopt, m, 0.0f, 1.0f) == doctest::Approx(0.0f));
+    CHECK(*MoveYaw(std::nullopt, m, 1.0f, 0.0f) == doctest::Approx(1.5707964f));
+    CHECK(*MoveYaw(1.0f, m, 0.0f, 1.0f) == doctest::Approx(1.0f));
+    CHECK(*MoveYaw(1.0f, m, 1.0f, 0.0f) == doctest::Approx(2.5707964f));
+    CHECK_FALSE(MoveYaw(1.0f, std::nullopt, 1.0f, 0.0f));
+}
+
+TEST_CASE("form move P1: a world verb in the slot: nothing asked, no Wait either") {
+    Driver d(Row("CoopForm_Wolfos"));
+    Run(d, LinkPad(0.5f), 1, 10);
+    for (std::uint64_t f = 11; f <= 40; ++f) {
+        CHECK_FALSE(d.Step(LinkPad(0.5f), f, Slot{33, true}));  // Fall
+        CHECK_FALSE(d.Step(LinkPad(0.0f), f, Slot{33, true}));
+    }
+}
+
+TEST_CASE("form move P1 M3: strip / pause menu / text / cutscene turning on with the stick held: one Wait, no more") {
+    for (const char* state : {"strip", "pause menu", "text", "cutscene"}) {
+        CAPTURE(state);  // (each reaches the Driver as Pad::no_input)
+        Driver d(Row("CoopForm_Wolfos"));
+        Run(d, LinkPad(1.0f), 1, 20);
+        Pad p = LinkPad(1.0f);
+        p.no_input = true;
+        auto asks = Run(d, p, 21, 21, 0, verb::kRun);
+        REQUIRE(asks.size() == 1);
+        CHECK(asks[0].verb == verb::kWait);
+        CHECK(Run(d, p, 22, 200).empty());
+    }
+    // The slot on our walk with no ask this frame: Wait; on 33: nothing.
+    Driver d(Row("CoopForm_Wolfos"));
+    Run(d, LinkPad(0.0f), 1, 5);  // Wait taken
+    auto m = d.Step(LinkPad(0.0f), 6, Slot{verb::kWalk, false});
+    REQUIRE(m);
+    CHECK(m->verb == verb::kWait);
+    d.Answer(true, 6);
+    CHECK_FALSE(d.Step(LinkPad(0.0f), 7, Slot{33, true}));
+    CHECK_FALSE(d.Step(LinkPad(0.0f), 8, Slot{verb::kWait, false}));
+}
+
+// fable-gate-0140c-3 S3: a nut's stun on our form (pvp-nut-stun P2 FormHeld) reaches the Driver as Pad::no_input
+// (coop_enemy_forms_game.cpp Move) with the stick still held: one Wait, no walk/run/hop; stun off: the want again.
+TEST_CASE("form move P1 S3: a stunned form with the stick held: one Wait, nothing asked, stun off: it walks again") {
+    for (const char* row : {"CoopForm_Wolfos", "CoopForm_Tektite_Blue"}) {
+        CAPTURE(row);
+        Driver d(Row(row));
+        Run(d, LinkPad(1.0f), 1, 20);
+        Pad stunned = LinkPad(1.0f);
+        stunned.no_input = true;
+        const std::int32_t moving = Row(row).hop ? verb::kWait : verb::kRun;
+        auto asks = Run(d, stunned, 21, 21, 0, moving);
+        if (Row(row).hop) {
+            // (a Tektite hops as an ability: at rest in Wait between hops, nothing to stop)
+            CHECK(Count(asks, verb::kWait) <= 1);
+        } else {
+            REQUIRE(asks.size() == 1);
+            CHECK(asks[0].verb == verb::kWait);
+        }
+        const auto held = Run(d, stunned, 22, 200);
+        CHECK(held.empty());
+        const auto after = Run(d, LinkPad(1.0f), 201, 260);
+        REQUIRE_FALSE(after.empty());
+        CHECK(after[0].verb != verb::kWait);
+    }
+}
+
+TEST_CASE("form move P1 C3: a Tektite's stick asks the hop as an ability, the next one only at the runner's end") {
+    const Kind& k = Row("CoopForm_Tektite_Blue");
+    REQUIRE(k.hop);
+    REQUIRE(Row("CoopForm_Tektite_Red").hop);
+    REQUIRE(k.walk == verb::kRun);
+    REQUIRE(k.run == 0);
+    for (const Kind& each : kKinds) {
+        CAPTURE(each.actor);
+        CHECK(each.hop == (each.actor == "CoopForm_Tektite_Blue" || each.actor == "CoopForm_Tektite_Red"));
+    }
+    Driver d(k);
+    std::vector<Move> asks;
+    std::uint64_t taken_at = 0;
+    for (std::uint64_t f = 1; f <= 300; ++f) {
+        Pad p = LinkPad(0.5f);
+        if (d.Playing()) {
+            // The first hop's clip advances to frame 37 and then holds (the runner ends it at 40); the second
+            // hop's keeps advancing.
+            const float at = static_cast<float>(f - taken_at);
+            p.anim_command = std::string("Jump");
+            p.anim_frame = asks.size() == 1 ? std::min(at, 36.0f) : at;
+        }
+        if (auto m = d.Step(p, f, Slot{asks.empty() ? verb::kWait : verb::kRun, false})) {
+            asks.push_back(*m);
+            d.Answer(true, f);
+            taken_at = f;
+        }
+    }
+    REQUIRE(asks.size() == 2);
+    CHECK(Count(asks, verb::kRun) == 2);
+    CHECK(Count(asks, verb::kWait) == 0);
+    CHECK(asks[0].changed);  // (asked as an ability)
+    CHECK(asks[1].start_over);
+    REQUIRE(asks[1].place);
+    CHECK((*asks[1].place)[2] == doctest::Approx(Driver::kLeadM));
+    // Let go in a hop: no Wait until the runner ends it, then Wait.
+    Driver e(k);
+    REQUIRE(Run(e, LinkPad(0.5f), 1, 1).size() == 1);
+    for (std::uint64_t f = 2; f <= 20; ++f) {
+        Pad p = LinkPad(0.0f);
+        p.anim_command = std::string("Jump");
+        p.anim_frame = static_cast<float>(f);
+        CHECK_FALSE(e.Step(p, f, Slot{verb::kRun, false}));
+    }
+    std::optional<Move> wait;
+    std::uint64_t at = 0;
+    for (std::uint64_t f = 21; f <= 30 && !wait; ++f) {
+        Pad p = LinkPad(0.0f);
+        p.anim_command = std::string("Jump");
+        p.anim_frame = 20.0f;
+        wait = e.Step(p, f, Slot{verb::kRun, false});
+        at = f;
+    }
+    REQUIRE(wait);
+    CHECK(wait->verb == verb::kWait);
+    CHECK(at == 23);  // (held at 21, 22, 23)
+}
+
+TEST_CASE("form move P1: no kind's locomotion ask carries more than its verb and place (no desired distance)") {
+    for (const Kind& k : kKinds) {
+        CAPTURE(k.actor);
+        Driver d(k);
+        for (const Move& m : Run(d, LinkPad(1.0f), 1, 10)) {
+            if (k.hop) {
+                CHECK(m.changed);
+                continue;
+            }
+            CHECK_FALSE(m.changed);
+            CHECK_FALSE(m.start_over);
+            CHECK(m.place.has_value());
+        }
+    }
+}
+
+TEST_CASE("form move P1 N9: our verb at speed 0 for 30 frames with the stick held: the STALLED line once") {
+    Stall s;
+    for (int i = 1; i < 30; ++i) {
+        CHECK_FALSE(s.Step(true, 0.0f));
+    }
+    CHECK(s.Step(true, 0.0f));
+    for (int i = 0; i < 100; ++i) {
+        CHECK_FALSE(s.Step(true, 0.0f));
+    }
+    CHECK_FALSE(s.Step(true, 5.5f));  // moving again starts it over
+    for (int i = 1; i < 30; ++i) {
+        CHECK_FALSE(s.Step(true, 0.0f));
+    }
+    CHECK(s.Step(true, 0.0f));
+    Stall t;
+    for (int i = 0; i < 60; ++i) {
+        CHECK_FALSE(t.Step(false, 0.0f));  // stick at rest or not our verb: never
+    }
+}
+
+TEST_CASE("form move P1: the copies hear a locomotion verb once per change, every ability") {
+    SentVerb sent;
+    int told = 0;
+    for (int f = 0; f < 300; ++f) {
+        told += sent.Take(verb::kWalk, true) ? 1 : 0;
+    }
+    CHECK(told == 1);
+    CHECK(sent.Take(verb::kRun, true));
+    CHECK_FALSE(sent.Take(verb::kRun, true));
+    CHECK(sent.Take(verb::kBasicAttack, false));
+    CHECK(sent.Take(verb::kBasicAttack, false));  // (a repeated press is a new move)
+    CHECK(sent.Take(verb::kRun, true));            // (after an ability the walk is told again)
+    sent.Reset();
+    CHECK(sent.Take(verb::kRun, true));
+}
+
+TEST_CASE("form move P1: an ability plays with no locomotion asked, then the want on its end frame") {
     const Kind& k = Row("CoopForm_Wolfos");
     REQUIRE(k.attack_frames == 60);
     Driver d(k);
@@ -1027,24 +1226,26 @@ TEST_CASE("enemy forms P2 native: an ability plays its frames with no locomotion
     auto m = d.Step(p, 10, Slot{verb::kWait, false});
     REQUIRE(m);
     CHECK(m->verb == verb::kBasicAttack);
+    CHECK(m->changed);
     CHECK_FALSE(m->start_over);
     REQUIRE(m->place);
     CHECK((*m->place)[2] == doctest::Approx(Driver::kAbilityAheadM));  // just ahead of his facing
     d.Answer(true, 10);
     CHECK(d.Playing());
-    // He runs meanwhile: nothing asked for its 60 frames.
-    CHECK(Run(d, LinkPad(5.0f), 11, 69, verb::kBasicAttack).empty());
-    m = d.Step(LinkPad(5.0f), 70, Slot{verb::kBasicAttack, false});
+    // The stick is held meanwhile (anim unread): nothing asked for its 60 frames.
+    CHECK(Run(d, LinkPad(1.0f), 11, 69, verb::kBasicAttack).empty());
+    m = d.Step(LinkPad(1.0f), 70, Slot{verb::kBasicAttack, false});
     REQUIRE(m);
-    CHECK(m->verb == verb::kRun);  // the want, at once
+    CHECK(m->verb == verb::kRun);  // the want, at once (no Wait between)
     const auto ended = d.TakeEnded();
     REQUIRE(ended);
     CHECK(ended->verb == verb::kBasicAttack);
     CHECK(ended->frames == 60);
+    CHECK(ended->by == Driver::EndBy::count);
+    CHECK(ended->unread);  // (the caller's "form anim: UNREAD kind K" line)
     CHECK(ended->seen);
     d.Answer(true, 70);
-    // Attack again: one whole swing, then again at once, starting over.
-    p = LinkPad(5.0f);
+    p = LinkPad(1.0f);
     p.attack = true;
     m = d.Step(p, 80, Slot{verb::kRun, false});
     REQUIRE(m);
@@ -1101,33 +1302,33 @@ TEST_CASE("enemy forms P2 native: a hide kind sinks on A, sunk no locomotion, ri
     CHECK_FALSE(m->place);
     d.Answer(true, 5);
     CHECK(d.Sunk());
-    CHECK(Run(d, LinkPad(5.0f), 6, 79, verb::kDisappear).empty());  // sinking, then sunk: Link runs, nothing asked
-    Pad b = LinkPad(5.0f);
+    CHECK(Run(d, LinkPad(1.0f), 6, 79, verb::kDisappear).empty());  // sinking, then sunk: nothing asked
+    Pad b = LinkPad(1.0f);
     b.attack = true;
     CHECK_FALSE(d.Step(b, 80, Slot{verb::kDisappear, false}));  // B does nothing sunk
-    p = LinkPad(5.0f);
+    p = LinkPad(1.0f);
     p.sink = true;
     m = d.Step(p, 90, Slot{verb::kDisappear, false});
     REQUIRE(m);
     CHECK(m->verb == verb::kAppear);
     d.Answer(true, 90);
     CHECK_FALSE(d.Sunk());
-    CHECK(Run(d, LinkPad(5.0f), 91, 161, verb::kAppear).empty());
-    m = d.Step(LinkPad(5.0f), 162, Slot{verb::kAppear, false});
+    CHECK(Run(d, LinkPad(1.0f), 91, 161, verb::kAppear).empty());
+    m = d.Step(LinkPad(1.0f), 162, Slot{verb::kAppear, false});
     REQUIRE(m);
-    CHECK(m->verb == verb::kRun);
+    CHECK(m->verb == verb::kWalk);  // (R1: the Stalchild walks at full stick)
 }
 
 TEST_CASE("enemy forms P2 native: a hit reaction plays whole, nothing asked until it leaves") {
     Driver d(Row("CoopForm_Wolfos"));
     Run(d, LinkPad(0.0f), 1, 9);
-    Pad p = LinkPad(5.0f);
+    Pad p = LinkPad(1.0f);
     p.attack = true;
     for (std::uint64_t f = 10; f < 20; ++f) {
         CHECK_FALSE(d.Step(p, f, Slot{verb::kInterruptSmallHit, true}));
         p.attack = false;
     }
-    const auto m = d.Step(LinkPad(5.0f), 20, Slot{verb::kWait, false});
+    const auto m = d.Step(LinkPad(1.0f), 20, Slot{verb::kWait, false});
     REQUIRE(m);
     CHECK(m->verb == verb::kBasicAttack);  // the press kept for its end (10 frames old)
 }
@@ -1137,24 +1338,22 @@ TEST_CASE("enemy forms P2 native: a made form asks its Appear first, it plays kA
     REQUIRE(k.appear == verb::kAppear);
     Driver d(k);
     d.Start();
-    auto m = d.Step(LinkPad(5.0f), 1, Slot{verb::kWait, false});
+    auto m = d.Step(LinkPad(1.0f), 1, Slot{verb::kWait, false});
     REQUIRE(m);
     CHECK(m->verb == verb::kAppear);
     d.Answer(false, 1);  // busy: asked again
-    m = d.Step(LinkPad(5.0f), 2, Slot{verb::kWait, false});
+    m = d.Step(LinkPad(1.0f), 2, Slot{verb::kWait, false});
     REQUIRE(m);
     CHECK(m->verb == verb::kAppear);
     d.Answer(true, 2);
-    CHECK(Run(d, LinkPad(5.0f), 3, 2 + Driver::kAppearFrames - 1, verb::kAppear).empty());
-    m = d.Step(LinkPad(5.0f), 2 + Driver::kAppearFrames, Slot{verb::kAppear, false});
+    CHECK(Run(d, LinkPad(1.0f), 3, 2 + Driver::kAppearFrames - 1, verb::kAppear).empty());
+    m = d.Step(LinkPad(1.0f), 2 + Driver::kAppearFrames, Slot{verb::kAppear, false});
     REQUIRE(m);
     CHECK(m->verb == verb::kRun);
-    // A kind without Appear asks the want at once.
+    // A kind without Appear, at rest on a slot already on Wait: nothing to ask.
     Driver r(Row("CoopForm_ReDead"));
     r.Start();
-    m = r.Step(LinkPad(0.0f), 1, Slot{verb::kWait, false});
-    REQUIRE(m);
-    CHECK(m->verb == verb::kWait);
+    CHECK_FALSE(r.Step(LinkPad(0.0f), 1, Slot{verb::kWait, false}));
     // A refused Appear is dropped: the next Step asks the want.
     Driver e(k);
     e.Start();
@@ -1164,21 +1363,20 @@ TEST_CASE("enemy forms P2 native: a made form asks its Appear first, it plays kA
     REQUIRE(m);
     CHECK(m->verb == verb::kWait);
     CHECK_FALSE(e.Playing());
-    // Every kind's Appear is 95 or nothing.
     for (const Kind& each : kKinds) {
         CHECK((each.appear == 0 || each.appear == verb::kAppear));
     }
 }
 
 // design-forms-pvp-hit P2: a PvP strike applied on our form asks its small-hit reaction once (Pad::hit), cutting an
-// ability that plays; it plays kHitFrames with nothing asked, then the want. No hit, no reaction; a kind whose root
-// refused it never asks it again; sunk, none.
+// ability that plays; it plays kHitFrames with nothing asked, then the want. A kind whose root refused it never asks
+// it again.
 TEST_CASE("forms pvp hit P2: a hit on our form asks its small-hit reaction once, then the want") {
     const Kind& k = Row("CoopForm_Wolfos");
     Driver d(k);
-    Run(d, LinkPad(5.0f), 1, 20);  // settled on the want (Run)
-    CHECK(Run(d, LinkPad(5.0f), 21, 40, verb::kRun).empty());  // no hit: nothing asked
-    Pad hit = LinkPad(5.0f);
+    const auto running = Run(d, LinkPad(1.0f), 1, 20);
+    CHECK(Count(running, verb::kRun) == running.size());  // (asked every frame)
+    Pad hit = LinkPad(1.0f);
     hit.hit = true;
     auto m = d.Step(hit, 41, Slot{verb::kRun, false});
     REQUIRE(m);
@@ -1186,16 +1384,14 @@ TEST_CASE("forms pvp hit P2: a hit on our form asks its small-hit reaction once,
     CHECK_FALSE(m->place);  // (a reaction goes nowhere)
     d.Answer(true, 41);
     CHECK(d.Playing());
-    CHECK(Run(d, LinkPad(5.0f), 42, 41 + Driver::kHitFrames - 1, verb::kInterruptSmallHit).empty());
-    m = d.Step(LinkPad(5.0f), 41 + Driver::kHitFrames, Slot{verb::kInterruptSmallHit, false});
+    CHECK(Run(d, LinkPad(1.0f), 42, 41 + Driver::kHitFrames - 1, verb::kInterruptSmallHit).empty());
+    m = d.Step(LinkPad(1.0f), 41 + Driver::kHitFrames, Slot{verb::kInterruptSmallHit, false});
     REQUIRE(m);
     CHECK(m->verb == verb::kRun);  // the want again
     d.Answer(true, 41 + Driver::kHitFrames);
-
-    // A hit while an attack plays cuts it (as a hit enemy's own reaction does).
     Pad attack = LinkPad(0.0f);
     attack.attack = true;
-    std::uint64_t f = 100;
+    const std::uint64_t f = 100;
     m = d.Step(attack, f, Slot{verb::kRun, false});
     REQUIRE(m);
     REQUIRE(m->verb == k.attack);
@@ -1208,37 +1404,32 @@ TEST_CASE("forms pvp hit P2: a hit on our form asks its small-hit reaction once,
     const auto ended = d.TakeEnded();
     REQUIRE(ended);
     CHECK(ended->verb == k.attack);
-
-    // Refused by the game (its action root lacks it): never asked again for this form; the hearts path is the glue's.
+    CHECK(ended->by == Driver::EndBy::hit);
     d.Refused();
     CHECK(d.HitRefused());
-    hit.hit = true;
     m = d.Step(hit, f + 10, Slot{verb::kWait, false});
     CHECK((!m || m->verb != verb::kInterruptSmallHit));
 }
 
-TEST_CASE("enemy forms P2 native: a refused move is never asked every frame") {
-    // A refused attack is not asked again by itself.
+TEST_CASE("form move P1: a refused move is never asked every frame") {
     Driver e(Row("CoopForm_Wolfos"));
     Pad q = LinkPad(0.0f);
     q.attack = true;
     REQUIRE(e.Step(q, 1, Slot{verb::kWait, false})->verb == verb::kBasicAttack);
     e.Refused();
-    const auto m = e.Step(LinkPad(0.0f), 2, Slot{verb::kWait, false});
+    const auto m = e.Step(LinkPad(0.0f), 2, Slot{verb::kWalk, false});
     REQUIRE(m);
     CHECK(m->verb == verb::kWait);  // (the want, never the refused attack)
-    // A refused locomotion verb waits for the re-ask rule.
-    Driver d(Row("CoopForm_Wolfos"));
-    REQUIRE(d.Step(LinkPad(0.0f), 1, Slot{verb::kWalk, false})->verb == verb::kWait);
-    d.Refused();
+    // A refused Wait with the slot still on our walk: not asked again every frame.
+    e.Refused();
     int asks = 0;
-    for (std::uint64_t f = 2; f <= 31; ++f) {
-        if (d.Step(LinkPad(0.0f), f, Slot{verb::kWalk, false})) {
+    for (std::uint64_t f = 3; f <= 40; ++f) {
+        if (e.Step(LinkPad(0.0f), f, Slot{verb::kWalk, false})) {
             ++asks;
-            d.Refused();
+            e.Refused();
         }
     }
-    CHECK(asks == 1);  // at frame 31 only
+    CHECK(asks == 0);
 }
 
 TEST_CASE("enemy forms P2 native: every move a kind maps has a frame count, none without a move") {
@@ -1247,9 +1438,132 @@ TEST_CASE("enemy forms P2 native: every move a kind maps has a frame count, none
         CHECK((k.attack != 0) == (k.attack_frames != 0));
         CHECK((k.a_verb != 0) == (k.a_frames != 0));
         CHECK((k.r_verb != 0) == (k.r_frames != 0));
-        // (the old ms at 60 a second: whole frames between 0.5 s and 2 s)
         for (const std::uint64_t f : {k.attack_frames, k.a_frames, k.r_frames}) {
             CHECK((f == 0 || (f >= 30 && f <= 120)));
         }
+    }
+}
+
+// design-form-move P1 (5): an ability ends with the form's own animation (else its kind's count).
+namespace {
+// Takes Wolfos's attack (60 frames) at frame 10 after standing; the Driver.
+Driver Attacking(float stick = 0.0f) {
+    Driver d(Row("CoopForm_Wolfos"));
+    Run(d, LinkPad(stick), 1, 9);
+    Pad p = LinkPad(stick);
+    p.attack = true;
+    REQUIRE(d.Step(p, 10, Slot{verb::kWait, false}));
+    d.Answer(true, 10);
+    REQUIRE(d.Playing());
+    return d;
+}
+Pad AnimPad(float stick, std::optional<std::string> command, std::optional<float> frame) {
+    Pad p = LinkPad(stick);
+    p.anim_command = std::move(command);
+    p.anim_frame = frame;
+    return p;
+}
+}  // namespace
+
+TEST_CASE("form move P1: an ability's frame advancing keeps it playing, held 3 calls ends it") {
+    Driver d = Attacking();
+    for (std::uint64_t f = 11; f <= 39; ++f) {
+        CAPTURE(f);
+        CHECK_FALSE(d.Step(AnimPad(0.0f, "Attack", static_cast<float>(f - 10)), f, Slot{verb::kBasicAttack, false}));
+    }
+    CHECK_FALSE(d.Step(AnimPad(0.0f, "Attack", 29.0f), 40, Slot{verb::kBasicAttack, false}));
+    CHECK_FALSE(d.Step(AnimPad(0.0f, "Attack", 29.0f), 41, Slot{verb::kBasicAttack, false}));
+    const auto m = d.Step(AnimPad(0.0f, "Attack", 29.0f), 42, Slot{verb::kBasicAttack, false});
+    REQUIRE(m);
+    CHECK(m->verb == verb::kWait);
+    const auto ended = d.TakeEnded();
+    REQUIRE(ended);
+    CHECK(ended->by == Driver::EndBy::frame_held);
+    CHECK(ended->frames == 32);
+    CHECK_FALSE(ended->unread);
+    REQUIRE(ended->command);
+    CHECK(*ended->command == "Attack");
+}
+
+TEST_CASE("form move P1: a command change ends an ability, a frame going back too, never before 12 calls") {
+    {
+        Driver d = Attacking();
+        for (std::uint64_t f = 11; f <= 19; ++f) {
+            CHECK_FALSE(d.Step(AnimPad(0.0f, "Attack", static_cast<float>(f)), f, Slot{verb::kBasicAttack, false}));
+        }
+        CHECK_FALSE(d.Step(AnimPad(0.0f, "Wait", 0.0f), 20, Slot{verb::kBasicAttack, false}));
+        CHECK_FALSE(d.Step(AnimPad(0.0f, "Wait", 1.0f), 21, Slot{verb::kBasicAttack, false}));
+        REQUIRE(d.Step(AnimPad(0.0f, "Wait", 2.0f), 22, Slot{verb::kBasicAttack, false}));
+        const auto ended = d.TakeEnded();
+        REQUIRE(ended);
+        CHECK(ended->by == Driver::EndBy::command);
+        CHECK(ended->frames == Driver::kAnimMinFrames);
+    }
+    {
+        Driver d = Attacking();
+        for (std::uint64_t f = 11; f <= 29; ++f) {
+            CHECK_FALSE(d.Step(AnimPad(0.0f, "Attack", static_cast<float>(f)), f, Slot{verb::kBasicAttack, false}));
+        }
+        REQUIRE(d.Step(AnimPad(0.0f, "Attack", 0.0f), 30, Slot{verb::kBasicAttack, false}));  // looped
+        CHECK(d.TakeEnded()->by == Driver::EndBy::frame_back);
+    }
+    {
+        Driver d = Attacking();
+        for (std::uint64_t f = 11; f <= 21; ++f) {
+            CHECK_FALSE(d.Step(AnimPad(0.0f, "Attack", 5.0f), f, Slot{verb::kBasicAttack, false}));
+        }
+        REQUIRE(d.Step(AnimPad(0.0f, "Attack", 5.0f), 22, Slot{verb::kBasicAttack, false}));
+        CHECK(d.TakeEnded()->by == Driver::EndBy::frame_held);
+    }
+}
+
+TEST_CASE("form move P1: a read animation is never cut by a count, an unread one ends by it") {
+    {
+        Driver d = Attacking();
+        for (std::uint64_t f = 11; f <= 400; ++f) {
+            CAPTURE(f);
+            CHECK_FALSE(d.Step(AnimPad(0.0f, "Attack", static_cast<float>(f)), f, Slot{verb::kBasicAttack, false}));
+        }
+    }
+    {
+        Driver d = Attacking();
+        CHECK(Run(d, LinkPad(0.0f), 11, 69, verb::kBasicAttack).empty());
+        REQUIRE(d.Step(LinkPad(0.0f), 70, Slot{verb::kBasicAttack, false}));
+        const auto ended = d.TakeEnded();
+        REQUIRE(ended);
+        CHECK(ended->by == Driver::EndBy::count);
+        CHECK(ended->unread);
+        CHECK_FALSE(ended->command);
+    }
+}
+
+TEST_CASE("form move P1: StickLength is the pad's stick over its full deflection, clamped") {
+    const float full = CoopEnemyFormsGame::pad::kStickMax;
+    CHECK(StickLength(32767, 32767, full) == 1.0f);
+    CHECK(StickLength(0, 0, full) == 0.0f);
+    CHECK(StickLength(100, 0, 0.0f) == 0.0f);
+    CHECK(Driver(Row("CoopForm_Stalfos")).WantFor(StickLength(32767, 0, full)) == verb::kRun);
+}
+
+namespace {
+std::string Source(const char* file) {
+    std::ifstream f(std::filesystem::path(COOP_TEST_SOURCE_DIR) / ".." / "lichii" / "hook" / file, std::ios::binary);
+    REQUIRE(f);
+    return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+}
+}  // namespace
+
+TEST_CASE("form move P1: no wall-clock speed, Link-drives code or form mask 0 is left in the forms path (source)") {
+    const std::string game = Source("coop_enemy_forms_game.cpp");
+    for (const char* gone : {"steady_clock", "LinkTrail", "link_speed_", "TopFor", "TopAfter", "kBsaSlotStatus",
+                             "NoteStatus", "form speed", "kAheadM", "StickForLink", "stick_zero", "walk_only",
+                             "Follow"}) {
+        CAPTURE(gone);
+        CHECK(game.find(gone) == std::string::npos);
+    }
+    const std::string anchor = Source("coop_form_anchor.cpp");
+    for (const char* gone : {"mask 0", "BodiesToClear", "WritePending", "ClearForm"}) {
+        CAPTURE(gone);
+        CHECK(anchor.find(gone) == std::string::npos);
     }
 }

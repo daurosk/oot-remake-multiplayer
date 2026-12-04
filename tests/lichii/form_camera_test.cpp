@@ -203,3 +203,48 @@ TEST_CASE("form camera: one log note per form, when its glide in ended, none for
     g.Step(3.8f, true, 20000);
     CHECK_FALSE(g.TakeSettled(30000));
 }
+
+// design-form-move P1 (6): the game's view moved onto the body by d = body - Link (E and T both), before the stretch.
+TEST_CASE("form move P1: the view shift moves E and T by body - Link, not with an event, not over 3 m") {
+    double eye[3] = {0, 3, -5}, target[3] = {0, 1, 0};
+    double moved = 0;
+    REQUIRE(CoopFormCamera::ShiftOnto(eye, target, {1.0f, 0.0f, 2.0f}, {0.0f, 0.0f, 0.0f}, false, &moved));
+    CHECK(eye[0] == doctest::Approx(1.0));
+    CHECK(eye[2] == doctest::Approx(-3.0));
+    CHECK(target[0] == doctest::Approx(1.0));
+    CHECK(target[1] == doctest::Approx(1.0));
+    CHECK(target[2] == doctest::Approx(2.0));
+    CHECK(moved == doctest::Approx(std::sqrt(5.0)));
+    double e2[3] = {0, 3, -5}, t2[3] = {0, 1, 0};
+    CHECK_FALSE(CoopFormCamera::ShiftOnto(e2, t2, {1.0f, 0.0f, 2.0f}, {0.0f, 0.0f, 0.0f}, true));  // an event
+    CHECK_FALSE(CoopFormCamera::ShiftOnto(e2, t2, {3.1f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, false));  // over 3 m
+    CHECK_FALSE(CoopFormCamera::ShiftOnto(e2, t2, {std::nanf(""), 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, false));
+    CHECK(e2[0] == 0.0);  // (untouched)
+    CHECK(t2[2] == 0.0);
+}
+
+TEST_CASE("form move P1: the camera's yaw is the flat direction of T - E, published as an atomic") {
+    const double eye[3] = {0, 5, 0};
+    const double ahead[3] = {0, 0, 10};
+    const double right[3] = {10, 0, 0};
+    const double above[3] = {0, -3, 0};
+    CHECK(*CoopFormCamera::ViewYaw(eye, ahead) == doctest::Approx(0.0f));
+    CHECK(*CoopFormCamera::ViewYaw(eye, right) == doctest::Approx(1.5707964f));
+    CHECK_FALSE(CoopFormCamera::ViewYaw(eye, above));
+    CoopFormCamera::PublishViewYaw(0.5f);
+    CHECK(*CoopFormCamera::LatestViewYaw() == doctest::Approx(0.5f));
+    CoopFormCamera::PublishViewYaw(std::nullopt);
+    CHECK_FALSE(CoopFormCamera::LatestViewYaw());
+}
+
+TEST_CASE("form move P1: one 'form view' line per form, with the shift's mean and max") {
+    CoopFormCamera::ShiftLog log;
+    CHECK_FALSE(log.Step(0, std::nullopt));
+    CHECK_FALSE(log.Step(0x10, 0.2));
+    CHECK_FALSE(log.Step(0x10, 0.4));
+    CHECK_FALSE(log.Step(0x10, std::nullopt));  // (an event frame: not counted)
+    const auto line = log.Step(0, std::nullopt);
+    REQUIRE(line);
+    CHECK(*line == "form view: shift mean 0.30 max 0.40 m over 2 frames");
+    CHECK_FALSE(log.Step(0, std::nullopt));
+}

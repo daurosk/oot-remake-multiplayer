@@ -1,4 +1,4 @@
-// Squadala co-op: design-forms-native-463 P2, Link drives, the body follows (coop_form_anchor.h).
+// Squadala co-op: row 342 P-ANCHOR, our Link anchored under the player's enemy form (coop_form_anchor.h).
 #include "coop_form_anchor.h"
 
 #include <algorithm>
@@ -13,14 +13,11 @@ namespace {
 
 namespace ef = CoopEnemyForms;
 namespace bn = CoopBossNative;
-namespace fc = CoopFormCopies;
 
 constexpr std::uint64_t kActorComponents = bn::addr::kActorComponents;      // 0x270
 constexpr std::uint64_t kActorPosition = CoopPuppet::addr::kActorPosition;  // 0x31c
-constexpr std::uint64_t kActorRotation = CoopPuppet::addr::kActorRotation;  // 0x328
 constexpr std::uint64_t kActorFlags = CoopCharColours::kActorFlags;         // 0x4ac (ef::BodyHide bits)
 static_assert(ef::BodyHide::kShownBit == CoopCharColours::kShownBit);
-static_assert(kActorRotation == kActorPosition + 12);  // (the setter's one +0x31c..+0x34b transform, design fact 5)
 
 std::string Hex(std::uint64_t v) {
     char b[24];
@@ -28,19 +25,83 @@ std::string Hex(std::uint64_t v) {
     return b;
 }
 
-std::string Metres(float v) {
-    char b[24];
-    std::snprintf(b, sizeof b, "%.3f", static_cast<double>(v));
-    return b;
+void Put64(std::array<std::uint8_t, FakeNode::kSize>& out, std::size_t at, std::uint64_t v) {
+    std::memcpy(out.data() + at, &v, sizeof v);
 }
 
 }  // namespace
 
-void Follow::Begin(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t link, std::uint64_t form) {
-    pending_ = false;
+std::vector<EntityOff::Set> EntityOff::Off(const std::vector<Body>& now) {
+    std::vector<Set> calls;
+    for (const Body& b : now) {
+        if (b.body == 0 || !b.settled || (b.mask & addr::kCharacterBit) == 0) {
+            continue;  // (not read as the node reads it, or the Character layer already off: nothing to do)
+        }
+        auto it = std::find_if(kept_.begin(), kept_.end(), [&](const Set& k) { return k.first == b.body; });
+        if (it == kept_.end()) {
+            kept_.emplace_back(b.body, b.mask);
+        } else {
+            it->second = b.mask;  // the game turned it on again: its newer mask is the one given back
+        }
+        calls.emplace_back(b.body, b.mask & ~addr::kCharacterBit);
+    }
+    return calls;
+}
+
+std::vector<EntityOff::Set> EntityOff::Back(const std::vector<Body>& now) {
+    std::vector<Set> calls;
+    for (const Set& k : kept_) {
+        const auto it = std::find_if(now.begin(), now.end(), [&](const Body& b) { return b.body == k.first; });
+        if (it != now.end() && it->mask == (k.second & ~addr::kCharacterBit)) {
+            calls.push_back(k);
+        }
+    }
+    kept_.clear();
+    return calls;
+}
+
+MoveState::Do MoveState::Step(bool in_form, std::optional<std::int32_t> now) {
+    if (!now) {
+        return Do::none;
+    }
+    if (in_form) {
+        if (!std::exchange(seen_, true) && *now == addr::kStateFree) {
+            return Do::none;  // (Free before our first ask: the game's own, never given back by us)
+        }
+        if (*now != addr::kStateFree) {
+            ours_ = true;
+            return Do::free;
+        }
+        return Do::none;
+    }
+    seen_ = false;
+    if (!std::exchange(ours_, false)) {
+        return Do::none;
+    }
+    return *now == addr::kStateFree ? Do::back : Do::none;
+}
+
+std::array<std::uint8_t, FakeNode::kSize> FakeNode::Build(std::uint64_t at, std::uint64_t actor) {
+    std::array<std::uint8_t, kSize> out{};
+    Put64(out, 0x08, at + 0x40);
+    Put64(out, 0x40 + 0x08, at + 0x80);
+    Put64(out, 0x80 + addr::kNodeActor, actor);
+    return out;
+}
+
+void Anchor::Begin(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t link, std::uint64_t form,
+                   const std::array<float, 3>& form_at, const std::optional<std::array<float, 9>>& form_rows) {
+    pending_ = Pending::none;
     calls_.clear();
     lock_.reset();
-    placed_last_ = std::exchange(placed_, false);
+    const bool placed_last = std::exchange(placed_, false);
+    malloc_tried_ = state_done_ = false;
+    if (main != main_) {
+        // A new game (or none): the node block was the old game's heap, never written or called again
+        // (as coop_form_copies_game.cpp NewFrame on a main change).
+        block_ = 0;
+        frees_ = 0;
+    }
     if (main == 0 || link != link_) {
         // No game, or another Link (or none): nothing of ours is on him, never a call on his old bodies.
         hidden_ = false;
@@ -52,58 +113,37 @@ void Follow::Begin(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t l
     link_ = main == 0 ? 0 : link;
     const std::uint64_t was = form_;
     form_ = link_ == 0 ? 0 : form;
-    if (form_ != was) {
-        // Another form (or none): its bodies and its gap are counted afresh; never a call on the old form's bodies.
-        cleared_.clear();
-        bodies_said_ = false;
-        layers_said_ = false;
-        placed_last_ = false;  // (the gap itself is logged by Show and reset there, or reset below for a new form)
+    form_at_ = form_at;
+    form_rows_.reset();
+    if (form_rows && std::all_of(form_rows->begin(), form_rows->end(), [](float v) { return std::isfinite(v); })) {
+        form_rows_ = form_rows;
     }
-    link_at_.reset();
+    if (form_ != was) {
+        layers_said_ = false;  // another form (or none): its sensor layers are logged afresh (design-form-attack A1 step 4)
+    }
     if (link_ == 0) {
         return;
     }
     if (form_ != 0) {
-        std::array<float, 3> at{};
-        std::array<float, 9> rows{};
-        const auto finite = [](float v) { return std::isfinite(v); };
-        if (guest.Read(link_ + kActorPosition, at.data(), sizeof at) &&
-            guest.Read(link_ + kActorRotation, rows.data(), sizeof rows) && std::all_of(at.begin(), at.end(), finite) &&
-            std::all_of(rows.begin(), rows.end(), finite)) {
-            link_at_ = at;
-            link_rows_ = rows;
-        } else {
-            Failed(kFailLink, "our Link's transform (the form not set this frame)");
-        }
-        if (was != form_) {
-            gap_ = {};  // (a new form: its own gap)
-        }
-        NoteGap(guest);
         Hide(guest);
-        ClearForm(guest);
         CheckSelfLock(guest);
+        std::array<float, 3> link_at{};
+        if (placed_last && guest.Read(link_ + kActorPosition, link_at.data(), sizeof link_at)) {
+            const float dx = link_at[0] - form_at_[0], dz = link_at[2] - form_at_[2];
+            const float off = std::sqrt(dx * dx + dz * dz);
+            if (std::isfinite(off)) {
+                ++gap_.frames;
+                gap_.sum_m += off;
+                gap_.max_m = std::max(gap_.max_m, off);
+            }
+        }
     } else {
         self_locks_ = 0;
         Show(guest);
     }
 }
 
-void Follow::NoteGap(CoopPuppet::Guest& guest) {
-    std::array<float, 3> body{};
-    if (!placed_last_ || !link_at_ || !guest.Read(form_ + kActorPosition, body.data(), sizeof body)) {
-        return;
-    }
-    const float dx = body[0] - (*link_at_)[0], dz = body[2] - (*link_at_)[2];
-    const float gap = std::sqrt(dx * dx + dz * dz);
-    if (!std::isfinite(gap)) {
-        return;
-    }
-    ++gap_.frames;
-    gap_.sum_m += gap;
-    gap_.max_m = std::max(gap_.max_m, gap);
-}
-
-void Follow::CheckSelfLock(CoopPuppet::Guest& guest) {
+void Anchor::CheckSelfLock(CoopPuppet::Guest& guest) {
     std::uint64_t manager = 0;
     std::uint32_t lock_id = addr::kNoLock, form_id = addr::kNoLock;
     if (!guest.Read(main_ + addr::kLockManagerSlot, &manager, sizeof manager) || manager == 0 ||
@@ -121,40 +161,100 @@ void Follow::CheckSelfLock(CoopPuppet::Guest& guest) {
     }
 }
 
-std::optional<CoopPuppet::Call> Follow::Next(CoopPuppet::Guest& guest) {
-    if (main_ == 0 || link_ == 0 || pending_) {
+std::optional<CoopPuppet::Call> Anchor::Next(CoopPuppet::Guest& guest) {
+    if (main_ == 0 || link_ == 0 || pending_ != Pending::none) {
         return std::nullopt;
     }
     if (!calls_.empty()) {
         const CoopPuppet::Call c = calls_.front();
         calls_.erase(calls_.begin());
-        pending_ = true;
+        pending_ = Pending::call;
         return c;
     }
-    if (form_ != 0 && link_at_ && !placed_) {
+    if (!state_done_) {
+        if (form_ == 0 && !state_.Ours()) {
+            state_.Reset();  // (nothing of ours on his controller)
+            state_done_ = true;
+        } else if (block_ == 0) {
+            if (malloc_tried_) {
+                state_done_ = true;  // (asked again next frame)
+            } else {
+                malloc_tried_ = true;
+                CoopPuppet::Call c;
+                c.function = main_ + bn::addr::kMalloc;
+                c.x[0] = FakeNode::kSize;
+                pending_ = Pending::malloc;
+                return c;
+            }
+        } else {
+            state_done_ = true;
+            switch (state_.Step(form_ != 0, StateNow(guest))) {
+            case MoveState::Do::free:
+                if (frees_++ < 4) {
+                    say_("anchor: our Link's controller to the game's Free move state (" + std::to_string(frees_) +
+                         ")");
+                }
+                if (auto c = FreeCall(guest, addr::kFreeEnter)) {
+                    return c;
+                }
+                break;
+            case MoveState::Do::back:
+                say_("anchor: our Link's controller back on the ground move state");
+                if (auto c = FreeCall(guest, addr::kFreeLeave)) {
+                    return c;
+                }
+                break;
+            case MoveState::Do::none:
+                break;
+            }
+            if (form_ != 0 && !StateNow(guest)) {
+                Failed(kFailState, "his move state (no Free asked)");
+            }
+        }
+    }
+    if (form_ != 0 && !placed_) {
         placed_ = true;
-        // The form on Link's whole transform (design facts 4-5), through the game's own setter as the others' copies
-        // are put on their player's place (coop_form_copies_game.cpp snap): position and rotation rows as read from
-        // Link (no maths of ours), then ONE kSetMatrix call on the FORM. Nothing is ever written to Link.
-        if (guest.Write(form_ + kActorPosition, link_at_->data(), sizeof *link_at_) &&
-            guest.Write(form_ + kActorRotation, link_rows_.data(), sizeof link_rows_)) {
+        // Our Link on the form's place (its actor place: its ground point, no height added), through the game's own
+        // setter (as ExecuteActorForceSetMtx): he keeps the camera, the loading zones and the attention there.
+        if (guest.Write(link_ + kActorPosition, form_at_.data(), sizeof form_at_)) {
+            if (form_rows_) {
+                // The form's rotation rows as read (no maths of ours): Link faces as the form does, so the camera's
+                // re-centre (a ZL tap with no target) goes behind the form.
+                guest.Write(link_ + CoopPuppet::addr::kActorRotation, form_rows_->data(), sizeof *form_rows_);
+            }
             CoopPuppet::Call c;
             c.function = main_ + CoopPuppet::addr::kSetMatrix;
-            c.x[0] = form_;
+            c.x[0] = link_;
             c.x[1] = 0;
-            pending_ = true;
+            pending_ = Pending::call;
             return c;
         }
-        placed_ = false;
     }
     return std::nullopt;
 }
 
-void Follow::Answer(std::uint64_t) {
-    pending_ = false;
+void Anchor::Answer(std::uint64_t result) {
+    if (std::exchange(pending_, Pending::none) == Pending::malloc) {
+        block_ = result;
+        if (block_ == 0) {
+            say_("no memory from the game for the anchor's node block: asked again next frame");
+        }
+    }
 }
 
-CoopCharColours::Game Follow::GameOf(CoopPuppet::Guest& guest) const {
+std::optional<CoopPuppet::Call> Anchor::FreeCall(CoopPuppet::Guest& guest, std::uint64_t function) {
+    const auto node = FakeNode::Build(block_, link_);
+    if (!guest.Write(block_, node.data(), node.size())) {
+        return std::nullopt;
+    }
+    CoopPuppet::Call c;
+    c.function = main_ + function;
+    c.x[0] = block_;
+    pending_ = Pending::call;
+    return c;
+}
+
+CoopCharColours::Game Anchor::GameOf(CoopPuppet::Guest& guest) const {
     CoopCharColours::Game g;
     g.main_base = main_;
     g.read = [&guest](std::uint64_t a, void* out, std::size_t n) { return guest.Read(a, out, n); };
@@ -163,18 +263,18 @@ CoopCharColours::Game Follow::GameOf(CoopPuppet::Guest& guest) const {
 }
 
 // Hidden while the form is on: his model bits (ef::BodyHide: only the bits we cleared come back), his sensor bodies'
-// no-hit, his gear pieces. Done each frame: the game may change any of them itself. His bodies' layers and his
-// controller are left to the game (he moves as in plain play).
-void Follow::Hide(CoopPuppet::Guest& guest) {
+// no-hit, his entity bodies off the Character layer, his gear pieces. Done each frame: the game may change any of
+// them itself.
+void Anchor::Hide(CoopPuppet::Guest& guest) {
     std::uint32_t before = 0;
     if (!guest.Fetch32(link_ + kActorFlags, 0, ef::BodyHide::kBits, &before)) {
-        Failed(kFailFlags, "our Link's actor flags (nothing hidden this frame)");
+        Failed(kFailFlags, "his actor flags (nothing hidden this frame)");
         return;
     }
     body_.Hidden(before);
     const auto slots = NoHitSlots(guest);
     if (slots.empty()) {
-        Failed(kFailSensors, "our Link's sensor bodies or no-hit map (no sensor made no-hit)");
+        Failed(kFailSensors, "his sensor bodies or no-hit map (no sensor made no-hit)");
     }
     for (const Slot& slot : slots) {
         std::uint32_t was = 0;
@@ -186,40 +286,26 @@ void Follow::Hide(CoopPuppet::Guest& guest) {
             calls_.push_back(c);
         }
     }
-    CoopCharColours::HideGear(GameOf(guest), link_, gear_);
-    if (!std::exchange(hidden_, true)) {
-        // (the owner's play proves the Follow ran by this line and its "off" twin)
-        say_("follow: on (Link drives, the form follows him; " + std::to_string(no_hit_.Count()) +
-             " of his sensors no-hit; model-visible bits " + Hex(body_.Ours()) + " off, " +
-             std::to_string(gear_.size()) + " gear pieces hidden)");
+    const auto entities = Entities(guest);
+    if (entities.empty()) {
+        Failed(kFailEntities, "his entity bodies (no layer changed)");
     }
-}
-
-// The form as our own copy: its entity bodies to layer mask 0 by the game's layer-mask setter, each once
-// (CoopFormCopies::BodiesToClear: settled and with a layer on), its sensors kept.
-void Follow::ClearForm(CoopPuppet::Guest& guest) {
-    const FormBodies bodies = BodiesOf(guest, form_);
-    if (bodies.entities.empty() && cleared_.empty()) {
-        Failed(kFailForm, "the form's entity bodies (none cleared yet)");
-    }
-    for (const std::uint64_t body : fc::BodiesToClear(bodies.entities)) {
+    for (const auto& [body, mask] : entities_.Off(entities)) {
         CoopPuppet::Call c;
         c.function = main_ + addr::kLayerMaskSetter;
         c.x[0] = body;
-        c.x[1] = 0;
+        c.x[1] = mask;
         calls_.push_back(c);
-        if (std::find(cleared_.begin(), cleared_.end(), body) == cleared_.end()) {
-            cleared_.push_back(body);
-        }
     }
-    if (!bodies_said_ && !bodies.entities.empty()) {
-        bodies_said_ = true;
-        // (design-forms-native-463 section 7: the builder logs the counts; only entity bodies are cleared)
-        say_("follow: the form's " + std::to_string(bodies.entities.size()) +
-             " entity bodies to layer mask 0 (as a copy's), its " + std::to_string(bodies.sensors) +
-             " sensor bodies kept");
+    CoopCharColours::HideGear(GameOf(guest), link_, gear_);
+    if (!std::exchange(hidden_, true)) {
+        // (design-forms-control-452 P1: the owner's play proves the Anchor ran by this line and its "off" twin.)
+        say_("anchor: on (" + std::to_string(entities_.Kept()) + " entity bodies off the Character layer, move state " +
+             (state_.Ours() ? "Free" : "Free asked next") + ", " + std::to_string(no_hit_.Count()) +
+             " sensors no-hit; model-visible bits " + Hex(body_.Ours()) + " off, " + std::to_string(gear_.size()) +
+             " gear pieces hidden)");
     }
-    if (!layers_said_ && bodies_said_) {
+    if (!layers_said_) {
         if (const auto note = FormSensorLayersNote(guest, form_)) {
             layers_said_ = true;
             say_(*note);
@@ -310,7 +396,7 @@ std::optional<std::string> FormSensorLayersNote(CoopPuppet::Guest& guest, std::u
     return layers ? std::optional<std::string>(SensorLayersLine(*layers)) : std::nullopt;
 }
 
-void Follow::Show(CoopPuppet::Guest& guest) {
+void Anchor::Show(CoopPuppet::Guest& guest) {
     if (!std::exchange(hidden_, false)) {
         return;
     }
@@ -333,31 +419,47 @@ void Follow::Show(CoopPuppet::Guest& guest) {
         }
     }
     no_hit_.Reset();
+    const std::size_t kept = entities_.Kept();
+    const auto back = entities_.Back(Entities(guest));
+    for (const auto& [body, mask] : back) {
+        CoopPuppet::Call c;
+        c.function = main_ + addr::kLayerMaskSetter;
+        c.x[0] = body;
+        c.x[1] = mask;
+        calls_.push_back(c);
+    }
     const std::size_t shown = CoopCharColours::ShowOurGear(GameOf(guest), link_, gear_);
     failed_ = 0;  // (a new spell names its failed reads again)
-    const float mean = gap_.frames != 0 ? gap_.sum_m / static_cast<float>(gap_.frames) : 0.0f;
-    say_("follow: off (our no-hit bit off " + std::to_string(cleared) + " of " + std::to_string(ours) + " sensors, " +
-         std::to_string(shown) + " gear pieces shown; the form's gap to Link before each set: mean " + Metres(mean) +
-         " m, max " + Metres(gap_.max_m) + " m over " + std::to_string(gap_.frames) + " frames)");
+    char gap[128];
+    std::snprintf(gap, sizeof gap, "anchor: Link off the body before the set: mean %.2f m, max %.2f m over %llu frames",
+                  gap_.frames != 0 ? static_cast<double>(gap_.sum_m) / static_cast<double>(gap_.frames) : 0.0,
+                  static_cast<double>(gap_.max_m), static_cast<unsigned long long>(gap_.frames));
+    say_(gap);
     gap_ = {};
+    say_("anchor: off (" + std::to_string(back.size()) + " of " + std::to_string(kept) + " masks given back, move state " +
+         (state_.Ours() ? "back to the ground next" : "not ours, left") + ", our no-hit bit off " +
+         std::to_string(cleared) + " of " + std::to_string(ours) + " sensors, " + std::to_string(shown) +
+         " gear pieces shown)");
 }
 
-void Follow::Failed(std::uint32_t bit, const char* what) {
+void Anchor::Failed(std::uint32_t bit, const char* what) {
     if ((failed_ & bit) == 0) {
         failed_ |= bit;
-        say_(std::string("follow: could not read ") + what);
+        say_(std::string("anchor: could not read our Link's ") + what);
     }
 }
 
-void Follow::Drop() {
+void Anchor::Drop() {
     failed_ = 0;
     no_hit_.Reset();
+    entities_.Reset();
+    state_.Reset();
     calls_.clear();
 }
 
 // Link's sensor bodies as the game's Life invincibility walks them, each with its no-hit map value's address
 // (ef::NoHit). A part unread: that part is skipped (nothing done on it).
-std::vector<Follow::Slot> Follow::NoHitSlots(CoopPuppet::Guest& guest) const {
+std::vector<Anchor::Slot> Anchor::NoHitSlots(CoopPuppet::Guest& guest) const {
     std::vector<Slot> out;
     std::uint64_t table = 0, physics = 0, lists = 0, list = 0, map = 0, keys = 0, values = 0;
     std::int32_t n = 0, slots = 0;
@@ -400,23 +502,15 @@ std::vector<Follow::Slot> Follow::NoHitSlots(CoopPuppet::Guest& guest) const {
     return out;
 }
 
-// An actor's ENTITY bodies (only), each with its layer mask read as the layer-mask node's enter reads it, and its
-// sensor list's count.
-FormBodies Follow::BodiesOf(CoopPuppet::Guest& guest, std::uint64_t actor) const {
-    FormBodies out;
+// Link's ENTITY bodies (only), each with its layer mask read as the layer-mask node's enter reads it.
+std::vector<EntityOff::Body> Anchor::Entities(CoopPuppet::Guest& guest) const {
+    std::vector<EntityOff::Body> out;
     std::uint64_t table = 0, physics = 0, lists = 0, list = 0;
     std::int32_t n = 0;
-    if (actor == 0 || !guest.Read(actor + kActorComponents, &table, sizeof table) || table == 0 ||
+    if (link_ == 0 || !guest.Read(link_ + kActorComponents, &table, sizeof table) || table == 0 ||
         !guest.Read(table + addr::kComponentPhysics, &physics, sizeof physics) || physics == 0 ||
-        !guest.Read(physics + addr::kPhysicsBodies, &lists, sizeof lists) || lists == 0) {
-        return out;
-    }
-    std::int32_t sensors = 0;
-    if (guest.Read(lists + addr::kSensorCount, &sensors, sizeof sensors) && sensors > 0 &&
-        sensors <= addr::kMaxBodyList) {
-        out.sensors = sensors;
-    }
-    if (!guest.Read(lists + addr::kEntityCount, &n, sizeof n) || n <= 0 || n > addr::kMaxBodyList ||
+        !guest.Read(physics + addr::kPhysicsBodies, &lists, sizeof lists) || lists == 0 ||
+        !guest.Read(lists + addr::kEntityCount, &n, sizeof n) || n <= 0 || n > addr::kMaxBodyList ||
         !guest.Read(lists + addr::kEntityList, &list, sizeof list) || list == 0) {
         return out;
     }
@@ -430,7 +524,7 @@ FormBodies Follow::BodiesOf(CoopPuppet::Guest& guest, std::uint64_t actor) const
             continue;
         }
         for (std::int32_t j = 0; j < m; ++j) {
-            fc::Body b;
+            EntityOff::Body b;
             std::uint64_t a = 0, pending = 0, flags = 0;
             if (!guest.Read(items + 0x18 * static_cast<std::uint64_t>(j) + 8, &b.body, sizeof b.body) ||
                 b.body == 0 || !guest.Read(b.body + addr::kBodyMask, &b.mask, sizeof b.mask) ||
@@ -442,10 +536,26 @@ FormBodies Follow::BodiesOf(CoopPuppet::Guest& guest, std::uint64_t actor) const
                 continue;
             }
             b.settled = a == 0 && (flags & addr::kBodyPendingBit) == 0;
-            out.entities.push_back(b);
+            out.push_back(b);
         }
     }
     return out;
+}
+
+// The controller's move state now, read as the Free node reads it (none: a part unread or no controller).
+std::optional<std::int32_t> Anchor::StateNow(CoopPuppet::Guest& guest) const {
+    std::uint64_t table = 0, physics = 0, lists = 0, cct = 0, controller = 0, machine = 0;
+    std::int32_t now = 0;
+    if (link_ == 0 || !guest.Read(link_ + kActorComponents, &table, sizeof table) || table == 0 ||
+        !guest.Read(table + addr::kComponentPhysics, &physics, sizeof physics) || physics == 0 ||
+        !guest.Read(physics + addr::kPhysicsBodies, &lists, sizeof lists) || lists == 0 ||
+        !guest.Read(lists + addr::kCct, &cct, sizeof cct) || cct == 0 ||
+        !guest.Read(cct + addr::kCctController, &controller, sizeof controller) || controller == 0 ||
+        !guest.Read(controller + addr::kControllerStates, &machine, sizeof machine) || machine == 0 ||
+        !guest.Read(machine + addr::kStateNow, &now, sizeof now)) {
+        return std::nullopt;
+    }
+    return now;
 }
 
 }  // namespace CoopFormAnchor

@@ -187,8 +187,8 @@ factors and the game's own distance). Leave rules are the same for every kind.
   0x800 when the death's param bool +0x99 is 1; 0x94ba80 then reads the param's +0x157 (IsIncrementDefeatedNumOnDeath)
   and +0xf0 (the hash) and adds 1 through main+0x1100a00. No step checks who killed the enemy, so a kill made while
   in a form counts as the player's with no help of ours.
-- Until a kind's counter reaches its number: holding the left stick in does nothing of ours (StickArmed false: the
-  button is the game's as with forms off) and a start is refused (`not now: not enough kills of this kind on this save yet`).
+- Until a kind's counter reaches its number: holding the left stick in does nothing of ours (StickArmed false: the button is the
+  game's as with forms off) and a start is refused (`not now: not enough kills of this kind on this save yet`).
   Counters are read every 500 ms; the log says `unlocked kinds (kills/needed on this save): Enemy_Wolfos 8/8, ...`
   on each change. With `LICHII_COOP_FORMS_ALL=1` the load's `form unlock notice: baseline` line also lists where
   each kind not yet earned stands (`would unlock at: Enemy_Wolfos 2/8, ...`).

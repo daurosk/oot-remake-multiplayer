@@ -922,6 +922,16 @@ public:
     // ...at most this many times (half a minute), then let go with a log line.
     static constexpr int kStrayMaxDeletes = 30;
 
+    // design-form-move P2 (4): any actor's playing animation for the forms caller (CoopEnemyFormsGame), by the same
+    // readers the puppets use: its AS controller's slot-0 command (OwnCommand) and frame (Frame). None: unread.
+    static std::optional<std::string> PlayingCommand(Guest& guest, std::uint64_t actor) {
+        return OwnCommand(guest, actor);
+    }
+    static std::optional<float> PlayingFrame(Guest& guest, std::uint64_t actor) {
+        const std::uint64_t controller = actor != 0 ? Controller(guest, actor) : 0;
+        return controller != 0 ? Frame(guest, controller) : std::nullopt;
+    }
+
 private:
     struct Slot {
         std::uint8_t number = 0;

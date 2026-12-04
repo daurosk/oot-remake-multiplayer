@@ -411,15 +411,15 @@ class CheckFormTest(unittest.TestCase):
         with self.assertRaisesRegex(enemy_forms.FormError, "asks Walk"):
             check(m, gai)
 
-    def test_only_p1s_stalchild_run_is_kept_unasked(self):
-        # Row 0 stays as P1 shipped it (A #105 21:57): its Run is not asked by its AI but is kept; no other kind's.
-        self.assertEqual(enemy_forms.P1_KEPT, {"CoopForm_Stalchild": ("Run",)})
-        self.assertIn(("Run", 4), enemy_forms.MOVES["CoopForm_Stalchild"])
+    def test_no_move_is_kept_unasked(self):
+        # design-form-move P1 (3) R1: the Stalchild's Run left its row (its AS has no Run clip), so P1's one unasked
+        # move is gone: no kind keeps a move its own AI does not ask, and no Run is checked for row 0.
+        self.assertEqual(enemy_forms.P1_KEPT, {})
+        self.assertNotIn(("Run", 4), enemy_forms.MOVES["CoopForm_Stalchild"])
         m, gai = checked_members()  # (STALCHILD_ASKS has no Run 4)
         self.assertEqual(check(m, gai), 1)
         m, gai = checked_members(commands=["Walk", "BasicAttack", "Disappear", "Appear", "Wait"])
-        with self.assertRaisesRegex(enemy_forms.FormError, "no Run command"):
-            check(m, gai)  # (still checked against the action root)
+        self.assertEqual(check(m, gai), 1)  # (no Run command needed any more)
 
     def test_the_form_brain_root_sets_no_brain_verb(self):
         # P-AI: the form's brain root is the player's one-node root; it must set and select no brain verb (so the

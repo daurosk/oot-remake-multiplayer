@@ -39,8 +39,10 @@ from .boss_beaten import murmur3
 # (Not a kind: the Moblin with club, Enemy_Moblin_Club: none of its AI asks Walk or Run, only Wait 40, Search 73 and
 # BasicAttack 112, so it could not be moved with its own asked moves.)
 KINDS = (
+    # design-form-move P1 (3): the Stalchild has no Run (R1), the Torch Slug no Walk (R2), the Tektites no Walk (C3):
+    # the hook's rows no longer ask them. This list is check_form's only (no pack byte depends on it).
     ("Enemy_Stalchild", "CoopForm_Stalchild",
-     (("Walk", 1), ("Run", 4), ("BasicAttack", 112), ("Disappear", 96), ("Appear", 95))),
+     (("Walk", 1), ("BasicAttack", 112), ("Disappear", 96), ("Appear", 95))),
     ("Enemy_Moblin", "CoopForm_Moblin",
      (("Walk", 1), ("RushAttack", 116), ("DodgeAttack", 118))),
     ("Enemy_Stalfos", "CoopForm_Stalfos",
@@ -55,7 +57,7 @@ KINDS = (
     ("Enemy_LikeLike", "CoopForm_LikeLike",
      (("Walk", 1), ("BasicAttack", 112))),
     ("Enemy_TorchSlug", "CoopForm_TorchSlug",
-     (("Walk", 1), ("Run", 4), ("BasicAttack", 112))),
+     (("Run", 4), ("BasicAttack", 112))),
     ("Enemy_ReDead", "CoopForm_ReDead",
      (("Walk", 1), ("BasicAttack", 112))),
     ("Enemy_Gibdo", "CoopForm_Gibdo",
@@ -77,9 +79,9 @@ KINDS = (
     ("Enemy_MiddleBoss_Lizalfos", "CoopForm_MiddleBoss_Lizalfos",
      (("Walk", 1), ("Run", 4), ("BasicAttack", 112), ("Jump", 13))),
     ("Enemy_Tektite_Blue", "CoopForm_Tektite_Blue",
-     (("Walk", 1), ("Run", 4), ("Jump", 13))),
+     (("Run", 4), ("Jump", 13))),
     ("Enemy_Tektite_Red", "CoopForm_Tektite_Red",
-     (("Walk", 1), ("Run", 4), ("Jump", 13))),
+     (("Run", 4), ("Jump", 13))),
     # P7 (forms-kinds-p7): the one kind P5/P6 left out that passes with its own asks and its AI starts no event and
     # writes no GameData (coop_enemy_forms_kinds.h top).
     ("Enemy_MiddleBoss_BigOcto", "CoopForm_MiddleBoss_BigOcto",
@@ -97,8 +99,9 @@ COMMON_MOVES = (("Wait", 40),)
 FORM_REFUSED_NODES = ("StartEvent", "SetNonStructGameData", "SetGameData")
 # Moves kept exactly as P1 shipped them (0.13.0, A #105 21:57: row 0 stays as it is): checked against the action root
 # only, not by asked_verbs. The Stalchild's Run is asked by none of its AI (dump romfs, 2026-11-29); no game run has
-# shown it either way.
-P1_KEPT = {"CoopForm_Stalchild": ("Run",)}
+# shown it either way. design-form-move P1 (3) R1: the Stalchild's Run is no longer a move of its row, so nothing is
+# kept unasked now (the rule stays for a later row).
+P1_KEPT = {}
 # The game's shared AI pack (Pack/AI.Global.Product.<n>.pack.zs): the Stalfos', Wolfos' and every Simple fight AI
 # are there, not in the enemy's own pack.
 AI_GLOBAL_GLOB = "AI.Global.Product.*.pack.zs"

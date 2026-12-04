@@ -180,20 +180,34 @@ struct ArmWorld {
 };
 bool StickArmed(const ArmWorld& w);
 
-// One frame of what the Driver needs (design-forms-native-463 P2: Link drives, the body follows). Link moves by his
-// own controller (the left stick is his); the Driver only picks the body's animation verb from what he does and
-// asks the kind's abilities on the buttons.
+// One frame of what the Driver needs (design-form-move P1: the enemy walks itself, Link is carried on it). The
+// player's stick steers the body through the kind's own Walk / Run (Link gets no left stick while a form is on); the
+// buttons ask its abilities.
 struct Pad {
     bool attack = false;  // B or Y, this frame's press
     bool sink = false;    // A, this frame's press
     bool second = false;  // R, this frame's press
-    // Link's ground speed (m/s): |his position's change| x frames per second, measured by the caller.
-    float speed = 0;
-    // Link's top ground speed the caller measured so far (none yet: Driver::kTopStartMps). Driver::TopFor.
-    std::optional<float> top;
+    // design-form-move P1 (2): the PLAYER's left stick length this pad read, 0..1 (hypot of stick[0..1] / kStickMax,
+    // taken in OnPad before Link is given stick 0; 0 while the swap strip has the stick). It picks Walk / Run / Wait
+    // (Driver::WantFor).
+    float stick = 0;
+    // design-form-move P1 (3): the world yaw (atan2(x, z)) the stick points to: the camera's yaw (the flat direction of
+    // the last view's T - E, CoopFormCamera::ViewYaw) turned by the stick's angle on screen (MoveYaw). None: unread
+    // (no locomotion is asked: a place on the body is the zero-length direction of design N1).
+    std::optional<float> stick_yaw;
+    // The form's own place this frame (actor +0x31c, read before the Anchor puts Link on it): the walk's place goes
+    // kLeadM from here. None: unread (no locomotion asked).
+    std::optional<std::array<float, 3>> body_at;
+    // design-form-move P1 (3) M3: the player's stick is not ours to steer with this frame: the swap strip, the pause
+    // menu, text, a cutscene / event, no game. The want is Wait (asked once while the slot holds our walk or run).
+    bool no_input = false;
+    // design-form-move P1 (5): the form's own animation this frame (CoopPuppet::Director::PlayingCommand / PlayingFrame:
+    // its AS controller's slot-0 command and frame); none: unread (the ability then ends by the kind's count).
+    std::optional<std::string> anim_command;
+    std::optional<float> anim_frame;
     // Link's place (actor +0x31c) and facing: the world yaw atan2(x, z) of his rotation rows' forward
     // (atan2(rows[2], rows[8]), as coop_objects.cpp's pivot reads a yaw and coop_boss_game.cpp's test face writes
-    // one). None: unread (locomotion and abilities are asked with no place ahead).
+    // one). Link is carried on the body with its rows, so these are the body's of the last set. They aim abilities.
     std::array<float, 3> link_at{};
     std::optional<float> facing_yaw;
     // Link's lock-on target's place (design-forms-control-452 P3): an attack, A or R move goes at it.
@@ -209,6 +223,10 @@ struct Move {
     // The place the move goes to or faces (the request's first place); none for Wait.
     std::optional<std::array<float, 3>> place;
     bool start_over = false;  // CoopBossNative::addr::kReqStartOver: a repeated press of the same move
+    // design-form-move P1 (4), fact 2: a locomotion ask (Walk / Run / Wait) is asked as the game's own AI asks, with
+    // "changed" 0 (the request function's x2): the same verb again only stores the new place; a different verb starts
+    // by itself (fact 4). Abilities (and a hop) stay "changed" 1.
+    bool changed = true;
     bool operator==(const Move&) const = default;
 };
 // The form's main action slot as the game holds it this frame (coop_boss_native.h ActionVerbAt(bsa, 0)).
@@ -218,45 +236,47 @@ struct Slot {
     bool world = false;
 };
 
-// The body's moves from Link (design-forms-native-463 P2 (3)-(4)). Pure, counted in game frames (never wall-clock).
-// Called once a frame the form is live; gives the move to ask, or none (the slot left as it is).
-// - Locomotion: Wait under kStandOfTop x T, the kind's Run at or over kRunOfTop x T (kinds with Run), else its Walk
-//   (kinds without Walk have their Run as `walk`), T = Link's top speed (TopFor). A want must hold kHoldFrames before
-//   it is asked; it is asked ONLY when the want changed, or when the slot's verb differs from it and kReaskFrames
-//   passed since the last ask (N2). Its place: kAheadM ahead along Link's facing (the body is carried by us, never
-//   arriving). Never start_over.
+// The body's moves (design-form-move P1 (3)-(5)). Pure, counted in game frames (never wall-clock). Called once a
+// frame the form is live; gives the frame's ONE result: ask a move (verb + place), ask Wait, or nothing.
+// - Locomotion: Wait at or under kStickDeadZone (at once, no hold); else the kind's `run` (kinds with one) from
+//   kRunStick, left again only under kWalkStick; else its `walk`. A Walk <-> Run switch counts after kHoldFrames.
+//   While no ability plays and the slot holds no world verb, a Walk / Run want is asked EVERY frame with changed 0 and
+//   a place kLeadM from the body along Pad::stick_yaw: the enemy's own module turns, moves and animates it.
+// - M3: a frame whose result is not a locomotion ask while the slot holds the kind's walk or run verb asks Wait; the
+//   first frame at rest asks Wait unless the slot already holds it. Every "no input" state comes through here
+//   (Pad::no_input).
+// - Hop kinds (Kind::hop, C3): the stick asks `walk` as an ability (once, place kLeadM along the stick), ended by
+//   the runner; the stick still held then asks the next hop. M3 does not apply while a hop plays.
 // - Abilities: a press asks the kind's verb (start_over when it repeats), at the lock-on target or kAbilityAheadM
-//   ahead of Link's facing; it plays for the kind's *_frames (coop_enemy_forms_kinds.h: CHOICES until phase 3), no
-//   locomotion asked meanwhile, then the locomotion want is asked. One press made while a move plays is kept for its
-//   end when at most kPressKeepFrames old.
+//   ahead of Link's facing; no locomotion asked meanwhile. The runner (AnimEnd) ends it from the form's own
+//   animation, never before kAnimMinFrames; only when the animation is unread the kind's *_frames end it (the caller
+//   logs "form anim: UNREAD"). The frame it ends the stick's want is asked. One press made while a move plays is kept
+//   for its end when at most kPressKeepFrames old.
 class Driver {
 public:
     // The kind's verb map (coop_enemy_forms_kinds.h); the default is row 0, P1's Stalchild.
     explicit Driver(const Kind& kind = kKinds[0]) : kind_(&kind) {}
     const Kind& kind() const { return *kind_; }
-    // The speed thresholds' constants, all in this one place (design-forms-native-463 P2 (3)). kTopStartMps and
-    // kTopMinMps are CHOICES (no game value is cited): T is the top speed the caller measured once it reached
-    // kTopMinMps, kTopStartMps before; the owner's log line "form speed: top T m/s" gives the real value.
-    static constexpr float kTopStartMps = 6.0f;
-    static constexpr float kTopMinMps = 2.0f;
-    static constexpr float kStandOfTop = 0.05f;
-    static constexpr float kRunOfTop = 0.6f;
-    static float TopFor(std::optional<float> measured) {
-        return measured && *measured >= kTopMinMps ? *measured : kTopStartMps;
-    }
-    // The measured top after this frame's speed (review-forms-native-p2 A1): counted ONLY while a form is live and
-    // over a full speed window, so an Epona ride, a carry or a conveyor as plain Link never sets T (a running form
-    // would then only walk for the rest of the game).
-    static std::optional<float> TopAfter(std::optional<float> top, float speed, bool full_window, bool form_live) {
-        if (!form_live || !full_window || !(speed >= 0.0f) || (top && speed <= *top)) {
-            return top;
-        }
-        return speed;
-    }
+    // design-form-move P1 (3): the stick lengths and the lead, all in this one place. kRunStick: the game picks Link's
+    // own run from a stick length of 0.75 (design fact 11: docs/puppet.md row 380, AS/Player_Child.root.asb command
+    // 295 `Move`; coop_as_vars.h LeftStickLength). kWalkStick (gate KA3, a tuning value): Run is left only under it,
+    // so a stick resting at 0.75 cannot flip. kStickDeadZone (N6): the module's existing stick-length dead zone,
+    // CoopDbno::Body::Crawl::kCrawlTurnDeadZone (checked equal in coop_enemy_forms_game.cpp). kLeadM (a tuning value):
+    // the walk's place ahead of the body; over every kind's DistanceSuccess (0 to 2.0 m, fact 19), so the move never
+    // arrives while the stick is held.
+    static constexpr float kRunStick = 0.75f;
+    static constexpr float kWalkStick = 0.60f;
+    static constexpr float kStickDeadZone = 0.25f;
+    static constexpr float kLeadM = 4.0f;
+    static_assert(kStickDeadZone < kWalkStick && kWalkStick < kRunStick);
     static constexpr std::uint64_t kHoldFrames = 4;
-    static constexpr std::uint64_t kReaskFrames = 30;
-    static constexpr float kAheadM = 50.0f;
     static constexpr float kAbilityAheadM = 2.0f;
+    // design-form-move P1 (5): an ability's end from the form's own animation. Its command is noted kAnimNoteFrames
+    // after it was taken; it is over when the command differs from that one, or its frame did not advance for
+    // kAnimHeldCalls hook calls in a row, or went back (the clip ended or looped); never before kAnimMinFrames.
+    static constexpr std::uint64_t kAnimNoteFrames = 3;
+    static constexpr std::uint64_t kAnimHeldCalls = 3;
+    static constexpr std::uint64_t kAnimMinFrames = 12;
     // A press made while a move plays is asked when it ends, if it is at most this old.
     static constexpr std::uint64_t kPressKeepFrames = 20;
     // The made form's Appear plays this many frames (a CHOICE: 1200 ms, the a_ms the Appear kinds had, at 60 a second).
@@ -264,68 +284,78 @@ public:
     // design-forms-pvp-hit P2: a PvP hit's reaction (kInterruptSmallHit) plays this many frames, every kind (a CHOICE
     // like kAppearFrames: the kinds table has no hit column; 500 ms at 60 a second), no locomotion asked meanwhile.
     static constexpr std::uint64_t kHitFrames = 30;
-    // The locomotion verb Link's speed wants (no hold applied).
-    std::int32_t WantFor(float speed, float top) const;
-    // `frame`: the caller's count, raised once a frame. `slot`: the main slot now (none: unread; no re-ask then).
+    // The locomotion verb the player's stick length wants (no hold applied); `now`: the held want (Run is left only
+    // under kWalkStick).
+    std::int32_t WantFor(float stick, std::int32_t now = verb::kWait) const;
+    // `frame`: the caller's count, raised once a frame. `slot`: the main slot now (none: unread).
     std::optional<Move> Step(const Pad& pad, std::uint64_t frame, std::optional<Slot> slot = std::nullopt);
-    // The game's answer to the last asked move (taken, or busy: asked again next frame), in the frame it was asked.
+    // The game's answer to the last asked move (taken, or busy: an ability is asked again next frame; a locomotion
+    // ask is asked anyway next frame), in the frame it was asked.
     void Answer(bool taken, std::uint64_t frame);
-    // The game refused the last asked move outright (any answer but taken or busy): dropped. A refused ability is
-    // never asked again by itself; a refused locomotion verb counts as asked (asked again only by the re-ask rule),
-    // so a kind whose action root lacks a verb never asks it every frame (review-0140-d).
+    // Any other answer (design-forms-native-463 review: the game's refusal): the move is dropped, nothing asked again
+    // for it; a refused locomotion verb counts as asked (Wait is not asked again every frame).
     void Refused();
     bool Sunk() const { return sunk_; }
     bool Playing() const { return playing_.has_value(); }
+    // The move the last Step gave was a locomotion ask (Walk / Run / Wait).
+    bool AskedLocomotion() const { return asked_ && asked_frames_ == 0; }
     // The form was just made (design-forms-control-452 P4): the next Step asks the kind's Appear first (Kind::appear),
     // which then plays kAppearFrames like any ability.
     void Start() { appear_due_ = kind_->appear != 0; }
-    void Reset() { *this = Driver{*kind_}; }
-    // design-forms-pvp-hit P2: the game refused this form's small-hit reaction (its action root lacks it): never
+    // design-forms-pvp-hit P2: the game refused the kind's small-hit reaction (its action root has no
+    // InterruptSmallHit; any answer but taken or busy): a later Pad::hit asks nothing, the hearts still drop. Never
     // asked again for this form (each form has its own Driver).
     bool HitRefused() const { return hit_refused_; }
-    // An ability that ended (for the caller's "form move" log line), taken once.
+    // An ability that ended (for the caller's "form anim" line), taken once.
+    // What ended it (design-form-move P1 (5)): its command changed, its frame held or went back, the kind's count
+    // (animation unread; a hit reaction's kHitFrames), or a hit cut it.
+    enum class EndBy : std::uint8_t { command, frame_held, frame_back, count, hit };
     struct Ended {
         std::int32_t verb = 0;
         std::uint64_t frames = 0;
         bool seen = false;  // its verb was seen in the slot while it played
+        EndBy by = EndBy::count;
+        std::optional<std::string> command;  // the command noted kAnimNoteFrames after it was taken (none: unread)
+        bool unread = false;  // the animation was never read while it played (the count ended it: "form anim: UNREAD")
     };
     std::optional<Ended> TakeEnded() { return std::exchange(ended_, std::nullopt); }
-    // N2's check: the taken locomotion verb was seen in the slot and then left it while still wanted (the caller's
-    // "form walk: slot verb left W after F frames" line), taken once.
-    struct Left {
-        std::int32_t verb = 0;    // W, the locomotion verb
-        std::uint64_t frames = 0;  // F, since it was taken
-        std::int32_t now = 0;      // the slot's verb now
-    };
-    std::optional<Left> TakeWalkLeft() { return std::exchange(left_, std::nullopt); }
 
 private:
     enum class Button : std::uint8_t { attack, sink, second };
     std::optional<Move> Ability(std::int32_t verb, std::uint64_t frames, const Pad& pad);
     std::optional<Move> PressFor(Button b, const Pad& pad);
-    std::optional<Move> Locomotion(std::int32_t want, const Pad& pad);
+    std::optional<Move> Locomotion(std::int32_t want, std::optional<std::array<float, 3>> place);
+    std::optional<Move> Rest(const std::optional<Slot>& slot);
     std::array<float, 3> Ahead(const Pad& pad, float m) const;
+    // The walk's place: kLeadM from the body along the stick (none: the body's place or the stick's yaw unread).
+    static std::optional<std::array<float, 3>> Lead(const Pad& pad);
     const Kind* kind_;
     std::optional<Move> asked_;          // last asked, not answered yet
-    std::uint64_t asked_frames_ = 0;     // ... an ability's frames (0: a locomotion verb)
-    std::optional<Move> retry_;          // busy: asked again
+    std::uint64_t asked_frames_ = 0;     // ... an ability's frames (0: a locomotion ask)
+    std::optional<Move> retry_;          // busy ability: asked again
     std::uint64_t retry_frames_ = 0;
     std::int32_t last_ability_ = 0;      // the last taken ability (a repeat starts over)
-    std::int32_t loco_ = 0;              // the last asked (taken or refused) locomotion verb (0: none since an ability)
-    std::uint64_t loco_at_ = 0;          // ... the frame it was asked
-    bool loco_seen_ = false;             // ... it was seen in the slot since
+    std::int32_t loco_ = 0;              // the last taken (or refused) locomotion verb (0: none since an ability)
     std::int32_t want_ = verb::kWait;    // the held want
     std::int32_t raw_ = verb::kWait;     // the want of the last frames, not held long enough yet
     std::uint64_t raw_from_ = 0;
     struct Play {
         std::int32_t verb = 0;
         std::uint64_t from = 0;    // the frame it was taken
-        std::uint64_t frames = 0;  // it plays this long
+        std::uint64_t frames = 0;  // the kind's count (the end only when the animation is unread)
         bool seen = false;
+        bool hit = false;          // a hit reaction: kHitFrames by its count
+        // design-form-move P1 (5): the form's animation while it plays.
+        std::optional<std::string> command;  // noted kAnimNoteFrames after it was taken
+        std::optional<float> last_frame;     // the frame read last call
+        std::uint64_t held = 0;              // calls in a row its frame did not advance
+        bool read = false;                   // the animation was read at least once (else the count ends it)
+        std::optional<EndBy> seen_end;       // a command change / a frame back seen (counts from kAnimMinFrames)
     };
+    // The end of the ability that plays, this frame (none: it plays on). Pure in `now` and the pad's animation read.
+    static std::optional<EndBy> AnimEnd(Play& now, const Pad& pad, std::uint64_t frames);
     std::optional<Play> playing_;
     std::optional<Ended> ended_;
-    std::optional<Left> left_;
     struct Kept {
         Button button = Button::attack;
         std::uint64_t frame = 0;
@@ -334,8 +364,50 @@ private:
     bool sunk_ = false;
     bool appear_due_ = false;   // Start: Appear asked next
     bool hit_refused_ = false;  // design-forms-pvp-hit P2: HitRefused
+    bool wait_refused_ = false;  // the game refused our Wait: M3 does not ask it every frame (until a taken locomotion)
     std::uint64_t step_frame_ = 0;  // the last Step's frame (a refusal comes in that frame)
 };
+
+// design-form-move P1 (4): which taken asks the others' copies hear (CoopFormCopiesGame::OurMoveTaken): every ability
+// (a press is a new move), a locomotion verb only when it differs from the last one sent, never a per-frame repeat.
+class SentVerb {
+public:
+    bool Take(std::int32_t verb, bool locomotion) {
+        if (locomotion && last_ && *last_ == verb) {
+            return false;
+        }
+        last_ = verb;
+        return true;
+    }
+    void Reset() { last_.reset(); }
+
+private:
+    std::optional<std::int32_t> last_;
+};
+
+// design-form-move N9: a move that ended by itself under a held stick. Stepped once a frame by the caller with
+// whether the slot holds our walk / run verb while the stick is held (`ours_held`) and the body's ground speed
+// (m/s, log only: its place change over game frames at 60 a second). True ONCE when that has held kFrames frames in a
+// row at or under kStillMps (the caller's "form loco: STALLED kind K" line); any other frame starts it again.
+class Stall {
+public:
+    static constexpr std::uint64_t kFrames = 30;
+    static constexpr float kStillMps = 0.05f;
+    bool Step(bool ours_held, float speed_mps) {
+        if (!ours_held || !(speed_mps <= kStillMps)) {
+            frames_ = 0;
+            return false;
+        }
+        return ++frames_ == kFrames;
+    }
+
+private:
+    std::uint64_t frames_ = 0;
+};
+
+// design-form-move P1 (2): the player's stick length, 0..1, from the pad's raw stick (`full`: its full deflection,
+// CoopEnemyFormsGame pad::kStickMax). Not a number or no full: 0.
+float StickLength(std::int32_t x, std::int32_t y, float full);
 
 // The stick on the ground as the game's camera sees it: the world yaw (atan2(x, z)) the stick
 // points to and its length (0..1). `clip_from_world` is the drawn frame's matrix (CoopCamera::Frame, row-major):
@@ -347,6 +419,12 @@ struct Stick {
     float length = 0;
 };
 std::optional<Stick> StickOnGround(const std::array<float, 16>& clip_from_world, float stick_x, float stick_y);
+// design-form-move P1 (3): the world yaw the stick points to for the walk's place: `view_yaw` (the camera's yaw, the
+// flat direction of the last view's T - E, design fact 10) turned by the stick's angle on screen, that angle taken
+// from StickOnGround on the drawn frame (its yaw for the stick less its yaw for straight up), so the stick's sides
+// are the screen's as for the crawl. No view yaw: StickOnGround's yaw alone. No usable frame: none.
+std::optional<float> MoveYaw(std::optional<float> view_yaw, const std::optional<std::array<float, 16>>& clip_from_world,
+                             float stick_x, float stick_y);
 
 // Why a form ends (always back to Link, at the form's place).
 enum class Leave : std::uint8_t {

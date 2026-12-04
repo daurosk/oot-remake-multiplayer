@@ -132,11 +132,11 @@ struct RecordFrom {
     std::optional<proto::ObjectId> made;   // else: the shot's or blast's object, if our spawn sync has it
     bool blast = false;                    // that object is a bomb's or a bombchu's blast
     bool cast = false;                     // else: our Link's cast field (Din's Fire's dome, CoopSpawn::CastFieldKey)
-    // (design-form-attack A3m: our enemy form's hit on a copy is no strike any more: the victim's game shows our form
-    // as its Foe copy, whose swing is the enemy's own hit on their Link. coop_objects.cpp only shows and logs it.)
     // design-pvp-nut-stun: the record is our nut's flash on the copy (IsNutFlash; our Link named as its attacker, fact
     // 7): sent as a shot with amount 0 naming our newest nut (`made`, OwnShots::NewestOf, fact 16), the victim's stun.
     bool stun = false;
+    // (design-form-attack A3m: our enemy form's hit on a copy is no strike any more: the victim's game shows our form
+    // as its Foe copy, whose swing is the enemy's own hit on their Link. coop_objects.cpp only shows and logs it.)
 };
 
 // design-pvp-nut-stun fact 6: a Deku Nut's flash on a `_Pvp` copy. Its record's kind words (+0x250 / +0x254,

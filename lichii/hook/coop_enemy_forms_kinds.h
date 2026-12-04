@@ -100,8 +100,8 @@ struct Kind {
     std::string_view enemy;
     std::string_view actor;
     Age age = Age::any;
-    std::int32_t walk = 1;         // Link walking (design-forms-native-463 P2: his measured speed, Driver)
-    std::int32_t run = 0;          // Link running (0: `walk` at every speed)
+    std::int32_t walk = 1;         // the stick under Driver::kRunStick (design-form-move P1 (3); a hop kind: its hop)
+    std::int32_t run = 0;          // the stick from Driver::kRunStick (0: `walk` at every stick length)
     std::int32_t attack = 0;       // B or Y
     APress a_press = APress::move;
     std::int32_t a_verb = 0;       // A (0: nothing)
@@ -121,12 +121,16 @@ struct Kind {
     std::uint64_t attack_frames = 0;  // B or Y's move plays this many frames (a CHOICE, above)
     std::uint64_t a_frames = 0;       // A's move (a hide kind: its sink and its rise each)
     std::uint64_t r_frames = 0;       // R's move
+    // design-form-move P1 (3) C3: the kind's move is one whole hop (Tektite: plain Run = its Jump module, one hop per
+    // ask, design fact 19), so the stick asks `walk` as an ability (once, ended by the animation) and never per frame.
+    bool hop = false;
 };
 
 // The rows (tools/puppet_pack/enemy_forms.py KINDS). Row 0 is the default kind (P1's Stalchild, unchanged); the
 // others are made only once a kind is chosen (CoopEnemyFormsGame::ChooseKind, the swap strip's pick).
 inline constexpr std::array<Kind, 20> kKinds{{
-    {.enemy = "Enemy_Stalchild", .actor = "CoopForm_Stalchild", .age = Age::child, .walk = 1, .run = 4,
+    // design-form-move P1 (3) R1: run 0 (its AS has no Run clip, design-form-kinds-a R1).
+    {.enemy = "Enemy_Stalchild", .actor = "CoopForm_Stalchild", .age = Age::child, .walk = 1, .run = 0,
      .attack = 112, .a_press = APress::hide, .a_verb = 96, .a_back = 95,
      .r_verb = 0, .places = false, .reach_m = 2.0f, .camera_radius_m = 2.3f, .appear = 95,
      .attack_frames = 54, .a_frames = 72, .r_frames = 0},
@@ -156,7 +160,8 @@ inline constexpr std::array<Kind, 20> kKinds{{
      .attack = 112, .a_press = APress::move, .a_verb = 0, .a_back = 0,
      .r_verb = 0, .places = true, .reach_m = 2.0f, .camera_radius_m = 2.5f, .appear = 0,
      .attack_frames = 90, .a_frames = 0, .r_frames = 0},
-    {.enemy = "Enemy_TorchSlug", .actor = "CoopForm_TorchSlug", .age = Age::any, .walk = 1, .run = 4,
+    // design-form-move P1 (3) R2: walk = Run 4, run 0 (its Walk is a wander, not steered; design-form-kinds-a R2).
+    {.enemy = "Enemy_TorchSlug", .actor = "CoopForm_TorchSlug", .age = Age::any, .walk = 4, .run = 0,
      .attack = 112, .a_press = APress::move, .a_verb = 0, .a_back = 0,
      .r_verb = 0, .places = true, .reach_m = 1.5f, .camera_radius_m = 1.4f, .appear = 0,
      .attack_frames = 60, .a_frames = 0, .r_frames = 0},
@@ -200,15 +205,17 @@ inline constexpr std::array<Kind, 20> kKinds{{
      .run = 4, .attack = 112, .a_press = APress::move, .a_verb = 13, .a_back = 0,
      .r_verb = 0, .places = true, .reach_m = 2.0f, .camera_radius_m = 2.3f, .appear = 0,
      .attack_frames = 72, .a_frames = 72, .r_frames = 0},
-    // Tektites: no attack asked; B asks the jump (toward the place ahead), A does nothing.
-    {.enemy = "Enemy_Tektite_Blue", .actor = "CoopForm_Tektite_Blue", .age = Age::any, .walk = 1, .run = 4,
+    // Tektites: no attack asked; B asks the jump (toward the place ahead), A does nothing. design-form-move P1 (3) C3:
+    // walk = Run 4 (plain Run = one hop, fact 19), run 0, `hop`: the stick asks the hop as an ability (their Walk is
+    // an attack hop at a foe: a button's, design-form-actions-all).
+    {.enemy = "Enemy_Tektite_Blue", .actor = "CoopForm_Tektite_Blue", .age = Age::any, .walk = 4, .run = 0,
      .attack = 13, .a_press = APress::move, .a_verb = 0, .a_back = 0,
      .r_verb = 0, .places = true, .reach_m = 3.0f, .camera_radius_m = 1.7f, .appear = 0,
-     .attack_frames = 72, .a_frames = 0, .r_frames = 0},
-    {.enemy = "Enemy_Tektite_Red", .actor = "CoopForm_Tektite_Red", .age = Age::any, .walk = 1, .run = 4,
+     .attack_frames = 72, .a_frames = 0, .r_frames = 0, .hop = true},
+    {.enemy = "Enemy_Tektite_Red", .actor = "CoopForm_Tektite_Red", .age = Age::any, .walk = 4, .run = 0,
      .attack = 13, .a_press = APress::move, .a_verb = 0, .a_back = 0,
      .r_verb = 0, .places = true, .reach_m = 3.0f, .camera_radius_m = 1.75f, .appear = 0,
-     .attack_frames = 72, .a_frames = 0, .r_frames = 0},
+     .attack_frames = 72, .a_frames = 0, .r_frames = 0, .hop = true},
     // P7 (forms-kinds-p7). (Move times: the game's own, P2.) Camera radius as P4.
     // Big Octo: no Run asked, the stick walks; B spins (SpinAttack), A jumps.
     {.enemy = "Enemy_MiddleBoss_BigOcto", .actor = "CoopForm_MiddleBoss_BigOcto", .age = Age::any, .walk = 1,

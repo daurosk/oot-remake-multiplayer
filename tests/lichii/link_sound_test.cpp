@@ -930,103 +930,6 @@ TEST_CASE("navi red: its cells sit after the Navi's effect cells, inside the pup
     CHECK(block::kNaviRedEnd <= CoopPuppet::block::kSize);
 }
 
-// --- Form sounds (design-form-sound phase 1) ---
-
-TEST_CASE("form sound: our Link's sound, effect and piece users are muted, our Navi's and others' are not") {
-    Clean clean;
-    CHECK_FALSE(MuteOurLink(kOurUser, "Pl_Voice_Jump"));  // no user known yet
-    CHECK_FALSE(MuteOurLink(0, "Pl_Voice_Jump"));
-    SetOurUser(kOurUser);
-    SetOurEffectUser(kOurUser + 0x100);
-    std::array<std::uint64_t, kPieces> pieces{};
-    pieces[2] = kOurUser + 0x200;
-    SetOurPieceEffectUsers(pieces);
-    SetOurNaviEffectUser(kOurUser + 0x300);
-    CHECK(MuteOurLink(kOurUser, "FootStep"));
-    CHECK(MuteOurLink(kOurUser, "Jump"));
-    CHECK(MuteOurLink(kOurUser + 0x100, "FootEffect"));
-    CHECK(MuteOurLink(kOurUser + 0x200, "Blur_Default"));
-    CHECK_FALSE(MuteOurLink(kOurUser + 0x300, "LockOn_St"));  // her keys stay (review-0140-d-2 B2)
-    CHECK_FALSE(MuteOurLink(kOurUser + 0x400, "Walk"));       // the form body's / any other actor's
-    CHECK_FALSE(MuteOurLink(0, "FootStep"));
-    // The player's own system sounds stay on our sound user (row 163).
-    CHECK_FALSE(MuteOurLink(kOurUser, "HeartAlert"));
-    CHECK_FALSE(MuteOurLink(kOurUser, "HeartReduce"));
-    CHECK_FALSE(MuteOurLink(kOurUser, "GlassTruth_On"));
-}
-
-TEST_CASE("form sound: an answered emit is counted and never caught, OwnOnly goes on to the catcher") {
-    Clean clean;
-    FakeGuest g;
-    SetOurUser(kOurUser);
-    SetFormBody(0x50000, "Enemy_Wolfos");  // a form begins: the count is from 0
-    PutAsset(g, "Pl_Voice_Jump");
-    CHECK(AnswerFormEmit(kOurUser, kCell, g.AsRead()));
-    CHECK(FormEmitsAnswered() == 1);
-    PutAsset(g, "HeartAlert");
-    CHECK_FALSE(AnswerFormEmit(kOurUser, kCell, g.AsRead()));  // the wrap then hands it to OnEmit as today
-    CHECK_FALSE(OnEmit(kOurUser, kCell, g.AsRead()));         // OwnOnly: kept by nobody, played by the game
-    CHECK_FALSE(AnswerFormEmit(0x50000, kCell, g.AsRead()));  // the form body's own: the game runs it
-    CHECK(TakeCaught().empty());
-    CHECK(FormEmitsAnswered() == 1);
-    // The form ends: one line with the count, then from 0 again.
-    TakeFormLines();
-    SetFormBody(0, {});
-    const auto lines = TakeFormLines();
-    REQUIRE(lines.size() == 1);
-    CHECK(lines[0] == "coop: form sound: our Link muted (1 emits answered this form)");
-    CHECK(FormEmitsAnswered() == 0);
-}
-
-TEST_CASE("form sound: our body's and the copies' emits are logged per key, first and every kFormLogEvery-th") {
-    Clean clean;
-    FakeGuest g;
-    PutAsset(g, "Walk");
-    OnFormEmit(0x50000, kCell, g.AsRead());  // no form around: nothing
-    CHECK(TakeFormLines().empty());
-    SetFormBody(0x50000, "Enemy_Wolfos");
-    SetFormCopies({{0x60000, "P2's Enemy_Moblin"}, {0, "P3's Enemy_Stalfos"}});
-    for (std::uint64_t i = 0; i < kFormLogEvery; ++i) {
-        OnFormEmit(0x50000, kCell, g.AsRead());
-    }
-    PutAsset(g, "Run_St");
-    OnFormEmit(0x60000, kCell, g.AsRead());
-    OnFormEmit(0x70000, kCell, g.AsRead());  // not a form user
-    const auto lines = TakeFormLines();
-    REQUIRE(lines.size() == 3);
-    CHECK(lines[0] == "coop: form sound: our Enemy_Wolfos body emitted 'Walk' (1)");
-    CHECK(lines[1] == "coop: form sound: our Enemy_Wolfos body emitted 'Walk' (200)");
-    CHECK(lines[2] == "coop: form sound: P2's Enemy_Moblin copy emitted 'Run_St' (1)");
-    // The same copy next frame keeps its count; a copy that goes is forgotten, and made again counts from 1.
-    SetFormCopies({{0x60000, "P2's Enemy_Moblin"}});
-    OnFormEmit(0x60000, kCell, g.AsRead());
-    CHECK(TakeFormLines().empty());
-    SetFormCopies({});
-    OnFormEmit(0x60000, kCell, g.AsRead());
-    CHECK(TakeFormLines().empty());
-    SetFormCopies({{0x60000, "P2's Enemy_Moblin"}});
-    OnFormEmit(0x60000, kCell, g.AsRead());
-    CHECK(TakeFormLines() == std::vector<std::string>{"coop: form sound: P2's Enemy_Moblin copy emitted 'Run_St' (1)"});
-    // The body goes (SetFormBody(0)): its user is never compared again.
-    SetFormBody(0, {});
-    TakeFormLines();
-    PutAsset(g, "Walk");
-    OnFormEmit(0x50000, kCell, g.AsRead());
-    CHECK(TakeFormLines().empty());
-}
-
-TEST_CASE("form sound: an actor's sound user is read through its parts and xlink") {
-    FakeGuest g;
-    namespace sa = CoopPuppetSound::addr;
-    constexpr std::uint64_t kActor = 0x30000, kParts = 0x31000, kXLink = 0x32000;
-    CHECK(SoundUserOf(kActor, g.AsRead()) == 0);  // unreadable
-    g.Put<std::uint64_t>(kActor + sa::kActorParts, kParts);
-    g.Put<std::uint64_t>(kParts + sa::kPartsXLink, kXLink);
-    g.Put<std::uint64_t>(kXLink + sa::kXLinkSoundUser, 0x50000);
-    CHECK(SoundUserOf(kActor, g.AsRead()) == 0x50000);
-    CHECK(SoundUserOf(0, g.AsRead()) == 0);
-}
-
 // --- design-nayru-puppet: held Link effects (Nayru's Love) follow the body shown ---------------------------------
 
 TEST_CASE("held effect: the sender repeats a key its user still plays every 2 s, never Din's Fire, end timing kept") {
@@ -1229,4 +1132,101 @@ TEST_CASE("held effect: a started held key its body no longer plays is forgotten
     CHECK(p.started[0].name.empty());
     CHECK(p.started[1].name == "Slash");
     CHECK(CarryNames(p, held, 2000) == std::vector<std::string>{"NayruLove"});
+}
+
+// --- Form sounds (design-form-sound phase 1) ---
+
+TEST_CASE("form sound: our Link's sound, effect and piece users are muted, our Navi's and others' are not") {
+    Clean clean;
+    CHECK_FALSE(MuteOurLink(kOurUser, "Pl_Voice_Jump"));  // no user known yet
+    CHECK_FALSE(MuteOurLink(0, "Pl_Voice_Jump"));
+    SetOurUser(kOurUser);
+    SetOurEffectUser(kOurUser + 0x100);
+    std::array<std::uint64_t, kPieces> pieces{};
+    pieces[2] = kOurUser + 0x200;
+    SetOurPieceEffectUsers(pieces);
+    SetOurNaviEffectUser(kOurUser + 0x300);
+    CHECK(MuteOurLink(kOurUser, "FootStep"));
+    CHECK(MuteOurLink(kOurUser, "Jump"));
+    CHECK(MuteOurLink(kOurUser + 0x100, "FootEffect"));
+    CHECK(MuteOurLink(kOurUser + 0x200, "Blur_Default"));
+    CHECK_FALSE(MuteOurLink(kOurUser + 0x300, "LockOn_St"));  // her keys stay (review-0140-d-2 B2)
+    CHECK_FALSE(MuteOurLink(kOurUser + 0x400, "Walk"));       // the form body's / any other actor's
+    CHECK_FALSE(MuteOurLink(0, "FootStep"));
+    // The player's own system sounds stay on our sound user (row 163).
+    CHECK_FALSE(MuteOurLink(kOurUser, "HeartAlert"));
+    CHECK_FALSE(MuteOurLink(kOurUser, "HeartReduce"));
+    CHECK_FALSE(MuteOurLink(kOurUser, "GlassTruth_On"));
+}
+
+TEST_CASE("form sound: an answered emit is counted and never caught, OwnOnly goes on to the catcher") {
+    Clean clean;
+    FakeGuest g;
+    SetOurUser(kOurUser);
+    SetFormBody(0x50000, "Enemy_Wolfos");  // a form begins: the count is from 0
+    PutAsset(g, "Pl_Voice_Jump");
+    CHECK(AnswerFormEmit(kOurUser, kCell, g.AsRead()));
+    CHECK(FormEmitsAnswered() == 1);
+    PutAsset(g, "HeartAlert");
+    CHECK_FALSE(AnswerFormEmit(kOurUser, kCell, g.AsRead()));  // the wrap then hands it to OnEmit as today
+    CHECK_FALSE(OnEmit(kOurUser, kCell, g.AsRead()));         // OwnOnly: kept by nobody, played by the game
+    CHECK_FALSE(AnswerFormEmit(0x50000, kCell, g.AsRead()));  // the form body's own: the game runs it
+    CHECK(TakeCaught().empty());
+    CHECK(FormEmitsAnswered() == 1);
+    // The form ends: one line with the count, then from 0 again.
+    TakeFormLines();
+    SetFormBody(0, {});
+    const auto lines = TakeFormLines();
+    REQUIRE(lines.size() == 1);
+    CHECK(lines[0] == "coop: form sound: our Link muted (1 emits answered this form)");
+    CHECK(FormEmitsAnswered() == 0);
+}
+
+TEST_CASE("form sound: our body's and the copies' emits are logged per key, first and every kFormLogEvery-th") {
+    Clean clean;
+    FakeGuest g;
+    PutAsset(g, "Walk");
+    OnFormEmit(0x50000, kCell, g.AsRead());  // no form around: nothing
+    CHECK(TakeFormLines().empty());
+    SetFormBody(0x50000, "Enemy_Wolfos");
+    SetFormCopies({{0x60000, "P2's Enemy_Moblin"}, {0, "P3's Enemy_Stalfos"}});
+    for (std::uint64_t i = 0; i < kFormLogEvery; ++i) {
+        OnFormEmit(0x50000, kCell, g.AsRead());
+    }
+    PutAsset(g, "Run_St");
+    OnFormEmit(0x60000, kCell, g.AsRead());
+    OnFormEmit(0x70000, kCell, g.AsRead());  // not a form user
+    const auto lines = TakeFormLines();
+    REQUIRE(lines.size() == 3);
+    CHECK(lines[0] == "coop: form sound: our Enemy_Wolfos body emitted 'Walk' (1)");
+    CHECK(lines[1] == "coop: form sound: our Enemy_Wolfos body emitted 'Walk' (200)");
+    CHECK(lines[2] == "coop: form sound: P2's Enemy_Moblin copy emitted 'Run_St' (1)");
+    // The same copy next frame keeps its count; a copy that goes is forgotten, and made again counts from 1.
+    SetFormCopies({{0x60000, "P2's Enemy_Moblin"}});
+    OnFormEmit(0x60000, kCell, g.AsRead());
+    CHECK(TakeFormLines().empty());
+    SetFormCopies({});
+    OnFormEmit(0x60000, kCell, g.AsRead());
+    CHECK(TakeFormLines().empty());
+    SetFormCopies({{0x60000, "P2's Enemy_Moblin"}});
+    OnFormEmit(0x60000, kCell, g.AsRead());
+    CHECK(TakeFormLines() == std::vector<std::string>{"coop: form sound: P2's Enemy_Moblin copy emitted 'Run_St' (1)"});
+    // The body goes (SetFormBody(0)): its user is never compared again.
+    SetFormBody(0, {});
+    TakeFormLines();
+    PutAsset(g, "Walk");
+    OnFormEmit(0x50000, kCell, g.AsRead());
+    CHECK(TakeFormLines().empty());
+}
+
+TEST_CASE("form sound: an actor's sound user is read through its parts and xlink") {
+    FakeGuest g;
+    namespace sa = CoopPuppetSound::addr;
+    constexpr std::uint64_t kActor = 0x30000, kParts = 0x31000, kXLink = 0x32000;
+    CHECK(SoundUserOf(kActor, g.AsRead()) == 0);  // unreadable
+    g.Put<std::uint64_t>(kActor + sa::kActorParts, kParts);
+    g.Put<std::uint64_t>(kParts + sa::kPartsXLink, kXLink);
+    g.Put<std::uint64_t>(kXLink + sa::kXLinkSoundUser, 0x50000);
+    CHECK(SoundUserOf(kActor, g.AsRead()) == 0x50000);
+    CHECK(SoundUserOf(0, g.AsRead()) == 0);
 }

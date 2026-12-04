@@ -5206,6 +5206,25 @@ COOP_HOOKSHOT_EXPORT int hos_coop_view(double eye[3], double target[3]) {
             }
             framed = 1;
         } else {
+            // design-form-move P1 (6): while a form is live (no event), the game's view moved onto the body by
+            // d = body place - Link place, both read here (Link is carried on the body a frame at a time).
+            std::uint64_t shift_form = 0;
+            std::optional<double> shifted;
+            if (const auto on = CoopEnemyFormsGame::ViewActors()) {
+                shift_form = on->first;
+                BridgeGuest guest;
+                std::array<float, 3> body{}, link{};
+                double moved = 0;
+                if (guest.Read(on->first + CoopPuppet::addr::kActorPosition, body.data(), sizeof body) &&
+                    guest.Read(on->second + CoopPuppet::addr::kActorPosition, link.data(), sizeof link) &&
+                    CoopFormCamera::ShiftOnto(eye, target, body, link, CoopEnemyFormsGame::CameraEvent(), &moved)) {
+                    shifted = moved;
+                    framed = 1;
+                }
+            }
+            if (const auto line = CoopFormCamera::TheShiftLog().Step(shift_form, shifted)) {
+                LOG_INFO(Core, "coop: enemy form: {}", *line);
+            }
             // Row 458 (coop_form_camera.h): a big form's camera, the game's own view stretched back and up, gliding on
             // swap in / out; at rest (no form, a Link-sized one) the game's view untouched. An event: the game's at once.
             const std::uint64_t now = SteadyMs();
@@ -5223,6 +5242,7 @@ COOP_HOOKSHOT_EXPORT int hos_coop_view(double eye[3], double target[3]) {
                          used.game_distance_m, used.k, used.h);
             }
         }
+        CoopFormCamera::PublishViewYaw(CoopFormCamera::ViewYaw(eye, target));  // (design-form-move P1 (3))
         CoopCamera::NoteView(eye, target);
         return framed;
     });

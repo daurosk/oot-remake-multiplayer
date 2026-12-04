@@ -2,17 +2,19 @@
 //
 // Enemy forms (row 342, docs/enemy-forms.md), the game's side. The rules are in coop_enemy_forms.h; this file hands
 // them the game, solo as in a session (nothing here needs Host or Join):
-// - the pad hook (the game's input thread) watches the left stick press (StickButton / the strip) and, while a form is on, keeps B/Y, A, R
-//   and the item buttons from Link (he keeps both sticks, ZL and the pause buttons: he moves by his own controller,
-//   design-forms-native-463 P2) and gives B/Y, A and R to the driver;
+// - the pad hook (the game's input thread) watches the left stick press (StickButton / the strip) and, while a form
+//   is on, keeps the left stick, B/Y, A, R and the item buttons from Link (he keeps the camera stick, ZL and the
+//   pause buttons) and gives the stick (length and direction) and B/Y, A and R to the driver (design-form-move P1:
+//   the enemy walks itself);
 // - the module frame (present thread) runs the Session: the form copy is asked from the copy director
 //   (CoopSpawn::Director::SetForms, the game's own create of the chosen kind's CoopForm_<Enemy> at Link's place) and
 //   dropped (the director's delete) when the player is back to Link;
-// - the caller (calc thread, CoopCallerOrders::kEnemyForms) finds our Link, reads his life, do action, speed and
-//   facing, hides him (CoopFormAnchor::Follow: the actor's shown bit, his gear pieces, his sensors no-hit), clears the
-//   form's entity bodies and puts the FORM on Link's transform each frame with the game's physics-aware setter
-//   (CoopPuppet::addr::kSetMatrix; Link himself is never moved), and asks the driver's moves (picked from Link's speed
-//   and the buttons) through the game's request action verb (CoopBossNative::addr::kRequestActionVerb), node 0;
+// - the caller (calc thread, CoopCallerOrders::kEnemyForms) finds our Link, reads his life, do action, place and
+//   facing, has the Anchor carry him (CoopFormAnchor::Anchor: hidden, his sensors no-hit, his entity bodies off the
+//   Character layer, the Free move state, put on the FORM's whole transform each frame with the game's physics-aware
+//   setter CoopPuppet::addr::kSetMatrix; nothing is written to the form), and asks the driver's moves (the kind's own
+//   Walk / Run every frame the stick is held, changed 0; abilities, ended by the form's own animation) through the
+//   game's request action verb (CoopBossNative::addr::kRequestActionVerb), node 0;
 // - the action verb wrap (hookshot, any game thread) learns the form's own AI node and, once the form is driven,
 //   answers its own AI's other asks as taken (the world's falls, landings, hit reactions and death still run).
 // Any part missing (no form actor in the pack, the create refused, no node, no camera, the cave off) leaves plain Link.
@@ -22,6 +24,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "coop_boss_native.h"
 #include "coop_enemy_forms.h"
@@ -90,13 +93,15 @@ inline constexpr std::uint64_t stick_l_dirs = 0xFull << 16;
 inline constexpr std::uint64_t stick_r_dirs = 0xFull << 20;
 inline constexpr float kStickMax = 32767.0f;       // (the play-test bridge's MoveHold::Apply scale)
 // While a form is on Link gets only these: the pause buttons, the camera stick and ZL (design-forms-control-452 P3,
-// row 456: he keeps locking on; the camera, Navi and the form's aim follow his lock-on), and the left stick
-// (design-forms-native-463 P2 (1): he walks, runs, turns and stops by his own controller; the body follows him).
+// row 456: he keeps locking on; the camera, Navi and the form's aim follow his lock-on). Not the left stick
+// (design-form-move P1 (2): it steers the enemy, which walks itself; OnPad also gives Link stick 0) and not its click
+// (L3: the forms button's, branch forms-l3-button), which this whitelist never passes either.
 constexpr std::uint64_t LinkInForm(std::uint64_t buttons) {
-    return buttons & (plus | minus | stick_l_dirs | stick_r_dirs | zl);
+    return buttons & (plus | minus | stick_r_dirs | zl);
 }
 // design-pvp-nut-stun phase 2: a stunned form gets no input: of LinkInForm only the camera stick, ZL and the pause
-// buttons stay (the left stick, which moves Link and so the form, is zeroed by OnPad too).
+// buttons stay (the left stick, which steers the form (design-form-move P1), is zeroed by OnPad too, its Driver copy
+// included).
 constexpr std::uint64_t StunnedInForm(std::uint64_t buttons) {
     return buttons & (plus | minus | stick_r_dirs | zl);
 }
@@ -177,5 +182,8 @@ bool OnRequest(std::uint64_t bsa, const CoopBossNative::Request& request, bool o
 std::optional<float> CameraRadius() noexcept;
 std::string_view CameraKind() noexcept;
 bool CameraEvent() noexcept;
+// design-form-move P1 (6): the live form's actor and our Link's while a form is live (the view hook reads both places
+// and moves the game's view onto the body, CoopFormCamera::ShiftOnto); none: no form.
+std::optional<std::pair<std::uint64_t, std::uint64_t>> ViewActors() noexcept;
 
 }  // namespace CoopEnemyFormsGame

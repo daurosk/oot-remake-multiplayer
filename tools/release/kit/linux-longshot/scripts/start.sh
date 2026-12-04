@@ -204,6 +204,7 @@ start_merge() {
     [[ -f $DATA/tools/puppet_pack/merge_tables.py && -d $GAME/mods ]] || return 0
     if [[ -n $py ]]; then
         "$py" -I -B "$DATA/tools/puppet_pack/merge_tables.py" --mods "$GAME/mods" --romfs "$GAME/romfs" 2>&1 | sed 's/^/  /' || true
+        fill_kept_seed_notes   # (row 474: seeds kept this start get the tables as merged now; lib.sh says when a note stays empty)
     else
         say "  Size tables: not merged (no Python): with a mod that has its own size table, the other players can't be shown."
     fi

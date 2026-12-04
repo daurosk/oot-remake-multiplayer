@@ -52,7 +52,7 @@ bool HoldToggle::Step(bool held, std::uint64_t now_ms) {
     return false;
 }
 
-bool DownArmed(const ArmWorld& w) {
+bool StickArmed(const ArmWorld& w) {
     if (w.form_on) {
         return true;
     }
@@ -65,28 +65,31 @@ bool DownArmed(const ArmWorld& w) {
     return (w.adult_ok || !w.reading_adult.value_or(false)) && w.reading_life.value_or(1) > 0;
 }
 
-DownButton::Out DownButton::Step(bool held, std::uint64_t now_ms, bool armed) {
+StickButton::Out StickButton::Step(bool held, std::uint64_t now_ms, bool armed) {
     Out out;
-    if (!armed) {
-        // The game's as it comes; a hold under way is dropped, so arming again starts afresh.
-        hold_.Reset();
-        fired_ = held;  // (still held when armed again: that hold is the game's, not a toggle)
-        out.down = held;
-        return out;
-    }
-    if (fired_ && held && !hold_.Started()) {
-        out.down = true;  // (a hold that began unarmed stays the game's until let go)
-        return out;
-    }
-    out.toggle = hold_.Step(held, now_ms);
-    if (out.toggle) {
-        fired_ = true;
-    }
-    // Every press is the game's at once (a short tap the same read it comes); only the rest of a hold that toggled
-    // (the form change itself) is not, so leaving the form never hands Link a held D-pad Down.
-    out.down = held && !fired_;
     if (!held) {
-        fired_ = false;
+        hold_.Reset();
+        fired_ = ours_ = game_ = false;
+        return out;
+    }
+    if (!armed) {
+        // A hold under way is dropped, so arming again starts afresh; an armed one stays kept until let go.
+        hold_.Reset();
+        fired_ = true;  // (still held when armed again: never a toggle)
+        if (!ours_) {
+            game_ = true;
+        }
+        out.to_game = !ours_;
+        return out;
+    }
+    if (game_) {
+        out.to_game = true;  // (a hold that began unarmed stays the game's until let go)
+        return out;
+    }
+    ours_ = true;
+    if (!fired_) {
+        out.toggle = hold_.Step(true, now_ms);
+        fired_ = out.toggle;
     }
     return out;
 }

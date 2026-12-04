@@ -235,20 +235,15 @@ Strip::Out Strip::Step(const StripPad& p, std::uint64_t now_ms, bool armed, std:
     if (o.eat) {
         o.eat_mask |= pad::kEatenWhileOpen;
     }
-    // A held-back tap: the game gets D-pad Down from the let go for as long as it was held, at least kTapMs (a new press
-    // ends it: held back again).
-    if (p.down) {
-        tap_until_ms_ = 0;
-    } else if (tap_until_ms_ != 0) {
-        if (now_ms < tap_until_ms_) {
-            o.down_to_game = true;
-        } else {
-            tap_until_ms_ = 0;
-        }
+    // design-ootrr-buttons 4.3 (B0): the left stick press is kept from the game from the first armed read of a hold
+    // until it is let go, also when arming ends under the hold (the game's events read a held press as "hide the text
+    // box": Sequence/Event.module.ainb HoldLSPush).
+    if (stick_ours_) {
+        o.eat_mask |= pad::stick_l;
     }
     // What was kept from the game stays kept while it is held (never a new press for the game at the let go).
     const std::uint64_t held = (p.select ? pad::a : 0) | (p.cancel ? pad::b : 0) | (p.left ? pad::left : 0) |
-                               (p.up ? pad::up : 0) | (p.right ? pad::right : 0);
+                               (p.up ? pad::up : 0) | (p.right ? pad::right : 0) | (p.down ? pad::down : 0);
     kept_ = (kept_ | (o.eat_mask & pad::kKeptUntilLetGo)) & held;
     o.eat_mask |= kept_;
     return o;
@@ -266,6 +261,10 @@ Strip::Out Strip::Decide(const StripPad& p, std::uint64_t now_ms, bool armed, st
     if (cursor_ >= count) {
         cursor_ = count - 1;
     }
+    if (!p.opener) {
+        stick_ours_ = false;
+        game_hold_ = false;
+    }
     if (!armed) {
         if (open_) {
             Close();
@@ -273,13 +272,15 @@ Strip::Out Strip::Decide(const StripPad& p, std::uint64_t now_ms, bool armed, st
             o.closed_by = "not armed";
         }
         since_ms_.reset();
-        spent_ = p.down;  // a hold that began (or went on) unarmed is never counted
+        spent_ = p.opener;  // a hold that began (or went on) unarmed is never counted
         ours_ = false;
-        o.down_to_game = p.down;
+        if (p.opener && !stick_ours_) {
+            game_hold_ = true;  // (begun unarmed: the game's as it comes until let go)
+        }
         return o;
     }
     // A stick past kStickOn left / right (until back under kStickOff) is a direction, as the D-pad's: the right stick
-    // (row 467: the thumb that is free while the left one holds D-pad Down) or the left one, whichever is further out.
+    // (row 467: the thumb that is free while the left one holds the stick in) or the left one, whichever is further out.
     const float stick_x = std::fabs(p.stick_rx) > std::fabs(p.stick_x) ? p.stick_rx : p.stick_x;
     if (std::fabs(stick_x) >= kStickOn) {
         stick_out_ = true;
@@ -289,33 +290,35 @@ Strip::Out Strip::Decide(const StripPad& p, std::uint64_t now_ms, bool armed, st
     const Dir stick_dir = stick_out_ ? (stick_x < 0 ? Dir::left : Dir::right) : Dir::none;
     const Dir pad_dir = p.left != p.right ? (p.left ? Dir::left : Dir::right) : Dir::none;
     const Dir dir = pad_dir != Dir::none ? pad_dir : stick_dir;
-    if (!p.down) {
+    if (!p.opener) {
         if (open_) {
             // Row 467 (owner 12-04, "like how it works with equipment swap": the game's R item choice shows only while
-            // R is held, ls32-src/host/oot_menu.c:436): letting go of D-pad Down takes the slot under the cursor; a
-            // let go with no move is the slot it opened on, what the player is now: no change.
+            // R is held, ls32-src/host/oot_menu.c:436): letting go of the stick takes the slot under the cursor; a let
+            // go with no move is the slot it opened on: no change as plain Link, back to Link in a form.
             o.closed = true;
             o.closed_by = "let go";
             if (!is_now(cursor_)) {
                 o.pick = cursor_;
             }
             Close();
-        } else if (since_ms_ && !spent_ && in_form) {
-            o.pick = 0;  // a tap in a form: back to Link
-        } else if (since_ms_ && !spent_ && !ours_) {
-            // A tap held back from the game: the game's from now (Step), as long as the player held it (give-revive-0130:
-            // a fixed kTapMs cut a longer press the game's D-pad Down item reads while held), never under kTapMs.
-            tap_until_ms_ = now_ms + std::max(kTapMs, now_ms - *since_ms_);
         }
+        // (a tap does nothing, plain Link and in a form: design-ootrr-buttons 2.5)
         since_ms_.reset();
         spent_ = false;
         ours_ = false;
         return o;
-    } else if (!since_ms_) {
+    }
+    if (!game_hold_ && !open_ && !ours_ && p.stick_r) {
+        // R3 (design-ootrr-buttons 4.3): both sticks in is OOTRR's Spawn enemies chord; the hold is the game's.
+        game_hold_ = true;
+        spent_ = true;
+        stick_ours_ = false;
+    }
+    if (!game_hold_) {
+        stick_ours_ = true;
+    }
+    if (!since_ms_) {
         since_ms_ = now_ms;
-        if (!in_form && count < 2) {
-            spent_ = true;  // nothing to take: the whole hold is the game's from its first read
-        }
     }
     if (!open_ && since_ms_ && !spent_ && now_ms - *since_ms_ >= kOpenMs) {
         spent_ = true;
@@ -323,7 +326,8 @@ Strip::Out Strip::Decide(const StripPad& p, std::uint64_t now_ms, bool armed, st
             open_ = true;
             ours_ = true;
             o.opened = true;
-            cursor_ = current;
+            // (design-ootrr-buttons 2.5: in a form it opens on Link, "back to Link" is hold then A or let go)
+            cursor_ = 0;
             // What is already held when it opens does not step: a new press does.
             held_dir_ = dir;
             next_repeat_ms_ = now_ms + kRepeatFirstMs;
@@ -372,13 +376,7 @@ Strip::Out Strip::Decide(const StripPad& p, std::uint64_t now_ms, bool armed, st
     o.open = open_;
     o.cursor = cursor_;
     o.eat = ours_;
-    // Plain Link: held back while the hold may become the strip's (not yet kOpenMs), with the rest of the D-pad;
-    // the game's only for a hold that cannot be ours (nothing to take, begun unarmed). In a form the pad is the form's.
-    const bool may_be_ours = !spent_ && !ours_;
-    if (may_be_ours) {
-        o.eat_mask |= pad::kDpad;
-    }
-    o.down_to_game = !in_form && !ours_ && !may_be_ours;
+    // (the D-pad is the game's and OOTRR's until the strip is open: design-ootrr-buttons 4.3)
     return o;
 }
 

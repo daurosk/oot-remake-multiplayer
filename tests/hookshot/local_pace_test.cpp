@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The local pace (hookshot/src/coop_local_pace.h, rows 436 + 83, design-unfocus-436 phases 1-2): the logic without the OS,
+// The local pace (hookshot/src/coop_local_pace.h, rows 436 + 83, design-unfocus-436 phases 1, 2 and 4): the logic without the OS,
 // on a fake clock and a fake shared block.
 #include <doctest/doctest.h>
 
@@ -141,6 +141,16 @@ TEST_CASE("local pace: the log lines' words") {
     CHECK(LogLine(5000, slots, kSlots, me) ==
           "coop: local pace: 2 games on this PC; this game 38.4 fps, own cap uncapped (window in front, not in play); "
           "slowest 38.4, fastest 120.0");
+    // Linux (phase 4): the window in front is unknown (front 2): no window words
+    me = Game(10, 5000, 384, 60, true, false);
+    me.front = 2;
+    slots[1] = Game(20, 5000, 598, 60, true, false);
+    slots[1].front = 2;
+    CHECK(LogLine(5000, slots, kSlots, me) ==
+          "coop: local pace: 2 games on this PC; this game 38.4 fps, own cap 60; slowest 38.4, fastest 59.8");
+    me.in_play = 0;
+    CHECK(LogLine(5000, slots, kSlots, me) ==
+          "coop: local pace: 2 games on this PC; this game 38.4 fps, own cap 60 (not in play); slowest 59.8, fastest 59.8");
     CHECK(HoldLine(60, 144) == "coop: local pace: this game held to 60 (own cap 144) while another game runs on this PC");
     CHECK(HoldLine(60, kUncapped) ==
           "coop: local pace: this game held to 60 (own cap uncapped) while another game runs on this PC");

@@ -117,3 +117,8 @@ Longshot's Linux build tools with Longshot's own `linux_tools.py` (SHA-256 check
 `nx2/make_game.py` on your game. The renderer is compiled from the patched source too. Then `hookshot_coop.so` goes
 beside the game, which loads it at its first frame (log line `coop: module loaded`). The co-op code is the same as
 on Windows; only the clipboard (wl-copy / xclip / xsel) and the folder names differ.
+
+Two or more games on one PC: while they run, each runs at 60 FPS at most (a higher cap comes back when you play
+alone; `LICHII_COOP_LOCAL_PACE=off` in `coop-options.ini` keeps your own cap), as on Windows. Both logs then say
+`coop: local pace: 2 games on this PC`. Games in separate sandboxes (each its own Flatpak, for example) do not see
+each other and keep their own caps.

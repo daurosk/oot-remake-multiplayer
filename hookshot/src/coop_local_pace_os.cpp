@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The local pace's OS side (coop_local_pace.h, design-unfocus-436 phase 1): the block the games of this PC share, this
-// game's slot in it, the frame count, this game's own cap, the hold (phase 2: HosCoopApi.frame_cap, patch 0071) and the
-// log lines. Windows only; elsewhere every game is alone (phase 4: the POSIX form).
+// The local pace's OS side (coop_local_pace.h, design-unfocus-436): the block the games of this PC share, this game's
+// slot in it, the frame count, this game's own cap, the hold (phase 2: HosCoopApi.frame_cap, patch 0071) and the log
+// lines. Window() is the same on every system; the OS is in seven small calls below with a Windows and a POSIX body
+// (phase 4): MyPid, NowMs, Block, CasPid, Running, InFront, Minimized.
 #include "coop_local_pace.h"
 
 #include <atomic>
@@ -14,10 +15,20 @@
 #include "common/logging.h"
 #include "hos_coop_api.h"
 #include "coop_longshot_settings.h"
-#include "coop_window_brand.h"
 
 #ifdef _WIN32
 #include <windows.h>
+
+#include "coop_window_brand.h"
+#else
+#include <cerrno>
+#include <csignal>
+#include <cstring>
+#include <ctime>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 namespace CoopLocalPace {
@@ -26,36 +37,26 @@ namespace {
 
 std::atomic<const HosCoopApi*> g_api{nullptr};
 
-// The game hands frame_cap (patch 0071): the form of coop_longshot_settings.cpp Available(). (Windows only until
-// phase 4.)
-[[maybe_unused]] bool CapAvailable() {
+// The game hands frame_cap (patch 0071): the form of coop_longshot_settings.cpp Available().
+bool CapAvailable() {
     const HosCoopApi* api = g_api.load();
     return api != nullptr && api->size >= offsetof(HosCoopApi, frame_cap) + sizeof(api->frame_cap) &&
            api->frame_cap != nullptr;
 }
 
-}  // namespace
-
-void Init(const HosCoopApi* api) {
-    g_api = api;
-}
-
-#ifdef _WIN32
-namespace {
-
-// One slot as it sits in the shared block: plain aligned 32/64-bit fields (x64 reads and writes them whole); the pid is
-// claimed by InterlockedCompareExchange. Never reordered or grown: every game of the PC reads the same layout ("-v1").
-struct Slot {   // (8-aligned by its LONG64)
-    volatile LONG pid;
-    volatile LONG fps_x10;
-    volatile LONG own_cap;
-    volatile LONG in_play;
-    volatile LONG front;
-    volatile LONG spare;
-    volatile LONG64 beat_ms;
+// One slot as it sits in the shared block: plain aligned 32/64-bit fields (x64 and arm64 read and write them whole);
+// the pid is claimed by a compare-exchange (CasPid). Never reordered or grown: every game of the PC reads the same
+// layout ("-v1"), on Windows and on Linux alike.
+struct Slot {   // (8-aligned by its int64)
+    volatile std::int32_t pid;
+    volatile std::int32_t fps_x10;
+    volatile std::int32_t own_cap;
+    volatile std::int32_t in_play;
+    volatile std::int32_t front;
+    volatile std::int32_t spare;
+    volatile std::int64_t beat_ms;
 };
 static_assert(sizeof(Slot) == 32, "the shared block's layout is fixed (squadala-local-pace-v1)");
-constexpr wchar_t kBlockName[] = L"Local\\squadala-local-pace-v1";
 
 Sample Read(const Slot& s) {
     Sample out;
@@ -66,6 +67,31 @@ Sample Read(const Slot& s) {
     out.front = static_cast<std::uint32_t>(s.front);
     out.beat_ms = static_cast<std::uint64_t>(s.beat_ms);
     return out;
+}
+
+// The leaf of a process image path, lower case ("C:\...\longshot.exe" -> "longshot.exe", "/.../longshot" ->
+// "longshot").
+template <class Char>
+std::basic_string<Char> Leaf(const Char* path, std::size_t n) {
+    std::size_t start = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (path[i] == Char('\\') || path[i] == Char('/')) start = i + 1;
+    }
+    std::basic_string<Char> out(path + start, path + n);
+    for (Char& c : out) c = static_cast<Char>(c >= Char('A') && c <= Char('Z') ? c - Char('A') + Char('a') : c);
+    return out;
+}
+
+#ifdef _WIN32
+constexpr wchar_t kBlockName[] = L"Local\\squadala-local-pace-v1";
+
+std::uint32_t MyPid() {
+    return GetCurrentProcessId();
+}
+
+// One clock every process of the PC shares (never a per-process clock).
+std::uint64_t NowMs() {
+    return GetTickCount64();
 }
 
 // The block, made by the first game of the PC and opened by the others (CreateFileMappingW does both). nullptr: it
@@ -89,6 +115,38 @@ Slot* Block() {
         return static_cast<Slot*>(view);   // (the handle stays open for the process's life: the block lives while one does)
     }();
     return block;
+}
+
+bool CasPid(Slot& s, std::uint32_t expected, std::uint32_t mine) {
+    static_assert(sizeof(LONG) == sizeof(std::int32_t));
+    return InterlockedCompareExchange(reinterpret_cast<volatile LONG*>(&s.pid), static_cast<LONG>(mine),
+                                      static_cast<LONG>(expected)) == static_cast<LONG>(expected);
+}
+
+const std::wstring& OurLeaf() {
+    static const std::wstring leaf = [] {
+        wchar_t path[MAX_PATH] = {};
+        const DWORD n = GetModuleFileNameW(nullptr, path, MAX_PATH);
+        return Leaf(path, n);
+    }();
+    return leaf;
+}
+
+// Another game's process still runs (a slot with a stale heartbeat only, once a window): it exists, has not exited and
+// runs our image (a reused pid of another program is not a game). Refused or gone: not running (the heartbeat alone
+// decides, as in phase 1).
+bool Running(std::uint32_t pid) {
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (h == nullptr) return false;
+    DWORD code = 0;
+    bool alive = GetExitCodeProcess(h, &code) && code == STILL_ACTIVE;
+    if (alive) {
+        wchar_t path[MAX_PATH] = {};
+        DWORD n = MAX_PATH;
+        alive = QueryFullProcessImageNameW(h, 0, path, &n) && Leaf(path, n) == OurLeaf();
+    }
+    CloseHandle(h);
+    return alive;
 }
 
 // This process's game window (CoopWindowBrand's classes), kept while it lives.
@@ -115,10 +173,103 @@ HWND GameWindow() {
     return window;
 }
 
-bool InFront() {
+// Sample.front: 1 this game's window is in front, 0 behind.
+std::uint32_t InFront() {
     DWORD pid = 0;
     const HWND front = GetForegroundWindow();
-    return front != nullptr && (GetWindowThreadProcessId(front, &pid), pid) == GetCurrentProcessId();
+    return front != nullptr && (GetWindowThreadProcessId(front, &pid), pid) == GetCurrentProcessId() ? 1 : 0;
+}
+
+bool Minimized() {
+    const HWND window = GameWindow();
+    return window != nullptr && IsIconic(window);
+}
+#else
+constexpr char kBlockName[] = "/squadala-local-pace-v1";
+
+std::uint32_t MyPid() {
+    return static_cast<std::uint32_t>(getpid());
+}
+
+// CLOCK_MONOTONIC: one clock for every process of the PC (never a per-process clock).
+std::uint64_t NowMs() {
+    timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<std::uint64_t>(ts.tv_sec) * 1000 + static_cast<std::uint64_t>(ts.tv_nsec) / 1000000;
+}
+
+// The block in POSIX shared memory (/dev/shm), made by the first game and opened by the others. It outlives the games
+// until a reboot: a block left over holds only stale slots whose processes are gone, which are claimable, so it is
+// harmless. nullptr: it cannot be made (logged once): this game counts as alone, as before.
+Slot* Block() {
+    static Slot* block = [] () -> Slot* {
+        const int fd = shm_open(kBlockName, O_CREAT | O_RDWR, 0600);
+        if (fd < 0) {
+            LOG_WARNING(Core, "coop: local pace: the block the games of this PC share cannot be made (errno {}): this "
+                              "game counts as alone", errno);
+            return nullptr;
+        }
+        struct stat st{};
+        if (fstat(fd, &st) != 0 || (st.st_size < static_cast<off_t>(sizeof(Slot) * kSlots) &&
+                                    ftruncate(fd, static_cast<off_t>(sizeof(Slot) * kSlots)) != 0)) {
+            LOG_WARNING(Core, "coop: local pace: the shared block cannot be sized (errno {}): this game counts as alone",
+                        errno);
+            close(fd);
+            return nullptr;
+        }
+        void* view = mmap(nullptr, sizeof(Slot) * kSlots, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        close(fd);   // (the mapping keeps the block)
+        if (view == MAP_FAILED) {
+            LOG_WARNING(Core, "coop: local pace: the shared block cannot be mapped (errno {}): this game counts as alone",
+                        errno);
+            return nullptr;
+        }
+        return static_cast<Slot*>(view);
+    }();
+    return block;
+}
+
+bool CasPid(Slot& s, std::uint32_t expected, std::uint32_t mine) {
+    std::int32_t want = static_cast<std::int32_t>(expected);
+    return __atomic_compare_exchange_n(const_cast<std::int32_t*>(&s.pid), &want, static_cast<std::int32_t>(mine), false,
+                                       __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+}
+
+// The leaf of /proc/<pid>/exe ("" when it cannot be read).
+std::string ExeLeaf(const std::string& link) {
+    char path[4096];
+    const ssize_t n = readlink(link.c_str(), path, sizeof path);
+    if (n <= 0) return {};
+    return Leaf(path, static_cast<std::size_t>(n));
+}
+const std::string& OurLeaf() {
+    static const std::string leaf = ExeLeaf("/proc/self/exe");
+    return leaf;
+}
+
+// Another game's process still runs (a slot with a stale heartbeat only, once a window): it exists and runs our image
+// (a reused pid of another program is not a game). Gone or not readable: not running (the heartbeat alone decides).
+bool Running(std::uint32_t pid) {
+    if (kill(static_cast<pid_t>(pid), 0) != 0 && errno != EPERM) return false;
+    const std::string leaf = ExeLeaf("/proc/" + std::to_string(pid) + "/exe");
+    return !leaf.empty() && leaf == OurLeaf();
+}
+
+// Sample.front: 2 unknown (no window-in-front question here; the log line leaves the window words out).
+std::uint32_t InFront() {
+    return 2;
+}
+
+bool Minimized() {
+    return false;
+}
+#endif
+
+// A slot as read now, with `running` asked for another game's stale slot.
+Sample ReadLive(const Slot& s, std::uint64_t now, std::uint32_t my_pid, const Tuning& t) {
+    Sample out = Read(s);
+    if (out.pid != 0 && out.pid != my_pid && !Fresh(out, now, t)) out.running = Running(out.pid) ? 1 : 0;
+    return out;
 }
 
 // The menu row's index, found once by key and checked at every read (rows come and go only with another Hookshot).
@@ -162,49 +313,6 @@ bool Off() {
     return s == "0" || s == "no" || s == "off" || s == "false";
 }
 
-// The leaf of a process image path, lower case ("C:\...\longshot.exe" -> "longshot.exe").
-std::wstring Leaf(const wchar_t* path, DWORD n) {
-    DWORD start = 0;
-    for (DWORD i = 0; i < n; ++i) {
-        if (path[i] == L'\\' || path[i] == L'/') start = i + 1;
-    }
-    std::wstring out(path + start, path + n);
-    for (wchar_t& c : out) c = static_cast<wchar_t>(c >= L'A' && c <= L'Z' ? c - L'A' + L'a' : c);
-    return out;
-}
-const std::wstring& OurLeaf() {
-    static const std::wstring leaf = [] {
-        wchar_t path[MAX_PATH] = {};
-        const DWORD n = GetModuleFileNameW(nullptr, path, MAX_PATH);
-        return Leaf(path, n);
-    }();
-    return leaf;
-}
-
-// Another game's process still runs (a slot with a stale heartbeat only, once a window): it exists, has not exited and
-// runs our image (a reused pid of another program is not a game). Refused or gone: not running (the heartbeat alone
-// decides, as in phase 1).
-bool Running(std::uint32_t pid) {
-    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if (h == nullptr) return false;
-    DWORD code = 0;
-    bool alive = GetExitCodeProcess(h, &code) && code == STILL_ACTIVE;
-    if (alive) {
-        wchar_t path[MAX_PATH] = {};
-        DWORD n = MAX_PATH;
-        alive = QueryFullProcessImageNameW(h, 0, path, &n) && Leaf(path, n) == OurLeaf();
-    }
-    CloseHandle(h);
-    return alive;
-}
-
-// A slot as read now, with `running` asked for another game's stale slot.
-Sample ReadLive(const Slot& s, std::uint64_t now, std::uint32_t my_pid, const Tuning& t) {
-    Sample out = Read(s);
-    if (out.pid != 0 && out.pid != my_pid && !Fresh(out, now, t)) out.running = Running(out.pid) ? 1 : 0;
-    return out;
-}
-
 std::atomic<std::uint32_t> g_frames{0};
 std::atomic<bool> g_busy{false};
 
@@ -215,7 +323,7 @@ void Window(bool (*in_play)()) {
     static LogClock clock;
     static Hold hold;
     static bool cap_checked = false;
-    const std::uint64_t now = GetTickCount64();
+    const std::uint64_t now = NowMs();
     if (window_start == 0) {
         window_start = now;
         g_frames.store(0);
@@ -227,14 +335,11 @@ void Window(bool (*in_play)()) {
     window_start = now;
     Slot* block = Block();
     if (block == nullptr || slot == -1) return;
-    const std::uint32_t pid = GetCurrentProcessId();
+    const std::uint32_t pid = MyPid();
     if (slot == -2) {
         slot = Claim(
             kSlots, pid, now, [block, now, pid](int i) { return ReadLive(block[i], now, pid, tuning); },
-            [block](int i, std::uint32_t expected, std::uint32_t mine) {
-                return InterlockedCompareExchange(&block[i].pid, static_cast<LONG>(mine), static_cast<LONG>(expected)) ==
-                       static_cast<LONG>(expected);
-            },
+            [block](int i, std::uint32_t expected, std::uint32_t mine) { return CasPid(block[i], expected, mine); },
             tuning);
         if (slot < 0) {
             LOG_INFO(Core, "coop: local pace: {} games already share this PC's block: this game is not counted", kSlots);
@@ -250,15 +355,14 @@ void Window(bool (*in_play)()) {
     me.pid = pid;
     me.fps_x10 = static_cast<std::uint32_t>((static_cast<std::uint64_t>(frames) * 10000 + elapsed / 2) / elapsed);
     me.own_cap = ReadOwnCap();
-    const HWND window = GameWindow();
-    me.in_play = in_play != nullptr && in_play() && !(window != nullptr && IsIconic(window)) ? 1 : 0;
-    me.front = InFront() ? 1 : 0;
+    me.in_play = in_play != nullptr && in_play() && !Minimized() ? 1 : 0;
+    me.front = InFront();
     me.beat_ms = now;
-    mine.fps_x10 = static_cast<LONG>(me.fps_x10);
+    mine.fps_x10 = static_cast<std::int32_t>(me.fps_x10);
     mine.own_cap = me.own_cap;
-    mine.in_play = static_cast<LONG>(me.in_play);
-    mine.front = static_cast<LONG>(me.front);
-    mine.beat_ms = static_cast<LONG64>(now);
+    mine.in_play = static_cast<std::int32_t>(me.in_play);
+    mine.front = static_cast<std::int32_t>(me.front);
+    mine.beat_ms = static_cast<std::int64_t>(now);
 
     Sample all[kSlots];
     for (int i = 0; i < kSlots; ++i) all[i] = ReadLive(block[i], now, pid, tuning);
@@ -283,6 +387,10 @@ void Window(bool (*in_play)()) {
 
 }  // namespace
 
+void Init(const HosCoopApi* api) {
+    g_api = api;
+}
+
 void Tick(bool frame_site, bool (*in_play)()) {
     if (frame_site) g_frames.fetch_add(1, std::memory_order_relaxed);
     // (the frame and the present sites can come on two threads: one of them does the window's work)
@@ -290,8 +398,5 @@ void Tick(bool frame_site, bool (*in_play)()) {
     Window(in_play);
     g_busy.store(false, std::memory_order_release);
 }
-#else
-void Tick(bool, bool (*)()) {}
-#endif
 
 }  // namespace CoopLocalPace

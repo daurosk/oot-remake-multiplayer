@@ -38,7 +38,7 @@ struct Sample {
     std::uint32_t fps_x10 = 0;    // frames over its last window, x10 (38.4 fps = 384)
     std::int32_t own_cap = 0;     // its own cap (CapOfRow / CapOfEnv)
     std::uint32_t in_play = 0;    // past the title, not loading, not minimized
-    std::uint32_t front = 0;      // its window is the one in front
+    std::uint32_t front = 0;      // 1 its window is the one in front, 0 behind, 2 unknown (Linux: no such question)
     std::uint64_t beat_ms = 0;    // its last heartbeat
     std::uint32_t running = 0;    // (not in the shared slot) its process still runs: asked by the OS side, stale slots only
 };
@@ -128,6 +128,13 @@ inline std::string FpsText(std::uint32_t fps_x10) {
     return std::to_string(fps_x10 / 10) + "." + std::to_string(fps_x10 % 10);
 }
 
+// The log line's words in brackets: " (window in front)", " (window behind, not in play)"; with the window unknown
+// (front 2) only " (not in play)", or nothing.
+inline std::string Where(const Sample& me) {
+    if (me.front == 2) return me.in_play ? std::string() : std::string(" (not in play)");
+    return std::string(" (window ") + (me.front ? "in front" : "behind") + (me.in_play ? "" : ", not in play") + ")";
+}
+
 // "coop: local pace: 2 games on this PC; this game 38.4 fps, own cap 60 (window behind); slowest 38.4, fastest 59.8".
 // slowest/fastest over the live games in play (all live games when none is), this one included.
 inline std::string LogLine(std::uint64_t now_ms, const Sample* slots, int n, const Sample& me, const Tuning& t = {}) {
@@ -152,8 +159,7 @@ inline std::string LogLine(std::uint64_t now_ms, const Sample* slots, int n, con
         if (slots[i].pid != me.pid && Alive(slots[i], now_ms, t)) take(slots[i]);
     }
     return "coop: local pace: " + std::to_string(games) + " games on this PC; this game " + FpsText(me.fps_x10) +
-           " fps, own cap " + CapText(me.own_cap) + " (window " + (me.front ? "in front" : "behind") +
-           (me.in_play ? "" : ", not in play") + "); slowest " + FpsText(lo) + ", fastest " + FpsText(hi);
+           " fps, own cap " + CapText(me.own_cap) + Where(me) + "; slowest " + FpsText(lo) + ", fastest " + FpsText(hi);
 }
 
 // The hold this game has handed the game (HosCoopApi.frame_cap), so it is called only when the cap changes.
@@ -186,8 +192,8 @@ inline std::string BackLine(int own_cap, int others, bool off, const Tuning& t =
 // frame_cap from patch 0071, none from an older Hookshot: then this game only marks itself).
 void Init(const HosCoopApi* api);
 // From the every-frame hook, solo too (as CoopWindowBrand::Tick), at every
-// site: frame_site counts a game frame. in_play is asked once a window (the log line's rates only). Windows only; on
-// other systems nothing (alone) until phase 4.
+// site: frame_site counts a game frame. in_play is asked once a window (the log line's rates only). Windows and
+// Linux (phase 4: POSIX shared memory; a sandboxed game that cannot see the others' block counts as alone).
 void Tick(bool frame_site, bool (*in_play)());
 
 }  // namespace CoopLocalPace

@@ -50,11 +50,17 @@ function Copy-KitPack([string]$Repo, [string]$Kit, [int]$Port) {
             }
         }
     }
+    # Every top-level data file (*.json) beside the modules, byte for byte: voices.py reads voice_table.json from its own
+    # folder and none of the three rules above copies it (row 489: no released kit 0.12.0-0.13.1 had it, so Character
+    # Select made no voices). The same set is in the pack's stale check (build.py tool_hash, Get-PuppetToolHash).
+    foreach ($j in (Get-ChildItem -LiteralPath $packTool -File -Filter '*.json')) {
+        Copy-Item -LiteralPath $j.FullName -Destination (Join-Path $Kit "tools\puppet_pack\$($j.Name)") -Force
+    }
     return @($packSeen.Keys | Sort-Object)
 }
 
 # The kit's self-check: every file of every pack data folder in the repo (tools\puppet_pack\<name>\data) is in the kit
-# byte for byte, and every strings\*.txt is there. Returns the ones missing or differing ('' none).
+# byte for byte, every strings\*.txt is there, and every top-level *.json (voice_table.json) byte for byte. Returns the ones missing or differing ('' none).
 function Test-KitPackData([string]$Repo, [string]$Kit) {
     $packTool = Join-Path $Repo 'tools\puppet_pack'
     $miss = @()
@@ -68,6 +74,10 @@ function Test-KitPackData([string]$Repo, [string]$Kit) {
     }
     foreach ($s in (Get-ChildItem -LiteralPath (Join-Path $packTool 'strings') -Filter '*.txt')) {
         if (-not (Test-Path -LiteralPath (Join-Path $Kit "tools\puppet_pack\strings\$($s.Name)"))) { $miss += "strings\$($s.Name)" }
+    }
+    foreach ($j in (Get-ChildItem -LiteralPath $packTool -File -Filter '*.json')) {   # voice_table.json (row 489)
+        $k = Join-Path $Kit "tools\puppet_pack\$($j.Name)"
+        if (-not (Test-Path -LiteralPath $k) -or (Get-FileHash -LiteralPath $k).Hash -ne (Get-FileHash -LiteralPath $j.FullName).Hash) { $miss += $j.Name }
     }
     return @($miss)
 }

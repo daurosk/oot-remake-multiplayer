@@ -41,10 +41,18 @@ class RomfsFiles:
     hud.DirReader / hud.NupReader (files(dir), read(rel)) instead of the folder `romfs`: a kit's pack is made from
     the player's .nup, whose sound files a .nup build does not extract (nup-parity-0140)."""
 
+    seen = None   # seen(rel, raw or None) after each read: voice_cache.Recording (row 490) records the inputs
+
     def __init__(self, romfs, dicts, reader=None):
         self.romfs, self.dicts, self.reader = romfs, dicts, reader
 
     def _raw(self, rel):
+        raw = self._read(rel)
+        if self.seen is not None:
+            self.seen(rel, raw)
+        return raw
+
+    def _read(self, rel):
         if self.reader is not None:
             d, _, name = rel.rpartition("/")
             return self.reader.read(rel) if name in self.reader.files(d) else None
@@ -394,6 +402,8 @@ def build(files, characters, table=None, log=print):
             out_files[f"{RESOURCE}/{archive}.bars"] = bwav.bars_build(assets)
             for number in keys[key]:
                 lists[age][number] = archive + ".bars"
+            if (i + 1) % 10 == 0 and i + 1 < len(keys):   # row 489: a long step never looks hung
+                log(f"voices: {age}: {i + 1} of {len(keys)} voice archives made")
         log(f"voices: {age}: {len(keys)} voice archives, {len(link.names)} of Link's clips each")
     link_names = {a: set(links[a].names) for a in VARIANTS}
     vm.check(chars, built, creatures, clips, link_names)

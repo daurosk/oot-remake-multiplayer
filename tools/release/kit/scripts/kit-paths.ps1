@@ -465,11 +465,11 @@ function Get-KitSteamInputHint([hashtable]$Env = $null, [scriptblock]$SteamRunni
 }
 
 # The pack tool's own hash, as tools\puppet_pack\build.py (tool_hash) writes it into
-# coop_puppet.json: SHA-256 over "<name>:<sha256 of the file>`n" for each *.py in the folder
-# (not tests\), names in ordinal order. Nothing when the folder is not there.
+# coop_puppet.json: SHA-256 over "<name>:<sha256 of the file>`n" for each *.py and *.json in the
+# folder (not tests\; the *.json is voice_table.json, row 489), names in ordinal order. Nothing when the folder is not there.
 function Get-PuppetToolHash([string]$ToolDir) {
     if (-not $ToolDir -or -not (Test-Path -LiteralPath $ToolDir -PathType Container)) { return }
-    $files = @(Get-ChildItem -LiteralPath $ToolDir -File -ErrorAction Stop | Where-Object { $_.Extension -eq '.py' })
+    $files = @(Get-ChildItem -LiteralPath $ToolDir -File -ErrorAction Stop | Where-Object { $_.Extension -eq '.py' -or $_.Extension -eq '.json' })
     $names = [string[]]@($files | ForEach-Object { $_.Name })
     [Array]::Sort($names, [StringComparer]::Ordinal)
     $text = New-Object System.Text.StringBuilder
@@ -634,6 +634,8 @@ function Use-KitPuppetPack([string]$Manifest, [string]$ToolDir, [string[]]$Missi
         # Made before sound or before the kit's pack tool changed: say so, start anyway.
         $hint = Get-PuppetPackHint $Manifest $ToolDir
         if ($hint) { Write-Host $hint }
+        $voice = Get-PuppetPackVoiceNote $Manifest
+        if ($voice) { Write-Host $voice }
         # Your own Link in your colour (#202); LICHII_COOP_TUNICS=0 keeps everyone green.
         $want = if ($env:LICHII_COOP_TUNICS -match '^(0|off)$') { '' } else { $env:LICHII_COOP_COLOR }
         $self = Set-KitSelfTunic (Split-Path -Parent $Manifest) $want -Painted:$Painted
@@ -3360,6 +3362,19 @@ function Get-KitPuppetPackGaps([string]$Manifest, $Json) {
     return $out
 }
 
+# Row 489: the pack was made but its voice step made no voices (coop_puppet.json characters.barslist.voices_made false),
+# so Character Select's characters are silent. One line saying why, or nothing; no numpy is by design and says nothing.
+# Never a reason to make the pack again by itself (Get-PuppetPackHint is: this would make it on every start).
+function Get-PuppetPackVoiceNote([string]$Manifest) {
+    try {
+        $json = [System.IO.File]::ReadAllText($Manifest) | ConvertFrom-Json -ErrorAction Stop
+        $bl = if ($json.characters) { $json.characters.barslist } else { $null }
+        if (-not $bl -or $bl.voices_made -ne $false -or $bl.voices_no_numpy -eq $true) { return '' }
+        $why = if ("$($bl.voices_why)") { "$($bl.voices_why)" } else { 'no reason given' }
+        return "Character Select's characters are silent: $why. Run make-puppet-pack.cmd again; if it stays, send a problem report."
+    } catch { return '' }
+}
+
 function Get-PuppetPackHint([string]$Manifest, [string]$ToolDir) {
     try {
         $json = [System.IO.File]::ReadAllText($Manifest) | ConvertFrom-Json -ErrorAction Stop
@@ -3654,8 +3669,12 @@ function Get-KitFormsPackArgs([string]$HookshotDir) {
     return @()
 }
 
-function Get-KitPackArgs([string]$Tool, [string]$From, [string]$Mod) {
-    return @('-I', '-B', $Tool, '--romfs', $From, '--mod-dir', $Mod, '--title-rows', '--pause-tab', '--puppet-body=auto', '--puppet-liftable=auto', '--puppet-pvp=auto', '--enemy-forms', '--puppet-carry')
+# $VoiceCache (row 490): the kit's voice cache folder (hookshot\voice-cache, outside every MANIFEST so an update keeps it);
+# the Character Select voices made once are put back from it instead of made again (~20 min). Empty: no cache (lanes).
+function Get-KitPackArgs([string]$Tool, [string]$From, [string]$Mod, [string]$VoiceCache = '') {
+    $a = @('-I', '-B', $Tool, '--romfs', $From, '--mod-dir', $Mod, '--title-rows', '--pause-tab', '--puppet-body=auto', '--puppet-liftable=auto', '--puppet-pvp=auto', '--enemy-forms', '--puppet-carry')
+    if ($VoiceCache) { $a += @('--voice-cache', $VoiceCache) }
+    return $a
 }
 
 # Row 235: the no-Python start. The puppet pack's menu files (coop_puppet.json "title_menu" and "pause_menu": larger copies

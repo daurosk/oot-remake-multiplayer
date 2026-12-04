@@ -226,7 +226,9 @@ try {
     [System.IO.File]::WriteAllBytes((Join-Path $tool 'Zeta.py'), [System.Text.Encoding]::ASCII.GetBytes("x`r`n"))
     [System.IO.File]::WriteAllBytes((Join-Path $tool '__init__.py'), [byte[]]@())
     [System.IO.File]::WriteAllBytes((Join-Path $tool 'a.pyc'), [System.Text.Encoding]::ASCII.GetBytes('no'))
-    $hash = 'b9d822a64cc6285dd1aa300d77f64ea0c86f775240885dad79ae4f2f7694f5e0'
+    [System.IO.File]::WriteAllBytes((Join-Path $tool 'v.json'), [System.Text.Encoding]::ASCII.GetBytes("{}`n"))   # (hashed too: row 489)
+    [System.IO.File]::WriteAllBytes((Join-Path $tool 'n.txt'), [System.Text.Encoding]::ASCII.GetBytes('no'))
+    $hash = '9c54e1f73bc80c39d222138a26ef6cb37eb8ec3a3a13d31b38456050d565c3bc'
     Check ((Get-PuppetToolHash $tool) -eq $hash) "the pack tool hash is build.py's [$(Get-PuppetToolHash $tool)]"
     $man = Join-Path $ph 'coop_puppet.json'
     Write-File (Join-Path $ph 'romfs\x') 'tunic'   # (the "x" the tunics below name: a complete pack)
@@ -238,12 +240,28 @@ try {
     (Get-Item (Join-Path $tool 'b_c.py')).LastWriteTimeUtc = [datetime]::UtcNow.AddHours(10)
     Check ($null -eq (Get-PuppetPackHint $man $tool)) 'the same tool, its files dated hours ahead (a zip from another time zone): nothing said'
     Check ($null -eq (Get-PuppetPackHint $man (Join-Path $ph 'no-tool'))) 'no tool folder: nothing said'
+    # Row 489: a pack whose voice step made no voices says why at each start, but is never made again for it (the hint
+    # is the remake reason: that would make it on every start).
+    Check (-not (Get-PuppetPackVoiceNote $man)) 'no characters in the pack: no voice note'
+    Write-File $man "{`"actors`": [], `"sound`": true, `"tunics`": {`"Red`": [`"x`"]}, `"tool_sha256`": `"$hash`", `"characters`": {`"mod`": `"m`", `"barslist`": {`"voices`": true, `"voices_made`": false, `"voices_why`": `"[Errno 2] No such file: voice_table.json`", `"voices_no_numpy`": false}}}"
+    Check ((Get-PuppetPackVoiceNote $man) -match '^Character Select''s characters are silent: \[Errno 2\] No such file: voice_table\.json\. Run make-puppet-pack\.cmd again') "voices not made: the note names why [$(Get-PuppetPackVoiceNote $man)]"
+    Check (-not (Get-PuppetPackHint $man $tool)) 'voices not made: no remake hint (no pack made on every start)'
+    Write-File $man "{`"actors`": [], `"characters`": {`"mod`": `"m`", `"barslist`": {`"voices`": true, `"voices_made`": false, `"voices_why`": `"numpy is not installed`", `"voices_no_numpy`": true}}}"
+    Check (-not (Get-PuppetPackVoiceNote $man)) 'no numpy (by design, C2-1): no voice note'
+    Write-File $man "{`"actors`": [], `"characters`": {`"mod`": `"m`", `"barslist`": {`"voices`": true, `"voices_made`": true}}}"
+    Check (-not (Get-PuppetPackVoiceNote $man)) 'voices made: no voice note'
+    Write-File $man "{`"actors`": [], `"sound`": true, `"tunics`": {`"Red`": [`"x`"]}, `"tool_sha256`": `"$hash`"}"   # (as before, for the checks below)
     # puppets-missing-0121: 0.13.0 rc1's pack (made with --puppet-liftable) showed no young Link of the others: made again
     # while the kit's command does not ask for lifting; and the kit's command asks for neither body nor lifting.
     Check (@(Get-KitPackArgs '' '' '') -contains '--puppet-carry') 'the kit''s pack command: --puppet-carry (row 7, puppet-carry-0121: the pose on <copy>_Carry twins)'
     # Row 342 redo P0 (forms-342-next): the marker's own flag, only for a kit whose module carries hookshot\ENEMY-FORMS.txt
     # (make_kit_hookshot.ps1, from the build's CMakeCache); never from the player's PC's settings.
     Check (@(Get-KitPackArgs '' '' '') -contains '--enemy-forms') 'the kit''s pack command: --enemy-forms (enemy forms on from 0.14.0)'
+    # Row 490: the voice cache folder only when the caller names one (hookshot-build.ps1 does; the lanes do not).
+    $vcArgs = @(Get-KitPackArgs '' '' '' 'X:\kit\hookshot\voice-cache')
+    $vcAt = [array]::IndexOf($vcArgs, '--voice-cache')
+    Check ($vcAt -ge 0 -and $vcArgs[$vcAt + 1] -eq 'X:\kit\hookshot\voice-cache') "the kit's pack command: --voice-cache <folder> when given (row 490) [$vcArgs]"
+    Check (-not (@(Get-KitPackArgs '' '' '') -contains '--voice-cache')) 'the pack command with three arguments: no --voice-cache (row 490)'
     $formsHs = Join-Path $ph 'forms-hookshot'
     New-Item -ItemType Directory -Force -Path $formsHs | Out-Null
     $env:COOP_ENEMY_FORMS_BUILT = '1'

@@ -38,6 +38,7 @@ try {
     # 1. The kit as make_kit_hookshot.ps1 stages it: the whole tool runs from it.
     $k = New-Kit; $made += $k
     Check (($k.Mods -contains 'charsel_ui.py') -and ($k.Mods -contains 'coop_menu.py') -and ($k.Mods -contains 'ui_pack.py')) 'the import walk takes charsel_ui.py, coop_menu.py and ui_pack.py'
+    Check ($k.Mods -contains 'voice_cache.py') 'the import walk takes voice_cache.py (row 490: the Character Select voices kept between updates)'
     $miss = @(Test-KitPackData $repo $k.Kit)
     Check ($miss.Count -eq 0) "every pack data file and strings file in the kit ($($miss -join ', '))"
     Check ((Invoke-Check $k.Kit) -eq 0) 'the staged tool imports, and finds every file it names, from the kit alone'
@@ -65,6 +66,14 @@ try {
     Remove-Item -LiteralPath (Join-Path $k.Tool 'strings') -Recurse -Force
     Check ((@(Test-KitPackData $repo $k.Kit) -contains 'strings\en.txt')) 'no strings: the self-check names en.txt'
     Check ((Invoke-Check $k.Kit) -ne 0) 'no strings: the staged tool fails'
+
+    # 5. Every kit 0.12.0-0.13.1 (row 489): voices.py without voice_table.json, so Character Select made no voices.
+    #    Case 1 proves the copy; here the self-check names it and the staged tool fails (voices is imported lazily).
+    $k = New-Kit; $made += $k
+    Check (Test-Path -LiteralPath (Join-Path $k.Tool 'voice_table.json')) 'the kit has voice_table.json beside voices.py'
+    Remove-Item -LiteralPath (Join-Path $k.Tool 'voice_table.json') -Force
+    Check ((@(Test-KitPackData $repo $k.Kit) -contains 'voice_table.json')) 'no voice table: the self-check names voice_table.json'
+    Check ((Invoke-Check $k.Kit) -ne 0) 'no voice table: the staged tool fails'
 } finally {
     foreach ($k in $made) { Remove-Item -LiteralPath $k.Kit -Recurse -Force -ErrorAction SilentlyContinue }
 }

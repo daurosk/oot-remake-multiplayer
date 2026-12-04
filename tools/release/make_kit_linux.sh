@@ -132,6 +132,10 @@ for f in $(printf '%s\n' "${!seen[@]}" | sort); do
         for d in "$pack/$sub/data"/*; do [[ -f $d ]] && cp -- "$d" "$kit/data/tools/puppet_pack/$sub/data/"; done
     done < <(grep -o 'os\.path\.join(HERE, *"[A-Za-z0-9_]*", *"data")' "$pack/$f" | sed 's/.*HERE, *"\([A-Za-z0-9_]*\)".*/\1/' | sort -u)
 done
+# Every top-level data file (*.json) beside the modules, byte for byte: voices.py reads voice_table.json from its own
+# folder and none of the rules above copies it (row 489: no released kit 0.12.0-0.13.1 had it, so Character Select
+# made no voices), as kit_pack.ps1's Copy-KitPack. The same set is in the pack's stale check (build.sh pack_stamp).
+for j in "$pack"/*.json; do [[ -f $j ]] && cp -- "$j" "$kit/data/tools/puppet_pack/"; done
 # Self-check (as kit_pack.ps1's Test-KitPackData): every file of every pack data folder in the repo is in the kit byte
 # for byte, and every strings/*.txt, or no kit is made.
 miss=()
@@ -141,8 +145,12 @@ for d in "$pack"/*/data/*; do
     cmp -s -- "$d" "$kit/data/tools/puppet_pack/$rel" || miss+=("$rel")
 done
 for s in "$pack"/strings/*.txt; do [[ -f $kit/data/tools/puppet_pack/strings/$(basename "$s") ]] || miss+=("strings/$(basename "$s")"); done
+for j in "$pack"/*.json; do   # voice_table.json (row 489)
+    [[ -f $j ]] || continue
+    cmp -s -- "$j" "$kit/data/tools/puppet_pack/$(basename "$j")" || miss+=("$(basename "$j")")
+done
 ((${#miss[@]} == 0)) || die "the kit misses pack data (or it differs): ${miss[*]}"
-echo "Pack data self-check: OK (every tools/puppet_pack/*/data file in the kit, byte for byte)"
+echo "Pack data self-check: OK (every tools/puppet_pack/*/data file and top-level *.json in the kit, byte for byte)"
 text "$repo/docs/setup-linux.md" "$kit/data/docs/SETUP-LINUX.md"
 text "$repo/docs/known-issues.md" "$kit/data/docs/KNOWN-ISSUES.md"
 cp -- "$repo/LICENSE" "$kit/data/licenses/oot-remake-multiplayer-GPL-3.0.txt"

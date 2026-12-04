@@ -96,6 +96,8 @@ if ($longest.Length -gt 259) {
 
 Write-Host "Building the puppet packs into $loadDir ..."
 # --enemy-forms: enemy forms are on from 0.14.0 (kit-paths.ps1 Get-KitPackArgs has it too).
-& $exe @pre -I $tool --romfs $Romfs --user-dir $user --enemy-forms
+# --voice-cache (row 490): the Character Select voices made once are kept in hookshot\voice-cache (no MANIFEST names it,
+# so an update keeps it) and put back instead of made again.
+& $exe @pre -I $tool --romfs $Romfs --user-dir $user --enemy-forms --voice-cache (Join-Path $kit 'hookshot\voice-cache')
 if ($LASTEXITCODE -ne 0) { Write-Host "The pack build failed ($LASTEXITCODE)."; exit 1 }
 Write-Host 'Done. Start Host.bat or Join.bat; the emulator log shows "LayeredFS patches applied" when it loads the game.'

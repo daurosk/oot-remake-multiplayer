@@ -33,12 +33,13 @@ import shutil
 import struct
 import sys
 import tempfile
+import time
 
 if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     __package__ = "puppet_pack"  # noqa: A001
 
-from . import ainb, asb_carry, bfres, byml, longpath, native_copy, charsel_ui, coop_menu, coop_talk, dumpcheck, dungeon_rooms, enemy_forms, form_icons, form_swap_ui, hud, look_cap, look_items, look_live, look_metal, map_captures, map_icons, msbt, nup, pause_menu, rstb, sarc, skin, talk_marks, title_menu, tunic, tunic_extra, ui_pack, zs  # noqa: E402
+from . import ainb, asb_carry, bfres, byml, longpath, native_copy, charsel_ui, coop_menu, coop_talk, dumpcheck, dungeon_rooms, enemy_forms, form_icons, form_swap_ui, hud, look_cap, look_items, look_live, look_metal, map_captures, map_icons, msbt, nup, pause_menu, rstb, sarc, skin, talk_marks, title_menu, tunic, tunic_extra, ui_pack, voice_cache, zs  # noqa: E402
 
 TITLE_ID = "0400486024DEC000"
 DEFAULT_MOD_NAME = "coop-puppet"
@@ -620,13 +621,28 @@ def puppet_sound_list(variant):
     return f"CoopPuppet_{variant}"
 
 
-def character_voices(characters, romfs, dicts, log=print, game=None):
+VOICE_LEVEL = 16   # the zstd level of the written voice archives (recompress's own default)
+
+
+def voice_compress_tag(dicts, like):
+    """What the written .bars.zs bytes depend on besides the archive: the dictionary recompress picks for them (the
+    one the game's Player_Child.bars.zs was made with) and the level. Part of the voice cache's key (row 490,
+    review-0140-m note 1)."""
+    did = zs.frame_dict_id(like) if like else 0
+    name = next((n for n, d in dicts.by_name.items() if d.dict_id() == did), None) if did else None
+    return f"{name or '-'}:{VOICE_LEVEL}"
+
+
+def character_voices(characters, romfs, dicts, log=print, game=None, voice_cache_dir=None):
     """The mod's BarslistPack for the game's version: {"rel": its path, "sha256": of the mod's file, "doc": the mod's
     lists with CoopPuppet_<Age> added, "lists": the names in it} when it has a voice list, else the first two only
     (the manifest records them, so the kit sees the file change). None when the mod has none or it cannot be read.
     `game`: the game's files as a hud reader (default: the folder `romfs`); a kit's pack is made from the player's
     .nup, which a .nup build extracts no sound file of: these were read from that folder, so a kit never had the
-    characters' voices (nup-parity-0140)."""
+    characters' voices (nup-parity-0140).
+    `voice_cache_dir`: the kit's voice cache (`--voice-cache`, voice_cache.py, row 490): a voice set kept there for
+    exactly these characters, voice code and game files is put back instead of made (the answer's "cache_entry"),
+    else the voices are made and the answer's "cache" says what to keep (build() stores it once they are written)."""
     game_files = game if game is not None else hud.DirReader(romfs)
     for r in sorted(game_files.glob(BARSLIST_GLOB)):
         mine = os.path.join(characters["dir"], "romfs", r)
@@ -660,19 +676,51 @@ def character_voices(characters, romfs, dicts, log=print, game=None):
         # silent archive, never Link's clips. Link's own models keep the game's Player_<Age> list (no V list).
         from . import voices
         names = characters.get("names") or {}
-        made, why = None, None
-        try:
-            made = voices.build(voices.RomfsFiles(romfs, dicts, game_files), names, log=log)
-        except (ImportError, OSError, ValueError, KeyError, IndexError, struct.error) as e:
-            why = str(e)
-            log(f"characters: no voices made ({e})")
+        made, why, no_numpy, entry, cache = None, None, False, None, None
+        romfs_files = voices.RomfsFiles(romfs, dicts, game_files)
+        if voice_cache_dir:
+            # (the key's parts; an error here only turns the cache off for this make)
+            try:
+                like = romfs_files._read(f"{voices.RESOURCE}/Player_Child.bars.zs")
+                cache = {"dir": voice_cache_dir, "names": names, "sources": voice_cache.sources_hash(),
+                         "dict_sha": hashlib.sha256(read(os.path.join(romfs, "Pack", "ZsDic.pack.zs"))).hexdigest(),
+                         "compress": voice_compress_tag(dicts, like)}
+                entry, reason = voice_cache.lookup(cache["dir"], names, cache["sources"], cache["dict_sha"],
+                                                   cache["compress"], romfs_files, log)
+            except Exception as e:
+                cache, reason = None, f"the kept files could not be read ({e})"
+            if entry is None:
+                log(f"voices: made now: {reason}")
+        if entry is not None:
+            made = {"lists": {v: {int(n): a for n, a in entry["lists"][v].items()} for v in VARIANTS},
+                    "files": {}, "clips": []}
+        else:
+            recording = voice_cache.Recording(romfs_files) if cache else None
+            t0 = time.monotonic()
+            try:
+                made = voices.build(recording or romfs_files, names, log=log)
+            except ImportError as e:   # no numpy: by design the pack is still made, characters silent (C2-1)
+                why, no_numpy = str(e), True
+                log(f"characters: no voices made ({e})")
+            except (OSError, ValueError, KeyError, IndexError, struct.error) as e:
+                # row 489: every kit 0.12.0-0.13.1 lacked voice_table.json and this one quiet line hid it. The pack
+                # is still made (silent archive below), but loudly, and coop_puppet.json says why (the pack hint).
+                why = str(e)
+                log(f"WARNING: characters: no voices made, Character Select's characters will be silent ({e})")
+            if made:
+                seconds = time.monotonic() - t0
+                log(f"voices: made in {int(seconds // 60)} min {int(seconds % 60)} s")
+                if cache:   # (never kept when no voice was made: a later numpy install makes real voices)
+                    cache.update(inputs=recording.inputs, lists=made["lists"], made=set(made["files"]),
+                                 seconds=seconds)
+            cache = cache if made else None
         files = dict(made["files"]) if made else {}
         if made:
             for v in VARIANTS:
                 for number, archive in made["lists"][v].items():
                     lists[voice_list(v, number)] = voices.list_entry(base[f"Player_{v}"], archive)
-            log(f"characters: voices made for {len(made['lists']['Child'])} characters "
-                f"({len(made['files'])} files)")
+            log(f"characters: voices {'kept' if entry else 'made'} for {len(made['lists']['Child'])} characters "
+                f"({len(entry['files']) if entry else len(made['files'])} files)")
         try:
             table = voices.load_table()
         except (OSError, ValueError) as e:
@@ -711,7 +759,9 @@ def character_voices(characters, romfs, dicts, log=print, game=None):
                     v = "Child" if k.startswith("Player_Child_") else "Adult"
                     lists[k] = voices.list_entry(base[f"Player_{v}"], quiet["archives"][v])
                 log(f"characters: no voice for {', '.join(who)} ({reason}): they are silent")
-        return {**found, "doc": doc, "lists": set(lists), "made": made, "files": files}
+        return {**found, "doc": doc, "lists": set(lists), "made": made, "files": files, "why": why, "no_numpy": no_numpy,
+                "cache_entry": entry, "cache": cache if not entry else None,
+                "voice_cache": "off" if not voice_cache_dir else "hit" if entry else "failed"}
     return None
 
 
@@ -1984,11 +2034,12 @@ def upsert_rows(rows, new_rows):
 
 
 def tool_hash(folder=None):
-    """One SHA-256 for the tool's own *.py files (this folder, not tests/), so the kit can tell a
-    pack made by another version of the tool (play.ps1, Get-PuppetPackHint, computes the same):
+    """One SHA-256 for the tool's own *.py and *.json files (this folder, not tests/; the *.json is
+    voice_table.json, row 489), so the kit can tell a pack made by another version of the tool or its
+    data (play.ps1, Get-PuppetPackHint, lanes.py and build.sh's pack_stamp take the same files):
     sha256 over "<name>:<sha256 of the file's bytes>\\n" for each file, names in ordinal order."""
     folder = folder or os.path.dirname(os.path.abspath(__file__))
-    names = sorted((n for n in os.listdir(folder) if n.lower().endswith(".py")
+    names = sorted((n for n in os.listdir(folder) if n.lower().endswith((".py", ".json"))
                     and os.path.isfile(os.path.join(folder, n))), key=lambda n: n.encode("utf-8"))
     text = "".join(f"{n}:{hashlib.sha256(read(os.path.join(folder, n))).hexdigest()}\n" for n in names)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
@@ -3105,9 +3156,11 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
           look_copies=look_items.COPIES, perception=True, blade_copies=look_items.BLADE_COPIES,
           skins=(), test_skin=None, game_has=None, game_read=None, game_reader=None, skin_effects=False, body=False, liftable=False,
           pvp=False, characters=None, charsel_native=False, cloth=True, effects=True, carry=False,
-          enemy_forms_on=False):
+          enemy_forms_on=False, voice_cache_dir=None):
     """`game_reader`: the game as a hud reader (hud.NupReader for a .nup build, whose extracted `romfs` holds no sound
     file): the Character Select voices' game files are read through it (character_voices).
+    `voice_cache_dir`: the kit's voice cache folder (`--voice-cache`, voice_cache.py, row 490; None: no cache, the
+    voices are made on every make as before).
     `enemy_forms_on`: the enemy forms' actors (`--enemy-forms`, enemy_forms.py, row 342; on in the kit: its pack
     is made with `--enemy-forms`, kit-paths.ps1 Get-KitPackArgs; False only for a hand-built pack without it).
     `cloth`: each puppet has a cloth Physics of its own (add_cloth, row 313; `--no-cloth`: the pack before).
@@ -3333,7 +3386,7 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
              for q in ((False, True) if seen_by else (False,))]
     # The Character Select mod's voices: each puppet its own sound list (character_voices; none: as before). The
     # --sound-user test switch names one for all.
-    voices = (character_voices(characters, romfs, dicts, log, game=game_reader)
+    voices = (character_voices(characters, romfs, dicts, log, game=game_reader, voice_cache_dir=voice_cache_dir)
               if characters and sound and not sound_user else None)
     voiced = voices if voices and "lists" in voices else None
     sound_lists = {}   # puppet -> the sound list its row names (the module says it when the puppet is made)
@@ -3889,16 +3942,33 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
         key = strip_zs(voiced["rel"])
         table.set(key, max(table.get(key) or 0, ((len(data) + 0x1F) & ~0x1F) + PACK_SIZE_MARGIN))
         log(f"wrote {voiced['rel']} ({characters['mod']}'s with {', '.join(puppet_sound_list(v) for v in VARIANTS)})")
+        if voiced.get("cache_entry"):
+            # Row 490: the voice set kept from before (voice_cache.py), hard-linked back into the pack.
+            for r, size in voice_cache.place(voiced["cache_entry"], out_romfs):
+                table.add_new(r, ((size + 0x1F) & ~0x1F) + PACK_SIZE_MARGIN)
+            log(f"put back {len(voiced['cache_entry']['files'])} voice files")
         if voiced.get("files"):
             from . import voices as voice_files   # not "voices": build() has a local of that name
             like = game_raw(f"{voice_files.RESOURCE}/Player_Child.bars.zs")
+            cache, written = voiced.get("cache"), []
             for r, data in sorted(voiced["files"].items()):
                 if r.endswith(".bars"):
-                    write(os.path.join(out_romfs, r + ".zs"), recompress(dicts, like, data))
+                    path = os.path.join(out_romfs, r + ".zs")
+                    write(path, recompress(dicts, like, data, level=VOICE_LEVEL))
                     table.add_new(r, ((len(data) + 0x1F) & ~0x1F) + PACK_SIZE_MARGIN)
+                    if cache and r in cache["made"]:
+                        written.append((r + ".zs", path, len(data)))
                 else:
-                    write(os.path.join(out_romfs, r), data)
+                    path = os.path.join(out_romfs, r)
+                    write(path, data)
+                    if cache and r in cache["made"]:
+                        written.append((r, path, None))
             log(f"wrote {len(voiced['files'])} voice files")
+            if cache:   # (kept right after they are written: a later failing step no longer loses them)
+                kept = voice_cache.store(cache["dir"], cache["names"], cache["sources"], cache["dict_sha"],
+                                         cache["compress"], cache["inputs"], cache["lists"], written,
+                                         cache["seconds"], log)
+                voiced["voice_cache"] = "stored" if kept else "failed"
     tag_file = pvp_cursor_tags(romfs, dicts, table, [r["__RowId"] for r in new_ai], log)
     for path, new in ((ai_path, ai_new), (gai_path, gai_new), *((tag_file,) if tag_file else ()),
                       (rs_path, table.dumps())):
@@ -3934,7 +4004,15 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
                         # row 285: per variant, the mod's AnimationParams its puppets took (retargeted clips), as the
                         # log's "the Player_<v> puppets take ...'s <path> (retargeted clips)" lines; a test reads it
                         "animation_params": {v: sorted(p) for v, p in sorted(mod_anims.items()) if p},
-                        **({"barslist": {"file": voices["rel"], "sha256": voices["sha256"], "voices": bool(voiced)}}
+                        **({"barslist": {"file": voices["rel"], "sha256": voices["sha256"], "voices": bool(voiced),
+                                         # row 489: did the voice step make the characters' voices, and if not why
+                                         # (the kit's pack hint names it unless it is the by-design no-numpy case)
+                                         **({"voices_made": bool(voiced["made"]),
+                                             **({} if voiced["made"] else {"voices_why": voiced.get("why") or "",
+                                                                           "voices_no_numpy": bool(voiced.get("no_numpy"))})}
+                                            if voiced else {}),
+                                         # row 490: hit | stored | failed | off (no --voice-cache)
+                                         "voice_cache": voiced.get("voice_cache", "off") if voiced else "off"}}
                            if voices else {})} if characters else None),
         "test_tunic": test_tunic,
         "sound": sound,
@@ -4047,6 +4125,10 @@ def main(argv=None):
                          "LiftableRef, so Link can lift and carry it as Ruto; adult puppets never. "
                          "'--puppet-liftable auto' (the kit's pack, row 317): the same, or no lifting (a note) when "
                          "the romfs lacks Ruto's pieces; the kit's pack passes it")
+    ap.add_argument("--voice-cache", metavar="DIR",
+                    help="row 490: keep the Character Select voices in DIR and put them back while the voice code, the "
+                         "characters and the game's sound files are the same (the kit passes <kit>/hookshot/voice-cache; "
+                         "without it the voices are made on every pack make)")
     ap.add_argument("--enemy-forms", action="store_true",
                     help="row 342: the enemy forms' actors (enemy_forms.FORMS, CoopForm_<Enemy>: the enemy's own pack "
                          "with its fight planner left out and the player's affiliation). The kit's pack "
@@ -4189,7 +4271,7 @@ def _main_build_run(a, romfs, hud_reader, mod_dir, heaps, skins):
               game_has=(lambda path: _reader_has(hud_reader, path)) if hud_reader is not None else None,
               game_read=hud_reader.read if hud_reader is not None else None, game_reader=hud_reader,
               body=a.puppet_body, cloth=not a.no_cloth, liftable=a.puppet_liftable, pvp=a.puppet_pvp, carry=a.puppet_carry,
-              enemy_forms_on=a.enemy_forms,
+              enemy_forms_on=a.enemy_forms, voice_cache_dir=a.voice_cache,
               characters=None if a.no_characters else find_characters(mod_dir),
               charsel_native=charsel_native_wanted(mod_dir))
     except BuildError as e:

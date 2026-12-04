@@ -1444,11 +1444,13 @@ class BuildPackTest(unittest.TestCase):
         # The same files and hash as launch_test.ps1 (Get-PuppetToolHash): both sides agree.
         d = tempfile.mkdtemp(prefix="puppet_pack_hash_")
         try:
-            for name, data in (("b_c.py", b"print(1)\n"), ("Zeta.py", b"x\r\n"), ("__init__.py", b""), ("a.pyc", b"no")):
+            # (v.json: the data files beside the modules, voice_table.json, are hashed too: row 489)
+            for name, data in (("b_c.py", b"print(1)\n"), ("Zeta.py", b"x\r\n"), ("__init__.py", b""), ("a.pyc", b"no"),
+                               ("v.json", b"{}\n"), ("n.txt", b"no")):
                 with open(os.path.join(d, name), "wb") as f:
                     f.write(data)
             os.mkdir(os.path.join(d, "tests"))
-            self.assertEqual(build.tool_hash(d), "b9d822a64cc6285dd1aa300d77f64ea0c86f775240885dad79ae4f2f7694f5e0")
+            self.assertEqual(build.tool_hash(d), "9c54e1f73bc80c39d222138a26ef6cb37eb8ec3a3a13d31b38456050d565c3bc")
         finally:
             shutil.rmtree(d, ignore_errors=True)
         self.assertEqual(len(build.tool_hash()), 64)  # the tool's own folder
@@ -4836,7 +4838,14 @@ class FullBuildTest(unittest.TestCase):
         self.assertEqual(set(m["sound_lists"]), {a["actor"] for a in m["actors"]})
         with open(mod_file, "rb") as f:
             sha = hashlib.sha256(f.read()).hexdigest()
-        self.assertEqual(m["characters"]["barslist"], {"file": rel_list, "sha256": sha, "voices": True})
+        # (row 489: voices_made says whether the voice step made them; without numpy it did not, by design;
+        # row 490: no --voice-cache -> voice_cache "off")
+        self.assertEqual(m["characters"]["barslist"], {"file": rel_list, "sha256": sha, "voices": True,
+                                                       "voices_made": voices.np is not None,
+                                                       **({} if voices.np is not None else
+                                                          {"voices_why": "numpy is not installed",
+                                                           "voices_no_numpy": True}),
+                                                       "voice_cache": "off"})
         table = rstb.Rstb.loads(d.decompress(build.read(os.path.join(
             mod, "romfs", "System/Resource/ResourceSizeTable.Product.999.Test.rsizetable.zs"))))
         self.assertGreaterEqual(table.get(rel_list[:-3]), len(byml.dumps({"BarslistTable": out})))
@@ -4994,10 +5003,32 @@ class FullBuildTest(unittest.TestCase):
             self.assertIn("they are silent", line[0])
             self.assertTrue(os.path.isfile(os.path.join(pack, "romfs", "Sound", "Resource", "Stream",
                                                         "V9zPlAdult_Wait_01.bwav")))
+            # row 489: coop_puppet.json says the voices were not made and why (the kit's pack hint reads it)
+            bars = m["characters"]["barslist"]
+            self.assertIs(bars["voices_made"], False)
+            self.assertIn(why, bars["voices_why"])
+            return m, said
 
         with mock.patch.object(voices, "np", None):
-            run("Saria", "numpy is not installed", "nonumpy")
-        run("Made_Up_New", "Made_Up_New (#7) is not in voice_table.json", "newrow")
+            m, said = run("Saria", "numpy is not installed", "nonumpy")
+        # no numpy is by design (C2-1): the old quiet line, no WARNING, and the pack hint keeps quiet about it
+        self.assertIs(m["characters"]["barslist"]["voices_no_numpy"], True)
+        self.assertFalse([x for x in said if x.startswith("WARNING:")], said)
+        m, said = run("Made_Up_New", "Made_Up_New (#7) is not in voice_table.json", "newrow")
+        self.assertIs(m["characters"]["barslist"]["voices_no_numpy"], False)
+        # row 489: every kit 0.12.0-0.13.1 shipped without voice_table.json. The pack is still made (silent archive),
+        # but the log says it with a WARNING line and the manifest names the file.
+        gone = os.path.join(self.dir, "no_such_folder", "voice_table.json")
+        # (only voices.build's read fails: the later Link lookup reads the real table, so run()'s Link checks hold)
+        with mock.patch.object(voices, "np", voices.np or object()), \
+                mock.patch.object(voices, "load_table", side_effect=[
+                    FileNotFoundError(2, "No such file or directory", gone), voices.load_table()]):
+            m, said = run("Malon", "voice_table.json", "notable")
+        warn = [x for x in said if x.startswith("WARNING:")]
+        self.assertEqual(len(warn), 1, said)
+        self.assertIn("will be silent", warn[0])
+        self.assertIn("voice_table.json", warn[0])
+        self.assertIs(m["characters"]["barslist"]["voices_no_numpy"], False)
         if voices.np is None:
             self.skipTest("numpy is not installed")
         with mock.patch.object(voices.vm, "check", side_effect=ValueError("Saria: keeps Link's voice")):
@@ -5012,11 +5043,9 @@ class FullBuildTest(unittest.TestCase):
         # every kit's puppets kept the player's sound list (no character voices). They are read from the .nup now.
         self.build_character_voices_made(from_nup=True)
 
-    def build_character_voices_made(self, from_nup):
-        # The whole pack build with voices made (voices.build stands in with made-up files): every made archive and
-        # stream file is written, each list names its own archive first. Regression: build() once imported the
-        # voices module over its own local "voices" dict, so every pack whose voices were made stopped with a
-        # TypeError while writing them.
+    def voice_mod(self, name="mods_made"):
+        """The romfs with Link's voices and a Character Select mod with Saria (#7) in mods/<name>.
+        -> (dictionaries, mods folder, BarslistPack rel)."""
         plain = zstandard.ZstdCompressor()
         rel_list = "Sound/ResourceListPack/BarslistPack.Product.111.byml.zs"
         game = {"BarslistTable": {
@@ -5028,7 +5057,7 @@ class FullBuildTest(unittest.TestCase):
             f.write(plain.compress(byml.dumps(game)))
         self.write_link_voices(plain)
         d = zs.Dicts.from_romfs(self.romfs)
-        mods = os.path.join(self.dir, "mods_made")
+        mods = os.path.join(self.dir, name)
         cs = os.path.join(mods, "OoT Character Select")
         romfs = os.path.join(cs, "romfs")
         os.makedirs(os.path.join(romfs, "Model"))
@@ -5047,6 +5076,89 @@ class FullBuildTest(unittest.TestCase):
                                                                 "Player_Adult.bars"]}
         with open(os.path.join(romfs, rel_list), "wb") as f:
             f.write(plain.compress(byml.dumps(theirs)))
+        return d, mods, rel_list
+
+    def test_build_character_voices_cached(self):
+        # Row 490 (reports/design-voice-cache.md): with --voice-cache the voices made once are kept and put back into
+        # the next pack byte for byte (voices.build not called, numpy not needed), until a game file they were made
+        # from changes. A make whose voices fail keeps nothing.
+        d, mods, rel_list = self.voice_mod("mods_cached")
+        res, stream = voices.RESOURCE, voices.STREAM
+        archive = voices.bwav.bars_build([])
+        made = {"files": {f"{res}/CoopVoice_{v}_Custom_Saria.bars": archive for v in build.VARIANTS},
+                "lists": {v: {7: f"CoopVoice_{v}_Custom_Saria.bars"} for v in build.VARIANTS}}
+        made["files"][f"{stream}/V0aPlAdult_Wait_01.bwav"] = b"made up stream"
+        kept = [f"{res}/CoopVoice_{v}_Custom_Saria.bars.zs" for v in build.VARIANTS] + [
+            f"{stream}/V0aPlAdult_Wait_01.bwav"]
+        sizes = "System/Resource/ResourceSizeTable.Product.999.Test.rsizetable.zs"
+        cache = os.path.join(self.dir, "voice-cache")
+
+        def fake_build(files, names, log=print):
+            self.assertIsNotNone(files.bars(f"{res}/Player_Adult.bars"))   # (read: an input of the set)
+            self.assertIsNone(files.stream(f"{stream}/Not_In_The_Game.bwav"))
+            return made
+
+        def run(tag, cache_dir=cache):
+            pack, said = os.path.join(mods, tag), []
+            m = build.build(self.romfs, pack, log=said.append, look_copies=0, voice_cache_dir=cache_dir,
+                            characters=build.find_characters(pack, log=lambda *_: None))
+            return os.path.join(pack, "romfs"), said, m
+
+        def lists(out):
+            return byml.loads(d.decompress(build.read(os.path.join(out, rel_list))))["BarslistTable"]
+
+        def size_table(out):
+            return rstb.Rstb.loads(d.decompress(build.read(os.path.join(out, sizes))))
+
+        with mock.patch.object(voices, "build", side_effect=fake_build):
+            out1, said, m = run("pack")
+        self.assertIn("voices: made now: none kept yet", said)
+        self.assertTrue(any(x.startswith("voices: made in ") for x in said), said)
+        self.assertTrue(any(x.startswith("voices: kept for the next update (3 files") for x in said), said)
+        self.assertEqual(m["characters"]["barslist"]["voice_cache"], "stored")
+
+        with mock.patch.object(voices, "build", side_effect=AssertionError("made again")),                 mock.patch.object(voices, "np", None):
+            out2, said, m = run("pack2")
+        self.assertTrue(any(x.startswith("voices: kept from before, not made again (3 files; ") for x in said), said)
+        self.assertIn("put back 3 voice files", said)
+        self.assertFalse([x for x in said if "no voice for" in x], said)
+        self.assertEqual(m["characters"]["barslist"]["voice_cache"], "hit")
+        self.assertTrue(m["characters"]["barslist"]["voices"])
+        for rel in kept:
+            self.assertEqual(build.read(os.path.join(out2, rel)), build.read(os.path.join(out1, rel)), rel)
+        self.assertEqual(lists(out2), lists(out1))
+        for v in build.VARIANTS:
+            self.assertEqual(lists(out2)[f"Player_{v}_V07"]["Bars"][0], f"CoopVoice_{v}_Custom_Saria.bars")
+            r = f"{res}/CoopVoice_{v}_Custom_Saria.bars"
+            self.assertEqual(size_table(out2).get(r), size_table(out1).get(r))
+            self.assertIsNotNone(size_table(out2).get(r))
+
+        # A game file the set was made from changes (here: the same archive, packed again): made again.
+        p = os.path.join(self.romfs, *f"{res}/Player_Adult.bars.zs".split("/"))
+        raw = build.read(p)
+        with open(p, "wb") as f:
+            f.write(zstandard.ZstdCompressor(level=1, write_content_size=False).compress(d.decompress(raw)))
+        self.assertNotEqual(build.read(p), raw)
+        with mock.patch.object(voices, "build", side_effect=fake_build) as again:
+            _, said, m = run("pack3")
+        self.assertEqual(again.call_count, 1)
+        self.assertIn(f"voices: made now: the game's sound files changed ({res}/Player_Adult.bars.zs)", said)
+        self.assertEqual(m["characters"]["barslist"]["voice_cache"], "stored")
+
+        # No voice made (no numpy): nothing kept, the characters silent as before.
+        other = os.path.join(self.dir, "voice-cache-2")
+        with mock.patch.object(voices, "np", None):
+            _, said, m = run("pack4", other)
+        self.assertEqual(m["characters"]["barslist"]["voice_cache"], "failed")
+        self.assertFalse(os.path.isdir(other) and [n for n in os.listdir(other) if not n.startswith(".")])
+        self.assertTrue(any("no voice for Saria" in x for x in said), said)
+
+    def build_character_voices_made(self, from_nup):
+        # The whole pack build with voices made (voices.build stands in with made-up files): every made archive and
+        # stream file is written, each list names its own archive first. Regression: build() once imported the
+        # voices module over its own local "voices" dict, so every pack whose voices were made stopped with a
+        # TypeError while writing them.
+        d, mods, rel_list = self.voice_mod()
         res, stream = voices.RESOURCE, voices.STREAM
         archive = voices.bwav.bars_build([])
         made = {"files": {f"{res}/CoopVoice_{v}_Custom_Saria.bars": archive for v in build.VARIANTS},

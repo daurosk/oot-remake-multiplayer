@@ -3725,3 +3725,81 @@ TEST_CASE("world: a made token's key write the game refuses is tried again (revi
         CHECK(game.writes == 1);
     }
 }
+
+// ------------------------------------------------- randomizer gold twins (row 484)
+
+namespace {
+
+// OOTRR v0.9.0 pot_slice/twin.rs KINDS (13 kinds) + SUFFIX "_Gold".
+constexpr std::array<const char*, 13> kTwins{
+    "Obj_Pot_A_01_Gold",       "Obj_Pot_A_02_Gold",       "Obj_Pot_A_03_Gold",
+    "Obj_Pot_A_04_Gold",       "Obj_Pot_A_05_Gold",       "Obj_Pot_A_06_Gold",
+    "Obj_Pot_A_07_Gold",       "Obj_Pot_A_08_Gold",       "Obj_BrokenBox_A_01_Gold",
+    "Obj_BrokenBox_A_03_Gold", "Obj_Kokiri_Beehive_A_01_Gold", "Obj_LiftRock_A_01_Gold",
+    "Obj_Plant_Grass_A_01_Gold",
+};
+
+} // namespace
+
+TEST_CASE("rando twins: a gold twin is each game's own, never a shared world object") {
+    for (const char* name : kTwins) {
+        CAPTURE(name);
+        CHECK(CoopWorld::IsGoldTwin(name));
+        CHECK_FALSE(CoopWorld::IsBreakable(name));
+        CHECK_FALSE(CoopWorld::IsWorldObject(name));
+        CHECK_FALSE(CoopObjects::IsShared(name));
+        CHECK_FALSE(CoopWorld::IsMovable(name));
+        CHECK_FALSE(CoopWorld::IsFaller(name));
+        CHECK_FALSE(CoopWorld::IsRoller(name));
+        CHECK_FALSE(CoopWorld::IsGrassActor(name));
+        CHECK_FALSE(CoopWorld::IsShifter(name));
+        CHECK_FALSE(CoopWorld::IsLyingKey(name));
+    }
+    for (const char* name : {"Obj_Pot_A_01", "Obj_Plant_Grass_A_01", "Obj_Kokiri_Beehive_A_01", "Obj_Token_Gold",
+                             "Enemy_Skulltula_Gold", "Obj_Rupee_Gold", "_Gold", "Obj_Pot_A_01_Gold_Respawn"}) {
+        CAPTURE(name);
+        CHECK_FALSE(CoopWorld::IsGoldTwin(name));
+    }
+    // The base breakables stay shared as before.
+    CHECK(CoopWorld::IsBreakable("Obj_Pot_A_01"));
+    CHECK(CoopWorld::IsGrassActor("Obj_Plant_Grass_A_01"));
+    CHECK(CoopObjects::IsShared("Obj_LiftRock_A_01"));
+}
+
+TEST_CASE("rando twins: a replayed break never deletes a gold twin, a plain pot beside it still goes") {
+    WorldSync w;
+    // The server replays the scene's breaks on entry, before this game has seen the respawned twin.
+    w.Receive(BreakOf(0x484));
+    w.Receive(BreakOf(0x485));
+    const std::vector<Seen> seen{Thing(0x200, 0x484, 1, "Obj_Pot_A_01_Gold"),
+                                 Thing(0x210, 0x485, 1, "Obj_Pot_A_01")};
+    bool said = false;
+    for (std::uint64_t t = 1000; t < 9000; t += 100) {
+        const auto out = Walk(w, t * kMs, seen);
+        for (const std::string& note : out.notes) {
+            CHECK(note.find("0000000000000484") == std::string::npos);  // no line at all of the twin
+            if (note.find("gold twins here") != std::string::npos) {
+                CHECK_FALSE(said);  // once a scene
+                said = true;
+            }
+        }
+        const auto removes = w.Removes();
+        CHECK(std::find(removes.begin(), removes.end(), std::uint64_t{0x200}) == removes.end());
+    }
+    CHECK(said);
+    CHECK(w.Count() == 1);  // only the plain pot is tracked
+    const auto removes = w.Removes();
+    CHECK(std::find(removes.begin(), removes.end(), std::uint64_t{0x210}) != removes.end());  // no regression
+}
+
+TEST_CASE("rando twins: our gold twin broken here sends nothing") {
+    WorldSync w;
+    Walk(w, 1000 * kMs, {Thing(0x200, 0x484, 1, "Obj_Pot_A_01_Gold")});
+    Walk(w, 2000 * kMs, {Thing(0x200, 0x484, 1, "Obj_Pot_A_01_Gold")});
+    for (std::uint64_t t = 2100; t < 9000; t += 100) {
+        const auto out = Walk(w, t * kMs, t < 2500 ? std::vector<Seen>{Thing(0x200, 0x484, 0, "Obj_Pot_A_01_Gold")}
+                                                   : std::vector<Seen>{});
+        CHECK(out.send.empty());
+    }
+    CHECK_FALSE(w.Broken(0x484));
+}

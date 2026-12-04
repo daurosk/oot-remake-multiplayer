@@ -3365,6 +3365,67 @@ std::optional<float> Director::Frame(Guest& guest, std::uint64_t controller) {
     return frame;
 }
 
+// design-forms-487 P1: main+0x815660's read of slot 0 (addr::kSlotPlayer's note), never a write or a call.
+Director::FinishedRead Director::CommandFinished(Guest& guest, std::uint64_t main_base, std::uint64_t controller) {
+    constexpr std::uint64_t kSlotStride = 0x48;
+    FinishedRead r;
+    std::int32_t count = 0;
+    std::uint64_t slots = 0, slot0 = 0, player = 0, cur = 0;
+    if (controller == 0 || !ReadValue(guest, controller + addr::kSlotCount, count) || count <= 0 ||
+        !ReadValue(guest, controller + addr::kSlots, slots) || slots == 0 ||
+        !ReadValue(guest, slots + kSlotStride * 0, slot0) || slot0 == 0 ||
+        !ReadValue(guest, slot0 + addr::kSlotPlayer, player) || player == 0 ||
+        !ReadValue(guest, player + addr::kPlayerCurrent, cur)) {
+        return r;
+    }
+    r.player = true;
+    if (cur == 0) {
+        r.finished = true;
+        return r;
+    }
+    std::int8_t sel = 0;
+    if (!ReadValue(guest, player + addr::kPlayerSelect, sel)) {
+        return r;
+    }
+    r.sel = sel;
+    if (sel < 0) {
+        r.finished = true;
+        return r;
+    }
+    if (sel > 3) {
+        return r;  // (the game reads the base entry then: not followed)
+    }
+    const std::uint64_t at = 8 * static_cast<std::uint64_t>(sel);
+    std::uint64_t node = 0, state = 0;
+    if (!ReadValue(guest, player + addr::kPlayerNodes + at, node)) {
+        return r;
+    }
+    if (node == 0) {
+        r.finished = true;
+        return r;
+    }
+    r.cur_same = node == cur;
+    std::uint64_t vtable = 0, fn = 0, fn_default = 0;
+    if (ReadValue(guest, node, vtable) && vtable != 0 && ReadValue(guest, vtable + addr::kNodeFinishedFn, fn) &&
+        main_base != 0 && ReadValue(guest, main_base + addr::kDefaultFinishedFnSlot, fn_default)) {
+        r.node_default = fn != 0 && fn == fn_default;
+    }
+    if (!r.cur_same) {
+        r.finished = false;  // a blend from the command before still runs (main+0x814cf0): not finished yet
+        return r;
+    }
+    if (!r.node_default || !ReadValue(guest, player + addr::kPlayerStates + at, state) || state == 0) {
+        return r;
+    }
+    std::uint8_t flag = 0;
+    if (!ReadValue(guest, state + addr::kStateFinished, flag)) {
+        return r;
+    }
+    r.flag = flag;
+    r.finished = (flag & 1) != 0;
+    return r;
+}
+
 std::optional<std::string> Director::Playing(Guest& guest, std::uint64_t controller, std::int32_t index) {
     constexpr std::uint64_t kSlotStride = 0x48;  // (coop_puppet.h, Animation: 0x48 bytes each, the first 8 the slot)
     std::int32_t count = 0;

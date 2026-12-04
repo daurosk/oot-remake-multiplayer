@@ -222,6 +222,13 @@ public:
         float max_m = 0;
     };
     const Gap& GapNow() const { return gap_; }
+    // design-forms-487 P0 (row 488, read only, for the "form loco: DRIFT" line): an actor's entity bodies with their
+    // masks and pending state as the node reads them (Entities), and our Link's controller move state s32 [m+0x58]
+    // (StateNow; 2 = Free). Nothing is written or called.
+    static std::vector<EntityOff::Body> BodiesOf(CoopPuppet::Guest& guest, std::uint64_t actor) {
+        return Entities(guest, actor);
+    }
+    std::optional<std::int32_t> LinkState(CoopPuppet::Guest& guest) const { return StateNow(guest); }
 
 private:
     enum class Pending : std::uint8_t { none, malloc, call };

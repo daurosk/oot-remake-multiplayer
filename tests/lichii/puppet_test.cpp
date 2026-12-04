@@ -6551,3 +6551,100 @@ TEST_CASE("form damage D3: HideFormed hides a formed player's _Pvp bodies too, t
     CHECK(input.targets[3].show == Show::show);
     CHECK(TargetDrawn(input.targets[3]));
 }
+
+// design-forms-487 P1: Director::CommandFinished reads main+0x815660's answer for slot 0 (coop_puppet.h addr notes).
+namespace {
+struct FinishedGame {
+    static constexpr std::uint64_t kC = 0x500000000, kSlots = 0x500001000, kSlot0 = 0x500002000,
+                                   kPlayer = 0x500003000, kNode = 0x500004000, kNodeVt = 0x500005000,
+                                   kState = 0x500006000, kDefaultFn = kBase + 0x815000;
+    FakeGuest g;
+    FinishedGame() {
+        for (const std::uint64_t a : {kC, kSlots, kSlot0, kPlayer, kNode, kNodeVt, kState}) {
+            g.Map(a, 0x1000);
+        }
+        g.Map(kBase + addr::kDefaultFinishedFnSlot, 8);
+        g.Set<std::uint64_t>(kBase + addr::kDefaultFinishedFnSlot, kDefaultFn);
+        g.Set<std::int32_t>(kC + addr::kSlotCount, 1);
+        g.Set<std::uint64_t>(kC + addr::kSlots, kSlots);
+        g.Set<std::uint64_t>(kSlots, kSlot0);
+        g.Set<std::uint64_t>(kSlot0 + addr::kSlotPlayer, kPlayer);
+        g.Set<std::uint64_t>(kPlayer + addr::kPlayerCurrent, kNode);
+        g.Set<std::int8_t>(kPlayer + addr::kPlayerSelect, 1);
+        g.Set<std::uint64_t>(kPlayer + addr::kPlayerNodes + 8, kNode);
+        g.Set<std::uint64_t>(kPlayer + addr::kPlayerStates + 8, kState);
+        g.Set<std::uint64_t>(kNode, kNodeVt);
+        g.Set<std::uint64_t>(kNodeVt + addr::kNodeFinishedFn, kDefaultFn);
+        g.Set<std::uint8_t>(kState + addr::kStateFinished, 0);
+    }
+    Director::FinishedRead Read() { return Director::CommandFinished(g, kBase, kC); }
+};
+}  // namespace
+
+TEST_CASE("forms-487 P1: CommandFinished gives the game's finished bit, unread for another node type or sel > 3") {
+    using G = FinishedGame;
+    {
+        G game;
+        auto r = game.Read();
+        CHECK(r.player);
+        CHECK(r.sel == 1);
+        CHECK(r.node_default);
+        CHECK(r.cur_same);
+        REQUIRE(r.flag);
+        CHECK(*r.flag == 0);
+        REQUIRE(r.finished);
+        CHECK_FALSE(*r.finished);
+        game.g.Set<std::uint8_t>(G::kState + addr::kStateFinished, 0x3);  // (bit 0 set)
+        r = game.Read();
+        REQUIRE(r.finished);
+        CHECK(*r.finished);
+        game.g.Set<std::uint8_t>(G::kState + addr::kStateFinished, 0x2);  // (other bits only: not finished)
+        CHECK_FALSE(*game.Read().finished);
+    }
+    {
+        G game;  // another node type (its +0x50 is not the default): unread
+        game.g.Set<std::uint64_t>(G::kNodeVt + addr::kNodeFinishedFn, G::kDefaultFn + 0x40);
+        const auto r = game.Read();
+        CHECK_FALSE(r.node_default);
+        CHECK_FALSE(r.finished);
+    }
+    {
+        G game;  // sel 4: the game reads the base entry; the module does not answer
+        game.g.Set<std::int8_t>(G::kPlayer + addr::kPlayerSelect, 4);
+        CHECK_FALSE(game.Read().finished);
+    }
+    {
+        G game;  // a bad link (slot 0 empty): unread
+        game.g.Set<std::uint64_t>(G::kSlots, 0);
+        const auto r = game.Read();
+        CHECK_FALSE(r.player);
+        CHECK_FALSE(r.finished);
+    }
+    {
+        G game;  // node != cur: a blend from the command before still runs: not finished
+        game.g.Set<std::uint64_t>(G::kPlayer + addr::kPlayerCurrent, G::kNode + 0x100);
+        const auto r = game.Read();
+        CHECK_FALSE(r.cur_same);
+        REQUIRE(r.finished);
+        CHECK_FALSE(*r.finished);
+    }
+    {
+        G game;  // the game's own "finished" answers: cur 0, sel negative, node 0
+        game.g.Set<std::uint64_t>(G::kPlayer + addr::kPlayerCurrent, 0);
+        CHECK(game.Read().finished == std::optional<bool>(true));
+    }
+    {
+        G game;
+        game.g.Set<std::int8_t>(G::kPlayer + addr::kPlayerSelect, -1);
+        CHECK(game.Read().finished == std::optional<bool>(true));
+    }
+    {
+        G game;
+        game.g.Set<std::uint64_t>(G::kPlayer + addr::kPlayerNodes + 8, 0);
+        CHECK(game.Read().finished == std::optional<bool>(true));
+    }
+    {
+        G game;  // no controller
+        CHECK_FALSE(Director::CommandFinished(game.g, kBase, 0).finished);
+    }
+}

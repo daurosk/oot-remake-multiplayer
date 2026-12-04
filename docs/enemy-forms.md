@@ -170,7 +170,12 @@ factors and the game's own distance). Leave rules are the same for every kind.
 
 ## The kill gate (P2, `lichii/hook/coop_enemy_forms_unlock.h`)
 
-- A form is offered only for a kind killed on this save. The record is the game's own, for its enemy book: the saved
+- A form is offered only for a kind killed enough times on this save: its own number (design-form-unlock-counts,
+  `lichii/hook/coop_form_thresholds.inc`, written from the romfs by `tools/puppet_pack/form_thresholds.py`): how
+  common the kind is in the game's placement files sets it, from Stalchild 50 (made all night in Hyrule Field) and
+  Blue Tektite 30 down to Iron Knuckle and Big Octo 3 (rule: endless maker 50 | supply >= 60: 30 | 30-59: 20 |
+  20-29: 12 | 12-19: 8 | 6-11: 5 | 3-5: 4 | 1-2: 3; a kind whose every placement is the game's `NoRespawn` needs at
+  most its supply). The record is the game's own, for its enemy book: the saved
   Int `DefeatedEnemyNum.<actor>` (GameDataList: 134 of them; the BoolExp `HaveDefeatedEnemy_<actor>` is "that Int
   > 0"). Another save has its own kills, a new save has none, solo too.
 - Which counter an enemy raises is in its own EnemyCommonParam (`DefeatedNumGameDataHash`, with
@@ -182,9 +187,11 @@ factors and the game's own distance). Leave rules are the same for every kind.
   0x800 when the death's param bool +0x99 is 1; 0x94ba80 then reads the param's +0x157 (IsIncrementDefeatedNumOnDeath)
   and +0xf0 (the hash) and adds 1 through main+0x1100a00. No step checks who killed the enemy, so a kill made while
   in a form counts as the player's with no help of ours.
-- Until a kind's counter is above 0: holding the left stick in does nothing of ours (StickArmed false: the button is the
-  game's as with forms off) and a start is refused (`not now: no enemy of this kind killed on this save yet`).
-  Counters are read every 500 ms; the log says `unlocked kinds (killed on this save): ...` on each change.
+- Until a kind's counter reaches its number: holding the left stick in does nothing of ours (StickArmed false: the
+  button is the game's as with forms off) and a start is refused (`not now: not enough kills of this kind on this save yet`).
+  Counters are read every 500 ms; the log says `unlocked kinds (kills/needed on this save): Enemy_Wolfos 8/8, ...`
+  on each change. With `LICHII_COOP_FORMS_ALL=1` the load's `form unlock notice: baseline` line also lists where
+  each kind not yet earned stands (`would unlock at: Enemy_Wolfos 2/8, ...`).
 - A kill that lands in another game (an enemy that game owns, killed by our hit) raises that game's counter, not
   ours: that game sends KILL_CREDIT (forms-sync-342) and `CoopEnemyFormsUnlock::Credit` sets it 0 -> 1 here through
   the Int's queued set, only while it is 0 (a copy's own death here already counts; a credit twice writes once). That

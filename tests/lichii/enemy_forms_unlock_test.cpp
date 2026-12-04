@@ -1,6 +1,7 @@
 // Tests for enemy forms' kill gate (lichii/hook/coop_enemy_forms_unlock.cpp, row 342, forms-gate-342).
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <map>
 #include <optional>
 #include <string>
@@ -79,10 +80,13 @@ TEST_CASE("forms gate: every form kind has a counter (else it could never be unl
     }
 }
 
-TEST_CASE("forms gate: a kind is unlocked while its counter in the loaded save is above 0") {
+TEST_CASE("forms gate: a kind is unlocked while its counter in the loaded save is at or above its number") {
     Save save;
     const std::uint32_t stal = Hash("Enemy_Stalchild");
     const std::uint32_t moblin = Hash("Enemy_Moblin");
+    const std::int32_t ns = NeededFor("Enemy_Stalchild"), nm = NeededFor("Enemy_Moblin");
+    REQUIRE(ns == 50);
+    REQUIRE(nm == 4);
     save.ints = {{stal, 0}, {moblin, 0}};
     const std::vector<std::string_view> kinds{"Enemy_Stalchild", "Enemy_Moblin"};
     Book b;
@@ -91,23 +95,28 @@ TEST_CASE("forms gate: a kind is unlocked while its counter in the loaded save i
     CHECK(b.Kinds().empty());
     const auto g0 = b.Generation();
 
-    save.ints[stal] = 1;  // the game's death procedure raised it (a kill, also one made in a form)
+    save.ints[stal] = ns - 1;  // one kill short: not yet
+    CHECK_FALSE(b.Read(kinds, save.Reader()));
+    CHECK_FALSE(b.Unlocked("Enemy_Stalchild"));
+    CHECK(b.ProgressOf("Enemy_Stalchild")->kills == ns - 1);
+    CHECK(b.ProgressOf("Enemy_Stalchild")->needed == ns);
+    save.ints[stal] = ns;  // the game's death procedure raised it (a kill, also one made in a form)
     CHECK(b.Read(kinds, save.Reader()));
     CHECK(b.Unlocked("Enemy_Stalchild"));
     CHECK_FALSE(b.Unlocked("Enemy_Moblin"));
     CHECK(b.Generation() == g0 + 1);
     CHECK(b.Kinds() == std::vector<std::string>{"Enemy_Stalchild"});
 
-    save.ints[stal] = 7;  // more kills: no change
+    save.ints[stal] = ns + 7;  // more kills: no change
     CHECK_FALSE(b.Read(kinds, save.Reader()));
     CHECK(b.Generation() == g0 + 1);
 
-    save.ints[moblin] = 2;  // the list keeps the kinds' order
+    save.ints[moblin] = nm;  // the list keeps the kinds' order
     CHECK(b.Read(kinds, save.Reader()));
     CHECK(b.Kinds() == std::vector<std::string>{"Enemy_Stalchild", "Enemy_Moblin"});
 
     SUBCASE("another save loaded: its own counters") {
-        save.ints = {{stal, 0}, {moblin, 3}};
+        save.ints = {{stal, 1}, {moblin, nm + 3}};
         CHECK(b.Read(kinds, save.Reader()));
         CHECK(b.Kinds() == std::vector<std::string>{"Enemy_Moblin"});
     }
@@ -195,7 +204,7 @@ TEST_CASE("forms gate: Frame reads every kReadMs, nothing with forms off or no s
     CHECK(Frame(true, true, kinds, read, save.Writer(), 1000, false).empty());
     CHECK(reads == 1);
     CHECK_FALSE(Unlocked("Enemy_Stalchild"));
-    save.ints[stal] = 1;
+    save.ints[stal] = NeededFor("Enemy_Stalchild");
     CHECK(Frame(true, true, kinds, read, save.Writer(), 1000 + kReadMs - 1, false).empty());  // not yet
     CHECK(reads == 1);
     const auto g = Generation();
@@ -207,7 +216,7 @@ TEST_CASE("forms gate: Frame reads every kReadMs, nothing with forms off or no s
     CHECK(Credit(stal));
     CHECK_FALSE(Credit(12345u));
     CHECK(Frame(true, true, kinds, read, save.Writer(), 1000 + kReadMs + 1, false).empty());  // counted already: no write
-    CHECK(save.ints[stal] == 1);
+    CHECK(save.ints[stal] == NeededFor("Enemy_Stalchild"));
     // A credit waiting when the save leaves is not written into the next save.
     save.ints[stal] = 0;
     CHECK(Credit(stal));
@@ -215,10 +224,10 @@ TEST_CASE("forms gate: Frame reads every kReadMs, nothing with forms off or no s
     CHECK(Frame(true, true, kinds, read, save.Writer(), 2001, false).empty());
     CHECK(save.ints[stal] == 0);
     CHECK(Credit(stal));  // in play: 0 -> 1
-    CHECK(Frame(true, true, kinds, read, save.Writer(), 2002, false).size() == 2);  // (credited + unlocked)
+    CHECK(Frame(true, true, kinds, read, save.Writer(), 2002, false).size() == 1);  // (credited; 1 of 50 unlocks nothing)
     CHECK(save.ints[stal] == 1);
     // Forms off again: nothing unlocked.
-    CHECK(Frame(false, true, kinds, read, save.Writer(), 5000, false).size() == 1);
+    CHECK(Frame(false, true, kinds, read, save.Writer(), 5000, false).empty());  // (nothing was unlocked)
     CHECK_FALSE(Unlocked("Enemy_Stalchild"));
     CHECK(UnlockedKinds().empty());
 }
@@ -347,6 +356,7 @@ struct Two {
     std::vector<std::string_view> kinds{"Enemy_Stalfos", "Enemy_Moblin"};
     Save save;
     std::uint32_t stal = 0, mob = 0;
+    std::int32_t ns = NeededFor("Enemy_Stalfos"), nm = NeededFor("Enemy_Moblin");  // 8 and 4
     Two() {
         stal = CounterFor("Enemy_Stalfos")->hash;
         mob = CounterFor("Enemy_Moblin")->hash;
@@ -357,20 +367,24 @@ struct Two {
 
 }  // namespace
 
-TEST_CASE("unlock notice book: the first read after Clear is a baseline, a later 0 -> 1 is new once") {
+TEST_CASE("unlock notice book: the first read after Clear is a baseline, reaching the number later is new once") {
     Two t;
     Book b;
-    t.save.ints[t.mob] = 3;  // (the save already has the Moblin)
+    t.save.ints[t.mob] = t.nm;  // (the save already has the Moblin)
     b.Read(t.kinds, t.save.Reader());
     CHECK(b.TakeBaseline());
     CHECK_FALSE(b.TakeBaseline());
     CHECK(b.TakeNew().empty());  // (forms the save already has are never new)
     CHECK(b.Earned() == 1);
-    t.save.ints[t.stal] = 1;
+    t.save.ints[t.stal] = t.ns - 1;  // (one short: nothing)
+    b.Read(t.kinds, t.save.Reader());
+    CHECK(b.TakeNew().empty());
+    CHECK_FALSE(b.Unlocked("Enemy_Stalfos"));
+    t.save.ints[t.stal] = t.ns;
     b.Read(t.kinds, t.save.Reader());
     CHECK(b.TakeNew() == std::vector<std::string>{"Enemy_Stalfos"});
     CHECK(b.TakeNew().empty());
-    t.save.ints[t.stal] = 2;  // (a second kill: nothing)
+    t.save.ints[t.stal] = t.ns + 1;  // (a second kill: nothing)
     b.Read(t.kinds, t.save.Reader());
     CHECK(b.TakeNew().empty());
     CHECK(b.Earned() == 2);
@@ -386,7 +400,7 @@ TEST_CASE("unlock notice book: a failed first read then a successful one above 0
     Book b;
     b.Read(t.kinds, [](std::uint32_t) -> std::optional<std::int32_t> { return std::nullopt; });
     CHECK_FALSE(b.TakeBaseline());
-    t.save.ints[t.stal] = 1;
+    t.save.ints[t.stal] = t.ns;
     b.Read(t.kinds, t.save.Reader());
     CHECK(b.TakeNew().empty());
     CHECK(b.Unlocked("Enemy_Stalfos"));
@@ -402,8 +416,8 @@ TEST_CASE("unlock notice book: Rebase (a load) makes the next read a baseline, t
     b.Read(t.kinds, t.save.Reader());
     b.TakeBaseline();
     b.Rebase();
-    t.save.ints[t.stal] = 4;
-    t.save.ints[t.mob] = 1;  // (the loaded save has both)
+    t.save.ints[t.stal] = t.ns;
+    t.save.ints[t.mob] = t.nm;  // (the loaded save has both)
     CHECK(b.Read(t.kinds, t.save.Reader()));  // (the set changed: Generation as before)
     CHECK(b.TakeBaseline());
     CHECK(b.TakeNew().empty());
@@ -443,7 +457,7 @@ TEST_CASE("unlock notice book: with all ON a counter rise is new once per kind u
     CHECK(off.TakeNew().empty());
 }
 
-TEST_CASE("unlock notice book: a kill credited by another game (Credits::Apply 0 -> 1) is new at the next read") {
+TEST_CASE("unlock notice book: a kill credited by another game (Credits::Apply 0 -> 1) shows at the next read") {
     Two t;
     Book b;
     Credits c;
@@ -451,7 +465,8 @@ TEST_CASE("unlock notice book: a kill credited by another game (Credits::Apply 0
     REQUIRE(c.Add(t.stal));
     CHECK(c.Apply(t.save.Reader(), t.save.Writer()) == std::vector<std::uint32_t>{t.stal});
     b.Read(t.kinds, t.save.Reader());
-    CHECK(b.TakeNew() == std::vector<std::string>{"Enemy_Stalfos"});
+    CHECK(b.ProgressOf("Enemy_Stalfos")->kills == 1);
+    CHECK(b.TakeNew().empty());  // (1 of 8: on the way)
 }
 
 TEST_CASE("unlock notice: one baseline line per load, Loading rebases, TakeNewlyEarned hands the kinds on") {
@@ -461,14 +476,14 @@ TEST_CASE("unlock notice: one baseline line per load, Loading rebases, TakeNewly
     Frame(true, true, t.kinds, t.save.Reader(), t.save.Writer(), 10, false);
     CHECK(TakeBaselineLine() == std::optional<std::string>("form unlock notice: baseline (0 kinds on, 0 earned)"));
     CHECK_FALSE(TakeBaselineLine());
-    t.save.ints[t.stal] = 1;
+    t.save.ints[t.stal] = t.ns;
     Frame(true, true, t.kinds, t.save.Reader(), t.save.Writer(), 10 + kReadMs, false);
     CHECK_FALSE(TakeBaselineLine());
     CHECK(TakeNewlyEarned() == std::vector<std::string>{"Enemy_Stalfos"});
     CHECK(TakeNewlyEarned().empty());
     // A load with the Moblin already in the new save: no notice, one baseline line (not one per read).
     Loading();
-    t.save.ints[t.mob] = 2;
+    t.save.ints[t.mob] = t.nm;
     Frame(true, true, t.kinds, t.save.Reader(), t.save.Writer(), 10 + 2 * kReadMs, false);
     CHECK(TakeNewlyEarned().empty());
     CHECK(TakeBaselineLine() == std::optional<std::string>("form unlock notice: baseline (2 kinds on, 2 earned)"));
@@ -476,4 +491,115 @@ TEST_CASE("unlock notice: one baseline line per load, Loading rebases, TakeNewly
     Frame(true, true, t.kinds, t.save.Reader(), t.save.Writer(), 10 + 3 * kReadMs, false);
     CHECK_FALSE(TakeBaselineLine());  // (the same baseline: said once)
     Frame(false, false, t.kinds, t.save.Reader(), t.save.Writer(), 10 + 4 * kReadMs, false);
+}
+
+// design-form-unlock-counts phase 1: each kind needs its number.
+TEST_CASE("unlock counts: the thresholds table is sorted, hashes are the counters', every form kind has its row") {
+    const auto& all = Thresholds();
+    REQUIRE(all.size() > 80);
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        CAPTURE(all[i].counter);
+        CHECK(all[i].hash == Hash(all[i].counter));
+        CHECK(all[i].needed >= 1);
+        if (i > 0) {
+            CHECK(all[i - 1].counter < all[i].counter);  // (NeededFor's binary search)
+        }
+    }
+    for (const auto& form : CoopEnemyForms::kForms) {
+        CAPTURE(form.enemy);
+        const auto c = CounterFor(form.enemy);
+        REQUIRE(c);
+        const auto row = std::find_if(all.begin(), all.end(), [&](const Threshold& t) { return t.counter == c->counter; });
+        CHECK(row != all.end());  // (a form kind with no row would fall back to kNeededDefault silently)
+    }
+}
+
+TEST_CASE("unlock counts: the design's numbers (Stalchild 50 .. Iron Knuckle 3), variants take their base kind's") {
+    CHECK(NeededFor("Enemy_Stalchild") == 50);
+    CHECK(NeededFor("Enemy_Stalchild_Big") == 50);
+    CHECK(NeededFor("Enemy_Tektite_Blue") == 30);
+    CHECK(NeededFor("Enemy_ReDead") == 20);
+    CHECK(NeededFor("Enemy_ReDead_AlwaysRespawn") == 20);
+    CHECK(NeededFor("Enemy_TorchSlug") == 12);
+    CHECK(NeededFor("Enemy_Wolfos") == 8);
+    CHECK(NeededFor("Enemy_Stalfos_ForChild") == 8);
+    CHECK(NeededFor("Enemy_LikeLike") == 5);
+    CHECK(NeededFor("Enemy_Dodongo") == 4);
+    CHECK(NeededFor("Enemy_IronKnuckle_Black") == 3);
+    CHECK(NeededFor("Enemy_MiddleBoss_BigOcto") == 3);
+    CHECK(NeededFor("Enemy_NotAnEnemy") == kNeededDefault);
+}
+
+TEST_CASE("unlock counts: 7 of 8 is not unlocked, 8 is and is announced once, a save loaded at 9 announces nothing") {
+    const std::vector<std::string_view> kinds{"Enemy_Wolfos"};
+    const auto h = CounterFor("Enemy_Wolfos")->hash;
+    Save save;
+    save.ints[h] = 0;
+    Book b;
+    b.Read(kinds, save.Reader());
+    save.ints[h] = 7;
+    CHECK_FALSE(b.Read(kinds, save.Reader()));
+    CHECK_FALSE(b.Unlocked("Enemy_Wolfos"));
+    CHECK(b.TakeNew().empty());
+    REQUIRE(b.OnTheWay().size() == 1);
+    CHECK(b.OnTheWay()[0].first == "Enemy_Wolfos");
+    CHECK(b.OnTheWay()[0].second.kills == 7);
+    CHECK(b.OnTheWay()[0].second.needed == 8);
+    save.ints[h] = 8;
+    CHECK(b.Read(kinds, save.Reader()));
+    CHECK(b.Unlocked("Enemy_Wolfos"));
+    CHECK(b.TakeNew() == std::vector<std::string>{"Enemy_Wolfos"});
+    CHECK(b.OnTheWay().empty());
+    save.ints[h] = 9;
+    b.Read(kinds, save.Reader());
+    CHECK(b.TakeNew().empty());
+
+    Book loaded;  // (another save, loaded at 9: unlocked, a baseline, no announcement)
+    CHECK(loaded.Read(kinds, save.Reader()));
+    CHECK(loaded.Unlocked("Enemy_Wolfos"));
+    CHECK(loaded.TakeBaseline());
+    CHECK(loaded.TakeNew().empty());
+}
+
+TEST_CASE("unlock counts: switch ON every kind is on, the first rise announces once, ProgressOf keeps the real count") {
+    const std::vector<std::string_view> kinds{"Enemy_Wolfos"};
+    const auto h = CounterFor("Enemy_Wolfos")->hash;
+    Save save;
+    save.ints[h] = 2;
+    Book b;
+    CHECK_FALSE(b.ProgressOf("Enemy_Wolfos"));  // (none before the first read)
+    b.Read(kinds, save.Reader(), true);
+    CHECK(b.Unlocked("Enemy_Wolfos"));
+    CHECK(b.TakeNew().empty());
+    save.ints[h] = 3;
+    b.Read(kinds, save.Reader(), true);
+    CHECK(b.TakeNew() == std::vector<std::string>{"Enemy_Wolfos"});
+    CHECK(b.ProgressOf("Enemy_Wolfos")->kills == 3);
+    CHECK(b.ProgressOf("Enemy_Wolfos")->needed == 8);
+    CHECK(b.Earned() == 0);
+    CHECK_FALSE(b.ProgressOf("Enemy_Moblin"));  // (not a listed kind: none)
+}
+
+TEST_CASE("unlock counts: the module's ProgressOf, the unlock line's n/needed, the playtest baseline's kinds on the way") {
+    const std::vector<std::string_view> kinds{"Enemy_Wolfos", "Enemy_Moblin"};
+    const auto w = CounterFor("Enemy_Wolfos")->hash;
+    const auto m = CounterFor("Enemy_Moblin")->hash;
+    Save save;
+    save.ints[w] = 2;
+    save.ints[m] = 3;
+    Frame(false, false, kinds, save.Reader(), save.Writer(), 1, false);  // (clean state)
+    TakeBaselineLine();
+    Frame(true, true, kinds, save.Reader(), save.Writer(), 10, true);
+    CHECK(TakeBaselineLine() == std::optional<std::string>(
+                                    "form unlock notice: baseline (2 kinds on, 0 earned); would unlock at: "
+                                    "Enemy_Wolfos 2/8, Enemy_Moblin 3/4"));
+    CHECK(ProgressOf("Enemy_Wolfos")->kills == 2);
+    Frame(false, false, kinds, save.Reader(), save.Writer(), 20, false);
+    CHECK_FALSE(ProgressOf("Enemy_Wolfos"));  // (the title: none)
+    save.ints[m] = 4;
+    const auto lines = Frame(true, true, kinds, save.Reader(), save.Writer(), 30, false);
+    REQUIRE(lines.size() == 1);
+    CHECK(lines[0] == "unlocked kinds (kills/needed on this save): Enemy_Moblin 4/4 (were none)");
+    CHECK(TakeBaselineLine() == std::optional<std::string>("form unlock notice: baseline (1 kinds on, 1 earned)"));
+    Frame(false, false, kinds, save.Reader(), save.Writer(), 40, false);
 }

@@ -146,6 +146,8 @@ jobs:
         run: python tools/puppet_pack/tests/test_size_guard.py -v
       - name: Enemy kill counters table (row 342 kill gate) tests
         run: python tools/puppet_pack/tests/test_defeat_counters.py -v
+      - name: Form kill thresholds table (design-form-unlock-counts) tests
+        run: python tools/puppet_pack/tests/test_form_thresholds.py -v
       - name: Enemies deleted by our Link's area tests
         run: python tools/puppet_pack/tests/test_area_deleted.py -v
       - name: Difficulty extra enemy spots tests

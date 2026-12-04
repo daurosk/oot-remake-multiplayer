@@ -164,7 +164,8 @@ struct ArmWorld {
     bool form_on = false;
     bool switch_on = true;
     bool form_in_pack = false;
-    // forms-gate-342: the player killed one of this kind on this save (CoopEnemyFormsUnlock::Unlocked).
+    // forms-gate-342: the player killed enough of this kind on this save (CoopEnemyFormsUnlock::Unlocked: its number,
+    // design-form-unlock-counts).
     bool killed = true;
     bool in_play = false;
     bool event = false;
@@ -383,7 +384,8 @@ Leave LeaveFor(const World& w);
 struct StartWorld {
     bool switch_on = true;
     bool form_in_pack = false;
-    // forms-gate-342: the player killed one of this kind on this save (the game's DefeatedEnemyNum.<kind> above 0).
+    // forms-gate-342: the player killed enough of this kind on this save (the game's DefeatedEnemyNum.<kind> at or
+    // above its number, CoopEnemyFormsUnlock::NeededFor).
     bool killed = true;
     bool event = false;
     bool menu = false;

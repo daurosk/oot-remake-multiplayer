@@ -439,7 +439,7 @@ std::string_view NoStartName(NoStart n) {
     case NoStart::none: return "none";
     case NoStart::switch_off: return "forms are off";
     case NoStart::not_in_pack: return "the puppet pack has no form actor (made before forms, or with them off)";
-    case NoStart::not_killed: return "no enemy of this kind killed on this save yet";
+    case NoStart::not_killed: return "not enough kills of this kind on this save yet";
     case NoStart::event: return "an event";
     case NoStart::menu: return "a menu";
     case NoStart::in_air: return "not on the ground";

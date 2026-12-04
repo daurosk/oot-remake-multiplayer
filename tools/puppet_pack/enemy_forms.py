@@ -921,6 +921,133 @@ NAMES_MSBT = "ActorMsg/Enemy.msbt"
 MALS_SUFFIX = ".sarc.zs"
 
 
+# design-form-attack A3p (appendix Part C, mechanism 2; review-0140-e 02:15 change 2; D3 step 1): the copy a VICTIM's game shows
+# for an attacking formed player while PvP is on, `CoopFormFoe_<X>`. The game of the body that is hit makes the hit: the Foe is
+# the form's files with the ENEMY's own attack authoring back, so the swing the victim sees touches their real Link exactly as
+# that enemy's (hearts, armour, guard, knockback, the ReDead / Gibdo grab), with no number of ours:
+# (a) its attack sensors are the enemy's own files (EnemyAttack, their own masks); its attack collection is its own copy of the
+#     enemy's with only `LayerHitMask: HitToPlayer` (PhiveConfig LayerHitMaskSensorCollection HitToPlayer = Player,
+#     CustomReceiver; the game's own Player-only mask, Enemy_BabyDodongo's _Atk: EnemyAttackReceipt also reaches TgtHitAll and
+#     Tree, C16); its SensorHitRef is the enemy's own;
+# (b) its AffiliationRef is the enemy's own;
+# (c) every target sensor `LayerSensor: NoHit` (a Foe takes no hit: that player's `_Pvp` body does);
+# (d) DropRef, ActorGameDataSetting, PerceptionReceiverRef stay dropped; AttentionSenderRef is the enemy's own (D3 step 1: the
+#     lock-on and Navi pick the body the player sees; the hook only uses it after A3m / D3).
+# Its PhysicsParam and ControllerSet are its own (named after it); the form's own A1 files are not in its pack.
+FOE_REFUSED = (
+    ("Enemy_LikeLike", "NC4: where its swallow keeps the shield / tunic is not read; a Foe never dies on the victim's game, "
+                       "so taken gear would never drop back"),
+)
+FOE_ATTACK_MASK = "HitToPlayer"
+FOE_TARGET_LAYER = "NoHit"
+FOE_KEEP_COMPONENTS = ("SensorHitRef", "AffiliationRef", "AttentionSenderRef")  # the enemy's own
+
+
+def foe_name(form_name):
+    """CoopForm_<X> -> CoopFormFoe_<X>."""
+    prefix = "CoopForm_"
+    if not form_name.startswith(prefix):
+        raise FormError(f"{form_name} is not a form actor name")
+    return "CoopFormFoe_" + form_name[len(prefix):]
+
+
+def foe_refused(source):
+    """The reason the enemy `source` has no Foe (FOE_REFUSED), else None."""
+    return dict(FOE_REFUSED).get(source)
+
+
+def foe_plan(members, source, form_name, flatten, ref_to_member, shared=None):
+    """The Foe's own files' names: {"physics", "controller": (enemy member, Foe member), "targets": {enemy sensor: Foe
+    sensor}, "collections": {enemy collection member: Foe collection member} (each EnemyAttackReceipt one an attack sensor
+    uses)}, from A1's attack_plan of the enemy."""
+    name = foe_name(form_name)
+    plan = attack_plan(members, source, name, flatten, ref_to_member, shared)
+    cs = _merged(plan["controller"][0], ref_to_member, members)
+    collections = {}
+    for e in cs.get("CColSensorNamePathAry") or []:
+        src = ref_to_member(e.get("FilePath")) if isinstance(e, dict) else None
+        if e.get("Name") in plan["collections"] and src not in collections:
+            stem = src.split("/")[-1].split(".")[0]
+            collections[src] = f"Phive/ContactCollectionSensorParam/{name}_{stem}.phive__ContactCollectionSensorParam.bgyml"
+    return {"name": name, "physics": plan["physics"], "controller": plan["controller"], "targets": plan["targets"],
+            "collections": collections, "attack_names": plan["collections"]}
+
+
+def make_foe_variant(files, form_name, members, source, flatten, ref_to_member, actor_param_path, shared=None):
+    """(name, {member path: bytes}) of the Foe of form `form_name` (A3p, above) from the form's own pack `files`
+    (build_form's answer) and the enemy `source`'s pack `members`. FormError for a FOE_REFUSED enemy."""
+    reason = foe_refused(source)
+    if reason:
+        raise FormError(f"{source} has no Foe ({reason})")
+    shared = shared or {}
+    form_ap = actor_param_path(form_name)
+    if form_ap not in files:
+        raise FormError(f"{form_name} has no ActorParam")
+    plan = foe_plan(members, source, form_name, flatten, ref_to_member, shared)
+    name = plan["name"]
+    form_own = set(attack_sources(members, source, form_name, flatten, ref_to_member, shared))
+    out = {k: v for k, v in files.items() if k != form_ap and k not in form_own}
+    enemy = dict(flatten(members, source))
+    comps = dict((byml.loads(files[form_ap]) or {}).get("Components") or {})
+    for key in FOE_KEEP_COMPONENTS:
+        if enemy.get(key):
+            comps[key] = enemy[key]
+        else:
+            comps.pop(key, None)
+    for src, own in plan["collections"].items():
+        doc = _merged(src, ref_to_member, members, shared)
+        doc["LayerHitMask"] = FOE_ATTACK_MASK
+        out[own] = byml.dumps(doc)
+    for src, own in plan["targets"].items():
+        doc = _merged(src, ref_to_member, members)
+        doc["LayerSensor"] = FOE_TARGET_LAYER
+        out[own] = byml.dumps(doc)
+    # (the enemy's own attack sensor files are in the form's pack already: it keeps every enemy file but its AI)
+    cs_src, _ = plan["controller"]
+    cs_own = f"{CONTROLLER_SET_DIR}{name}{CONTROLLER_SET_SUFFIX}"
+    cs = _merged(cs_src, ref_to_member, members)
+    cs["RigidBodySensorNamePathAry"] = [
+        dict(e, FilePath=_work(plan["targets"][ref_to_member(e.get("FilePath"))]))
+        if isinstance(e, dict) and ref_to_member(e.get("FilePath")) in plan["targets"] else e
+        for e in cs.get("RigidBodySensorNamePathAry") or []]
+    cs["CColSensorNamePathAry"] = [
+        dict(e, FilePath=_work(plan["collections"][ref_to_member(e.get("FilePath"))]))
+        if isinstance(e, dict) and e.get("Name") in plan["attack_names"] else e
+        for e in cs.get("CColSensorNamePathAry") or []]
+    out[cs_own] = byml.dumps(cs)
+    phys_src, _ = plan["physics"]
+    phys_own = f"{PHYSICS_DIR}{name}{PHYSICS_SUFFIX}"
+    phys = _merged(phys_src, ref_to_member, members)
+    phys["ControllerSetPath"] = _work(cs_own)
+    out[phys_own] = byml.dumps(phys)
+    comps["PhysicsRef"] = "?" + phys_own
+    out[actor_param_path(name)] = byml.dumps({"Components": comps})
+    return name, out
+
+
+def foe_sources(members, source, form_name, flatten, ref_to_member, shared=None):
+    """{the Foe's own file: [the game's files merged into it]} for build.py's size table (as attack_sources)."""
+    plan = foe_plan(members, source, form_name, flatten, ref_to_member, shared)
+    name = plan["name"]
+    packs = (members, shared or {})
+    chain = lambda src: [p for p, _ in _chain(src, ref_to_member, *packs)[0]]  # noqa: E731
+    out = {f"{PHYSICS_DIR}{name}{PHYSICS_SUFFIX}": chain(plan["physics"][0]),
+           f"{CONTROLLER_SET_DIR}{name}{CONTROLLER_SET_SUFFIX}": chain(plan["controller"][0])}
+    for src, own in list(plan["targets"].items()) + list(plan["collections"].items()):
+        out[own] = chain(src)
+    return out
+
+
+def check_rows_effects(source_row, rows):
+    """D4 (A3p's check): every row of a form, its copy and its Foe keeps the enemy's ELink and SLink users (its effects
+    and sounds are the enemy's own, started by the action's own animation events). FormError naming the row and key."""
+    keys = [k for k in source_row if "ELink" in k or "SLink" in k]
+    for row in rows:
+        for k in keys:
+            if row.get(k) != source_row[k]:
+                raise FormError(f"{row.get('__RowId')}'s {k} is not the enemy's")
+    return len(keys)
+
 def mals_archives(mals_dir):
     """{Mals code: archive path} of romfs/Mals: the highest Product number per code ("USen.Product.110.sarc.zs")."""
     best = {}

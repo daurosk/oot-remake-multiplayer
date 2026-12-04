@@ -3007,6 +3007,35 @@ def write_enemy_forms(romfs, out_romfs, dicts, table, ai_rows, new_ai, new_gai, 
             out.append({"actor": copy, "from": source, "copy_of": name, "pack": copy_rel,
                         "pack_bytes": len(copy_pack), "members": sorted(copy_files)})
             log(f"{copy}: the others' copy of {name}, {len(copy_pack)} bytes -> {copy_rel}")
+        # design-form-attack A3p: the copy a victim's game shows while PvP is on (enemy_forms.make_foe_variant).
+        if enemy_forms.foe_refused(source):
+            log(f"{name}: no Foe ({enemy_forms.foe_refused(source)})")
+        else:
+            try:
+                foe, foe_files = enemy_forms.make_foe_variant(files, name, members, source, flatten_actor_param,
+                                                              ref_to_member, actor_param_path, shared)
+            except (enemy_forms.FormError, byml.BymlError) as e:
+                log(f"{name}: no Foe: {e}")
+                foe = None
+            if foe:
+                foe_pack = sarc.write(foe_files)
+                foe_rel = f"Pack/Actor/{foe}.pack.zs"
+                write(os.path.join(out_romfs, foe_rel), dicts.compress(foe_pack, PACK_DICT))
+                new_ai.append(enemy_forms.form_row(ai_rows[source], foe, INFO_OVERRIDES))
+                new_gai.append({"__RowId": foe})
+                table.add_new(strip_zs(foe_rel), ((len(foe_pack) + 0x1F) & ~0x1F) + PACK_SIZE_MARGIN)
+                table.add_new(actor_param_path(foe),
+                              chain_entry(table, ap_chain, foe_files[actor_param_path(foe)], members))
+                for path, src_chain in enemy_forms.foe_sources(members, source, name, flatten_actor_param,
+                                                               ref_to_member, shared).items():
+                    held = {p: (members.get(p) or shared.get(p)) for p in src_chain}
+                    table.add_new(path, chain_entry(table, src_chain, foe_files[path], held))
+                out.append({"actor": foe, "from": source, "copy_of": name, "foe": True, "pack": foe_rel,
+                            "pack_bytes": len(foe_pack), "members": sorted(foe_files)})
+                log(f"{foe}: the victims' copy of {name} (PvP: the enemy's own attack), {len(foe_pack)} bytes -> {foe_rel}")
+        # D4: every row of this kind keeps the enemy's effect and sound users.
+        enemy_forms.check_rows_effects(ai_rows[source], [r for r in new_ai if r.get("__RowId") in
+                                                         (name, enemy_forms.copy_name(name), enemy_forms.foe_name(name))])
     return out
 
 

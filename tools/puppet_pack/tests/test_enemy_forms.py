@@ -780,7 +780,7 @@ class FormSizeTableTest(unittest.TestCase):
             for f in out:
                 with open(os.path.join(romfs, "out", f["pack"]), "rb") as fh:
                     new[f["actor"]] = sarc.read(fh.read())
-        self.assertEqual(sorted(new), ["CoopFormCopy_Stalchild", "CoopForm_Stalchild"])
+        self.assertEqual(sorted(new), ["CoopFormCopy_Stalchild", "CoopFormFoe_Stalchild", "CoopForm_Stalchild"])
         # (the form's own files: named after it, as its BSAParam and SchedulerParam and ActorParam)
         own = [p for p in new["CoopForm_Stalchild"] if "/CoopForm_Stalchild." in p]
         self.assertGreaterEqual(len(own), 3, own)
@@ -945,6 +945,89 @@ class FormAttackTest(unittest.TestCase):
         bad[self.OWN_CS] = byml.dumps(cs)
         with self.assertRaisesRegex(enemy_forms.FormError, "still EnemyAttackReceipt"):
             enemy_forms.check_form_attack(bad, "CoopForm_Stalchild", build.actor_param_path, build.ref_to_member)
+
+
+class FoeTest(unittest.TestCase):
+    """design-form-attack A3p: `CoopFormFoe_<X>`, the copy a victim's game shows while PvP is on: the enemy's own attack
+    (sensors, SensorHitRef, affiliation) with a Player-only collection, its targets NoHit."""
+
+    FOE_AP = "Actor/CoopFormFoe_Stalchild.engine__actor__ActorParam.bgyml"
+    FOE_PHYS = "Component/Physics/CoopFormFoe_Stalchild.engine__component__PhysicsParam.bgyml"
+    FOE_CS = "Phive/ControllerSetParam/CoopFormFoe_Stalchild.phive__ControllerSetParam.bgyml"
+    FOE_TGT_0 = SENSOR + "CoopFormFoe_Stalchild_Enemy_Stalchild_Tgt_0.phive__RigidBodySensorParam.bgyml"
+    FOE_ATK_COLL = CCOL + "CoopFormFoe_Stalchild_EnemyAttackReceipt.phive__ContactCollectionSensorParam.bgyml"
+
+    def foe(self, m=None):
+        m = m or enemy_members()
+        base = byml.loads(m[BASE])
+        base["Components"]["AttentionSenderRef"] = "?Component/AttentionSender/E.game__component__AttentionSenderParam.bgyml"
+        m[BASE] = byml.dumps(base)
+        files = form(m)
+        before = dict(files)
+        name, foe = enemy_forms.make_foe_variant(files, "CoopForm_Stalchild", m, "Enemy_Stalchild",
+                                                 build.flatten_actor_param, build.ref_to_member, build.actor_param_path,
+                                                 shared_members())
+        self.assertEqual(files, before)  # the form is unchanged
+        return m, files, name, foe
+
+    def test_the_foe_swings_the_enemys_own_attack(self):
+        m, files, name, foe = self.foe()
+        self.assertEqual(name, "CoopFormFoe_Stalchild")
+        comps = byml.loads(foe[self.FOE_AP])["Components"]
+        enemy = build.flatten_actor_param(m, "Enemy_Stalchild")
+        for key in ("SensorHitRef", "AffiliationRef", "AttentionSenderRef"):
+            self.assertEqual(comps[key], enemy[key], key)
+        self.assertEqual(comps["PhysicsRef"], "?" + self.FOE_PHYS)
+        for key in ("DropRef", "ActorGameDataSetting", "PerceptionReceiverRef"):
+            self.assertNotIn(key, comps)
+        cs = byml.loads(foe[byml.loads(foe[self.FOE_PHYS])["ControllerSetPath"][5:-5] + ".bgyml"])
+        self.assertEqual(byml.loads(foe[self.FOE_PHYS])["ControllerSetPath"], w(self.FOE_CS))
+        self.assertEqual([(e["Name"], e["FilePath"]) for e in cs["RigidBodySensorNamePathAry"]],
+                         [("TgtBody", w(self.FOE_TGT_0)), ("Punch_R", w(ATK_0)), ("Punch_L", w(ATK_0)),
+                          ("Arm_00", w(ATK_1))])  # the enemy's own attack sensor files
+        self.assertEqual([(e["Name"], e["FilePath"]) for e in cs["CColSensorNamePathAry"]],
+                         [("Tgt", w(ENEMY_HIT_ALL)), ("Atk", w(self.FOE_ATK_COLL)), ("TgtArm", w(ENEMY_RECEIPT))])
+        self.assertEqual(byml.loads(foe[self.FOE_ATK_COLL]),
+                         {**byml.loads(m[ENEMY_ATK_RECEIPT]), "LayerHitMask": "HitToPlayer"})
+        self.assertEqual(byml.loads(foe[self.FOE_TGT_0]),
+                         {"LayerSensor": "NoHit", "EnableLayerHitMask": "EnemyReceipt", "ShapeName": "Tgt_Body"})
+        for k in (ATK_0, ATK_1, ATK_BASE, ENEMY_ATK_RECEIPT):
+            self.assertEqual(foe[k], m[k], k)  # the enemy's own, byte-identical
+        for own in enemy_forms.attack_sources(m, "Enemy_Stalchild", "CoopForm_Stalchild", build.flatten_actor_param,
+                                              build.ref_to_member, shared_members()):
+            self.assertNotIn(own, foe)  # (the form's A1 files are not the Foe's)
+        for own in enemy_forms.foe_sources(m, "Enemy_Stalchild", "CoopForm_Stalchild", build.flatten_actor_param,
+                                           build.ref_to_member, shared_members()):
+            self.assertIn(own, foe)
+
+    def test_the_form_and_the_plain_copy_do_not_change(self):
+        m, files, _, _ = self.foe()
+        self.assertEqual(files, form(m))
+        comps = byml.loads(files["Actor/CoopForm_Stalchild.engine__actor__ActorParam.bgyml"])["Components"]
+        self.assertNotIn("AttentionSenderRef", comps)  # (the form and the plain copy never: FORM_DROP_COMPONENTS)
+        _, copy = enemy_forms.make_copy_variant(files, "CoopForm_Stalchild", build.actor_param_path)
+        self.assertNotIn("AttentionSenderRef",
+                         byml.loads(copy["Actor/CoopFormCopy_Stalchild.engine__actor__ActorParam.bgyml"])["Components"])
+
+    def test_like_like_has_no_foe(self):
+        self.assertIn("NC4", enemy_forms.foe_refused("Enemy_LikeLike"))
+        self.assertIsNone(enemy_forms.foe_refused("Enemy_Stalfos"))
+        self.assertIn("Enemy_LikeLike", [k for k, *_ in enemy_forms.KINDS])
+        with self.assertRaisesRegex(enemy_forms.FormError, "no Foe"):
+            enemy_forms.make_foe_variant({}, "CoopForm_LikeLike", {}, "Enemy_LikeLike", build.flatten_actor_param,
+                                         build.ref_to_member, build.actor_param_path)
+        self.assertEqual(enemy_forms.foe_name("CoopForm_Stalfos"), "CoopFormFoe_Stalfos")
+        with self.assertRaises(enemy_forms.FormError):
+            enemy_forms.foe_name("Enemy_Stalfos")
+
+    def test_rows_keep_the_enemys_effect_and_sound_users(self):
+        src = {"__RowId": "Enemy_Stalchild", "ELinkUserName": "Enemy_Stalchild", "SLinkUserName": "Enemy_Stalchild"}
+        rows = [enemy_forms.form_row(src, n, build.INFO_OVERRIDES)
+                for n in ("CoopForm_Stalchild", "CoopFormCopy_Stalchild", "CoopFormFoe_Stalchild")]
+        self.assertEqual(enemy_forms.check_rows_effects(src, rows), 2)
+        rows[2]["SLinkUserName"] = "Player"
+        with self.assertRaisesRegex(enemy_forms.FormError, "CoopFormFoe_Stalchild's SLinkUserName"):
+            enemy_forms.check_rows_effects(src, rows)
 
 
 class FormCopyTest(unittest.TestCase):

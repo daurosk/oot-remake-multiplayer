@@ -31,8 +31,16 @@
 
 namespace CoopWorld {
 
-// True for the breakable world objects (by actor name).
+// True for the breakable world objects (by actor name). False for a gold twin.
 bool IsBreakable(std::string_view name);
+
+// A randomizer gold twin (OOTRR `<breakable>_Gold`, pot_slice/twin.rs KINDS +
+// SUFFIX): the shuffled pot, crate, beehive, lift rock or grass tuft that
+// always respawns and makes its check's pickup when broken (row 484). Each
+// game's own: never shared, remembered, broken or deleted by co-op; whether
+// its check is taken goes by the seed's flag + pick key (row 471).
+// Obj_Token_Gold and Enemy_Skulltula_Gold are not twins.
+bool IsGoldTwin(std::string_view name);
 
 // True for the objects a player moves without breaking them: push and pull
 // blocks of every dungeon (the MovableBox family, the Armos statue that is
@@ -916,6 +924,7 @@ private:
     std::vector<std::string> refund_notes_;
     std::vector<std::pair<std::uint32_t, std::uint64_t>> own_drops_;  // (key flag, when)
     bool no_key_logged_ = false;
+    bool twins_said_ = false;  // row 484: the scene's gold twins logged once
     std::uint64_t lent_hash_ = 0;         // the lock a lent key is out for (0: none)
     std::uint32_t lent_key_ = 0;            // its count's flag, to take it back
     std::vector<std::uint32_t> lend_back_;  // lent keys to take back, for this Tick's Out::lend_returns

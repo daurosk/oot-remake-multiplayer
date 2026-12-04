@@ -17,6 +17,10 @@
 // slingshot) and patch 0038 (nx2/coop_puppet_bow_guard.py) now sends a
 // puppet's bow through the update's own exit before it: the page stays for
 // the other reads of the puppet's missing components (and a game without 0038).
+// Row 480 (reports/design-crash-480.md): the enemy forms (CoopForm*) need it too. The form pack strips the
+// scheduler's movement-control sequence (MovementControlSeqParam ''), and the Lizalfos family's action root binds
+// RotateEndAngle to it: the game's AI build reads a null object in the form's create. Until native puppets every
+// game made a CoopPuppet_ first, which armed the page; now the form's own create arms it.
 #pragma once
 
 #include <cstdint>

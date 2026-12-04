@@ -305,8 +305,11 @@ bool PuppetGuardInExe() {
 // Where that failed after all, the puppets' director learns it before the puppet exists (GearIsUnsafe,
 // issue 232), and the create is refused unless HOS_COOP_NULL_READS=0 asked for the faults
 // (coop_hookshot.h RefuseUnarmed: every held piece and the puppet itself read through null). True: make it.
+// Row 480: an enemy form (CoopForm*) arms it too (coop_hookshot.h NeedsNullPage); a refused form is asked again
+// by the forms code until its make time ends (coop_enemy_forms.h Session::kMakeMs), then the player is back to Link.
+// SetNullReadsZero(false) on a form's failed Arm: the same state a puppet's would set (the page is per game).
 bool ArmNullPage(const std::string& actor) {
-    if (actor.rfind("CoopPuppet_", 0) != 0) {
+    if (!CoopHookshot::NeedsNullPage(actor)) {
         return true;
     }
     const std::string env = Env("HOS_COOP_NULL_READS");
@@ -316,6 +319,15 @@ bool ArmNullPage(const std::string& actor) {
     }
     if (!CoopHookshot::RefuseUnarmed(actor, armed, env)) {
         return true;
+    }
+    if (actor.rfind("CoopForm", 0) == 0) {
+        static std::atomic<bool> said_form{false};
+        if (!said_form.exchange(true)) {
+            LOG_WARNING(Core, "coop: {} not made: null-pointer reads cannot give 0 in this longshot.exe (see the null "
+                              "page line above); the form is not made, back to Link (row 480)",
+                        actor);
+        }
+        return false;
     }
     static std::atomic<bool> said{false};
     if (!said.exchange(true)) {
@@ -393,6 +405,8 @@ bool Refused(const CoopPuppet::Call& c) {
     }
     if (!CoopHookshot::RefuseCreate(actor, allow)) {
         if (ArmNullPage(actor)) return false;
+        // (a refused form sets it too: the same cause refuses every Link puppet, so holding them now is the same answer
+        //  their own first create would get; forms are not held by it, CoopPuppet_ only)
         g_run_hold.store("null-pointer reads cannot give 0 in this longshot.exe", std::memory_order_relaxed);
         HoldBodies();  // (row 469: held before the Director reads this answer)
         return true;

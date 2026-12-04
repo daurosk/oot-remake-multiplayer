@@ -1041,3 +1041,65 @@ TEST_CASE("fairy: our Navi's pose goes in what a still Link leaves, even at 16 p
         CHECK(run.navi_sends * 10 >= run.link_bones.size() * 9);
     }
 }
+
+TEST_CASE("fairy: row 482, a held player's Navi by the shoulder of the copy as shown, eased, then her sample again") {
+    std::vector<std::string> lines;
+    Follower f(Still(), {}, [&](const std::string& l) { lines.push_back(l); });
+    bool held = true;
+    std::optional<CoopPuppet::Vec3> in_hands = CoopPuppet::Vec3{10.0f, 1.0f, 5.0f};
+    f.SetHeld([&](std::uint8_t n) { return n == 2 && held; });
+    f.SetHeldPlace([&](std::uint8_t n) { return n == 2 ? in_hands : std::nullopt; });
+    // Their game's Navi chases their Link moved in network steps: 18 m off; and their game auto-targets the carrier.
+    const std::map<std::uint8_t, proto::NaviSample> navis{{2, Sampled(2, {18.0f, 1.2f, 0.0f})}};
+    const Follower::OnPlayer over{{2, {1, CoopPuppet::Vec3{40.0f, 2.4f, 5.0f}}}};
+    // The planner's place of their Link: far away (their own game's place, not where the copy is drawn).
+    const CoopPuppet::Vec3 planner{60.0f, 0.0f, 5.0f};
+    const auto near = [](const CoopPuppet::Vec3& a, const CoopPuppet::Vec3& b) {
+        return std::sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) +
+                         (a[2] - b[2]) * (a[2] - b[2]));
+    };
+    auto out = f.Follow(Puppets(2, planner), 1000, ~0u, std::nullopt, navis, over);
+    REQUIRE(out.targets.size() == 1);
+    Target at_hands = Puppets(2, *in_hands).targets[0];
+    // Our own shoulder offset beside the held copy: neither 18 m off nor over the carrier.
+    CHECK(near(out.targets[0].position, f.Goal(at_hands, 1.0f, 2)) < 0.01f);
+    CHECK(near(out.targets[0].position, *in_hands) < 1.5f);
+    CHECK(std::any_of(lines.begin(), lines.end(),
+                      [](const std::string& l) { return l.find("P2 is held") != std::string::npos; }));
+    // The held copy moves 0.1 m in a frame: she follows eased, less than 0.1 m.
+    CoopPuppet::Vec3 was = out.targets[0].position;
+    in_hands = CoopPuppet::Vec3{10.1f, 1.0f, 5.0f};
+    out = f.Follow(Puppets(2, planner), 1016, ~0u, std::nullopt, navis, over);
+    CHECK(near(out.targets[0].position, was) > 0.0f);
+    CHECK(near(out.targets[0].position, was) < 0.1f);
+    // F3: the held place lost for a moment (GamePlaces older than 250 ms) while still held: the last one kept.
+    in_hands.reset();
+    was = out.targets[0].position;
+    out = f.Follow(Puppets(2, planner), 1300, ~0u, std::nullopt, navis, over);
+    CHECK(near(out.targets[0].position, was) < 0.2f);
+    // Past kHeldKeepMs with no held place: beside the planner's place (still held: no sample, not over anyone).
+    out = f.Follow(Puppets(2, planner), 1600, ~0u, std::nullopt, navis, over);
+    CHECK(near(out.targets[0].position, f.Goal(Puppets(2, planner).targets[0], 1.6f, 2)) < 0.01f);
+    // F4: let go. For kAfterHeldMs still the shoulder place, eased; then her sample again, logged.
+    held = false;
+    out = f.Follow(Puppets(2, planner), 1700, ~0u, std::nullopt, navis);
+    CHECK(near(out.targets[0].position, f.Goal(Puppets(2, planner).targets[0], 1.7f, 2)) < 0.01f);
+    out = f.Follow(Puppets(2, planner), 2000, ~0u, std::nullopt, navis);
+    CHECK(out.targets[0].position[0] < 61.0f);
+    out = f.Follow(Puppets(2, planner), 2200, ~0u, std::nullopt, navis);
+    CHECK(out.targets[0].position[0] == doctest::Approx(78.0f));
+    CHECK(std::any_of(lines.begin(), lines.end(),
+                      [](const std::string& l) { return l.find("P2 no longer held") != std::string::npos; }));
+}
+
+TEST_CASE("fairy: row 482, nobody held: nothing changes (solo, co-op idle)") {
+    Follower f(Still());
+    f.SetHeld([](std::uint8_t) { return false; });
+    f.SetHeldPlace([](std::uint8_t) { return std::optional<CoopPuppet::Vec3>{}; });
+    const std::map<std::uint8_t, proto::NaviSample> navis{{2, Sampled(2, {0.5f, 1.2f, -0.4f})}};
+    auto out = f.Follow(Puppets(2, {10, 0, 5}), 1000, ~0u, std::nullopt, navis);
+    REQUIRE(out.targets.size() == 1);
+    CHECK(out.targets[0].position[0] == doctest::Approx(10.5f));
+    CHECK(out.targets[0].position[2] == doctest::Approx(4.6f));
+    CHECK(f.Follow(Input{}, 1100).targets.empty());
+}

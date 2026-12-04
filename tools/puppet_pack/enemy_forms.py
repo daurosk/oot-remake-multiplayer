@@ -31,65 +31,95 @@ from . import ainb, byml, msbt
 from .boss_beaten import murmur3
 
 # The kinds (forms-kinds-342): (the enemy's actor, the form's actor, the moves the hook's driver asks as (the enemy's
-# action-root command, the game's action verb number)). The hook's rows are lichii/hook/coop_enemy_forms_kinds.h
-# kKinds (the same actors, order and verbs: tests/test_enemy_forms.py). check_form proves at pack time, from the
-# player's own romfs, that every move is one the enemy's own AI asks (asked_verbs), that its action root has a command
-# for it, and that the AI the form keeps (its action layer) starts no event and writes no GameData; else the kind is
-# left out of the pack (never made).
+# action-root command BY ITS FULL NAME, `Verb` or `Verb:Variation`, the game's action verb number, root_only)). The
+# hook's rows are lichii/hook/coop_enemy_forms_kinds.h kKinds (the same actors, order, verbs and variations:
+# tests/test_enemy_forms.py). check_form proves at pack time, from the player's own romfs, that its action root has
+# each command by that full name, that each verb is one the enemy's own AI asks (asked_verbs: the plain verb number,
+# also for a variation) unless the row marks it root_only, and that the AI the form keeps (its action layer) starts no
+# event and writes no GameData; else the kind is left out of the pack (never made).
+# design-form-actions-all phase 1 (coord reports/design-form-actions-all-appendix.md T1, one row each): every button's
+# move. root_only (design N3): in the action root, asked by none of the kind's AI (its "asked:" list in coord
+# reports/design-form-actions-all-tools/actscan.txt); the game's request function does not look at who asks (design
+# F2), so a bare ask starts it.
 # (Not a kind: the Moblin with club, Enemy_Moblin_Club: none of its AI asks Walk or Run, only Wait 40, Search 73 and
 # BasicAttack 112, so it could not be moved with its own asked moves.)
+_R = True  # root_only
 KINDS = (
     ("Enemy_Stalchild", "CoopForm_Stalchild",
-     (("Walk", 1), ("Run", 4), ("BasicAttack", 112), ("Disappear", 96), ("Appear", 95))),
+     (("Walk", 1, False), ("Run", 4, False), ("BasicAttack", 112, False), ("Disappear", 96, False),
+      ("Appear", 95, False))),
     ("Enemy_Moblin", "CoopForm_Moblin",
-     (("Walk", 1), ("RushAttack", 116), ("DodgeAttack", 118))),
+     (("Walk", 1, False), ("RushAttack", 116, False), ("DodgeAttack", 118, False), ("LookAround", 72, False))),
     ("Enemy_Stalfos", "CoopForm_Stalfos",
-     (("Run", 4), ("BasicAttack", 112), ("Jump", 13), ("BackStep", 9))),
+     (("Run", 4, False), ("BasicAttack", 112, False), ("ConsecutiveAttack", 180, _R), ("JumpAttack:Chance", 114, _R),
+      ("Jump", 13, False), ("BackStep", 9, False), ("SideStep:Left", 8, False), ("SideStep:Right", 8, False),
+      ("Provoke", 80, False), ("Uproar:Appear", 78, False))),
     ("Enemy_Wolfos", "CoopForm_Wolfos",
-     (("Walk", 1), ("Run", 4), ("BasicAttack", 112), ("Jump", 13), ("BackFlip", 10))),
+     (("Walk", 1, False), ("Run", 4, False), ("BasicAttack", 112, False), ("Jump:ToBehind", 13, False),
+      ("Jump", 13, False), ("BackStep", 9, False), ("BackFlip", 10, False), ("StepJump", 31, False),
+      ("Provoke", 80, False), ("Search", 73, _R))),
     # P4 (forms-kinds-p4): ground movers whose own AI asks a walk and an attack (reports/forms-kinds-342-p4-tools scan).
     ("Enemy_Dinolfos", "CoopForm_Dinolfos",
-     (("Walk", 1), ("Run", 4), ("RushAttack", 116), ("Jump", 13), ("BackStep", 9))),
+     (("Walk", 1, False), ("Run", 4, False), ("BasicAttack", 112, _R), ("BasicAttack:Fast", 112, _R),
+      ("RushAttack", 116, False), ("Jump", 13, False), ("BackStep", 9, False), ("SideStep:Left", 8, False),
+      ("SideStep:Right", 8, False), ("StepJump", 31, _R), ("Uproar", 78, False), ("LookAround", 72, False),
+      ("Cower", 89, _R))),
     ("Enemy_IronKnuckle_Black", "CoopForm_IronKnuckle_Black",
-     (("Walk", 1), ("Run", 4), ("BasicAttack", 112), ("DodgeAttack", 118))),
+     (("Walk", 1, False), ("Run", 4, False), ("BasicAttack", 112, False), ("LargeAttack", 113, _R),
+      ("DodgeAttack", 118, False), ("Sit", 189, False), ("StandUp", 85, False))),
     ("Enemy_LikeLike", "CoopForm_LikeLike",
-     (("Walk", 1), ("BasicAttack", 112))),
+     (("Walk", 1, False), ("BasicAttack", 112, False))),
     ("Enemy_TorchSlug", "CoopForm_TorchSlug",
-     (("Walk", 1), ("Run", 4), ("BasicAttack", 112))),
+     (("Walk", 1, False), ("Run", 4, False), ("BasicAttack", 112, False), ("Summon", 102, False),
+      ("Discover", 51, False))),
     ("Enemy_ReDead", "CoopForm_ReDead",
-     (("Walk", 1), ("BasicAttack", 112))),
+     (("Walk", 1, False), ("BasicAttack", 112, False), ("Walk:Paralysis", 1, False), ("Crouch", 12, False),
+      ("Sit", 189, False), ("Stand", 190, False), ("Tired", 215, False))),
     ("Enemy_Gibdo", "CoopForm_Gibdo",
-     (("Walk", 1), ("BasicAttack", 112))),
+     (("Walk", 1, False), ("BasicAttack", 112, False), ("Walk:Paralysis", 1, False), ("Crouch", 12, False),
+      ("Sit", 189, False), ("Stand", 190, False), ("Tired", 215, False))),
     # P5 (forms-kinds-p5): the next ground movers of the same scan, each with its own kill counter and game name.
     ("Enemy_IronKnuckle_Silver", "CoopForm_IronKnuckle_Silver",
-     (("Walk", 1), ("Run", 4), ("BasicAttack", 112), ("DodgeAttack", 118))),
+     (("Walk", 1, False), ("Run", 4, False), ("BasicAttack", 112, False), ("LargeAttack", 113, _R),
+      ("DodgeAttack", 118, False), ("Sit", 189, False), ("StandUp", 85, False))),
     ("Enemy_IronKnuckle_White", "CoopForm_IronKnuckle_White",
-     (("Walk", 1), ("Run", 4), ("BasicAttack", 112), ("DodgeAttack", 118))),
+     (("Walk", 1, False), ("Run", 4, False), ("BasicAttack", 112, False), ("LargeAttack", 113, _R),
+      ("DodgeAttack", 118, False), ("Sit", 189, False), ("StandUp", 85, False))),
     ("Enemy_Wolfos_White", "CoopForm_Wolfos_White",
-     (("Walk", 1), ("Run", 4), ("BasicAttack", 112), ("Jump", 13), ("BackFlip", 10))),
+     (("Walk", 1, False), ("Run", 4, False), ("BasicAttack", 112, False), ("Jump:ToBehind", 13, False),
+      ("Jump", 13, False), ("BackStep", 9, False), ("BackFlip", 10, False), ("StepJump", 31, False),
+      ("Provoke", 80, False), ("Search", 73, _R))),
     ("Enemy_Dodongo", "CoopForm_Dodongo",
-     (("Walk", 1), ("BasicAttack", 112), ("SpinAttack", 117))),
+     (("Walk", 1, False), ("BasicAttack", 112, False), ("SpinAttack", 117, False), ("Discover", 51, False),
+      ("Eat", 39, False))),
     ("Enemy_BabyDodongo", "CoopForm_BabyDodongo",
-     (("Walk", 1), ("BasicAttack", 112), ("Dive", 93), ("Appear", 95))),
+     (("Walk", 1, False), ("BasicAttack", 112, False), ("Dive", 93, False), ("Appear", 95, False),
+      ("Eat", 39, False))),
     # P6 (forms-kinds-p6): the scan of every Enemy_* pack (coop_enemy_forms_kinds.h top: the rows and those left out).
     ("Enemy_Freezard", "CoopForm_Freezard",
-     (("Run", 4), ("BasicAttack", 112), ("Disappear", 96), ("Appear", 95))),
+     (("Run", 4, False), ("BasicAttack", 112, False), ("Disappear", 96, False), ("Appear", 95, False),
+      ("PreLaunch", 179, False))),
     ("Enemy_MiddleBoss_Lizalfos", "CoopForm_MiddleBoss_Lizalfos",
-     (("Walk", 1), ("Run", 4), ("BasicAttack", 112), ("Jump", 13))),
+     (("Walk", 1, False), ("Run", 4, False), ("BasicAttack", 112, False), ("BasicAttack:Fast", 112, False),
+      ("Jump:Bend", 13, False), ("Jump", 13, False), ("StepJump", 31, _R), ("Provoke", 80, False), ("Uproar", 78, _R),
+      ("Stretch", 48, False), ("Cower", 89, False), ("LookAround", 72, False))),
+    # Tektites (appendix T2 a): Run is its travelling hop (the stick), Walk its JumpAttack module (the hop that hits),
+    # Jump its first big jump.
     ("Enemy_Tektite_Blue", "CoopForm_Tektite_Blue",
-     (("Walk", 1), ("Run", 4), ("Jump", 13))),
+     (("Run", 4, False), ("Walk", 1, False), ("Jump", 13, False), ("Discover", 51, False))),
     ("Enemy_Tektite_Red", "CoopForm_Tektite_Red",
-     (("Walk", 1), ("Run", 4), ("Jump", 13))),
+     (("Run", 4, False), ("Walk", 1, False), ("Jump", 13, False), ("Discover", 51, False))),
     # P7 (forms-kinds-p7): the one kind P5/P6 left out that passes with its own asks and its AI starts no event and
     # writes no GameData (coop_enemy_forms_kinds.h top).
     ("Enemy_MiddleBoss_BigOcto", "CoopForm_MiddleBoss_BigOcto",
-     (("Walk", 1), ("SpinAttack", 117), ("Jump", 13))),
+     (("Walk", 1, False), ("SpinAttack", 117, False), ("Warp", 23, False), ("Jump", 13, False),
+      ("TurnAround", 21, False))),
 )
 # (the enemy's actor, the form's actor). The hook (coop_enemy_forms.h kForms) makes these same ones.
 FORMS = tuple((enemy, actor) for enemy, actor, _ in KINDS)
 MOVES = {actor: moves for _, actor, moves in KINDS}
 # Asked of every kind: Wait when the stick is let go (coop_enemy_forms.h verb::kWait, Move's default).
-COMMON_MOVES = (("Wait", 40),)
+COMMON_MOVES = (("Wait", 40, False),)
 # AI node types a form's kept AI must not hold (forms-kinds-p7, review-a105-6): a node starting an event (the
 # mid-bosses' brain roots: BossCommon.StartEvent.module) or writing the save's GameData (the Gerudo Thief's
 # InterruptDie: OneShotSetNonStructGameDataBool, its "defeated" record). A form is the player, made by the game
@@ -793,10 +823,12 @@ def refused_nodes(members, ai_global, bsa, sched, ref_to_member):
 def check_form(members, source, name, ai_global, flatten, ref_to_member):
     """Raise FormError unless form `name` (made from enemy `source`, its pack `members`) can be driven with no AI of its
     own: its SchedulerParam is one form_scheduler takes (no custom scheduler), its action root (BSAParam
-    ActionSlotMainAin) has a command for each of the kind's MOVES (else the game has no such move to play), each asked
-    by the enemy's own AI (asked_verbs: the game itself asks it; read from the enemy's AI though the form keeps none
-    of it), and none of the AI files the form keeps (kept_ai_files: the action layer) holds a FORM_REFUSED_NODES node
-    (an event start or a GameData write), and its attack is a body sensor (attack_plan). `ai_global` is the game's AI.Global pack ({member: bytes}, empty when the
+    ActionSlotMainAin) has a command for each of the kind's MOVES by its full name (`Verb` or `Verb:Variation`; else
+    the game has no such move to play), each but a root_only row asked by the enemy's own AI (asked_verbs, the plain
+    verb number: the game itself asks it; read from the enemy's AI though the form keeps none of it), and none of the
+    AI files the form keeps (kept_ai_files: the action layer) holds a FORM_REFUSED_NODES node (an event start or a
+    GameData write), and its attack is a body sensor (attack_plan). `ai_global` is the game's AI.Global pack ({member:
+    bytes}, empty when the
     romfs has none). Returns how many AI files the form keeps."""
     moves = MOVES.get(name)
     if moves is None:
@@ -830,11 +862,14 @@ def check_form(members, source, name, ai_global, flatten, ref_to_member):
     if unknown:  # (a reaction the hook would refuse: not in its kInterruptVerbs)
         raise FormError(f"{source}'s action roots play a reaction the hook does not know: {', '.join(unknown)}")
     every = tuple(moves) + COMMON_MOVES
-    missing = [c for c, _ in every if c not in commands]
+    # (each command by its FULL name: a variation `Verb:Name` is its own command of the root, design-form-actions-all
+    # F3; the game runs it when the request's plug names it)
+    missing = [c for c, _, _ in every if c not in commands]
     if missing:
         raise FormError(f"{source}'s action root has no {', '.join(missing)} command")
-    asked = asked_verbs(members, ai_global, bsa, ref_to_member, dict(every))
-    unasked = [c for c, v in every if v not in asked and c not in P1_KEPT.get(name, ())]
+    asked = asked_verbs(members, ai_global, bsa, ref_to_member, {c.split(":")[0]: v for c, v, _ in every})
+    unasked = [c for c, v, root_only in every
+               if not root_only and v not in asked and c not in P1_KEPT.get(name, ())]
     if unasked:
         raise FormError(f"no AI of {source} asks {', '.join(unasked)}")
     attack_plan(members, source, name, flatten, ref_to_member)  # (its attack is a body sensor: design-form-attack A1)

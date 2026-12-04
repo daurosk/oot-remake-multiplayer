@@ -18,6 +18,7 @@
 // Any part missing (no form actor in the pack, the create refused, no node, no camera, the cave off) leaves plain Link.
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -76,11 +77,14 @@ static_assert(!WorldVerb(40 /* Wait */) && !WorldVerb(112 /* BasicAttack */) && 
 namespace pad {
 inline constexpr std::uint64_t a = 1ull << 0;
 inline constexpr std::uint64_t b = 1ull << 1;
+inline constexpr std::uint64_t x = 1ull << 2;      // (hookshot/src/coop_pause_tab.h bits: A 0, B 1, X 2, Y 3)
 inline constexpr std::uint64_t y = 1ull << 3;      // the sword (coop_dbno.h pad::revive's note)
+inline constexpr std::uint64_t l = 1ull << 6;      // (coop_pause_tab.h: L 6)
 inline constexpr std::uint64_t r = 1ull << 7;      // (hookshot/src/coop_pause_tab.h kPadR)
 // The game's lock-on (Z-targeting): hookshot/src/coop_pause_tab.h kPadZL (bit 8); the in-game boss runs lock on with
 // a real ZL press (coord reports/boss-autotest-b.md "ZL lock-on", tools/autotest/ingame/test_bosses.py 'press ZL').
 inline constexpr std::uint64_t zl = 1ull << 8;
+inline constexpr std::uint64_t zr = 1ull << 9;     // (coop_pause_tab.h: ZR 9)
 inline constexpr std::uint64_t plus = 1ull << 10;
 inline constexpr std::uint64_t minus = 1ull << 11;
 inline constexpr std::uint64_t down = 1ull << 15;  // D-pad Down (in a form: never Link's or OOTRR's, R2)
@@ -101,6 +105,43 @@ constexpr std::uint64_t StunnedInForm(std::uint64_t buttons) {
     return buttons & (plus | minus | stick_r_dirs | zl);
 }
 }  // namespace pad
+
+// design-form-actions-all P1 step 3: the caller's request block is the 0x60 request bytes, then one name slot per
+// CoopEnemyForms::kVariants entry (CoopBossNative::addr::kVariantSlotSize each, a 0-ended name), written once when
+// the block is made and never moved (the game may keep a plug pointer past the request, coop_boss_native.h:172-181).
+inline constexpr std::uint64_t kVariantPoolAt = CoopBossNative::addr::kRequestSize;
+inline constexpr std::uint64_t kRequestBlockSize =
+    kVariantPoolAt + CoopEnemyForms::kMaxVariants * CoopBossNative::addr::kVariantSlotSize;
+static_assert(CoopEnemyForms::kMaxVariants <= CoopBossNative::addr::kVariantSlots);
+using VariantPool = std::array<std::uint8_t, CoopEnemyForms::kMaxVariants * CoopBossNative::addr::kVariantSlotSize>;
+// The name slots' bytes (each name, then 0s to its slot's end).
+inline VariantPool VariantPoolBytes() {
+    VariantPool out{};
+    for (std::size_t i = 0; i < CoopEnemyForms::kVariants.count; ++i) {
+        const std::string_view n = CoopEnemyForms::kVariants.names[i];
+        for (std::size_t c = 0; c < n.size() && c + 1 < CoopBossNative::addr::kVariantSlotSize; ++c) {
+            out[i * CoopBossNative::addr::kVariantSlotSize + c] = static_cast<std::uint8_t>(n[c]);
+        }
+    }
+    return out;
+}
+// The game address of `variant`'s name in the block at `block` (none: empty or not a row's variation).
+inline std::optional<std::uint64_t> VariantPlug(std::uint64_t block, std::string_view variant) {
+    const auto i = variant.empty() ? std::nullopt : CoopEnemyForms::VariantIndex(variant);
+    if (!i || block == 0) {
+        return std::nullopt;
+    }
+    return block + kVariantPoolAt + *i * CoopBossNative::addr::kVariantSlotSize;
+}
+// The request's plug (design facts F2, F3): +0x38 the name's address and +0x40 1 for a variation; else 0 and 0, the
+// plain command (as RequestFromAction leaves them).
+inline void PutPlug(CoopBossNative::Request& r, std::optional<std::uint64_t> plug) {
+    const std::uint64_t v = plug.value_or(0);
+    for (std::size_t i = 0; i < 8; ++i) {
+        r[CoopBossNative::addr::kReqPlug + i] = static_cast<std::uint8_t>(v >> (8 * i));
+    }
+    r[CoopBossNative::addr::kReqHasPlug] = plug ? 1 : 0;
+}
 
 // LICHII_COOP_ENEMY_FORMS as the forms read it (on unless "0"; read once). Always false while CoopEnemyForms::kBuilt
 // is false (forms-off-0131: out of 0.13.0).

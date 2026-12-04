@@ -57,7 +57,9 @@ constexpr std::uint64_t kComponentLife = bn::addr::kComponentLife;      // 0x2b8
 constexpr std::uint64_t kLifeValue = 0x1c10;  // the Life component's value entry, the life at its +8 (coop_spawn.cpp)
 constexpr std::uint64_t kActorPosition = CoopPuppet::addr::kActorPosition;  // 0x31c
 static_assert(CoopEnemyForms::BodyHide::kShownBit == CoopCharColours::kShownBit);
-constexpr std::uint64_t kBlockSize = bn::addr::kRequestSize;
+constexpr std::uint64_t kBlockSize = kRequestBlockSize;  // the request, then the variation names (P1 step 3)
+constexpr std::uint64_t kBsaSlotRecords = 0x1c0;  // slot 0's record pointer (coop_boss_native.h kActionNoSlot's note)
+constexpr std::uint64_t kRecordResult = 0x78;     // its result word (design-form-actions-all F7)
 constexpr std::uint64_t kFindEveryFrames = 30;  // our Link found again on the actor list this often (or when he went)
 // design-forms-native-463 fact 10 / N1: the candidate "this action slot's action ended" byte, one per action slot at
 // BSA+0x3000+3304.. (= BSA+0x3ce8+slot), read by the BSA's per-update function f_71000cb9c0 (dump c_004.cpp 24646+:
@@ -154,8 +156,12 @@ struct Shared {
     std::size_t strip_cursor = 0;       // (pad_mutex)
     ui::FormNames names;                // (pad_mutex) the game's names of the forms, read with the pack
     std::optional<std::set<std::string>> pack_forms;  // (pad_mutex) the pack's form actors, for KindName
-    bool attack = false, sink = false, second = false;  // (pad_mutex) presses not yet taken by the caller
-    bool attack_held = false, sink_held = false, second_held = false;  // (pad_mutex)
+    // (pad_mutex) presses not yet taken by the caller (design-form-actions-all P1: X, ZR and L too; `dir` the left
+    // stick's direction at the R press)
+    bool attack = false, attack2 = false, special = false, sink = false, evade = false, pose = false;
+    ef::Dir dir = ef::Dir::none;
+    bool attack_held = false, attack2_held = false, special_held = false, sink_held = false, evade_held = false,
+         pose_held = false;  // (pad_mutex)
     // A pressed in a form, for the frame's Session (World::a_pressed: a do-action prompt ends the form only with A).
     std::atomic<bool> a_leave{false};
 
@@ -208,6 +214,13 @@ public:
                 block_ = result;
                 if (block_ == 0) {
                     Say("no memory for the request block from the game: asked again next frame");
+                } else {
+                    // design-form-actions-all P1 step 3: the variation names, once, never moved (VariantPlug).
+                    const VariantPool pool = VariantPoolBytes();
+                    names_ok_ = guest.Write(block_ + kVariantPoolAt, pool.data(), pool.size());
+                    if (!names_ok_) {
+                        Say("could not write the variation names into the request block: variation moves not asked");
+                    }
                 }
                 break;
             case Pending::follow:
@@ -223,7 +236,17 @@ public:
                 if (taken) {
                     CoopFormCopiesGame::OurMoveTaken(asked_);  // row 342 P3: the others' copies ask it too
                 }
-                if (!taken && result != bn::addr::kActionSlotBusy && refusals_++ < 3) {
+                if (asked_slot_ && result != bn::addr::kActionSlotBusy &&
+                    (asks_noted_ < 12 || asks_noted_ % 50 == 0)) {
+                    // design-form-actions-all P1 step 4 (N2, N3): each button's ask and the game's answer.
+                    Say("form move: slot " + std::string(ef::Driver::ButtonName(*asked_slot_)) + " verb " +
+                        VerbText(asked_verb_, asked_variant_) + " " +
+                        (taken ? std::string("asked and taken")
+                               : "refused " + std::to_string(result) + " (that button stays empty for this form)"));
+                }
+                if (asked_slot_ && result != bn::addr::kActionSlotBusy) {
+                    ++asks_noted_;
+                } else if (!taken && result != bn::addr::kActionSlotBusy && refusals_++ < 3) {
                     Say("the game refused verb " + std::to_string(asked_verb_) + " (" + std::to_string(result) + ")");
                 } else if (taken && taken_noted_++ < 4) {
                     Say("verb " + std::to_string(asked_verb_) + " asked and taken");
@@ -439,6 +462,7 @@ private:
                 slot_ = ef::Slot{v, WorldVerb(v)};
             }
             NoteStatus(guest, bsa);
+            NoteResult(guest, bsa);
         }
         s.form_bsa.store(bsa, std::memory_order_release);
         s.form_live.store(form != 0, std::memory_order_release);
@@ -590,6 +614,31 @@ private:
         link_full_ = link_trail_.size() == kSpeedFrames + 1;
     }
 
+    // design-form-actions-all P1 step 4 (N1): while an ability plays, slot 0's record result word (u32 at record +0x78,
+    // the record [bsa + 0x1c0 + 8 * 0]: coop_boss_native.h kActionNoSlot's note; F7: 4 = not read this update, 2 / 3
+    // = finished) each frame, and the first frame it is 2 or 3.
+    void NoteResult(CoopPuppet::Guest& guest, std::uint64_t bsa) {
+        if (!driver_.Playing()) {
+            result_word_.reset();
+            return;
+        }
+        std::uint64_t record = 0;
+        std::uint32_t w = 0;
+        if (!guest.Read(bsa + kBsaSlotRecords, &record, sizeof record) || record == 0 ||
+            !guest.Read(record + kRecordResult, &w, sizeof w)) {
+            result_word_.reset();
+            return;
+        }
+        result_word_ = w;
+        if ((w == 2 || w == 3) && !result_done_at_) {
+            result_done_at_ = frame_no_;
+        }
+    }
+    static std::string ResultText(std::optional<std::uint32_t> w) { return w ? std::to_string(*w) : "unread"; }
+    static std::string VerbText(std::int32_t verb, std::string_view variant) {
+        return std::to_string(verb) + (variant.empty() ? std::string() : ":" + std::string(variant));
+    }
+
     // N1's check (design-forms-native-463 P2 (5)): every change of slot 0's status byte (kBsaSlotStatus), the first
     // kStatusNotes a form, with the verb last asked.
     void NoteStatus(CoopPuppet::Guest& guest, std::uint64_t bsa) {
@@ -625,8 +674,12 @@ private:
             std::lock_guard lock(s.pad_mutex);
             // The presses go to the Driver every frame: one made while a move plays is kept there for its end.
             p.attack = std::exchange(s.attack, false);
+            p.attack2 = std::exchange(s.attack2, false);
+            p.special = std::exchange(s.special, false);
             p.sink = std::exchange(s.sink, false);
-            p.second = std::exchange(s.second, false);
+            p.evade = std::exchange(s.evade, false);
+            p.pose = std::exchange(s.pose, false);
+            p.dir = std::exchange(s.dir, ef::Dir::none);
         }
         p.hit = s.hit.exchange(false, std::memory_order_acq_rel);  // design-forms-pvp-hit P2
         if (p.hit && driver_.HitRefused() && hit_refused_noted_++ == 0) {
@@ -648,12 +701,16 @@ private:
                 " frames (slot verb now " + std::to_string(left->now) + ")");
         }
         if (const auto ended = driver_.TakeEnded()) {
-            // An ability's end (design-forms-native-463 P2 (4): its kind's frame count, a CHOICE until phase 3).
+            // An ability's end (design-forms-native-463 P2 (4): its kind's frame count, a CHOICE until phase 3), with
+            // the slot record's result word (design-form-actions-all F7 / N1: 2 or 3 = finished, read each frame).
             if (moves_noted_ < 12 || moves_noted_ % 50 == 0) {
-                Say("form move: verb " + std::to_string(ended->verb) + " played " + std::to_string(ended->frames) +
-                    " frames (its kind's count)" + (ended->seen ? "" : ", never seen in the slot") + "; next " +
-                    (move ? std::to_string(move->verb) : std::string("none")));
+                Say("form move: verb " + VerbText(ended->verb, ended->variant) + " played " +
+                    std::to_string(ended->frames) + " frames, ended by its kind's count" +
+                    (ended->seen ? "" : ", never seen in the slot") + "; result word " + ResultText(result_word_) +
+                    (result_done_at_ ? ", first 2/3 at frame " + std::to_string(*result_done_at_) : std::string()) +
+                    "; next " + (move ? std::to_string(move->verb) : std::string("none")));
             }
+            result_done_at_.reset();
             ++moves_noted_;
             if (!move && slot_ && slot_->verb == ef::verb::kWait) {
                 // P4: the game fell to Wait by itself, so nothing is asked here; the others' copies still get that
@@ -682,7 +739,17 @@ private:
             a.places[0] = coop::protocol::Vec3{(*move->place)[0], (*move->place)[1], (*move->place)[2]};
         }
         a.changed = true;
-        const bn::Request r = bn::RequestFromAction(a, kNoNode);
+        bn::Request r = bn::RequestFromAction(a, kNoNode);
+        // design-form-actions-all P1 step 3: a variation is the request's plug (F2, F3), the name's slot in our block;
+        // the same two writes RequestFromAction(a, OwnAsk{.plug, .has_plug = true, .named = true}) makes.
+        if (!move->variant.empty()) {
+            const auto plug = names_ok_ ? VariantPlug(block_, move->variant) : std::nullopt;
+            if (!plug) {
+                driver_.Refused();  // (no name to point at: never asked as the plain command instead)
+                return std::nullopt;
+            }
+            PutPlug(r, plug);
+        }
         if (!guest.Write(block_, r.data(), r.size())) {
             driver_.Answer(false, frame_no_);
             return std::nullopt;
@@ -694,6 +761,8 @@ private:
         c.x[2] = 1;  // the verb changed
         pending_ = Pending::move;
         asked_verb_ = a.verb;
+        asked_variant_ = move->variant;
+        asked_slot_ = driver_.AskedButton();
         asked_ = a;
         return c;
     }
@@ -723,6 +792,12 @@ private:
     const ef::Kind* kind_ = &ef::kKinds[0];  // the current form's row (Shared::form_kind at its key)
     ef::Driver driver_;
     std::int32_t asked_verb_ = 0;
+    std::string_view asked_variant_{};                  // (design-form-actions-all P1: its variation)
+    std::optional<ef::Driver::Button> asked_slot_;      // ... the button that asked it (none: not a button's)
+    std::uint64_t asks_noted_ = 0;
+    bool names_ok_ = false;                             // the variation names are in the block (block_)
+    std::optional<std::uint32_t> result_word_;          // slot 0's record result word (F7) this frame, while a move plays
+    std::optional<std::uint64_t> result_done_at_;       // ... the frame it was first 2 or 3 during the move
     coop::protocol::BossAction asked_;  // the move asked (for the others' copies once taken)
     int refusals_ = 0;
     int taken_noted_ = 0;
@@ -943,35 +1018,56 @@ std::uint64_t OnPad(std::uint64_t buttons, std::int32_t stick[4], std::uint64_t 
     }
     buttons = to_game ? (buttons | pad::stick_l) : (buttons & ~pad::stick_l);
     if (!s.on.load(std::memory_order_acquire)) {
-        s.attack = s.sink = s.second = false;
+        s.attack = s.attack2 = s.special = s.sink = s.evade = s.pose = false;
+        s.dir = ef::Dir::none;
         s.attack_held = (buttons & (pad::b | pad::y)) != 0;
+        s.attack2_held = (buttons & pad::x) != 0;
+        s.special_held = (buttons & pad::zr) != 0;
         s.sink_held = (buttons & pad::a) != 0;
-        s.second_held = (buttons & pad::r) != 0;
+        s.evade_held = (buttons & pad::r) != 0;
+        s.pose_held = (buttons & pad::l) != 0;
         return buttons;
     }
     // A form is on (design-forms-native-463 P2 (1)): Link keeps the left stick (he moves by his own controller, the
     // body follows him), the camera stick, ZL and the pause buttons (pad::LinkInForm); B/Y, A and R are the form's.
+    // design-form-actions-all P1: X, ZR and L too (F8: already kept from Link by LinkInForm), and the left stick's
+    // direction at the R press (the stick itself stays Link's).
     const bool attack = (buttons & (pad::b | pad::y)) != 0;
+    const bool attack2 = (buttons & pad::x) != 0;
+    const bool special = (buttons & pad::zr) != 0;
     const bool sink = (buttons & pad::a) != 0;
-    const bool second = (buttons & pad::r) != 0;
+    const bool evade = (buttons & pad::r) != 0;
+    const bool pose = (buttons & pad::l) != 0;
     if (CoopPvpStunGame::FormHeld()) {
         // design-pvp-nut-stun phase 2: a nut's stun holds our form: no move, no attack, no A (the held flags follow
         // the buttons, so a press kept through the stun does not fire when it ends); camera, ZL and pause stay.
         s.attack_held = attack;
+        s.attack2_held = attack2;
+        s.special_held = special;
         s.sink_held = sink;
-        s.second_held = second;
+        s.evade_held = evade;
+        s.pose_held = pose;
         stick[0] = stick[1] = 0;
         return pad::StunnedInForm(buttons);
     }
     s.attack = s.attack || (attack && !s.attack_held);
+    s.attack2 = s.attack2 || (attack2 && !s.attack2_held);
+    s.special = s.special || (special && !s.special_held);
     if (sink && !s.sink_held) {
         s.a_leave.store(true, std::memory_order_release);
     }
     s.sink = s.sink || (sink && !s.sink_held);
-    s.second = s.second || (second && !s.second_held);
+    if (evade && !s.evade_held) {
+        s.evade = true;
+        s.dir = ef::DirFor(static_cast<float>(stick[0]) / pad::kStickMax, static_cast<float>(stick[1]) / pad::kStickMax);
+    }
+    s.pose = s.pose || (pose && !s.pose_held);
     s.attack_held = attack;
+    s.attack2_held = attack2;
+    s.special_held = special;
     s.sink_held = sink;
-    s.second_held = second;
+    s.evade_held = evade;
+    s.pose_held = pose;
     return pad::LinkInForm(buttons);
 }
 

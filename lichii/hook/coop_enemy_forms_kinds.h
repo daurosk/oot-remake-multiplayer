@@ -76,8 +76,20 @@
 //   Peahat (no attack), Shell Blade (Swim only), Octorok/Skulltula/Amos/Deku Baba (no Walk or Run asked).
 // Every kind is held in the fight brain verb LandBattle (860217336, kDrivenBrainVerb), whose AI names the node our
 // moves are asked with. Every ask node passes a TargetPos (the node's input of that name, same files): the moves get
-// a place ahead of the form (`places`), where the enemy's AI puts its foe. Variations (SideStep:Left, Jump:ToBehind)
-// are not asked: only verbs with a plain command.
+// a place ahead of the form (`places`), where the enemy's AI puts its foe.
+// design-form-actions-all phase 1 (coord reports/design-form-actions-all.md 4.3, its appendix T1 = these rows): every
+// button is a ROLE, the same on every kind, and asks one command of the kind's own action root by verb number and,
+// where the command has one, its VARIATION name (the request's plug: the game runs `<verb's name>:<plug>`, design
+// fact F3, as the boss copies ask Twinrova's 'Ice' since row 222). Y / B = the plain main attack; X = a second swing;
+// ZR = the special; A = jump (or the hide pair); R = a hop by the stick (none: evade; back: evade_back, else evade;
+// left / right: evade_left / evade_right; forward: evade_fwd); L = the next pose of `poses` (a pose with a `leave`
+// toggles with it). An empty Ask (verb 0) does nothing. `root_only`: the command is in the kind's action root but
+// none of its AI asks that verb (design N3; enemy_forms.check_form then checks the root only); verbs per kind as
+// coord reports/design-form-actions-all-tools/actscan.txt "asked:". `needs_target`: written but never asked until
+// phase 3 (kTargetSlotLive): those moves work out a place behind the target actor (appendix T2 c (2)).
+// Verb numbers (appendix T1 head, verbnames.json): 8 SideStep, 12 Crouch, 21 TurnAround, 23 Warp, 31 StepJump, 39 Eat,
+// 48 Stretch, 51 Discover, 73 Search, 78 Uproar, 80 Provoke, 85 StandUp, 89 Cower, 102 Summon, 113 LargeAttack,
+// 114 JumpAttack, 117 SpinAttack, 179 PreLaunch, 180 ConsecutiveAttack, 189 Sit, 190 Stand, 215 Tired.
 #pragma once
 
 #include <array>
@@ -88,26 +100,52 @@ namespace CoopEnemyForms {
 
 // Which Link may turn into the kind (the Stalchild: the child's night enemy, P1's rule; the others are met by both).
 enum class Age : std::uint8_t { child, any };
-// What A does: `hide` asks a_verb (sink) and, sunk, a_back (rise), the stick and B doing nothing while sunk (the
-// Stalchild's Disappear/Appear); `move` asks a_verb as one more move, like B.
-enum class APress : std::uint8_t { hide, move };
+
+// One ask of the kind's action root (design-form-actions-all P1 step 1): its verb, its variation (empty: the plain
+// command), and the two marks above. verb 0: the button does nothing on this kind.
+struct Ask {
+    std::int32_t verb = 0;
+    std::string_view variant{};
+    bool root_only = false;
+    bool needs_target = false;
+    constexpr bool Empty() const { return verb == 0; }
+    constexpr bool operator==(const Ask&) const = default;
+};
+// A pose (L) and the move that leaves it (StandUp / Stand; empty: the pose is a plain clip, nothing to leave).
+struct Pose {
+    Ask ask{};
+    Ask leave{};
+    constexpr bool operator==(const Pose&) const = default;
+};
+inline constexpr std::size_t kMaxPoses = 5;
 
 // A move's length (design-forms-native-463 P2 (4)): an ability plays for its kind's frame count, then the locomotion
 // Link's speed wants is asked. The counts are CHOICES, not game values: the old attack_ms / a_ms / r_ms of each row
 // (before 5274b3734) at 60 frames a second (900 ms -> 54, 1000 -> 60, 1200 -> 72, 1500 -> 90, 1800 -> 108, 800 -> 48,
-// 0 for a button the kind has no move on). Phase 3 replaces them with the game's own end of an action (N1).
+// 0 for a button the kind had no move on). design-form-actions-all P1 (DESIGN QUESTION 02:39, ruled ACCEPT): kept
+// unchanged until design-form-move's runner ends moves without them; Y, X and ZR play attack_frames, A a_frames, R and
+// L r_frames, and a 0 count plays attack_frames (CountFor: no new numbers).
 struct Kind {
     std::string_view enemy;
     std::string_view actor;
     Age age = Age::any;
     std::int32_t walk = 1;         // Link walking (design-forms-native-463 P2: his measured speed, Driver)
     std::int32_t run = 0;          // Link running (0: `walk` at every speed)
-    std::int32_t attack = 0;       // B or Y
-    APress a_press = APress::move;
-    std::int32_t a_verb = 0;       // A (0: nothing)
-    std::int32_t a_back = 0;       // A while sunk (hide only)
-    std::int32_t r_verb = 0;       // R (0: nothing)
-    bool places = true;            // attack, A and R are asked with a place (false: no place, P1's Stalchild):
+    Ask attack{};                  // Y or B: the main attack
+    Ask attack2{};                 // X: the second swing
+    Ask special{};                 // ZR
+    Ask jump{};                    // A (a hide kind: unused, A is the hide pair)
+    // The hide pair (a burrower): A sinks (`sink`) and, sunk, rises (`rise`), the stick and every other button doing
+    // nothing while sunk (the Stalchild's Disappear/Appear). 0: not a burrower.
+    std::int32_t sink = 0;
+    std::int32_t rise = 0;
+    Ask evade{};                   // R, stick at rest (or back with no evade_back)
+    Ask evade_back{};              // R + stick back
+    Ask evade_left{};              // R + stick left
+    Ask evade_right{};             // R + stick right
+    Ask evade_fwd{};               // R + stick forward
+    std::array<Pose, kMaxPoses> poses{};  // L, one per tap in order (empty ones end the list)
+    bool places = true;            // the moves are asked with a place (false: no place, P1's Stalchild):
                                    // the lock-on target, else Driver::kAbilityAheadM ahead of Link's facing
     float reach_m = 2.0f;          // the kind's reach (design-forms-native-463 A1: the victim's reach rule)
     // The museum's framing radius (the kind's Enemy_*_Dictionary EnemyDictionaryParam CharacterBoundingRadius):
@@ -118,102 +156,141 @@ struct Kind {
     // action root has it (the asked-verb lists at the top: Stalchild, Stalfos, Wolfos and White Wolfos, Dinolfos, Baby
     // Dodongo, Freezard); 0: nothing asked first.
     std::int32_t appear = 0;
-    std::uint64_t attack_frames = 0;  // B or Y's move plays this many frames (a CHOICE, above)
+    std::uint64_t attack_frames = 0;  // Y, X, ZR's move plays this many frames (a CHOICE, above)
     std::uint64_t a_frames = 0;       // A's move (a hide kind: its sink and its rise each)
-    std::uint64_t r_frames = 0;       // R's move
+    std::uint64_t r_frames = 0;       // R's and L's move
+    constexpr bool Hides() const { return sink != 0; }
+    constexpr std::size_t PoseCount() const {
+        std::size_t n = 0;
+        while (n < poses.size() && !poses[n].ask.Empty()) {
+            ++n;
+        }
+        return n;
+    }
 };
 
-// The rows (tools/puppet_pack/enemy_forms.py KINDS). Row 0 is the default kind (P1's Stalchild, unchanged); the
-// others are made only once a kind is chosen (CoopEnemyFormsGame::ChooseKind, the swap strip's pick).
+// The rows (tools/puppet_pack/enemy_forms.py KINDS, the same asks: tests/test_enemy_forms.py). Row 0 is the default
+// kind (P1's Stalchild, unchanged); the others are made only once a kind is chosen (CoopEnemyFormsGame::ChooseKind).
+// The asks: coord reports/design-form-actions-all-appendix.md T1, one row each, in its column order.
 inline constexpr std::array<Kind, 20> kKinds{{
     {.enemy = "Enemy_Stalchild", .actor = "CoopForm_Stalchild", .age = Age::child, .walk = 1, .run = 4,
-     .attack = 112, .a_press = APress::hide, .a_verb = 96, .a_back = 95,
-     .r_verb = 0, .places = false, .reach_m = 2.0f, .camera_radius_m = 2.3f, .appear = 95,
+     .attack = {.verb = 112}, .sink = 96, .rise = 95,
+     .places = false, .reach_m = 2.0f, .camera_radius_m = 2.3f, .appear = 95,
      .attack_frames = 54, .a_frames = 72, .r_frames = 0},
     {.enemy = "Enemy_Moblin", .actor = "CoopForm_Moblin", .age = Age::any, .walk = 1, .run = 0,
-     .attack = 116, .a_press = APress::move, .a_verb = 118, .a_back = 0,
-     .r_verb = 0, .places = true, .reach_m = 4.0f, .camera_radius_m = 3.8f, .appear = 0,
+     .attack = {.verb = 116}, .special = {.verb = 118},
+     .poses = {{{.ask = {.verb = 72}}}},
+     .places = true, .reach_m = 4.0f, .camera_radius_m = 3.8f, .appear = 0,
      .attack_frames = 90, .a_frames = 90, .r_frames = 0},
     {.enemy = "Enemy_Stalfos", .actor = "CoopForm_Stalfos", .age = Age::any, .walk = 4, .run = 0,
-     .attack = 112, .a_press = APress::move, .a_verb = 13, .a_back = 0,
-     .r_verb = 9, .places = true, .reach_m = 2.0f, .camera_radius_m = 2.5f, .appear = 95,
+     .attack = {.verb = 112}, .attack2 = {.verb = 180, .root_only = true},
+     .special = {.verb = 114, .variant = "Chance", .root_only = true}, .jump = {.verb = 13},
+     .evade = {.verb = 9}, .evade_left = {.verb = 8, .variant = "Left"}, .evade_right = {.verb = 8, .variant = "Right"},
+     .poses = {{{.ask = {.verb = 80}}, {.ask = {.verb = 78, .variant = "Appear"}}}},
+     .places = true, .reach_m = 2.0f, .camera_radius_m = 2.5f, .appear = 95,
      .attack_frames = 72, .a_frames = 72, .r_frames = 48},
     {.enemy = "Enemy_Wolfos", .actor = "CoopForm_Wolfos", .age = Age::any, .walk = 1, .run = 4,
-     .attack = 112, .a_press = APress::move, .a_verb = 13, .a_back = 0,
-     .r_verb = 10, .places = true, .reach_m = 2.0f, .camera_radius_m = 2.0f, .appear = 95,
+     .attack = {.verb = 112}, .special = {.verb = 13, .variant = "ToBehind", .needs_target = true},
+     .jump = {.verb = 13}, .evade = {.verb = 9}, .evade_back = {.verb = 10}, .evade_fwd = {.verb = 31},
+     .poses = {{{.ask = {.verb = 80}}, {.ask = {.verb = 73, .root_only = true}}}},
+     .places = true, .reach_m = 2.0f, .camera_radius_m = 2.0f, .appear = 95,
      .attack_frames = 60, .a_frames = 72, .r_frames = 54},
     // P4 (forms-kinds-p4). (Move times: the game's own, P2.) Camera radius from each
     // Enemy_<X>_Dictionary EnemyDictionaryParam CharacterBoundingRadius.
+    // The Dinolfos: Y is its plain swing (as its sibling the Lizalfos), ZR its charge (T1 slot rule).
     {.enemy = "Enemy_Dinolfos", .actor = "CoopForm_Dinolfos", .age = Age::any, .walk = 1, .run = 4,
-     .attack = 116, .a_press = APress::move, .a_verb = 13, .a_back = 0,
-     .r_verb = 9, .places = true, .reach_m = 4.0f, .camera_radius_m = 2.0f, .appear = 95,
+     .attack = {.verb = 112, .root_only = true}, .attack2 = {.verb = 112, .variant = "Fast", .root_only = true},
+     .special = {.verb = 116}, .jump = {.verb = 13},
+     .evade = {.verb = 9}, .evade_left = {.verb = 8, .variant = "Left"}, .evade_right = {.verb = 8, .variant = "Right"},
+     .evade_fwd = {.verb = 31, .root_only = true},
+     .poses = {{{.ask = {.verb = 78}}, {.ask = {.verb = 72}}, {.ask = {.verb = 89, .root_only = true}}}},
+     .places = true, .reach_m = 4.0f, .camera_radius_m = 2.0f, .appear = 95,
      .attack_frames = 90, .a_frames = 72, .r_frames = 48},
     {.enemy = "Enemy_IronKnuckle_Black", .actor = "CoopForm_IronKnuckle_Black", .age = Age::any, .walk = 1, .run = 4,
-     .attack = 112, .a_press = APress::move, .a_verb = 118, .a_back = 0,
-     .r_verb = 0, .places = true, .reach_m = 2.5f, .camera_radius_m = 3.8f, .appear = 0,
+     .attack = {.verb = 112}, .attack2 = {.verb = 113, .root_only = true}, .special = {.verb = 118},
+     .poses = {{{.ask = {.verb = 189}, .leave = {.verb = 85}}}},
+     .places = true, .reach_m = 2.5f, .camera_radius_m = 3.8f, .appear = 0,
      .attack_frames = 108, .a_frames = 108, .r_frames = 0},
     {.enemy = "Enemy_LikeLike", .actor = "CoopForm_LikeLike", .age = Age::any, .walk = 1, .run = 0,
-     .attack = 112, .a_press = APress::move, .a_verb = 0, .a_back = 0,
-     .r_verb = 0, .places = true, .reach_m = 2.0f, .camera_radius_m = 2.5f, .appear = 0,
+     .attack = {.verb = 112},
+     .places = true, .reach_m = 2.0f, .camera_radius_m = 2.5f, .appear = 0,
      .attack_frames = 90, .a_frames = 0, .r_frames = 0},
     {.enemy = "Enemy_TorchSlug", .actor = "CoopForm_TorchSlug", .age = Age::any, .walk = 1, .run = 4,
-     .attack = 112, .a_press = APress::move, .a_verb = 0, .a_back = 0,
-     .r_verb = 0, .places = true, .reach_m = 1.5f, .camera_radius_m = 1.4f, .appear = 0,
+     .attack = {.verb = 112}, .special = {.verb = 102},
+     .poses = {{{.ask = {.verb = 51}}}},
+     .places = true, .reach_m = 1.5f, .camera_radius_m = 1.4f, .appear = 0,
      .attack_frames = 60, .a_frames = 0, .r_frames = 0},
     {.enemy = "Enemy_ReDead", .actor = "CoopForm_ReDead", .age = Age::any, .walk = 1, .run = 0,
-     .attack = 112, .a_press = APress::move, .a_verb = 0, .a_back = 0,
-     .r_verb = 0, .places = true, .reach_m = 1.5f, .camera_radius_m = 2.0f, .appear = 0,
+     .attack = {.verb = 112}, .special = {.verb = 1, .variant = "Paralysis"},
+     .poses = {{{.ask = {.verb = 12}}, {.ask = {.verb = 189}, .leave = {.verb = 190}}, {.ask = {.verb = 215}}}},
+     .places = true, .reach_m = 1.5f, .camera_radius_m = 2.0f, .appear = 0,
      .attack_frames = 90, .a_frames = 0, .r_frames = 0},
     {.enemy = "Enemy_Gibdo", .actor = "CoopForm_Gibdo", .age = Age::any, .walk = 1, .run = 0,
-     .attack = 112, .a_press = APress::move, .a_verb = 0, .a_back = 0,
-     .r_verb = 0, .places = true, .reach_m = 1.5f, .camera_radius_m = 2.0f, .appear = 0,
+     .attack = {.verb = 112}, .special = {.verb = 1, .variant = "Paralysis"},
+     .poses = {{{.ask = {.verb = 12}}, {.ask = {.verb = 189}, .leave = {.verb = 190}}, {.ask = {.verb = 215}}}},
+     .places = true, .reach_m = 1.5f, .camera_radius_m = 2.0f, .appear = 0,
      .attack_frames = 90, .a_frames = 0, .r_frames = 0},
     // P5 (forms-kinds-p5). (Move times: the game's own, P2.) Camera radius as P4.
     {.enemy = "Enemy_IronKnuckle_Silver", .actor = "CoopForm_IronKnuckle_Silver", .age = Age::any, .walk = 1, .run = 4,
-     .attack = 112, .a_press = APress::move, .a_verb = 118, .a_back = 0,
-     .r_verb = 0, .places = true, .reach_m = 2.5f, .camera_radius_m = 2.8f, .appear = 0,
+     .attack = {.verb = 112}, .attack2 = {.verb = 113, .root_only = true}, .special = {.verb = 118},
+     .poses = {{{.ask = {.verb = 189}, .leave = {.verb = 85}}}},
+     .places = true, .reach_m = 2.5f, .camera_radius_m = 2.8f, .appear = 0,
      .attack_frames = 108, .a_frames = 108, .r_frames = 0},
     {.enemy = "Enemy_IronKnuckle_White", .actor = "CoopForm_IronKnuckle_White", .age = Age::any, .walk = 1, .run = 4,
-     .attack = 112, .a_press = APress::move, .a_verb = 118, .a_back = 0,
-     .r_verb = 0, .places = true, .reach_m = 2.5f, .camera_radius_m = 3.5f, .appear = 0,
+     .attack = {.verb = 112}, .attack2 = {.verb = 113, .root_only = true}, .special = {.verb = 118},
+     .poses = {{{.ask = {.verb = 189}, .leave = {.verb = 85}}}},
+     .places = true, .reach_m = 2.5f, .camera_radius_m = 3.5f, .appear = 0,
      .attack_frames = 108, .a_frames = 108, .r_frames = 0},
     {.enemy = "Enemy_Wolfos_White", .actor = "CoopForm_Wolfos_White", .age = Age::any, .walk = 1, .run = 4,
-     .attack = 112, .a_press = APress::move, .a_verb = 13, .a_back = 0,
-     .r_verb = 10, .places = true, .reach_m = 2.0f, .camera_radius_m = 2.2f, .appear = 95,
+     .attack = {.verb = 112}, .special = {.verb = 13, .variant = "ToBehind", .needs_target = true},
+     .jump = {.verb = 13}, .evade = {.verb = 9}, .evade_back = {.verb = 10}, .evade_fwd = {.verb = 31},
+     .poses = {{{.ask = {.verb = 80}}, {.ask = {.verb = 73, .root_only = true}}}},
+     .places = true, .reach_m = 2.0f, .camera_radius_m = 2.2f, .appear = 95,
      .attack_frames = 60, .a_frames = 72, .r_frames = 54},
     {.enemy = "Enemy_Dodongo", .actor = "CoopForm_Dodongo", .age = Age::any, .walk = 1, .run = 0,
-     .attack = 112, .a_press = APress::move, .a_verb = 117, .a_back = 0,
-     .r_verb = 0, .places = true, .reach_m = 3.0f, .camera_radius_m = 2.2f, .appear = 0,
+     .attack = {.verb = 112}, .attack2 = {.verb = 117},
+     .poses = {{{.ask = {.verb = 51}}, {.ask = {.verb = 39}}}},
+     .places = true, .reach_m = 3.0f, .camera_radius_m = 2.2f, .appear = 0,
      .attack_frames = 108, .a_frames = 90, .r_frames = 0},
-    // A burrower: A sinks (Dive) and, sunk, rises (Appear), as P1's Stalchild; B is asked with a place.
+    // A burrower: A sinks (Dive) and, sunk, rises (Appear), as P1's Stalchild; Y / B is asked with a place.
     {.enemy = "Enemy_BabyDodongo", .actor = "CoopForm_BabyDodongo", .age = Age::any, .walk = 1, .run = 0,
-     .attack = 112, .a_press = APress::hide, .a_verb = 93, .a_back = 95,
-     .r_verb = 0, .places = true, .reach_m = 1.5f, .camera_radius_m = 1.4f, .appear = 95,
+     .attack = {.verb = 112}, .sink = 93, .rise = 95,
+     .poses = {{{.ask = {.verb = 39}}}},
+     .places = true, .reach_m = 1.5f, .camera_radius_m = 1.4f, .appear = 95,
      .attack_frames = 60, .a_frames = 72, .r_frames = 0},
     // P6 (forms-kinds-p6). (Move times: the game's own, P2.) Camera radius as P4.
-    // Freezard: no Walk asked, the stick runs; A sinks (Disappear) and, sunk, rises (Appear); B is the breath.
+    // Freezard: no Walk asked, the stick runs; A sinks (Disappear) and, sunk, rises (Appear); Y / B is the breath.
     {.enemy = "Enemy_Freezard", .actor = "CoopForm_Freezard", .age = Age::any, .walk = 4, .run = 0,
-     .attack = 112, .a_press = APress::hide, .a_verb = 96, .a_back = 95,
-     .r_verb = 0, .places = true, .reach_m = 2.0f, .camera_radius_m = 1.6f, .appear = 95,
+     .attack = {.verb = 112}, .sink = 96, .rise = 95,
+     .poses = {{{.ask = {.verb = 179}}}},
+     .places = true, .reach_m = 2.0f, .camera_radius_m = 1.6f, .appear = 95,
      .attack_frames = 90, .a_frames = 72, .r_frames = 0},
     {.enemy = "Enemy_MiddleBoss_Lizalfos", .actor = "CoopForm_MiddleBoss_Lizalfos", .age = Age::any, .walk = 1,
-     .run = 4, .attack = 112, .a_press = APress::move, .a_verb = 13, .a_back = 0,
-     .r_verb = 0, .places = true, .reach_m = 2.0f, .camera_radius_m = 2.3f, .appear = 0,
+     .run = 4, .attack = {.verb = 112}, .attack2 = {.verb = 112, .variant = "Fast"},
+     .special = {.verb = 13, .variant = "Bend", .needs_target = true}, .jump = {.verb = 13},
+     .evade_fwd = {.verb = 31, .root_only = true},
+     .poses = {{{.ask = {.verb = 80}}, {.ask = {.verb = 78, .root_only = true}}, {.ask = {.verb = 48}},
+                {.ask = {.verb = 89}}, {.ask = {.verb = 72}}}},
+     .places = true, .reach_m = 2.0f, .camera_radius_m = 2.3f, .appear = 0,
      .attack_frames = 72, .a_frames = 72, .r_frames = 0},
-    // Tektites: no attack asked; B asks the jump (toward the place ahead), A does nothing.
-    {.enemy = "Enemy_Tektite_Blue", .actor = "CoopForm_Tektite_Blue", .age = Age::any, .walk = 1, .run = 4,
-     .attack = 13, .a_press = APress::move, .a_verb = 0, .a_back = 0,
-     .r_verb = 0, .places = true, .reach_m = 3.0f, .camera_radius_m = 1.7f, .appear = 0,
+    // Tektites: their commands are not what their names say (appendix T2 a): Walk runs its JumpAttack module (the hop
+    // that hits: Y / B), Jump its first big jump (A).
+    {.enemy = "Enemy_Tektite_Blue", .actor = "CoopForm_Tektite_Blue", .age = Age::any, .walk = 4, .run = 0,
+     .attack = {.verb = 1}, .jump = {.verb = 13},
+     .poses = {{{.ask = {.verb = 51}}}},
+     .places = true, .reach_m = 3.0f, .camera_radius_m = 1.7f, .appear = 0,
      .attack_frames = 72, .a_frames = 0, .r_frames = 0},
-    {.enemy = "Enemy_Tektite_Red", .actor = "CoopForm_Tektite_Red", .age = Age::any, .walk = 1, .run = 4,
-     .attack = 13, .a_press = APress::move, .a_verb = 0, .a_back = 0,
-     .r_verb = 0, .places = true, .reach_m = 3.0f, .camera_radius_m = 1.75f, .appear = 0,
+    {.enemy = "Enemy_Tektite_Red", .actor = "CoopForm_Tektite_Red", .age = Age::any, .walk = 4, .run = 0,
+     .attack = {.verb = 1}, .jump = {.verb = 13},
+     .poses = {{{.ask = {.verb = 51}}}},
+     .places = true, .reach_m = 3.0f, .camera_radius_m = 1.75f, .appear = 0,
      .attack_frames = 72, .a_frames = 0, .r_frames = 0},
     // P7 (forms-kinds-p7). (Move times: the game's own, P2.) Camera radius as P4.
-    // Big Octo: no Run asked, the stick walks; B spins (SpinAttack), A jumps.
+    // Big Octo: no Run asked, the stick walks; Y / B spins (SpinAttack), A jumps.
     {.enemy = "Enemy_MiddleBoss_BigOcto", .actor = "CoopForm_MiddleBoss_BigOcto", .age = Age::any, .walk = 1,
-     .run = 0, .attack = 117, .a_press = APress::move, .a_verb = 13, .a_back = 0,
-     .r_verb = 0, .places = true, .reach_m = 4.0f, .camera_radius_m = 5.5f, .appear = 0,
+     .run = 0, .attack = {.verb = 117}, .special = {.verb = 23, .needs_target = true}, .jump = {.verb = 13},
+     .poses = {{{.ask = {.verb = 21}}}},
+     .places = true, .reach_m = 4.0f, .camera_radius_m = 5.5f, .appear = 0,
      .attack_frames = 108, .a_frames = 90, .r_frames = 0},
 }};
 

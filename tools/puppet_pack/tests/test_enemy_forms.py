@@ -165,17 +165,30 @@ def form(members=None, player_parts=None, gai=None, shared=None):
 
 
 def hook_kinds():
-    """The rows of lichii/hook/coop_enemy_forms_kinds.h kKinds: (enemy, actor, {nonzero verbs})."""
+    """The rows of lichii/hook/coop_enemy_forms_kinds.h kKinds: (enemy, actor, {(verb, variation)}, {root-only
+    (verb, variation)}): its walk, run and hide pair (plain numbers) and every Ask (`{.verb = V, .variant = "N",
+    .root_only = true}`, design-form-actions-all P1) of its buttons and poses."""
     import re
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
     with open(os.path.join(root, "lichii", "hook", "coop_enemy_forms_kinds.h"), encoding="utf-8") as f:
         text = f.read()
     table = text[text.index("kKinds{{"):text.index("}};", text.index("kKinds{{"))]
+    starts = list(re.finditer(r'\{\.enemy = "(\w+)", \.actor = "(\w+)",', table))
     rows = []
-    for m in re.finditer(r'\{\.enemy = "(\w+)", \.actor = "(\w+)",(.*?)\}', table, re.S):
-        fields = dict(re.findall(r"\.(\w+) = (-?\d+)\b(?![.f])", m.group(3)))
-        verbs = {int(fields[k]) for k in ("walk", "run", "attack", "a_verb", "a_back", "r_verb") if int(fields[k])}
-        rows.append((m.group(1), m.group(2), verbs))
+    for i, m in enumerate(starts):
+        body = table[m.end():starts[i + 1].start() if i + 1 < len(starts) else len(table)]
+        moves, root_only = set(), set()
+        for key in ("walk", "run", "sink", "rise"):
+            f = re.search(r"\." + key + r" = (\d+)\b", body)
+            if f and int(f.group(1)):
+                moves.add((int(f.group(1)), ""))
+        for a in re.finditer(r'\{\.verb = (\d+)((?:, \.\w+ = (?:"\w+"|true|false))*)\}', body):
+            variant = re.search(r'\.variant = "(\w+)"', a.group(2))
+            move = (int(a.group(1)), variant.group(1) if variant else "")
+            moves.add(move)
+            if ".root_only = true" in a.group(2):
+                root_only.add(move)
+        rows.append((m.group(1), m.group(2), moves, root_only))
     return rows
 
 
@@ -284,6 +297,39 @@ def checked_members(fight_nodes=("ExecuteBSAInvokeActionVerbWithArgs",), command
 def check(members, gai, name="CoopForm_Stalchild"):
     return enemy_forms.check_form(members, "Enemy_Stalchild", name, gai, build.flatten_actor_param,
                                   build.ref_to_member)
+
+
+class CheckFormVariationTest(unittest.TestCase):
+    """design-form-actions-all P1: a row's command is checked by its full name (`Verb:Variation`), and a root_only row
+    by the action root only."""
+
+    def with_moves(self, extra):
+        from unittest import mock
+        moves = tuple(enemy_forms.MOVES["CoopForm_Stalchild"]) + tuple(extra)
+        return mock.patch.dict(enemy_forms.MOVES, {"CoopForm_Stalchild": moves})
+
+    def test_a_variation_command_must_be_in_the_root(self):
+        with self.with_moves((("Walk:Paralysis", 1, False),)):
+            m, gai = checked_members(commands=STALCHILD_MOVES + ["Walk:Paralysis"])
+            self.assertEqual(check(m, gai), 1)
+            m, gai = checked_members()  # (no Walk:Paralysis in its root: the plain Walk is not it)
+            with self.assertRaisesRegex(enemy_forms.FormError, "no Walk:Paralysis command"):
+                check(m, gai)
+
+    def test_a_variation_needs_its_plain_verb_asked_unless_root_only(self):
+        with self.with_moves((("Jump:Chance", 13, False),)):
+            m, gai = checked_members(commands=STALCHILD_MOVES + ["Jump:Chance"])
+            with self.assertRaisesRegex(enemy_forms.FormError, "asks Jump:Chance"):
+                check(m, gai)
+        with self.with_moves((("Jump:Chance", 13, True),)):
+            m, gai = checked_members(commands=STALCHILD_MOVES + ["Jump:Chance"])
+            self.assertEqual(check(m, gai), 1)
+
+    def test_root_only_still_needs_the_command(self):
+        with self.with_moves((("LargeAttack", 113, True),)):
+            m, gai = checked_members()
+            with self.assertRaisesRegex(enemy_forms.FormError, "no LargeAttack command"):
+                check(m, gai)
 
 
 class CheckFormTest(unittest.TestCase):
@@ -414,7 +460,7 @@ class CheckFormTest(unittest.TestCase):
     def test_only_p1s_stalchild_run_is_kept_unasked(self):
         # Row 0 stays as P1 shipped it (A #105 21:57): its Run is not asked by its AI but is kept; no other kind's.
         self.assertEqual(enemy_forms.P1_KEPT, {"CoopForm_Stalchild": ("Run",)})
-        self.assertIn(("Run", 4), enemy_forms.MOVES["CoopForm_Stalchild"])
+        self.assertIn(("Run", 4, False), enemy_forms.MOVES["CoopForm_Stalchild"])
         m, gai = checked_members()  # (STALCHILD_ASKS has no Run 4)
         self.assertEqual(check(m, gai), 1)
         m, gai = checked_members(commands=["Walk", "BasicAttack", "Disappear", "Appear", "Wait"])
@@ -596,13 +642,21 @@ class EnemyFormTest(unittest.TestCase):
     def test_the_hook_makes_the_same_forms(self):
         # The hook's rows (coop_enemy_forms_kinds.h kKinds): the same actors in the same order (row 0 the Stalchild,
         # the default), and the same verbs as the moves the pack checks (one source: each verb's command name here).
+        # design-form-actions-all P1: the same moves by verb AND variation (the command's full name here), and the
+        # same root-only marks.
         rows = hook_kinds()
-        self.assertEqual([(e, a) for e, a, _ in rows], list(enemy_forms.FORMS))
+        self.assertEqual([(e, a) for e, a, _, _ in rows], list(enemy_forms.FORMS))
         self.assertEqual(enemy_forms.FORMS[0], ("Enemy_Stalchild", "CoopForm_Stalchild"))
-        for enemy, actor, verbs in rows:
+
+        def split(c):
+            return c.split(":")[1] if ":" in c else ""
+
+        for enemy, actor, moves, root_only in rows:
             with self.subTest(actor=actor):
                 self.assertEqual(actor, "CoopForm_" + enemy[len("Enemy_"):])
-                self.assertEqual(verbs, {v for _, v in enemy_forms.MOVES[actor]})
+                self.assertEqual(moves, {(v, split(c)) for c, v, _ in enemy_forms.MOVES[actor]})
+                self.assertEqual(root_only, {(v, split(c)) for c, v, r in enemy_forms.MOVES[actor] if r})
+        self.assertGreater(sum(len(r[2]) for r in rows), 100)  # (the parser read the asks)
 
     def test_the_scheduler_keeps_no_brain_verb(self):
         sched = {"BrainVerbs": [{"BrainVerb": byml.UInt(LAND)}, {"BrainVerb": byml.UInt(OTHER)}],

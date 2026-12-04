@@ -152,6 +152,7 @@ struct Shared {
     bool strip_open = false;            // (pad_mutex) for StripLine
     std::size_t strip_cursor = 0;       // (pad_mutex)
     ui::FormNames names;                // (pad_mutex) the game's names of the forms, read with the pack
+    std::optional<std::set<std::string>> pack_forms;  // (pad_mutex) the pack's form actors, for KindName
     bool attack = false, sink = false, second = false;  // (pad_mutex) presses not yet taken by the caller
     bool attack_held = false, sink_held = false, second_held = false;  // (pad_mutex)
     // A pressed in a form, for the frame's Session (World::a_pressed: a do-action prompt ends the form only with A).
@@ -848,6 +849,30 @@ std::optional<ui::SwapView> StripView(StripWordFn word, std::string_view game_co
     }
 }
 
+std::optional<std::string> KindName(std::string_view enemy, StripWordFn word, std::string_view game_code) noexcept {
+    try {
+        Shared& s = TheShared();
+        std::lock_guard lock(s.pad_mutex);
+        if (!s.pack_forms) {
+            return std::nullopt;
+        }
+        const auto actor = ef::FormActorFor(enemy, *s.pack_forms);
+        if (!actor) {
+            return std::nullopt;
+        }
+        const std::string name = ui::SlotName(ui::Entry{enemy, *actor}, word, s.names, game_code);
+        return name.empty() ? std::nullopt : std::optional<std::string>(name);
+    } catch (...) {
+        return std::nullopt;
+    }
+}
+
+bool StripOpen() noexcept {
+    Shared& s = TheShared();
+    std::lock_guard lock(s.pad_mutex);
+    return s.strip_open;
+}
+
 // forms-p0-452 / row 467: one line when the swap menu opens or closes, so the owner's log shows what closed it.
 void SayStrip(const ui::Strip::Out& o) {
     if (o.opened) {
@@ -961,6 +986,7 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, boo
             ui::FormNames names = InstalledFormNames();
             std::lock_guard lock(s.pad_mutex);
             s.names = std::move(names);
+            s.pack_forms = *f.pack;  // (design-form-unlock-banner: KindName)
         }
         Say(f.pack->empty() ? std::string("the puppet pack has no form actor (made before forms, or without "
                                           "--enemy-forms): the left stick press stays the game's")

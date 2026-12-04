@@ -19,6 +19,8 @@ struct Shared {
     Book book;
     Credits credits;
     std::uint64_t next_read_ms = 0;
+    // design-form-unlock-banner: the last baseline logged (kinds on, earned), so a long load logs it once.
+    std::optional<std::pair<std::size_t, std::size_t>> said_baseline;
 };
 
 Shared& The() {
@@ -63,12 +65,27 @@ bool Book::Read(const std::vector<std::string_view>& kinds, const ReadInt& read,
         if (now.count(k) != 0) {
             continue;
         }
-        bool on = all;  // (LICHII_COOP_FORMS_ALL: every kind, no counter read)
-        if (const auto c = all ? std::nullopt : CounterFor(kind)) {
+        bool on = all;  // (LICHII_COOP_FORMS_ALL: every kind, counter or not)
+        if (const auto c = CounterFor(kind)) {
             const auto n = read ? read(c->hash) : std::nullopt;
             if (n) {
-                on = *n > 0;
-            } else {
+                const bool earned = *n > 0;
+                if (known_.count(k) != 0) {  // (the first read since Clear / Rebase is the baseline: nothing new)
+                    const auto last = last_.find(k);
+                    const bool rose = last != last_.end() && *n > last->second;
+                    const bool was = earned_.count(k) != 0 && earned_[k];
+                    const bool fresh = all ? rose && risen_.insert(k).second : earned && !was;
+                    if (fresh && std::find(new_.begin(), new_.end(), k) == new_.end()) {
+                        new_.push_back(k);
+                    }
+                } else {
+                    known_.insert(k);
+                    baseline_taken_ = true;
+                }
+                last_[k] = *n;
+                earned_[k] = earned;
+                on = all || earned;
+            } else if (!all) {
                 on = Unlocked(kind);  // (not read this time: as it was)
             }
         }
@@ -97,10 +114,29 @@ bool Book::Clear() {
     const bool changed = std::any_of(unlocked_.begin(), unlocked_.end(), [](const auto& e) { return e.second; });
     unlocked_.clear();
     order_.clear();
+    earned_.clear();
+    last_.clear();
+    known_.clear();
+    risen_.clear();
+    new_.clear();
+    baseline_taken_ = false;
     if (changed) {
         ++generation_;
     }
     return changed;
+}
+
+void Book::Rebase() {
+    known_.clear();
+}
+
+std::size_t Book::Earned() const {
+    return static_cast<std::size_t>(
+        std::count_if(earned_.begin(), earned_.end(), [](const auto& e) { return e.second; }));
+}
+
+std::vector<std::string> Book::TakeNew() {
+    return std::exchange(new_, {});
 }
 
 bool Book::Unlocked(std::string_view kind) const {
@@ -163,6 +199,7 @@ std::vector<std::string> Frame(bool switch_on, bool in_play, const std::vector<s
         if (s.book.Clear()) {
             lines.push_back("no save in play: no kind unlocked");
         }
+        s.said_baseline.reset();
         if (s.credits.Waiting() != 0) {
             lines.push_back("no save in play: " + std::to_string(s.credits.Waiting()) +
                             " waiting kill credit(s) dropped (they were for the save that left)");
@@ -217,6 +254,33 @@ bool Credit(std::uint32_t counter_hash) {
     auto& s = The();
     std::lock_guard lock(s.mutex);
     return s.credits.Add(counter_hash);
+}
+
+void Loading() {
+    auto& s = The();
+    std::lock_guard lock(s.mutex);
+    s.book.Rebase();
+}
+
+std::vector<std::string> TakeNewlyEarned() {
+    auto& s = The();
+    std::lock_guard lock(s.mutex);
+    return s.book.TakeNew();
+}
+
+std::optional<std::string> TakeBaselineLine() {
+    auto& s = The();
+    std::lock_guard lock(s.mutex);
+    if (!s.book.TakeBaseline()) {
+        return std::nullopt;
+    }
+    const std::pair<std::size_t, std::size_t> counts{s.book.Kinds().size(), s.book.Earned()};
+    if (s.said_baseline == counts) {
+        return std::nullopt;  // (a long load: the same baseline every read, said once)
+    }
+    s.said_baseline = counts;
+    return "form unlock notice: baseline (" + std::to_string(counts.first) + " kinds on, " +
+           std::to_string(counts.second) + " earned)";
 }
 
 }  // namespace CoopEnemyFormsUnlock

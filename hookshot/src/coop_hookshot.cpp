@@ -83,6 +83,7 @@
 #include "coop_dbno_game.h"
 #include "coop_pvp_native.h"
 #include "coop_enemy_forms_game.h"
+#include "coop_form_unlock_notice.h"
 #include "coop_form_camera.h"
 #include "coop_form_swap_screen.h"
 #include "coop_form_copies_game.h"
@@ -2142,6 +2143,20 @@ void NativeStep(void* ctx) {
     }
     if (held) return;
     if (g_native.feed.Busy(now) || now < g_native.failed_ms + 1000) return;
+    // design-form-unlock-banner: a form unlocked just now (coop_form_unlock_notice.h; waited for free play), only with
+    // no held line and no page up: "<the game's name> form unlocked! Hold the left stick down to swap." as an ordinary notice.
+    if (const auto r = CoopFormUnlockNotice::Take()) {
+        const auto name = CoopEnemyFormsGame::KindName(
+            r->enemy, +[](std::string_view w) { return CoopI18n::Tr(w); }, CoopI18n::GameLanguage());
+        if (!name) {
+            LOG_INFO(Core, "coop: native ui: form unlock notice: {} not in the pack, no notice", r->enemy);
+        } else {
+            const std::string text = CoopI18n::TrAround(
+                "", *name, r->fits_age ? CoopFormUnlockNotice::kTail : CoopFormUnlockNotice::kTailChild);
+            g_native.feed.Update({{text, true, 0, 0}}, now);
+            LOG_INFO(Core, "coop: native ui: form unlock notice: {}", text);
+        }
+    }
     std::optional<CoopNativeUi::Shown> line = g_native.feed.Next(now);
     if (!line) return;
     if (g_native.banner.Show(game, g_native.ring, *line, now)) {

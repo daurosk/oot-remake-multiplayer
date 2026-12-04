@@ -124,6 +124,14 @@ std::optional<std::string> StripLine(StripWordFn word = nullptr, std::string_vie
 std::optional<CoopEnemyFormsUi::SwapView> StripView(StripWordFn word = nullptr,
                                                     std::string_view game_code = {}) noexcept;
 
+// design-form-unlock-banner (any thread): the game's own name of `enemy`'s form as the swap strip names its slot
+// (CoopEnemyFormsUi::SlotName, `word` and `game_code` as StripLine's); none while the installed pack has no form actor
+// for it (no notice for a form that cannot be taken) or the pack is not read yet.
+std::optional<std::string> KindName(std::string_view enemy, StripWordFn word = nullptr,
+                                    std::string_view game_code = {}) noexcept;
+// Whether the swap strip is open now (any thread): the unlock notice waits (the strip holds the banner).
+bool StripOpen() noexcept;
+
 // The pad hook (the game's input thread), after down but not out: what the game gets.
 std::uint64_t OnPad(std::uint64_t buttons, std::int32_t stick[4], std::uint64_t now_ms) noexcept;
 

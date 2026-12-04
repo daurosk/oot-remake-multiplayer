@@ -237,6 +237,26 @@ TEST_CASE("native ui: width: the game font's advances, else guesses never narrow
     CHECK(ui::kNameWidth + 300 < ui::kBannerWidth);
 }
 
+TEST_CASE("native ui: the form unlock notice fits at most two banner pages, the name first (design-form-unlock-banner)") {
+    ui::ResetFontWidths();
+    // With the guesses (never narrower than the game's Latin fonts) the longest lines are wider than one page
+    // ("Iron Knuckle ..." 3048 > 2600); the game's own font is narrower, so in game it may be one page. Either way
+    // BannerPages splits it as every notice: at most two pages, each fits, the enemy's name on the first.
+    for (const char* line : {"Iron Knuckle form unlocked! Hold the left stick down to swap.",
+                             "Stalchild form unlocked! Child Link can swap to it.",
+                             "Stalfos form unlocked! Hold the left stick down to swap."}) {
+        CAPTURE(line);
+        const auto pages = ui::BannerPages(line, ui::kBannerWidth);
+        REQUIRE_FALSE(pages.empty());
+        CHECK(pages.size() <= 2);
+        for (const auto& p : pages) {
+            CHECK(ui::Width(p) <= ui::kBannerWidth);
+        }
+        const std::string l(line);
+        CHECK(pages[0].rfind(l.substr(0, l.find(" form")), 0) == 0);
+    }
+}
+
 namespace {
 // A small OpenType font: 'head' (units per em 1000), 'hhea' (3 advances), 'hmtx' (500, 700, 1234), 'cmap' format 4
 // mapping A -> glyph 1 and B -> glyph 2.

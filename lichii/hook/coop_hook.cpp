@@ -134,6 +134,7 @@
 #include "coop_enemy_forms.h"
 #include "coop_enemy_forms_game.h"
 #include "coop_enemy_forms_unlock.h"
+#include "coop_form_unlock_notice.h"
 #include "coop_form_copies_game.h"
 #include "coop_voice.h"
 #include "coop_settings.h"
@@ -2122,6 +2123,9 @@ public:
             for (const auto& form : CoopEnemyForms::kForms) {
                 kinds.push_back(form.enemy);
             }
+            // design-form-unlock-banner: no player reading (a reload, a death, a load): the next counter read is a
+            // baseline, so the forms a loaded save already has are never announced.
+            if (!reading) CoopEnemyFormsUnlock::Loading();
             for (const auto& line : CoopEnemyFormsUnlock::Frame(
                      CoopEnemyFormsGame::SwitchOn(), view.game && memory.has_value(), kinds,
                      [&memory](std::uint32_t h) -> std::optional<std::int32_t> {
@@ -2134,6 +2138,23 @@ public:
                                                     std::chrono::steady_clock::now().time_since_epoch())
                                                     .count()),
                      CoopEnemyFormsGame::AllUnlocked())) {
+                LOG_INFO(Core, "coop: enemy form: {}", line);
+            }
+            if (const auto line = CoopEnemyFormsUnlock::TakeBaselineLine()) {
+                LOG_INFO(Core, "coop: enemy form: {}", *line);
+            }
+            // design-form-unlock-banner: a kind earned just now waits for free play (the swap button's own rule: in
+            // play, no event, no menu (the world-running pause is a menu too), no swap strip), then the native step
+            // shows it on the game's banner once (coop_hookshot.cpp NativeStep, coop_form_unlock_notice.h).
+            for (const auto& line : CoopFormUnlockNotice::Frame(
+                     CoopEnemyFormsUnlock::TakeNewlyEarned(), CoopSave::TitleUp(),
+                     view.game && reading && !reading->event_running.value_or(false) &&
+                         !reading->in_menu.value_or(false) && !CoopEnemyFormsGame::StripOpen(),
+                     reading && reading->age ? std::optional<bool>(*reading->age == coop::protocol::Age::adult)
+                                             : std::nullopt,
+                     static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                    std::chrono::steady_clock::now().time_since_epoch())
+                                                    .count()))) {
                 LOG_INFO(Core, "coop: enemy form: {}", line);
             }
         }

@@ -125,6 +125,27 @@ TEST_CASE("coop i18n: the boss room's leave notices around a name (#50)") {
     CHECK(CoopI18n::Tr(nullptr, "Saria took the blue warp") == "Saria took the blue warp");
 }
 
+TEST_CASE("coop i18n: the form unlock notice around the game's name of the enemy (design-form-unlock-banner)") {
+    const CoopI18n::Lang* hans = ByCode("zh-Hans");
+    const std::string line = "Stalfos form unlocked! Hold the left stick down to swap.";
+    // English: the line is itself, built or looked up.
+    CHECK(CoopI18n::Tr(nullptr, line) == line);
+    CoopI18n::ForceLanguage("en");
+    CHECK(CoopI18n::TrAround("", "Stalfos", " form unlocked! Hold the left stick down to swap.") == line);
+    CHECK(CoopI18n::TrAround("", "Stalchild", " form unlocked! Child Link can swap to it.") ==
+          "Stalchild form unlocked! Child Link can swap to it.");
+    CoopI18n::ForceLanguage(nullptr);
+    // A table with no row for it (no zh rows are added, rule): English with the name in place; the " left" / "Player {}"
+    // shapes never take the line (a name that reads like one stays as it is).
+    CHECK(CoopI18n::Tr(hans, line) == line);
+    CHECK(CoopI18n::Tr(hans, "Saria left form unlocked! Hold the left stick down to swap.") ==
+          "Saria left form unlocked! Hold the left stick down to swap.");
+    CoopI18n::ForceLanguage("zh-Hans");
+    CHECK(CoopI18n::TrAround("", "Player 2", " form unlocked! Hold the left stick down to swap.") ==
+          "Player 2 form unlocked! Hold the left stick down to swap.");
+    CoopI18n::ForceLanguage(nullptr);
+}
+
 TEST_CASE("coop i18n: the chat's join and leave notices around a name") {
     const CoopI18n::Lang* hans = ByCode("zh-Hans");
     const CoopI18n::Lang* hant = ByCode("zh-Hant");

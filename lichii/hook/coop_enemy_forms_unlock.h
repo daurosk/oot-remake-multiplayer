@@ -26,8 +26,10 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace CoopEnemyFormsUnlock {
@@ -70,19 +72,40 @@ class Book {
 public:
     // Reads the counter of each of `kinds` (the form kinds, in their order). A kind with no counter is never unlocked;
     // a read that fails (none) keeps that kind as it was. True when the unlocked set changed (Generation goes up).
-    // `all` (LICHII_COOP_FORMS_ALL): every one of `kinds` is unlocked, counter or not, and nothing is read.
+    // `all` (LICHII_COOP_FORMS_ALL): every one of `kinds` is unlocked, counter or not (the counters are still read, for
+    // the unlock notice below).
+    // design-form-unlock-banner: a kind is EARNED while its own counter passes the gate (above 0), `all` or not. A kind
+    // is KNOWN after its first successful read since Clear / Rebase (that read is the baseline: nothing announced). A
+    // known kind that goes earned false -> true is NEW (TakeNew). With `all` ON instead: a known kind whose counter
+    // rises (n -> more, any n) is new once until Clear (the owner's playtest kit, where every common counter is already
+    // above 0); a rise above the gate with `all` OFF is nothing. A failed read changes nothing.
     bool Read(const std::vector<std::string_view>& kinds, const ReadInt& read, bool all = false);
     // No game (the title, a load): nothing unlocked. True when that changed the set.
     bool Clear();
+    // A load may have come (no player reading): forget which kinds are known, so the next read is a baseline and the
+    // forms a loaded save already has are never announced. The unlocked set stays as it is.
+    void Rebase();
     bool Unlocked(std::string_view kind) const;
     // The unlocked kinds in the order Read had them.
     std::vector<std::string> Kinds() const;
     std::uint64_t Generation() const { return generation_; }
+    // The kinds whose own counter passes the gate (any `all`).
+    std::size_t Earned() const;
+    // The kinds that became new since the last call, in the order they came (each once).
+    std::vector<std::string> TakeNew();
+    // True once after the first read that knew a kind since Clear / Rebase (a baseline was taken).
+    bool TakeBaseline() { return std::exchange(baseline_taken_, false); }
 
 private:
     std::vector<std::string> order_;
     std::map<std::string, bool, std::less<>> unlocked_;
     std::uint64_t generation_ = 0;
+    std::map<std::string, bool, std::less<>> earned_;          // the counter passes the gate
+    std::map<std::string, std::int32_t, std::less<>> last_;    // the last value read (known kinds)
+    std::set<std::string, std::less<>> known_;                 // read once since Clear / Rebase
+    std::set<std::string, std::less<>> risen_;                 // `all` ON: announced by a rise (until Clear)
+    std::vector<std::string> new_;
+    bool baseline_taken_ = false;
 };
 
 // Kills another game landed for us, waiting to be added to our counters.
@@ -122,5 +145,13 @@ std::uint64_t Generation();
 // For forms-sync-342 (any thread): another game landed a kill for us; `counter_hash` is CounterFor(the dead enemy's
 // actor)->hash in that game. False: not a counter (dropped) or too many waiting.
 bool Credit(std::uint32_t counter_hash);
+
+// design-form-unlock-banner (any thread): a frame with no player reading (a reload, a death, a load): Book::Rebase.
+void Loading();
+// The kinds earned during play since the last call (Book::TakeNew), for the unlock notice (coop_form_unlock_notice.h).
+std::vector<std::string> TakeNewlyEarned();
+// One log line after a baseline read whose counts differ from the last one said since the title: "form unlock notice:
+// baseline (N kinds on, E earned)" (E: kinds whose own counter passes the gate). None most frames.
+std::optional<std::string> TakeBaselineLine();
 
 }  // namespace CoopEnemyFormsUnlock

@@ -309,7 +309,8 @@ TEST_CASE("forms gate: all unlocked offers every finished kind with no kill, and
     CHECK(b.Kinds().empty());
     reads = 0;
     CHECK(b.Read(kinds, read, true));
-    CHECK(reads == 0);  // no counter read
+    // design-form-unlock-banner (a): the counters are still read with `all` (for the unlock notice); the set is all.
+    CHECK(reads == static_cast<int>(kinds.size()));
     std::vector<std::string> all(kinds.begin(), kinds.end());
     CHECK(b.Kinds() == all);
     for (const auto k : kinds) {
@@ -337,4 +338,142 @@ TEST_CASE("forms gate: all unlocked offers every finished kind with no kill, and
     // Forms off (LICHII_COOP_ENEMY_FORMS=0) still wins over it: nothing unlocked.
     CHECK(Frame(false, true, kinds, read, save.Writer(), 200000, true).size() == 1);
     CHECK(UnlockedKinds().empty());
+}
+
+// design-form-unlock-banner phase 1: the Book's earned / known / new.
+namespace {
+
+struct Two {
+    std::vector<std::string_view> kinds{"Enemy_Stalfos", "Enemy_Moblin"};
+    Save save;
+    std::uint32_t stal = 0, mob = 0;
+    Two() {
+        stal = CounterFor("Enemy_Stalfos")->hash;
+        mob = CounterFor("Enemy_Moblin")->hash;
+        save.ints[stal] = 0;
+        save.ints[mob] = 0;
+    }
+};
+
+}  // namespace
+
+TEST_CASE("unlock notice book: the first read after Clear is a baseline, a later 0 -> 1 is new once") {
+    Two t;
+    Book b;
+    t.save.ints[t.mob] = 3;  // (the save already has the Moblin)
+    b.Read(t.kinds, t.save.Reader());
+    CHECK(b.TakeBaseline());
+    CHECK_FALSE(b.TakeBaseline());
+    CHECK(b.TakeNew().empty());  // (forms the save already has are never new)
+    CHECK(b.Earned() == 1);
+    t.save.ints[t.stal] = 1;
+    b.Read(t.kinds, t.save.Reader());
+    CHECK(b.TakeNew() == std::vector<std::string>{"Enemy_Stalfos"});
+    CHECK(b.TakeNew().empty());
+    t.save.ints[t.stal] = 2;  // (a second kill: nothing)
+    b.Read(t.kinds, t.save.Reader());
+    CHECK(b.TakeNew().empty());
+    CHECK(b.Earned() == 2);
+    // Clear (the title) and a fresh read: a baseline again, nothing new.
+    b.Clear();
+    b.Read(t.kinds, t.save.Reader());
+    CHECK(b.TakeBaseline());
+    CHECK(b.TakeNew().empty());
+}
+
+TEST_CASE("unlock notice book: a failed first read then a successful one above 0 announces nothing") {
+    Two t;
+    Book b;
+    b.Read(t.kinds, [](std::uint32_t) -> std::optional<std::int32_t> { return std::nullopt; });
+    CHECK_FALSE(b.TakeBaseline());
+    t.save.ints[t.stal] = 1;
+    b.Read(t.kinds, t.save.Reader());
+    CHECK(b.TakeNew().empty());
+    CHECK(b.Unlocked("Enemy_Stalfos"));
+    // A failed read later changes nothing either.
+    b.Read(t.kinds, [](std::uint32_t) -> std::optional<std::int32_t> { return std::nullopt; });
+    CHECK(b.TakeNew().empty());
+    CHECK(b.Unlocked("Enemy_Stalfos"));
+}
+
+TEST_CASE("unlock notice book: Rebase (a load) makes the next read a baseline, the unlocked set stays") {
+    Two t;
+    Book b;
+    b.Read(t.kinds, t.save.Reader());
+    b.TakeBaseline();
+    b.Rebase();
+    t.save.ints[t.stal] = 4;
+    t.save.ints[t.mob] = 1;  // (the loaded save has both)
+    CHECK(b.Read(t.kinds, t.save.Reader()));  // (the set changed: Generation as before)
+    CHECK(b.TakeBaseline());
+    CHECK(b.TakeNew().empty());
+    CHECK(b.Kinds() == std::vector<std::string>{"Enemy_Stalfos", "Enemy_Moblin"});
+}
+
+TEST_CASE("unlock notice book: with all ON a counter rise is new once per kind until Clear, off, a rise is nothing") {
+    Two t;
+    Book b;
+    t.save.ints[t.stal] = 3;
+    const auto g0 = b.Generation();
+    CHECK(b.Read(t.kinds, t.save.Reader(), true));
+    CHECK(b.Kinds() == std::vector<std::string>{"Enemy_Stalfos", "Enemy_Moblin"});  // (all: every kind)
+    CHECK(b.Generation() == g0 + 1);
+    CHECK(b.TakeNew().empty());  // baseline
+    t.save.ints[t.mob] = 1;      // 0 -> 1
+    CHECK_FALSE(b.Read(t.kinds, t.save.Reader(), true));  // (the unlocked set is the same: no Generation)
+    CHECK(b.Generation() == g0 + 1);
+    CHECK(b.TakeNew() == std::vector<std::string>{"Enemy_Moblin"});
+    t.save.ints[t.stal] = 4;  // 3 -> 4
+    b.Read(t.kinds, t.save.Reader(), true);
+    CHECK(b.TakeNew() == std::vector<std::string>{"Enemy_Stalfos"});
+    t.save.ints[t.stal] = 5;  // 4 -> 5: not again
+    b.Read(t.kinds, t.save.Reader(), true);
+    CHECK(b.TakeNew().empty());
+    b.Rebase();  // a load between does not bring it back
+    b.Read(t.kinds, t.save.Reader(), true);
+    t.save.ints[t.stal] = 6;
+    b.Read(t.kinds, t.save.Reader(), true);
+    CHECK(b.TakeNew().empty());
+
+    Book off;
+    t.save.ints[t.stal] = 3;
+    off.Read(t.kinds, t.save.Reader());
+    t.save.ints[t.stal] = 4;  // 3 -> 4 with all OFF: nothing
+    off.Read(t.kinds, t.save.Reader());
+    CHECK(off.TakeNew().empty());
+}
+
+TEST_CASE("unlock notice book: a kill credited by another game (Credits::Apply 0 -> 1) is new at the next read") {
+    Two t;
+    Book b;
+    Credits c;
+    b.Read(t.kinds, t.save.Reader());
+    REQUIRE(c.Add(t.stal));
+    CHECK(c.Apply(t.save.Reader(), t.save.Writer()) == std::vector<std::uint32_t>{t.stal});
+    b.Read(t.kinds, t.save.Reader());
+    CHECK(b.TakeNew() == std::vector<std::string>{"Enemy_Stalfos"});
+}
+
+TEST_CASE("unlock notice: one baseline line per load, Loading rebases, TakeNewlyEarned hands the kinds on") {
+    Two t;
+    Frame(false, false, t.kinds, t.save.Reader(), t.save.Writer(), 1, false);  // (clean state)
+    TakeBaselineLine();
+    Frame(true, true, t.kinds, t.save.Reader(), t.save.Writer(), 10, false);
+    CHECK(TakeBaselineLine() == std::optional<std::string>("form unlock notice: baseline (0 kinds on, 0 earned)"));
+    CHECK_FALSE(TakeBaselineLine());
+    t.save.ints[t.stal] = 1;
+    Frame(true, true, t.kinds, t.save.Reader(), t.save.Writer(), 10 + kReadMs, false);
+    CHECK_FALSE(TakeBaselineLine());
+    CHECK(TakeNewlyEarned() == std::vector<std::string>{"Enemy_Stalfos"});
+    CHECK(TakeNewlyEarned().empty());
+    // A load with the Moblin already in the new save: no notice, one baseline line (not one per read).
+    Loading();
+    t.save.ints[t.mob] = 2;
+    Frame(true, true, t.kinds, t.save.Reader(), t.save.Writer(), 10 + 2 * kReadMs, false);
+    CHECK(TakeNewlyEarned().empty());
+    CHECK(TakeBaselineLine() == std::optional<std::string>("form unlock notice: baseline (2 kinds on, 2 earned)"));
+    Loading();
+    Frame(true, true, t.kinds, t.save.Reader(), t.save.Writer(), 10 + 3 * kReadMs, false);
+    CHECK_FALSE(TakeBaselineLine());  // (the same baseline: said once)
+    Frame(false, false, t.kinds, t.save.Reader(), t.save.Writer(), 10 + 4 * kReadMs, false);
 }

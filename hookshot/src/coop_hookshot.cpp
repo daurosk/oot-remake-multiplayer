@@ -84,6 +84,7 @@
 #include "coop_pvp_native.h"
 #include "coop_pvp_stun_game.h"
 #include "coop_enemy_forms_game.h"
+#include "coop_enemy_forms_unlock.h"
 #include "coop_form_unlock_notice.h"
 #include "coop_form_camera.h"
 #include "coop_form_swap_screen.h"
@@ -3006,6 +3007,8 @@ int World(std::uint32_t event, std::uint64_t a, std::uint64_t b) {
                      WrapIn(HOS_COOP_WRAP_EVENT_VETO)
                          ? "wrapped (another player's copy never holds our NPC talks, signs and chests)"
                          : "not wrapped in this hookshot.exe (patch 0069): a native copy refuses our NPC talks and chests");
+            // design-form-unlock-counts 2b (review-0140-k): credits add 1 only with the gate (else 1 while 0).
+            CoopEnemyFormsUnlock::SetCountGate(WrapIn(HOS_COOP_WRAP_KILL_COUNT));
             LOG_INFO(Core, "coop: enemy forms: the game's kill count add {}",
                      WrapIn(HOS_COOP_WRAP_KILL_COUNT)
                          ? "wrapped (no kill counts in the Boss Rush hall, for a copy, or with another enemy's hit)"

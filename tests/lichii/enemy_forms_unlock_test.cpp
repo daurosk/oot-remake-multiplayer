@@ -155,21 +155,21 @@ TEST_CASE("forms gate: each kill another game credits to us adds 1, the game's o
     CHECK(c.Add(stal));
     CHECK(c.Add(stal));
     save.full = true;  // the game's queue is full: they wait
-    CHECK(c.Apply(save.Reader(), save.Writer()).empty());
+    CHECK(c.Apply(save.Reader(), save.Writer(), true).empty());
     CHECK(c.Waiting() == 2);
     save.full = false;
     // Two credits of one counter in one call: one write of n + 2.
-    CHECK(c.Apply(save.Reader(), save.Writer()) == std::vector<Credits::Added>{{stal, 0, 2}});
+    CHECK(c.Apply(save.Reader(), save.Writer(), true) == std::vector<Credits::Added>{{stal, 0, 2}});
     CHECK(save.ints[stal] == 2);
     CHECK(c.Waiting() == 0);
     SUBCASE("a counter above 0 still gets its 1 (read n, write n + 1)") {
         save.ints[stal] = 3;
         CHECK(c.Add(stal));
-        CHECK(c.Apply(save.Reader(), save.Writer()) == std::vector<Credits::Added>{{stal, 3, 4}});
+        CHECK(c.Apply(save.Reader(), save.Writer(), true) == std::vector<Credits::Added>{{stal, 3, 4}});
         CHECK(save.ints[stal] == 4);
         CHECK(c.Waiting() == 0);
         CHECK(c.Add(stal));  // a second credit later: 5
-        CHECK(c.Apply(save.Reader(), save.Writer()).size() == 1);
+        CHECK(c.Apply(save.Reader(), save.Writer(), true).size() == 1);
         CHECK(save.ints[stal] == 5);
     }
     SUBCASE("two counters in one call: each its own write, in the order they came") {
@@ -178,7 +178,7 @@ TEST_CASE("forms gate: each kill another game credits to us adds 1, the game's o
         CHECK(c.Add(wolf));
         CHECK(c.Add(stal));
         CHECK(c.Add(wolf));
-        CHECK(c.Apply(save.Reader(), save.Writer()) ==
+        CHECK(c.Apply(save.Reader(), save.Writer(), true) ==
               std::vector<Credits::Added>{{wolf, 1, 3}, {stal, 2, 3}});
     }
     SUBCASE("the save left: waiting credits are dropped") {
@@ -188,7 +188,7 @@ TEST_CASE("forms gate: each kill another game credits to us adds 1, the game's o
     }
     SUBCASE("no save (no read): it waits") {
         CHECK(c.Add(stal));
-        CHECK(c.Apply([](std::uint32_t) { return std::optional<std::int32_t>{}; }, save.Writer()).empty());
+        CHECK(c.Apply([](std::uint32_t) { return std::optional<std::int32_t>{}; }, save.Writer(), true).empty());
         CHECK(c.Waiting() == 1);
     }
     SUBCASE("at most kMax wait") {
@@ -228,8 +228,11 @@ TEST_CASE("forms gate: Frame reads every kReadMs, nothing with forms off or no s
     // A credit is written in the next frame and read back at once.
     CHECK(Credit(stal));
     CHECK_FALSE(Credit(12345u));
-    // design phase 2b: a credit adds 1 above the number too (one line: the credit; still unlocked).
+    // design phase 2b, with the count gate (Hookshot patch 0070): a credit adds 1 above the number too (one line: the
+    // credit; still unlocked).
+    SetCountGate(true);
     const auto credited = Frame(true, true, kinds, read, save.Writer(), 1000 + kReadMs + 1, false);
+    SetCountGate(false);
     REQUIRE(credited.size() == 1);
     CHECK(credited[0] == "a kill credited to us: DefeatedEnemyNum.Enemy_Stalchild 50 -> 51");
     CHECK(save.ints[stal] == NeededFor("Enemy_Stalchild") + 1);
@@ -479,7 +482,7 @@ TEST_CASE("unlock notice book: a kill credited by another game (Credits::Apply +
     Credits c;
     b.Read(t.kinds, t.save.Reader());
     REQUIRE(c.Add(t.stal));
-    CHECK(c.Apply(t.save.Reader(), t.save.Writer()) == std::vector<Credits::Added>{{t.stal, 0, 1}});
+    CHECK(c.Apply(t.save.Reader(), t.save.Writer(), true) == std::vector<Credits::Added>{{t.stal, 0, 1}});
     b.Read(t.kinds, t.save.Reader());
     CHECK(b.ProgressOf("Enemy_Stalfos")->kills == 1);
     CHECK(b.TakeNew().empty());  // (1 of 8: on the way)
@@ -640,4 +643,36 @@ TEST_CASE("forms gate: SharedKill only for a boss or mini-boss the game keeps de
             CHECK(boss_named);
         }
     }
+}
+
+TEST_CASE("forms gate: without the count gate (Lichii) a credit writes 1 only while the counter is 0 (review-0140-k)") {
+    // No wrap of the game's add: a copy's own death here already counted the kill, so a credit is never a second count.
+    REQUIRE_FALSE(CountGate());  // (the default: Lichii, or a hookshot.exe without patch 0070)
+    Save save;
+    const std::uint32_t stal = Hash("Enemy_Stalchild");
+    save.ints = {{stal, 0}};
+    Credits c;
+    CHECK(c.Add(stal));
+    CHECK(c.Add(stal));
+    CHECK(c.Apply(save.Reader(), save.Writer(), false) == std::vector<Credits::Added>{{stal, 0, 1}});  // two: one 1
+    CHECK(save.ints[stal] == 1);
+    CHECK(c.Waiting() == 0);
+    // Counted already (the copy's death here, the game's own add): no write, dropped.
+    save.ints[stal] = 7;
+    CHECK(c.Add(stal));
+    CHECK(c.Apply(save.Reader(), save.Writer(), false).empty());
+    CHECK(save.ints[stal] == 7);
+    CHECK(c.Waiting() == 0);
+    // The module's Frame follows CountGate: off -> 7 stays 7; on -> 8.
+    const std::vector<std::string_view> kinds{"Enemy_Stalchild"};
+    Frame(false, false, kinds, save.Reader(), save.Writer(), 1, false);  // (clean state)
+    CHECK(Credit(stal));
+    Frame(true, true, kinds, save.Reader(), save.Writer(), 10, false);
+    CHECK(save.ints[stal] == 7);
+    SetCountGate(true);
+    CHECK(Credit(stal));
+    Frame(true, true, kinds, save.Reader(), save.Writer(), 20, false);
+    CHECK(save.ints[stal] == 8);
+    SetCountGate(false);
+    CHECK_FALSE(CountGate());
 }

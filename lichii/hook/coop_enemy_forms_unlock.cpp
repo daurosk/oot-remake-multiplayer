@@ -2,6 +2,7 @@
 #include "coop_enemy_forms_unlock.h"
 
 #include <algorithm>
+#include <atomic>
 #include <mutex>
 #include <string>
 #include <utility>
@@ -57,6 +58,18 @@ const std::vector<Counter>& Counters() {
 
 const std::vector<Threshold>& Thresholds() {
     return kThresholds;
+}
+
+namespace {
+std::atomic<bool> g_count_gate{false};
+}  // namespace
+
+void SetCountGate(bool on) {
+    g_count_gate.store(on, std::memory_order_release);
+}
+
+bool CountGate() {
+    return g_count_gate.load(std::memory_order_acquire);
 }
 
 bool SharedKill(std::string_view actor) {
@@ -223,10 +236,13 @@ bool Credits::Add(std::uint32_t hash) {
     return true;
 }
 
-std::vector<Credits::Added> Credits::Apply(const ReadInt& read, const WriteInt& write) {
-    // design-form-unlock-counts phase 2b: each credit adds 1 ("read n, write n + 1"); k credits of one counter in
-    // one call are one write of n + k. The count gate (coop_kill_gate.h) refuses our own game's count of a kill
-    // credited to another player, so a credit is never a second count of one death.
+std::vector<Credits::Added> Credits::Apply(const ReadInt& read, const WriteInt& write, bool gate) {
+    // design-form-unlock-counts phase 2b, with the count gate (`gate`, Hookshot's patch 0070): each credit adds 1
+    // ("read n, write n + 1"); k credits of one counter in one call are one write of n + k. The gate refuses our own
+    // game's count of a copy's death here, so a credit is never a second count of one death.
+    // Without it (the Lichii emulator, or a hookshot.exe without patch 0070; review-0140-k): a copy's own death here
+    // already counted the kill (the game's own add, no killer check), so a credit only writes 1 while the counter is
+    // still 0, as 0.13.x did: never a second count.
     std::vector<Added> done;
     std::deque<std::uint32_t> keep;
     std::vector<std::pair<std::uint32_t, std::int32_t>> order;  // each counter once, in the order it came, + its credits
@@ -241,11 +257,15 @@ std::vector<Credits::Added> Credits::Apply(const ReadInt& read, const WriteInt& 
     for (const auto& [hash, k] : order) {
         const auto n = read ? read(hash) : std::nullopt;
         const std::int32_t from = n ? std::max(*n, 0) : 0;
-        if (!n || !write || !write(hash, from + k)) {
+        if (n && !gate && from > 0) {
+            continue;  // (no gate: already counted by the game's own add here, or by an earlier credit: no write)
+        }
+        const std::int32_t to = gate ? from + k : 1;
+        if (!n || !write || !write(hash, to)) {
             keep.insert(keep.end(), static_cast<std::size_t>(k), hash);  // (the game's queue was full: next call)
             continue;
         }
-        done.push_back(Added{hash, from, from + k});
+        done.push_back(Added{hash, from, to});
     }
     waiting_ = std::move(keep);
     return done;
@@ -269,7 +289,7 @@ std::vector<std::string> Frame(bool switch_on, bool in_play, const std::vector<s
         s.next_read_ms = 0;
         return lines;
     }
-    for (const auto& added : s.credits.Apply(read, write)) {
+    for (const auto& added : s.credits.Apply(read, write, CountGate())) {
         std::string_view name = "?";
         for (const auto& c : kCounters) {
             if (c.hash == added.hash) {

@@ -7271,6 +7271,10 @@ std::once_flag g_once;
 std::atomic<bool> g_configured = false;
 std::unique_ptr<Director> g_director;
 std::unique_ptr<Planner> g_planner;  // the present thread only
+// design-forms-native-463 P1 (b): SetFormed's players (CoopFormCopiesGame::HideLinkOf), and those said hidden.
+std::mutex g_formed_mutex;
+std::set<std::uint8_t> g_formed;      // (g_formed_mutex)
+std::set<std::uint8_t> g_formed_said;  // the present thread only
 
 // Each remote player's newest animation, from the network thread.
 struct Received {
@@ -7907,9 +7911,57 @@ void Publish(std::uint64_t main_base, const std::optional<std::string>& scene,
     g_planner->SetCarryOff(g_director->CarryOff());
     auto input = g_planner->Plan(main_base, scene, position, local_event, remotes, now_ms, own_gear, own_drawn, own_color);
     if (main_base != 0) CoopLocalGame::AddTargets(input);   // local co-op's players (coop_local_game.h)
+    {
+        // design-forms-native-463 P1 (b): a formed player's every body hidden (the enemy copy is them here).
+        std::set<std::uint8_t> formed;
+        {
+            std::lock_guard lock(g_formed_mutex);
+            if (session != nullptr) formed = g_formed;
+        }
+        const std::set<std::uint8_t> hidden = HideFormed(input, formed);
+        for (const std::uint8_t n : hidden) {
+            if (g_formed_said.insert(n).second) {
+                std::string slots = std::to_string(n) + ", donor " + std::to_string(kDonorBase + n);
+                for (const auto& t : input.targets) {
+                    if (PlayerOf(t.number) == n && t.number != n) slots += ", " + std::to_string(t.number);
+                }
+                g_director->Note("form copy: player " + std::to_string(n) + " hidden (slots " + slots +
+                                 ", their fresh / _Pvp spares follow the hidden target)");
+            }
+        }
+        std::erase_if(g_formed_said, [&](std::uint8_t n) {
+            if (hidden.contains(n)) return false;
+            g_director->Note("form copy: player " + std::to_string(n) + " shown again (their form's copy is gone)");
+            return true;
+        });
+    }
     input.made_ms = now_ms;
     StampDrawing(input, now_ms);
     g_director->SetInput(std::move(input));
+}
+
+std::set<std::uint8_t> HideFormed(Input& input, const std::set<std::uint8_t>& formed) {
+    std::set<std::uint8_t> hidden;
+    if (formed.empty()) return hidden;
+    for (Target& t : input.targets) {
+        const std::uint8_t player = PlayerOf(t.number);
+        if (!formed.contains(player)) continue;
+        t.show = Show::hide;
+        t.why = kFormHiddenWhy;
+        if (!t.donor.empty()) {
+            // Their real Player: parked out of sight, not drawn, no input (Director::NativeParked); its donor stands in
+            // as a copy of this target, so it is hidden too.
+            t.native_parked = true;
+            t.park_why = kFormHiddenWhy;
+        }
+        hidden.insert(player);
+    }
+    return hidden;
+}
+
+void SetFormed(std::set<std::uint8_t> formed) {
+    std::lock_guard lock(g_formed_mutex);
+    g_formed = std::move(formed);
 }
 
 void StampDrawing(Input& input, std::uint64_t now_ms) {

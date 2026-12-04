@@ -83,6 +83,7 @@
 #include "coop_camera.h"
 #include "coop_dbno_body.h"
 #include "coop_enemy_forms.h"
+#include "coop_enemy_forms_game.h"  // design-forms-native-463 P1 (c): IsForm, ChosenKind (our form's hits)
 #include "coop_emote_body.h"
 #include "coop_carried_pose.h"
 #include "coop_fairy.h"
@@ -732,6 +733,28 @@ bool IsOrHolds(CoopPuppet::Guest& guest, u64 actor, u64 attacker) {
     if (attacker == actor) return true;
     for (u32 slot = 0; slot < kHeldSlots; ++slot) {
         if (SlotPiece(guest, actor, slot) == attacker) return true;
+    }
+    return false;
+}
+
+// design-forms-native-463 P1 (c), row 466: `attacker` is our live enemy form (its BSA is our form's,
+// CoopEnemyFormsGame::IsForm) or a piece the form actor holds. The form actor is the spawn director's live actor whose
+// BSA is our form's ([actor+0x270]+0x188, coop_boss_native.h kActorComponents / kComponentBsa).
+u64 BsaOfActor(CoopPuppet::Guest& guest, u64 actor) {
+    u64 table = 0, bsa = 0;
+    if (actor == 0 || !guest.Read(actor + CoopBossNative::addr::kActorComponents, &table, sizeof table) || table == 0 ||
+        !guest.Read(table + CoopBossNative::addr::kComponentBsa, &bsa, sizeof bsa)) {
+        return 0;
+    }
+    return bsa;
+}
+bool IsOurForm(CoopPuppet::Guest& guest, u64 attacker) {
+    if (attacker == 0) return false;
+    if (CoopEnemyFormsGame::IsForm(BsaOfActor(guest, attacker))) return true;
+    for (const auto& [key, actor] : CoopSpawn::TheDirector().Live()) {
+        if (actor != 0 && CoopEnemyFormsGame::IsForm(BsaOfActor(guest, actor))) {
+            return IsOrHolds(guest, actor, attacker);
+        }
     }
     return false;
 }
@@ -4511,6 +4534,7 @@ public:
     s32 pvp_life_ = -1;  // our Link's life at the last GivePvp (after its write); -1: none (a new scene)
     CoopPvp::LinkLifeWatch pvp_watch_;  // pairs a fall with its hit id across one read (GivePvp)
     std::uint32_t pvp_unnamed_ = 0;  // row 388: copy hits whose handle named nothing of ours (logged at powers of 2)
+    std::uint32_t pvp_form_hits_ = 0;  // design-forms-native-463 P1 (c): copy hits by our enemy form
     bool pvp_replay_ = true;  // LICHII_COOP_PVP_REPLAY=0: write the life only
     Core::Memory::Memory* memory_ = nullptr;  // set by Share for Collect
     bool cheat_ = false;
@@ -6395,13 +6419,27 @@ private:
             ReaderGuest guest(r);
             // Row 388: any piece our Link holds (not only slot 0's sword) is our Link's hit.
             hit.from.our_link = IsOrHolds(guest, link, attacker);
+            // design-forms-native-463 P1 (c), row 466: our live enemy form's own attack is our player's hit (a sword
+            // strike; the victim's game takes the form kind's reach, review A1).
+            if (!hit.from.our_link) {
+                hit.from.our_form = IsOurForm(guest, attacker);
+                if (hit.from.our_form) {
+                    const auto n_form = ++pvp_form_hits_;
+                    if (n_form <= 16 || (n_form & (n_form - 1)) == 0) {
+                        const auto* kind = CoopEnemyForms::KindOf(CoopEnemyFormsGame::ChosenKind());
+                        LOG_INFO(Core, "coop: pvp native: form hit on P{}'s copy: strike made as our sword's (reach "
+                                       "{:.1f} m on their game, {}; {} so far)", n, kind ? kind->reach_m : 0.0f,
+                                 kind ? kind->enemy : std::string_view("kind not known"), n_form);
+                    }
+                }
+            }
             // Gap 8: one of our shots, blasts or casts names its made object (or is a cast): sent as a strike.
             std::optional<CoopProjectiles::OwnShots::Shot> shot;
-            if (!hit.from.our_link) {
+            if (!hit.from.our_link && !hit.from.our_form) {
                 shot = CoopProjectiles::TheOwnShots().Find(attacker, CoopEvery::NowUs());
             }
             std::memcpy(hit.attacker_at.data(), &(*rec)[CoopHitReplay::kRecFrom], 12);
-            if (!hit.from.our_link && !shot) {
+            if (!hit.from.our_link && !hit.from.our_form && !shot) {
                 // Row 388: the handle named nothing of ours (an actor of the swing, or a handle already gone): the
                 // record's attacker place at our Link, and no other player's copy or its piece, is our hit.
                 bool other = false;
@@ -6442,7 +6480,7 @@ private:
             hit.amount = step.sum;
             // U2/U7 probe (docs 5.8): the whole record, to find the AttackParam row (its AttackType hash) or the
             // kind words' meaning per attack. Our own hits only (an enemy's is not logged).
-            if (hit.from.our_link || hit.own_shot) {
+            if (hit.from.our_link || hit.from.our_form || hit.own_shot) {
                 std::string words;
                 for (const u32 w : *rec) {
                     words += fmt::format("{:08x} ", w);

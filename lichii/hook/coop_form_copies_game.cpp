@@ -8,7 +8,6 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -49,6 +48,7 @@ constexpr std::uint64_t kPhysicsBodies = 0x20;        // -> the body lists
 constexpr std::uint64_t kBodyMask = 0x120, kBodyPendingA = 0x68, kBodyPendingB = 0x60, kPendingFlags = 0x100;
 constexpr std::uint64_t kPendingBit = 1ull << 14;
 constexpr std::int32_t kMaxBodyList = 64;  // (a sanity bound for the read)
+static_assert(fc::Copies::kCopyNode == CoopEnemyFormsGame::kNoNode, "a copy asks as the game's own node-less ask");
 constexpr float kPlaceM = 0.01f;           // put on its player's place when farther than this (every frame, moving)
 
 // The copy's bodies as the game's OneshotChangeForceNoHitMode walks them (fc::Body). A part unread: skipped.
@@ -175,14 +175,9 @@ struct Shared {
     // The caller to the present thread: the keys whose copy is on our actor list.
     std::set<std::uint64_t> live;
 
-    // The wraps' side (any game thread): each live copy's BSA and its own AI's newest asking node.
-    struct Node {
-        std::uint64_t node = 0;
-        std::int32_t slot = 0;
-        std::uint16_t flags = 0;
-    };
+    // The wraps' side (any game thread): each live copy's BSA.
     std::mutex bsa_mutex;
-    std::map<std::uint64_t, Node> bsas;  // (bsa_mutex)
+    std::set<std::uint64_t> bsas;  // (bsa_mutex)
     std::atomic<std::size_t> bsa_count{0};
 };
 
@@ -195,7 +190,7 @@ Shared& TheShared() {
 class Caller {
 public:
     std::optional<CoopPuppet::Call> Next(CoopPuppet::Guest& guest, bool after_call, std::uint64_t result,
-                                         std::uint64_t now_ms) {
+                                         std::uint64_t /*now_ms*/) {
         if (after_call) {
             Answer(result);
         } else {
@@ -215,17 +210,9 @@ public:
             pending_ = Pending::malloc;
             return c;
         }
-        Shared& s = TheShared();
         for (auto& [key, st] : states_) {
             if (st.bsa == 0) {
                 continue;
-            }
-            std::optional<Shared::Node> node;
-            {
-                std::lock_guard lock(s.bsa_mutex);
-                if (const auto it = s.bsas.find(st.bsa); it != s.bsas.end() && it->second.node != 0) {
-                    node = it->second;
-                }
             }
             if (!st.clear.empty()) {
                 // Pushes nothing: each of its bodies to layer mask 0, through the game's own setter.
@@ -236,26 +223,6 @@ public:
                 c.x[0] = body;
                 c.x[1] = 0;
                 pending_ = Pending::layer;
-                return c;
-            }
-            std::int32_t brain_now = 0;
-            if (!node && !st.brain_done && (!st.brain_at_ms || now_ms - *st.brain_at_ms >= CoopEnemyFormsGame::kBrainReaskMs) &&
-                guest.Read(st.bsa + bn::addr::kBsaBrainVerb, &brain_now, sizeof brain_now) &&
-                CoopEnemyForms::SetDrivenBrainVerbNow(brain_now)) {
-                // (the game's LandBattle enum number, only once its own brain chose its first verb and while not in
-                // it: the rc17f/rc17j crash, as our own form's)
-                // Held in the fight brain verb (as our own form) until its own fight AI asks a move: that names the
-                // node the sender's moves are asked with.
-                st.brain_done = true;
-                st.brain_at_ms = now_ms;
-                CoopPuppet::Call c;
-                c.function = main_ + bn::addr::kSetBrainVerb;
-                c.x[0] = st.bsa;
-                c.x[1] = static_cast<std::uint64_t>(CoopEnemyFormsGame::kDrivenBrainVerb);
-                c.x[2] = 1;  // force
-                c.x[3] = 0;
-                c.copy_game = true;
-                pending_ = Pending::brain;
                 return c;
             }
             if (!st.snap_done && st.target_known) {
@@ -273,9 +240,10 @@ public:
                     return c;
                 }
             }
-            if (node && !st.move_done) {
+            if (!st.move_done) {
+                // design-forms-native-463 P1 (a): asked at once, with no AI node (the copy has none), never gated.
                 st.move_done = true;
-                if (auto call = Move(guest, key, st, *node)) {
+                if (auto call = Move(guest, key, st)) {
                     return call;
                 }
             }
@@ -284,7 +252,7 @@ public:
     }
 
 private:
-    enum class Pending : std::uint8_t { none, malloc, brain, setter, layer, move };
+    enum class Pending : std::uint8_t { none, malloc, setter, layer, move };
     struct State {
         std::uint8_t player = 0;
         std::uint32_t epoch = 0;
@@ -293,16 +261,14 @@ private:
         std::array<float, 3> at{};      // the copy's place (this frame's read)
         std::array<float, 3> target{};  // its player's sampled place
         bool target_known = false;
-        std::optional<std::uint64_t> brain_at_ms;
         std::uint32_t done = 0;  // the seq of the newest move asked (fc::Copies::After)
         std::vector<std::uint64_t> clear;  // bodies still to set to layer mask 0 this frame
         // This frame's:
-        bool brain_done = false;
         bool snap_done = false;
         bool move_done = false;
         // Said once:
         bool said_live = false;
-        bool said_node = false;
+        bool said_drive = false;
         int refusals = 0;
         std::uint32_t asks_noted = 0;
     };
@@ -332,7 +298,6 @@ private:
             }
             break;
         }
-        case Pending::brain:
         case Pending::setter:
         case Pending::layer:
         case Pending::none:
@@ -367,7 +332,7 @@ private:
             st.epoch = t.epoch;
             st.target = t.at;
             st.target_known = true;
-            st.brain_done = st.snap_done = st.move_done = false;
+            st.snap_done = st.move_done = false;
             std::uint64_t actor = 0;
             if (const auto it = live.find(t.key); it != live.end()) {
                 actor = it->second;
@@ -382,9 +347,8 @@ private:
             }
             if (actor != st.actor) {
                 // Made (or made again): its driving starts afresh, from the newest move.
-                st.brain_at_ms.reset();
                 st.done = 0;
-                st.said_node = false;
+                st.said_drive = false;
                 if (actor != 0) {
                     Say("player " + std::to_string(t.player) + "'s copy is live (actor " + Hex(actor) + ", BSA " +
                         Hex(bsa) + ")");
@@ -401,11 +365,10 @@ private:
         states_ = std::move(next);
         {
             std::lock_guard lock(s.bsa_mutex);
-            std::map<std::uint64_t, Shared::Node> bsas;
+            std::set<std::uint64_t> bsas;
             for (const auto& [key, st] : states_) {
                 if (st.bsa != 0) {
-                    const auto it = s.bsas.find(st.bsa);
-                    bsas.emplace(st.bsa, it != s.bsas.end() ? it->second : Shared::Node{});
+                    bsas.insert(st.bsa);
                 }
             }
             s.bsas = std::move(bsas);
@@ -415,23 +378,22 @@ private:
         s.live = std::move(live_keys);
     }
 
-    std::optional<CoopPuppet::Call> Move(CoopPuppet::Guest& guest, std::uint64_t key, State& st,
-                                         const Shared::Node& node) {
+    std::optional<CoopPuppet::Call> Move(CoopPuppet::Guest& guest, std::uint64_t key, State& st) {
         Shared& s = TheShared();
         fc::Copies::Next next;
         {
             std::lock_guard lock(s.mutex);
             next = s.copies.After(st.player, st.epoch, st.done);
         }
-        if (!st.said_node) {
-            st.said_node = true;
-            Say("player " + std::to_string(st.player) + "'s copy: its own AI named its node, their moves drive it now");
+        if (!st.said_drive) {
+            st.said_drive = true;
+            Say("player " + std::to_string(st.player) + "'s copy: their moves drive it now (asked with no AI node)");
         }
-        const auto pick = fc::Copies::ToAsk(next.moves, st.done);
-        if (!pick) {
+        const auto ask = fc::Copies::AskNow(st.actor != 0, next.moves, st.done);
+        if (!ask) {
             return std::nullopt;
         }
-        const proto::FormMove& move = *pick;
+        const proto::FormMove& move = ask->move;
         if (st.asks_noted < 12 || st.asks_noted % 50 == 0) {
             std::int32_t slot = -1;
             guest.Read(bn::addr::ActionVerbAt(st.bsa, 0), &slot, sizeof slot);
@@ -439,7 +401,7 @@ private:
                 " seq " + std::to_string(move.seq) + " asked (slot was " + std::to_string(slot) + ")");
         }
         ++st.asks_noted;
-        const bn::Request r = bn::RequestFromAction(move.action, node.node);
+        const bn::Request r = bn::RequestFromAction(move.action, ask->node);
         if (!guest.Write(block_, r.data(), r.size())) {
             return std::nullopt;
         }
@@ -447,7 +409,7 @@ private:
         c.function = main_ + bn::addr::kRequestActionVerb;
         c.x[0] = st.bsa;
         c.x[1] = block_;
-        c.x[2] = move.action.changed ? 1 : 0;
+        c.x[2] = ask->changed ? 1 : 0;
         c.copy_game = true;  // (what its move makes, a shot, is a copy's: harmless here, docs/objects.md)
         pending_ = Pending::move;
         pending_key_ = key;
@@ -681,6 +643,27 @@ std::set<std::uint8_t> HideLinkOf() {
     return s.copies.HideLinkOf();
 }
 
+std::optional<float> FormReachOf(std::uint8_t player) {
+    if (!SwitchOnNow()) {
+        return std::nullopt;
+    }
+    std::optional<std::string> kind;
+    {
+        Shared& s = TheShared();
+        std::lock_guard lock(s.mutex);
+        kind = s.copies.FormKindOf(player);
+    }
+    if (!kind) {
+        return std::nullopt;
+    }
+    for (const CoopEnemyForms::Kind& k : CoopEnemyForms::kKinds) {
+        if (k.enemy == *kind) {
+            return k.reach_m;
+        }
+    }
+    return std::nullopt;
+}
+
 bool IsCopy(std::uint64_t bsa) noexcept {
     Shared& s = TheShared();
     if (bsa == 0 || s.bsa_count.load(std::memory_order_acquire) == 0) {
@@ -703,15 +686,7 @@ bool OnRequest(std::uint64_t bsa, const CoopBossNative::Request& request, bool o
     if (!a) {
         return false;
     }
-    std::uint64_t node = 0;
-    std::memcpy(&node, request.data() + bn::addr::kReqNode, sizeof node);
-    if (node != 0 && CoopEnemyForms::LearnsNodeIn(brain)) {  // (only the fight's node, as our own form's)
-        Shared& s = TheShared();
-        std::lock_guard lock(s.bsa_mutex);
-        if (const auto it = s.bsas.find(bsa); it != s.bsas.end()) {
-            it->second = Shared::Node{node, a->slot, a->flags};
-        }
-    }
+    (void)brain;  // (design-forms-native-463 P1 (a): no node is learnt from a copy's asks any more)
     if (fc::WorldVerb(a->verb)) {
         return false;
     }

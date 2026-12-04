@@ -9,6 +9,7 @@
 #include <cstring>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -6217,4 +6218,35 @@ TEST_CASE("puppet: a director with SetAfterLift(false) never makes a copy fresh 
             for (const auto& s : d.Slots()) CHECK(s.number < CoopPuppet::kFreshBase);
         }
     }
+}
+
+// design-forms-native-463 P1 (b): a player shown as their enemy form's copy has no Link body here: every target of
+// theirs hidden, their real Player (a target with a donor) parked so its look donor stands in hidden too.
+TEST_CASE("form copies native P1: HideFormed hides every body of a formed player") {
+    using namespace CoopPuppet;
+    Input input;
+    Target real;  // player 1's real Player, with its look donor
+    real.number = 1;
+    real.actor = "Player";
+    real.donor = "CoopPuppet_Child_Blue";
+    Target pvp;  // a body of player 1's under a donor number
+    pvp.number = static_cast<std::uint8_t>(kDonorBase + 1);
+    pvp.actor = "CoopPuppet_Child_Blue_Pvp";
+    Target other;  // player 2: untouched
+    other.number = 2;
+    other.actor = "CoopPuppet_Child_Blue";
+    input.targets = {real, pvp, other};
+
+    CHECK(HideFormed(input, {}).empty());
+    CHECK(input.targets[0].show == Show::show);
+
+    const auto hidden = HideFormed(input, {1});
+    CHECK(hidden == std::set<std::uint8_t>{1});
+    CHECK(input.targets[0].show == Show::hide);
+    CHECK(input.targets[0].native_parked);  // the real Player parked: Director::NativeParked, its donor a hidden copy
+    CHECK(std::string(input.targets[0].why) == kFormHiddenWhy);
+    CHECK(input.targets[1].show == Show::hide);
+    CHECK_FALSE(input.targets[1].native_parked);  // (no donor: nothing to park)
+    CHECK(input.targets[2].show == Show::show);
+    CHECK_FALSE(input.targets[2].native_parked);
 }

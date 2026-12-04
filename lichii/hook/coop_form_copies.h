@@ -127,6 +127,9 @@ public:
     void Live(std::uint8_t player, std::uint32_t epoch, bool live);
     // The players whose Link copy is hidden now: their form's copy is wanted and live.
     std::set<std::uint8_t> HideLinkOf() const;
+    // design-forms-native-463 P1 (c, review A1): the enemy kind (PLAYER_FORM's `kind`, "Enemy_Wolfos") `player` is in
+    // now by their latest PLAYER_FORM; nothing when they are their Link (off, or never heard).
+    std::optional<std::string> FormKindOf(std::uint8_t player) const;
 
     struct Next {
         std::vector<proto::FormMove> moves;  // to ask in this order
@@ -139,6 +142,17 @@ public:
     // follows: a late walk never cuts a newer attack, and the copy plays each move the form's game played whole (that
     // game asks nothing while its move plays, then its Wait or walk comes as the next seq).
     static std::optional<proto::FormMove> ToAsk(const std::vector<proto::FormMove>& moves, std::uint32_t done);
+    // design-forms-native-463 P1 (a): what a copy asks now. A copy has no AI (it is the form's pack, no brain), so it
+    // asks with no AI node, as the game's own node-less ask and our own form do (kCopyNode = CoopEnemyFormsGame::
+    // kNoNode, main+0xc3290 -> main+0xc08f0): no node learnt, no brain verb set first. Live and a move to ask
+    // (ToAsk): asked on that frame; `changed` is the move's own.
+    static constexpr std::uint64_t kCopyNode = 0;
+    struct Ask {
+        proto::FormMove move;
+        std::uint64_t node = kCopyNode;
+        bool changed = false;
+    };
+    static std::optional<Ask> AskNow(bool live, const std::vector<proto::FormMove>& moves, std::uint32_t done);
 
 private:
     struct Player {

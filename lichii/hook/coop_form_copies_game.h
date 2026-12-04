@@ -6,12 +6,12 @@
 //   sent as PLAYER_FORM and FORM_MOVES (Frame, present thread, only in a session);
 // - the others' messages (OnEvent, network thread) become copies: Frame asks the copy director for each wanted
 //   CoopFormCopy_<X> at that player's sampled place (CoopSpawn::Director::SetFormCopies, the game's own create);
-// - the caller (calc thread, CoopCallerOrders::kFormCopies) holds each live copy in its fight brain verb
-//   (CoopEnemyFormsGame::kDrivenBrainVerb, as our own form) until its own AI names a node, asks it the sender's
-//   moves through the game's request action verb with that node (as boss copies), sets every rigid body of it to
+// - the caller (calc thread, CoopCallerOrders::kFormCopies) asks each live copy the sender's moves at once through
+//   the game's request action verb with no AI node (design-forms-native-463 P1 (a): the copy has no AI, so it asks
+//   as the game's own node-less ask and our own form do, CoopEnemyFormsGame::kNoNode), sets every rigid body of it to
 //   layer mask 0 by the game's own setter (it pushes nobody: coop_form_copies.h Body) and so puts it on the player's
 //   sampled place every frame through the game's physics-aware setter (it has no world contact of its own);
-// - the action and brain verb wraps (hookshot, any game thread): a copy's own AI's asks are answered as taken (its
+// - the action and brain verb wraps (hookshot, any game thread): a copy's own AI's asks are answered as taken (no
 //   node learnt), its own brain changes refused; the world's (fall, land, hit reactions, death) stay the game's;
 // - the puppet glue (coop_fairy.cpp Publish) hides the Link copy of every player whose form copy is live.
 // Forms off (LICHII_COOP_ENEMY_FORMS=0), no session, or a pack without the copy: nothing is sent or made.
@@ -48,6 +48,9 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, coo
            std::uint64_t server_now_us);
 // Present thread (coop_fairy.cpp Publish): the players whose Link copy is hidden (their form's copy is live).
 std::set<std::uint8_t> HideLinkOf();
+// design-forms-native-463 P1 (c, review A1), any thread: the reach of the enemy form `player` is in now (its kind's
+// CoopEnemyForms::Kind::reach_m, by their latest PLAYER_FORM); nothing when they are their Link or the kind is unknown.
+std::optional<float> FormReachOf(std::uint8_t player);
 
 // The wraps (any game thread).
 bool IsCopy(std::uint64_t bsa) noexcept;

@@ -23,6 +23,7 @@
 #include "coop/net/client.hpp"
 #include "coop/presence/presence.hpp"
 #include "coop_dbno_game.h"
+#include "coop_form_copies_game.h"  // design-forms-native-463 P1 (c, review A1): an attacker's form reach
 #include "coop_hit_replay.h"
 #include "coop_objects.h"
 #include "coop_projectiles.h"
@@ -523,6 +524,8 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
         view.own = &g.own;
         view.attacker_ring = a != 0 ? &g.copies[a] : nullptr;
         view.attacker_fell_us = g.falls[a].Since();
+        // design-forms-native-463 P1 (c, review A1): an attacker in an enemy form reaches as far as its kind.
+        view.form_reach = a != 0 ? CoopFormCopiesGame::FormReachOf(a) : std::nullopt;
         return view;
     };
     g.mercy.Since(CoopPvp::LastHurt());  // one mercy for both paths (row 309, review-c123-25)

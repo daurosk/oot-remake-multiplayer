@@ -361,3 +361,47 @@ TEST_CASE("form copies P4: the move a copy asks now") {
     CHECK(m->seq == 6u);
     CHECK_FALSE(Copies::ToAsk({}, 0));
 }
+
+// design-forms-native-463 P1 (a): a copy has no AI, so it asks its player's moves at once with no AI node (node 0, as
+// the game's own node-less ask), never gated on a node learnt from its own AI and never after a brain verb is set.
+TEST_CASE("form copies native P1: a live copy asks at once with no AI node") {
+    using CoopFormCopies::Copies;
+    proto::FormMove first;
+    first.seq = 1;
+    first.action = Act(112);
+    first.action.changed = true;
+    proto::FormMove walk;
+    walk.seq = 2;
+    walk.action = Act(1);
+    walk.action.changed = false;
+    const std::vector<proto::FormMove> pending{first, walk};
+    // Its first frame live: the first move pending is asked, node 0, `changed` the move's own.
+    const auto ask = Copies::AskNow(true, pending, 0);
+    REQUIRE(ask);
+    CHECK(ask->move.seq == 1u);
+    CHECK(ask->node == 0u);
+    CHECK(ask->node == Copies::kCopyNode);
+    CHECK(ask->changed);
+    // Not live yet: nothing asked.
+    CHECK_FALSE(Copies::AskNow(false, pending, 0));
+    // After the attack: the walk, with its own `changed`.
+    const auto ask2 = Copies::AskNow(true, {walk}, 1);
+    REQUIRE(ask2);
+    CHECK(ask2->move.seq == 2u);
+    CHECK_FALSE(ask2->changed);
+    CHECK(ask2->node == 0u);
+    // Nothing newer than what it asked: nothing.
+    CHECK_FALSE(Copies::AskNow(true, {walk}, 2));
+}
+
+// design-forms-native-463 P1 (c, review A1): the victim's game knows a formed attacker's kind from its PLAYER_FORM.
+TEST_CASE("form copies native P1: the kind a player's form is now") {
+    Copies c;
+    CHECK_FALSE(c.FormKindOf(2));  // never heard
+    c.Form(On(2, 1, "HyruleField", "Enemy_Moblin"), 1000);
+    REQUIRE(c.FormKindOf(2));
+    CHECK(*c.FormKindOf(2) == "Enemy_Moblin");
+    CHECK_FALSE(c.FormKindOf(3));
+    c.Form(Off(2, 1), 2000);
+    CHECK_FALSE(c.FormKindOf(2));  // their Link again
+}

@@ -202,6 +202,14 @@ std::set<std::uint8_t> Copies::HideLinkOf() const {
     return out;
 }
 
+std::optional<std::string> Copies::FormKindOf(std::uint8_t player) const {
+    const auto it = players_.find(player);
+    if (it == players_.end() || !it->second.form || !it->second.form->on || it->second.form->kind.empty()) {
+        return std::nullopt;
+    }
+    return it->second.form->kind;
+}
+
 Copies::Next Copies::After(std::uint8_t player, std::uint32_t epoch, std::uint32_t done) const {
     Next next;
     const auto it = players_.find(player);
@@ -244,6 +252,17 @@ std::optional<proto::FormMove> Copies::ToAsk(const std::vector<proto::FormMove>&
         }
     }
     return pick;
+}
+
+std::optional<Copies::Ask> Copies::AskNow(bool live, const std::vector<proto::FormMove>& moves, std::uint32_t done) {
+    if (!live) {
+        return std::nullopt;
+    }
+    const auto pick = ToAsk(moves, done);
+    if (!pick) {
+        return std::nullopt;
+    }
+    return Ask{*pick, kCopyNode, pick->action.changed};
 }
 
 }  // namespace CoopFormCopies

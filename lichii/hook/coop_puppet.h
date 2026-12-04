@@ -1978,6 +1978,18 @@ std::vector<Remote> Collect(coop::host::Session* session, std::uint64_t server_n
 // scene loaded (issue 93).
 void StampDrawing(Input& input, std::uint64_t now_ms);
 
+// design-forms-native-463 P1 (b): a player shown as the enemy of their form (CoopFormCopiesGame::HideLinkOf: their
+// form's copy is live here) has NO Link body in our game. Every target of that player (PlayerOf) is hidden and, when
+// it is their real Player (a donor), parked: the Director then parks the real Player out of sight and not drawn
+// (NativeParked), its look donor stands in as a copy of this hidden target (hidden too), a fresh spare after a lift
+// and the parked _Pvp body follow the hidden target. Returns the players hidden. Called on the puppets' plan
+// (Publish) and on the fairies' (CoopFairy::Publish), so their Navi is hidden as before.
+inline constexpr const char* kFormHiddenWhy = "their enemy form's copy is shown (design-forms-native-463)";
+std::set<std::uint8_t> HideFormed(Input& input, const std::set<std::uint8_t>& formed);
+// CoopHook::OnFrame, before Publish: the players HideFormed hides in the puppets' plan (CoopFormCopiesGame::
+// HideLinkOf, which is empty with forms off or no session).
+void SetFormed(std::set<std::uint8_t> formed);
+
 // CoopHook::OnFrame, once per present, with no lock held. `session` may be
 // null (not connected): then only the debug puppet is planned.
 // `local_event`: coop::host::local_event_hides (our cutscene; not the Ocarina).

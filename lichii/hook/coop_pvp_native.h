@@ -132,6 +132,9 @@ struct RecordFrom {
     std::optional<proto::ObjectId> made;   // else: the shot's or blast's object, if our spawn sync has it
     bool blast = false;                    // that object is a bomb's or a bombchu's blast
     bool cast = false;                     // else: our Link's cast field (Din's Fire's dome, CoopSpawn::CastFieldKey)
+    // design-forms-native-463 P1 (c), row 466: the attacker is our live enemy form (its BSA is our form's,
+    // CoopEnemyFormsGame::IsForm) or a piece it holds: our player's own attack, sent as the sword's (no wire change).
+    bool our_form = false;
 };
 
 // The strike's source, or nothing when the record is not ours (an enemy's,
@@ -142,7 +145,7 @@ struct RecordFrom {
 // and bombchus (a blast: a made object); Din's Fire (a cast: `other`, no
 // object, the victim checks that the attacker cast one: CastWatch).
 inline std::optional<proto::PvpSource> StrikeSource(const RecordFrom& r, std::uint8_t self) {
-    if (r.our_link) return proto::PvpSource::sword;
+    if (r.our_link || r.our_form) return proto::PvpSource::sword;  // (our form's attack: the body's reach, A1)
     if (r.made && r.made->kind == proto::ObjectKind::made && self != 0 && r.made->maker == self) {
         return r.blast ? proto::PvpSource::blast : proto::PvpSource::shot;
     }
@@ -439,6 +442,9 @@ struct StrikeView {
     // The weapon's reach from the game's data (WeaponParam.Range of the
     // weapon PLAYER_EQUIP says the attacker holds); nothing: it has none.
     std::optional<float> weapon_range;
+    // design-forms-native-463 P1 (c, review A1): the attacker is in an enemy form (their PLAYER_FORM, our game's
+    // view): that kind's reach (CoopEnemyForms::Kind::reach_m) is their sword strike's reach instead of the weapon's.
+    std::optional<float> form_reach;
     // A shot or blast: how far the hit place is from the path our game has for the strike's object
     // (MadePaths::Gap); nothing when our game does not have that object as the attacker's.
     std::optional<float> object_gap;
@@ -528,6 +534,13 @@ inline float SwordReach(std::optional<float> weapon_range) {
     return std::max(range, kSwordReachFloorM) + kJitterM;
 }
 
+// A sword strike's reach on the victim's game (design-forms-native-463 P1 (c), review A1): an attacker in an enemy form
+// reaches as far as its kind (form_reach), else as its weapon's Range (weapon_range); any other source has no Range.
+inline float StrikeReach(const StrikeView& v, proto::PvpSource source) {
+    if (source != proto::PvpSource::sword) return SwordReach(std::nullopt);
+    return SwordReach(v.form_reach ? v.form_reach : v.weapon_range);
+}
+
 // The kept-off cases of today's PvP (coop_pvp.cpp Victim::Hit) plus a
 // downed or dead Link, one up again under CoopPvp::kUpGraceUs (local.rising),
 // and a copy of the attacker we do not know.
@@ -592,8 +605,7 @@ inline std::optional<proto::PvpOutcome> Refusal(const proto::PvpStrike& s, const
             [[fallthrough]];
         case proto::PvpSource::sword:
         default:
-            if (Distance(*they, s.at) > SwordReach(s.source == proto::PvpSource::sword ? v.weapon_range
-                                                                                     : std::nullopt)) {
+            if (Distance(*they, s.at) > StrikeReach(v, s.source)) {
                 return proto::PvpOutcome::out_of_reach;
             }
             break;

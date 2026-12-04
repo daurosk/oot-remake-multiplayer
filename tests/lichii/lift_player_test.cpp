@@ -1675,8 +1675,9 @@ TEST_CASE("row 419: a thrown flight ends on the game's own landing (Fall, then a
         CHECK(s.flying);
         CHECK_FALSE(s.released);
     }
-    // Landed by the game's own fall: released, input back, the lift over.
+    // Landed by the game's own fall (row 460: its thrown state over): released, input back, the lift over.
     l.main_verb = verb::kFall + 1;
+    v.SetThrownState(ThrownState::over);
     const auto s = v.Frame(l, now += kFrame);
     CHECK(s.released);
     CHECK_FALSE(s.input_off);
@@ -1712,8 +1713,9 @@ TEST_CASE("throw-fable-2: a thrown Link's buttons reach it once out of the hands
         CHECK(s.input_off);
         CHECK_FALSE(s.released);
     }
-    // Its own landing (any other verb) ends the flight: everything back.
+    // Its own landing (any other verb, the game's thrown state over: row 460) ends the flight: everything back.
     l.main_verb = verb::kFall - 1;  // Land
+    v.SetThrownState(ThrownState::over);
     s = v.Frame(l, now += kFrame);
     CHECK(s.released);
     CHECK_FALSE(s.buttons);
@@ -1724,7 +1726,93 @@ TEST_CASE("throw-fable-2: a thrown Link's buttons reach it once out of the hands
     l.main_verb = verb::kJumpAttack;
     CHECK(w.Frame(l, now += kFrame).attacking);
     l.main_verb = verb::kFall - 1;
+    w.SetThrownState(ThrownState::over);
     CHECK(w.Frame(l, now += kFrame).released);
+}
+
+TEST_CASE("row 460: a thrown Link's landing is the game's thrown state over, not the throw's first-frame Land blip") {
+    // P2 log owner-0140b 11522-11547: f0-f4 Fall 33 rising, f5 Land 32 still rising (Liftable state 6): the throw ended
+    // there and the Link went straight up. design-fix-460-461 section 2, shapes (a)-(d).
+    SUBCASE("(a) Fall x4, Land x2 with the state on, Fall again: still flying") {
+        std::uint64_t now = 0;
+        Victim v = ThrownVictim(now);
+        Local l = At(Vec3{1, 2, 3});
+        v.SetThrownState(ThrownState::on);
+        l.main_verb = verb::kFall;
+        for (int i = 0; i < 4; ++i) CHECK_FALSE(v.Frame(l, now += kFrame).released);
+        l.main_verb = verb::kFall - 1;
+        for (int i = 0; i < 2; ++i) {
+            const auto s = v.Frame(l, now += kFrame);
+            CHECK(s.flying);
+            CHECK_FALSE(s.released);
+        }
+        l.main_verb = verb::kFall;
+        for (int i = 0; i < 30; ++i) CHECK(v.Frame(l, now += kFrame).flying);
+        CHECK(v.Thrown());
+    }
+    SUBCASE("(b) Fall, then Land with the state over: released that frame") {
+        std::uint64_t now = 0;
+        Victim v = ThrownVictim(now);
+        Local l = At(Vec3{1, 2, 3});
+        v.SetThrownState(ThrownState::on);
+        l.main_verb = verb::kFall;
+        for (int i = 0; i < 30; ++i) CHECK(v.Frame(l, now += kFrame).flying);
+        v.SetThrownState(ThrownState::over);
+        l.main_verb = verb::kFall - 1;
+        CHECK(v.Frame(l, now += kFrame).released);
+        CHECK(v.By() == 0);
+    }
+    for (const ThrownState st : {ThrownState::on, ThrownState::unseen}) {
+        CAPTURE(static_cast<int>(st));
+        // (c) Fall, then Land held with the state on (still 6 after a real landing) or never seen: released after
+        // kLandHoldUs, not before.
+        std::uint64_t now = 0;
+        Victim v = ThrownVictim(now);
+        Local l = At(Vec3{1, 2, 3});
+        v.SetThrownState(st);
+        l.main_verb = verb::kFall;
+        for (int i = 0; i < 10; ++i) CHECK(v.Frame(l, now += kFrame).flying);
+        l.main_verb = verb::kFall - 1;
+        const std::uint64_t off = now + kFrame;
+        bool released = false;
+        while (!released && now < off + kLandHoldUs + 2 * kFrame) released = v.Frame(l, now += kFrame).released;
+        CHECK(released);
+        CHECK(now >= off + kLandHoldUs);
+    }
+    SUBCASE("(d) Land f0-f5, then Fall (the 14-throw shape): flying until the landing, as before") {
+        std::uint64_t now = 0;
+        Victim v = ThrownVictim(now);
+        Local l = At(Vec3{1, 2, 3});
+        v.SetThrownState(ThrownState::on);
+        l.main_verb = verb::kFall - 1;
+        for (int i = 0; i < 6; ++i) CHECK(v.Frame(l, now += kFrame).flying);
+        l.main_verb = verb::kFall;
+        for (int i = 0; i < 30; ++i) CHECK(v.Frame(l, now += kFrame).flying);
+        v.SetThrownState(ThrownState::over);
+        l.main_verb = verb::kFall - 1;
+        CHECK(v.Frame(l, now += kFrame).released);
+    }
+    SUBCASE("review A1: a failed read of the Liftable state never counts as over") {
+        constexpr std::uint32_t k6 = thrown_fly::kStateThrown;
+        CHECK(NextThrownState(ThrownState::unseen, true, k6, k6) == ThrownState::on);
+        CHECK(NextThrownState(ThrownState::on, false, 0xffffffffu, k6) == ThrownState::on);
+        CHECK(NextThrownState(ThrownState::on, false, 0, k6) == ThrownState::on);
+        CHECK(NextThrownState(ThrownState::unseen, false, 0, k6) == ThrownState::unseen);
+        CHECK(NextThrownState(ThrownState::on, true, 0, k6) == ThrownState::over);
+        CHECK(NextThrownState(ThrownState::unseen, true, 0, k6) == ThrownState::unseen);  // never 6: not over
+        CHECK(NextThrownState(ThrownState::over, true, k6, k6) == ThrownState::on);
+    }
+    SUBCASE("the state is cleared when not thrown (a new lift starts unseen)") {
+        Victim v;
+        v.SetThrownState(ThrownState::over);  // not lifted: kept unseen
+        std::uint64_t now = 0;
+        Victim w = ThrownVictim(now);
+        Local l = At(Vec3{1, 2, 3});
+        l.main_verb = verb::kFall;
+        CHECK(w.Frame(l, now += kFrame).flying);
+        l.main_verb = verb::kFall - 1;
+        CHECK_FALSE(w.Frame(l, now += kFrame).released);  // unseen and not held: still flying
+    }
 }
 
 TEST_CASE("lift-throw-0131-2: only the proven SetLinearVelocity of the Player controller is called") {
@@ -3494,6 +3582,7 @@ TEST_CASE("carry-walk-fable: thrown, out of the hands and never in Fall: its own
         l.main_verb = verb::kFall;
         for (int i = 0; i < 120; ++i) REQUIRE(v.Frame(l, now += kFrame).flying);  // 2 s in the air
         l.main_verb = 1;
+        v.SetThrownState(ThrownState::over);  // row 460: the game's thrown state over
         CHECK(v.Frame(l, now += kFrame).released);
     }
     SUBCASE("the hold not known, or the verb not read: the guard as before") {

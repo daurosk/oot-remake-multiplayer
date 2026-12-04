@@ -517,6 +517,8 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
     // Row 312: every lifted Link struggles free, downed (row 317) too: it falls, still downed, and crawls again.
     g.victim.Struggle(g.presses.exchange(0), now_us);
     g.victim.SetGotOff(CoopPuppet::OurLinkGotOff());  // carry-fable S2: thrown and off the seat (the game's get-off)
+    // Row 460: the game's own thrown state of our Link's Liftable (a landing needs it over, or Land held kLandHoldUs).
+    g.victim.SetThrownState(static_cast<CoopLiftPlayer::ThrownState>(CoopPuppet::OurLinkThrownState()));
     const auto step = g.victim.Frame(local, now_us);
     // carry-fable S3: the throw's measured velocity, for the director's one call once our Link is off the seat.
     // throw-fable-2 (carry-design-a's note): held and not thrown (every pick-up) the stored vector is cleared, so a

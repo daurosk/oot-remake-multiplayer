@@ -1868,6 +1868,10 @@ void SetOurCarry(OurCarry carry);
 void SetOurThrowVelocity(const std::array<float, 3>& velocity);
 // carry-fable S2: thrown, our Link is off the seat now (the game's get-off done). Any thread.
 bool OurLinkGotOff();
+// Row 460 (design-fix-460-461): thrown, our Link's Liftable state as the director reads it in the thrown-fly block:
+// 0 unseen (not read yet this throw), 1 on (the game's thrown state 6), 2 over (6 seen, then another). Reset by
+// SetOurCarry whenever the carry is not thrown. The values are CoopLiftPlayer::ThrownState's. Any thread.
+std::uint8_t OurLinkThrownState();
 // carry-fable S2 kill switch (CoopLiftPlayer::seat::SeatOfEnv): the seat our Link rides while carried; nothing (the
 // default): the seat ride is OFF, no ride call is made and a player lift is the row-419 hold. First read from
 // LICHII_COOP_CARRY_SEAT; SetCarrySeat is for the tests. Any thread.

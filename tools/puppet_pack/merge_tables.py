@@ -59,9 +59,9 @@ import sys
 
 if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    from puppet_pack import byml, charsel_names, msbt, pause_menu, rstb, sarc, tag_table, title_menu, tunic, tunic_extra, ui_pack, zs  # noqa: E402
+    from puppet_pack import autogen_flags, byml, charsel_names, msbt, pause_menu, rstb, sarc, tag_table, title_menu, tunic, tunic_extra, ui_pack, zs  # noqa: E402
 else:
-    from . import byml, charsel_names, msbt, pause_menu, rstb, sarc, tag_table, title_menu, tunic, tunic_extra, ui_pack, zs
+    from . import autogen_flags, byml, charsel_names, msbt, pause_menu, rstb, sarc, tag_table, title_menu, tunic, tunic_extra, ui_pack, zs
 
 LIST_FILE = "coop-mods.list"
 KEEP_DIR = "_coop-size-table"
@@ -2346,7 +2346,7 @@ def merge_gamedata_one(root, codec, fname, win_name, win_path, others, game, say
 
 
 ONE_TIME_FILE = "coop-one-time-keys.txt"   # beside the mods (the module's kOneTimeFile, coop_pickups.h)
-ONE_TIME_HEAD = "coop-one-time-keys 1"
+ONE_TIME_HEAD = "coop-one-time-keys 2"   # (2: + the gold-twin lines, row 471; every kit writes it once again)
 KEY_TABLE = "Bool64bitKey"   # the game's one table of 64-bit-key flags, keyed by a placement's Hash
 SAVED_ONCE = 24              # ResetTypeValue of a placement the save keeps done (chests, heart pieces)
 RESETTING = (88, 280)        # ResetTypeValue of pots, crates, rocks (88) and enemies, flying pots (280)
@@ -2386,15 +2386,14 @@ def saved_once(row):
     return row is not None and row[0] == SAVED_ONCE and row[1] == 0
 
 
-def placed_pickups(codec, romfs):
-    """{Hash: actor name} of every placed one-time pickup in the game's own Banc (a seed keeps the placement's Hash
-    when it swaps the actor for another item, OOTRR slice/pickups.rs)."""
+def banc_actors(codec, romfs):
+    """{Hash: actor name} of every placement in the game's own Banc (one pass over its files)."""
     out = {}
 
     def walk(v):
         if isinstance(v, dict):
             g, h = v.get("Gyaml"), v.get("Hash")
-            if isinstance(g, str) and h is not None and is_placed_pickup(g):
+            if isinstance(g, str) and h is not None:
                 out[int(_num(h))] = g
             for x in v.values():
                 walk(x)
@@ -2411,6 +2410,67 @@ def placed_pickups(codec, romfs):
     return out
 
 
+def placed_pickups(codec, romfs, actors=None):
+    """{Hash: actor name} of every placed one-time pickup in the game's own Banc (a seed keeps the placement's Hash
+    when it swaps the actor for another item, OOTRR slice/pickups.rs). `actors`: banc_actors' result, if read."""
+    if actors is None:
+        actors = banc_actors(codec, romfs)
+    return {h: g for h, g in actors.items() if is_placed_pickup(g)}
+
+
+def bool_rows(data):
+    """The Hashes (u32) of a saved values list's Bool table (named flags; a seed adds its own there)."""
+    root = byml.loads(data)
+    rows = root.get("Data", {}).get("Bool") if isinstance(root, dict) else None
+    return {int(_num(r["Hash"])) for r in rows if isinstance(r, dict) and "Hash" in r} \
+        if isinstance(rows, list) else set()
+
+
+# Row 471: OOTRR >= 0.9.0 turns a shuffled pot, crate, beehive, rock or grass into a "gold twin" (pot_slice/twin.rs):
+# the twin (no saved row), a placed pickup on a new Hash saved once, and a named Bool `RandoBrk.<16 hex>` (Murmur3
+# seed 0 of the name, ap/saved.rs) the scene logic turns on when the pickup is taken; the child and adult copies
+# share the flag named after the smallest Hash of the spot. Both are only in the seed's list, so co-op lists them.
+TWIN_SEED = "ootrr gold twin"   # twin.rs SEED
+TWIN_FLAG_HEAD = "RandoBrk."     # twin.rs FLAG_HEAD
+# twin.rs KINDS: the breakables that can have a gold twin (their `from` actor).
+TWIN_KINDS = frozenset(["Obj_Pot_A_0%d" % i for i in range(1, 9)] + [
+    "Obj_BrokenBox_A_01", "Obj_BrokenBox_A_03", "Obj_Kokiri_Beehive_A_01", "Obj_LiftRock_A_01",
+    "Obj_Plant_Grass_A_01"])
+
+
+def twin_pick_hash(h):
+    """twin.rs pick_hash: the placement Hash of the pickup the gold twin of the actor `h` reveals."""
+    b = f"{TWIN_SEED} pickup {h}".encode("ascii")   # (h in decimal)
+    t = (autogen_flags.murmur3(b, 1) << 32) | autogen_flags.murmur3(b, 2)
+    return t or 1
+
+
+def twin_flag_hash(h):
+    """The Bool Hash of `RandoBrk.<h as 16 hex>` (twin.rs flag_of + ap/saved.rs hash)."""
+    return autogen_flags.murmur3(f"{TWIN_FLAG_HEAD}{h:016x}", 0)
+
+
+def gold_twins(actors, game_rows, served_rows, game_bools, served_bools):
+    """(twin pick keys, twin flags, not matched): for each twin-kind placement h of the game, its pick key when the
+    served list keeps it saved once and the game's own list does not have it, and its flag when the served list has
+    that Bool and the game's does not (only the smallest copy's name exists: the others do not match). `not matched`
+    counts the served list's own saved-once keys that are neither a pick nor a placement of the game, so a formula
+    change in a later OOTRR shows in the say line instead of being silent."""
+    twins, flags = set(), set()
+    for h, g in actors.items():
+        if g not in TWIN_KINDS:
+            continue
+        p = twin_pick_hash(h)
+        if p not in game_rows and saved_once(served_rows.get(p)):
+            twins.add(p)
+        f = twin_flag_hash(h)
+        if f in served_bools and f not in game_bools:
+            flags.add(f)
+    unmatched = sum(1 for h, r in served_rows.items()
+                    if saved_once(r) and h not in game_rows and h not in actors and h not in twins)
+    return sorted(twins), sorted(flags), unmatched
+
+
 def one_time_keys(root, romfs, say=print):
     """Row 219 (#84): the 64-bit keys of every placement the game, as it is served, gives once, written to
     `<mods>/coop-one-time-keys.txt` for the co-op module, which shares them from the session's start (the host's
@@ -2419,7 +2479,9 @@ def one_time_keys(root, romfs, say=print):
     - `pickup <hex>`: a placed one-time pickup of the game's own Banc whose key the served list keeps saved once;
     - `holder <hex>`: a key the served list keeps saved once and the game's own list resets (88, 280): a randomizer
       seed's shuffled pot, crate, flying pot, beehive, rock or grass (OOTRR pot_slice/persist.rs), which gives its
-      item once.
+      item once;
+    - `twin <hex>` / `flag <8 hex>` (row 471): a gold twin's pickup key and its spot's `RandoBrk.*` Bool, from an
+      OOTRR >= 0.9.0 seed (gold_twins); the module drops them with the holders when the served list changed.
 
     The served list is the winner's GameData/<the game's list> (merge_gamedata ran first), else the game's own; its
     line `served <path under mods> <FNV-1a 64>` (or `served - -`) lets the module drop the holders when that list
@@ -2449,24 +2511,30 @@ def one_time_keys(root, romfs, say=print):
     try:
         codec = Codec(romfs)
         with open(game_path, "rb") as f:
-            game_rows = key_rows(codec.unpack(f.read()))
-        served_rows = game_rows
+            game_data = codec.unpack(f.read())
+        game_rows, game_bools = key_rows(game_data), bool_rows(game_data)
+        served_rows, served_bools = game_rows, game_bools
         if having:
             with open(served_path, "rb") as f:
-                served_rows = key_rows(codec.unpack(f.read()))
-        pickups = sorted(h for h in placed_pickups(codec, romfs) if saved_once(served_rows.get(h)))
+                served_data = codec.unpack(f.read())
+            served_rows, served_bools = key_rows(served_data), bool_rows(served_data)
+        actors = banc_actors(codec, romfs)
+        pickups = sorted(h for h in placed_pickups(codec, romfs, actors) if saved_once(served_rows.get(h)))
         holders = sorted(h for h, r in served_rows.items()
                          if saved_once(r) and h in game_rows and game_rows[h][0] in RESETTING)
+        twins, flags, unmatched = gold_twins(actors, game_rows, served_rows, game_bools, served_bools)
     except (OSError, ValueError, KeyError, TypeError, MergeError) as e:
         if os.path.isfile(out_path):
             os.remove(out_path)
         say(f"One-time pickups: not listed ({e}): each is shared once seen in a game, as before.")
         return 1
     text = "\n".join([ONE_TIME_HEAD, game_line, served_line] + [f"pickup {h:016x}" for h in pickups]
-                     + [f"holder {h:016x}" for h in holders]) + "\n"
+                     + [f"holder {h:016x}" for h in holders] + [f"twin {h:016x}" for h in twins]
+                     + [f"flag {f:08x}" for f in flags]) + "\n"
     write_atomic(out_path, text.encode("utf-8"))
-    say(f"One-time pickups: {len(pickups)} placed pickups and {len(holders)} one-time holders"
-        f"{' of ' + served_rel if having else ''} listed for co-op ({ONE_TIME_FILE}).")
+    say(f"One-time pickups: {len(pickups)} placed pickups, {len(holders)} one-time holders and {len(twins)} gold-twin "
+        f"pickups, {len(flags)} gold-twin flags{' of ' + served_rel if having else ''} listed for co-op "
+        f"({ONE_TIME_FILE}); {unmatched} new saved-once rows of {served_rel if having else 'the game'} not matched.")
     return 0
 
 

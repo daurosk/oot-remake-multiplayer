@@ -160,8 +160,8 @@ std::optional<OneTime> ParseOneTime(std::string_view text, std::string* why) {
             line.remove_suffix(1);
         }
         if (number == 1) {
-            if (line != "coop-one-time-keys 1") {
-                return fail(number, "not a one-time list (coop-one-time-keys 1)");
+            if (line != "coop-one-time-keys 1" && line != "coop-one-time-keys 2") {
+                return fail(number, "not a one-time list (coop-one-time-keys 1 or 2)");
             }
             head = true;
             continue;
@@ -191,15 +191,26 @@ std::optional<OneTime> ParseOneTime(std::string_view text, std::string* why) {
             served = true;
             continue;
         }
+        if (line.starts_with("flag ")) {
+            // Row 471: a gold-twin spot's RandoBrk.* Bool hash (u32).
+            const std::string_view hex = line.substr(5);
+            std::uint64_t flag = 0;
+            if (hex.empty() || hex.size() > 8 || !Hex(hex, flag) || flag == 0) {
+                return fail(number, "a bad flag");
+            }
+            out.flags.push_back(static_cast<std::uint32_t>(flag));
+            continue;
+        }
         const bool pickup = line.starts_with("pickup ");
-        if (!pickup && !line.starts_with("holder ")) {
-            return fail(number, "not a pickup or holder line");
+        const bool twin = line.starts_with("twin ");
+        if (!pickup && !twin && !line.starts_with("holder ")) {
+            return fail(number, "not a pickup, holder, twin or flag line");
         }
         std::uint64_t key = 0;
-        if (!Hex(line.substr(7), key) || key == 0 || key == ~std::uint64_t{0}) {
+        if (!Hex(line.substr(twin ? 5 : 7), key) || key == 0 || key == ~std::uint64_t{0}) {
             return fail(number, "a bad key");
         }
-        (pickup ? out.pickups : out.holders).push_back(key);
+        (pickup ? out.pickups : twin ? out.twins : out.holders).push_back(key);
     }
     if (!head) {
         return fail(1, "empty");
@@ -230,13 +241,18 @@ std::optional<OneTime> LoadOneTime(const std::string& file, std::string& note) {
         return std::nullopt;
     }
     note.clear();
-    if (!list->holders.empty()) {
+    if (!list->holders.empty() || !list->twins.empty() || !list->flags.empty()) {
         const auto now = list->served.empty() ? std::nullopt : ReadBytes(path.parent_path() / PathOf(list->served));
         if (!now || Fnv64Hex(*now) != list->served_fnv) {
-            note = std::to_string(list->holders.size()) + " one-time holders left out: " +
+            // (Row 471: a gold twin's pickup and flag are the seed's own rows too: kept from another seed, they
+            // would share keys and flags the served game does not have.)
+            note = std::to_string(list->holders.size()) + " one-time holders, " + std::to_string(list->twins.size()) +
+                   " gold-twin pickups and " + std::to_string(list->flags.size()) + " gold-twin flags left out: " +
                    (list->served.empty() ? std::string("no served list") : list->served) +
                    " changed since the kit's start (start the game from the kit again)";
             list->holders.clear();
+            list->twins.clear();
+            list->flags.clear();
         }
     }
     return list;
@@ -249,6 +265,7 @@ void SetOneTime(const OneTime& list) {
     l.holders.clear();
     l.all.insert(list.pickups.begin(), list.pickups.end());
     l.all.insert(list.holders.begin(), list.holders.end());
+    l.all.insert(list.twins.begin(), list.twins.end());  // (row 471: by key, like a pickup; not a holder)
     l.holders.insert(list.holders.begin(), list.holders.end());
 }
 

@@ -684,7 +684,7 @@ public:
         }
         // Row 219 (#84): every one-time placement of the game as served (the kit's start lists them, a seed's
         // one-time pots too), shared from the start: the host's snapshot then carries one taken before a save +
-        // reload, and a copy another game still has loaded goes (CoopPickups::IsOneTime).
+        // reload, and a copy another game still has loaded goes (CoopPickups::IsOneTime). Row 471: + gold twins.
         CoopPickups::SetOneTime({});
         if (const std::string file = EnvString("LICHII_COOP_ONE_TIME_KEYS"); pickups_ && !file.empty()) {
             std::string note;
@@ -695,9 +695,20 @@ public:
                 for (const std::uint64_t key : list->holders) {
                     session_->share_pickup(coop::protocol::FlagKey::key64_flag(key));
                 }
+                // Row 471: an OOTRR >= 0.9.0 seed's gold pots, crates, rocks, grass and beehives: the revealed
+                // pickup's key and the spot's RandoBrk.* Bool, so the item is given once for the group (the flag
+                // one way like a chest's opened Bool: the scene then places the game's own actor in every game).
+                for (const std::uint64_t key : list->twins) {
+                    session_->share_pickup(coop::protocol::FlagKey::key64_flag(key));
+                }
+                for (const std::uint32_t flag : list->flags) {
+                    session_->share_pickup_named(coop::protocol::FlagKey(flag, std::uint16_t{0}));
+                }
                 CoopPickups::SetOneTime(*list);
-                LOG_INFO(Core, "coop: flags: {} one-time pickups and {} one-time holders shared from {}",
-                         list->pickups.size(), list->holders.size(), file);
+                LOG_INFO(Core,
+                         "coop: flags: {} one-time pickups, {} one-time holders, {} gold-twin pickups and {} "
+                         "gold-twin flags shared from {}",
+                         list->pickups.size(), list->holders.size(), list->twins.size(), list->flags.size(), file);
             }
             if (!note.empty()) {
                 LOG_INFO(Core, "coop: flags: {}", note);

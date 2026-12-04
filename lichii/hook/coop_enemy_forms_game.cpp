@@ -400,6 +400,7 @@ private:
         lock_at_.reset();
         if (form != 0) {
             form_top_ = std::max(form_top_, link_speed_);
+            top_ = ef::Driver::TopAfter(top_, link_speed_, link_full_, true);  // (only in a form: review A1)
             TakeHits(guest, form);
             NoteBrain(guest);
             if (const auto id = follow_.LockTarget()) {
@@ -499,7 +500,7 @@ private:
 
     // Link's ground speed (design-forms-native-463 P2 (3)): his places of the last kSpeedFrames frames with their
     // steady ms; a step over kStepJumpM starts the trail again (a placement, never a run). The top seen so far (top_,
-    // kept across forms of one game) is measured over a full trail only.
+    // kept across forms of one game) is measured over a full trail and only while a form is live (Driver::TopAfter).
     void LinkTrail(const std::array<float, 3>& at, std::uint64_t now_ms) {
         if (!link_trail_.empty()) {
             const auto& last = link_trail_.back().first;
@@ -513,6 +514,7 @@ private:
             link_trail_.erase(link_trail_.begin());
         }
         link_speed_ = 0.0f;
+        link_full_ = false;
         if (link_trail_.size() < 2) {
             return;
         }
@@ -527,9 +529,7 @@ private:
             return;
         }
         link_speed_ = speed;
-        if (link_trail_.size() == kSpeedFrames + 1 && (!top_ || speed > *top_)) {
-            top_ = speed;
-        }
+        link_full_ = link_trail_.size() == kSpeedFrames + 1;
     }
 
     // N1's check (design-forms-native-463 P2 (5)): every change of slot 0's status byte (kBsaSlotStatus), the first
@@ -663,7 +663,8 @@ private:
     std::optional<ef::Slot> slot_;        // the form's main action slot this frame (none: unread)
     std::vector<std::pair<std::array<float, 3>, std::uint64_t>> link_trail_;  // Link's places, last frames
     float link_speed_ = 0;                // Link's ground speed this frame (m/s)
-    std::optional<float> top_;            // Link's top ground speed seen in this game (Driver::TopFor)
+    bool link_full_ = false;              // ... measured over a full kSpeedFrames window
+    std::optional<float> top_;            // Link's top ground speed seen in forms this game (Driver::TopFor)
     float form_top_ = 0;                  // ... during the current form (its "form speed" line)
     std::array<float, 3> link_at_{};      // Link's place this frame
     std::optional<float> link_facing_;    // Link's facing yaw this frame (none: unread)

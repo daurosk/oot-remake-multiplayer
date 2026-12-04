@@ -832,6 +832,23 @@ TEST_CASE("enemy forms P2 native: the thresholds come from Link's top speed, in 
     CHECK(Driver::TopFor(std::nullopt) == Driver::kTopStartMps);
     CHECK(Driver::TopFor(1.0f) == Driver::kTopStartMps);  // under kTopMinMps: not used yet
     CHECK(Driver::TopFor(8.0f) == 8.0f);
+    // review-forms-native-p2 A1: T is measured only in a form, over a full window: an Epona ride as plain Link (12 m/s)
+    // never sets it, so a running form still runs afterwards.
+    std::optional<float> top;
+    top = Driver::TopAfter(top, 12.0f, true, false);  // Epona, no form
+    CHECK_FALSE(top);
+    CHECK(Driver::TopFor(top) == Driver::kTopStartMps);
+    top = Driver::TopAfter(top, 5.0f, false, true);  // in a form, the window not full yet
+    CHECK_FALSE(top);
+    top = Driver::TopAfter(top, 5.0f, true, true);
+    REQUIRE(top);
+    CHECK(*top == 5.0f);
+    top = Driver::TopAfter(top, 4.0f, true, true);  // slower: kept
+    CHECK(*top == 5.0f);
+    top = Driver::TopAfter(top, 12.0f, true, false);  // out of the form again
+    CHECK(*top == 5.0f);
+    CHECK(Driver(Row("CoopForm_Wolfos")).WantFor(4.9f, Driver::TopFor(top)) == verb::kRun);
+    CHECK_FALSE(Driver::TopAfter(std::nullopt, std::nanf(""), true, true));
     Driver w(Row("CoopForm_Wolfos"));  // Walk 1, Run 4
     CHECK(w.WantFor(0.0f, 6.0f) == verb::kWait);
     CHECK(w.WantFor(0.29f, 6.0f) == verb::kWait);

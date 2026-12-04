@@ -231,6 +231,15 @@ public:
     static float TopFor(std::optional<float> measured) {
         return measured && *measured >= kTopMinMps ? *measured : kTopStartMps;
     }
+    // The measured top after this frame's speed (review-forms-native-p2 A1): counted ONLY while a form is live and
+    // over a full speed window, so an Epona ride, a carry or a conveyor as plain Link never sets T (a running form
+    // would then only walk for the rest of the game).
+    static std::optional<float> TopAfter(std::optional<float> top, float speed, bool full_window, bool form_live) {
+        if (!form_live || !full_window || !(speed >= 0.0f) || (top && speed <= *top)) {
+            return top;
+        }
+        return speed;
+    }
     static constexpr std::uint64_t kHoldFrames = 4;
     static constexpr std::uint64_t kReaskFrames = 30;
     static constexpr float kAheadM = 50.0f;

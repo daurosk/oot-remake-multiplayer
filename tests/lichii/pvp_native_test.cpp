@@ -1609,8 +1609,8 @@ TEST_CASE("pvp native (pvp-knockdown): a strike's kind carries the record's stre
 // victim's game shows the form as its Foe copy, whose swing is the enemy's own hit): a record of nothing of ours
 // (no Link, made object or cast) makes no strike source.
 TEST_CASE("pvp native: form attack A3m: no form strike: a record that is not our Link's is no sword strike") {
-    CHECK_FALSE(StrikeSource(RecordFrom{false, std::nullopt, false, false}, 1));
-    CHECK(StrikeSource(RecordFrom{true, std::nullopt, false, false}, 1) == proto::PvpSource::sword);
+    CHECK_FALSE(StrikeSource(RecordFrom{false, std::nullopt, false, false, false}, 1));
+    CHECK(StrikeSource(RecordFrom{true, std::nullopt, false, false, false}, 1) == proto::PvpSource::sword);
 }
 
 // A3m: the formed attacker's kind reach is gone with the form strike: a sword strike reaches as its weapon's Range.

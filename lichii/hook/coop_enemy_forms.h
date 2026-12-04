@@ -479,9 +479,12 @@ struct StartWorld {
     // horse (a Foe copy's grab, a real ReDead / Like Like, Morpha's tentacle): the game holds him, a swap would leave
     // the Rider on a seat with no Link (coop_enemy_forms_game.cpp reads the Rider, solo too: CoopFormGrab::HeldRiding).
     bool held_riding = false;
+    // design-pvp-nut-stun gate S2: our Link is held by a PvP stun (a Deku Nut, the boomerang, the hookshot:
+    // CoopPvpStunGame::On()): the forms button (holding the left stick in) starts no form, so a swap is no way out.
+    bool stunned = false;
 };
 enum class NoStart : std::uint8_t {
-    none, switch_off, not_in_pack, not_killed, event, menu, in_air, adult, dead, carrying, carried, held
+    none, switch_off, not_in_pack, not_killed, event, menu, in_air, adult, dead, carrying, carried, held, stunned
 };
 NoStart CanStart(const StartWorld& w);
 std::string_view NoStartName(NoStart n);

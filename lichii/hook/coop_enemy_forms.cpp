@@ -522,6 +522,9 @@ NoStart CanStart(const StartWorld& w) {
     if (w.held_riding) {
         return NoStart::held;
     }
+    if (w.stunned) {
+        return NoStart::stunned;  // design-pvp-nut-stun S2
+    }
     if (w.lifting) {
         return NoStart::carrying;
     }
@@ -554,6 +557,7 @@ std::string_view NoStartName(NoStart n) {
     case NoStart::carrying: return "holding something";
     case NoStart::carried: return "being carried";
     case NoStart::held: return "held by an enemy (riding its grab)";
+    case NoStart::stunned: return "stunned (a PvP stun holds our Link)";
     }
     return "?";
 }

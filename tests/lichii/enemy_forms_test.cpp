@@ -193,9 +193,22 @@ TEST_CASE("enemy forms: a form starts only from plain play, as a child, with the
     CHECK(CanStart(t) == NoStart::carried);
     t.link_life = 0;
     CHECK(CanStart(t) == NoStart::dead);
+    // design-pvp-nut-stun S2: no form while a PvP stun holds our Link; dead and carried still win
+    t = s;
+    t.stunned = true;
+    CHECK(CanStart(t) == NoStart::stunned);
+    t.carried = true;
+    CHECK(CanStart(t) == NoStart::carried);
+    t = s;
+    t.stunned = true;
+    t.link_life = 0;
+    CHECK(CanStart(t) == NoStart::dead);
+    t = s;
+    t.stunned = false;
+    CHECK(CanStart(t) == NoStart::none);
     for (NoStart n : {NoStart::none, NoStart::switch_off, NoStart::not_in_pack, NoStart::not_killed, NoStart::event,
                       NoStart::menu, NoStart::in_air, NoStart::adult, NoStart::dead, NoStart::carrying,
-                      NoStart::carried, NoStart::held}) {
+                      NoStart::carried, NoStart::held, NoStart::stunned}) {
         CHECK(NoStartName(n) != "?");
     }
     CHECK(NoStartName(NoStart::held) == "held by an enemy (riding its grab)");
@@ -390,6 +403,13 @@ TEST_CASE("enemy forms: every missing part ends in plain Link") {
         o = s.Step(i, 0);
         CHECK_FALSE(o.want);
         CHECK(o.refused == NoStart::carried);
+        CHECK_FALSE(s.On());
+        i = PlainIn();  // design-pvp-nut-stun S2: a stunned Link's forms button starts no form
+        i.toggle = true;
+        i.start.stunned = true;
+        o = s.Step(i, 0);
+        CHECK_FALSE(o.want);
+        CHECK(o.refused == NoStart::stunned);
         CHECK_FALSE(s.On());
     }
 }

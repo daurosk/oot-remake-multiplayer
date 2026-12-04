@@ -269,7 +269,9 @@ void Frame(bool pvp_on, const std::optional<std::string>& scene, bool downed, bo
                      now - s.round.StartMs());
             Sync(s);
         } else if (s.round.mode() == CoopPvpStun::Mode::link && form_on) {
-            s.round.Stop(CoopPvpStun::End::form, now);  // (a Link round: D-pad Down is not armed while stunned, S2)
+            // (a Link round: a form cannot start while stunned (S2: the left-stick hold is refused, NoStart::stunned);
+            // this stays as a guard)
+            s.round.Stop(CoopPvpStun::End::form, now);
         } else if (scene != s.scene) {
             s.round.Stop(CoopPvpStun::End::scene, now);
         }

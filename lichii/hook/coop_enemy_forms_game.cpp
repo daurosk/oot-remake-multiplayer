@@ -1209,6 +1209,8 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, boo
     in.start.lifting = s.link_lifts.load(std::memory_order_acquire);
     // design-form-grab phase 1 (4.4, n4): no form while the game holds our Link (riding a grab, not a horse).
     in.start.held_riding = s.link_held_riding.load(std::memory_order_acquire);
+    // design-pvp-nut-stun gate S2: no form while a PvP stun holds our Link (left-stick hold refused, logged).
+    in.start.stunned = CoopPvpStunGame::On();
     in.scene = scene;
     in.link_known = s.link_known.load(std::memory_order_acquire);
     {

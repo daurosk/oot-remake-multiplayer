@@ -318,8 +318,9 @@ TEST_CASE("pvp stun phase 2: the stunned form's pad keeps only the camera stick,
                               pad::stick_l_dirs | pad::stick_r_dirs;
     CHECK(pad::StunnedInForm(all) == (pad::zl | pad::plus | pad::minus | pad::stick_r_dirs));
     CHECK(pad::StunnedInForm(pad::b | pad::y | pad::a | pad::r | pad::stick_l_dirs) == 0);
-    // the unstunned form keeps Link's left stick (LinkInForm unchanged)
-    CHECK((pad::LinkInForm(all) & pad::stick_l_dirs) == pad::stick_l_dirs);
+    // design-form-move P1: the left stick steers the form through its Driver (not Link): the pad bits a stunned form
+    // keeps are those an unstunned one gives the game; the stun zeroes the Driver's stick in OnPad
+    CHECK(pad::StunnedInForm(all) == pad::LinkInForm(all));
 }
 
 // --- Phase 4: the boomerang's stun after its hit (after_hit) ---

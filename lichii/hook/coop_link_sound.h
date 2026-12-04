@@ -179,6 +179,41 @@ private:
 void SetProbe(bool on);
 std::vector<std::string> TakeProbeLines();
 
+// --- Form sounds (design-form-sound phase 1) ----------------------------------
+// A form's sounds are made by the game itself: the enemy body (ours, and each other game's copy of it) runs the
+// enemy's own action / AS node / clip and its sound link user starts every sound from those names. We start and send
+// none. Our part: while our Link is inside a form (CoopEnemyFormsGame::OurFormOn), the emit wrap answers every emit on
+// our Link's own sound user, effect user and held pieces' effect users itself (not run, not caught, not sent), except
+// the player's own system sounds (OwnOnly: low-health beep, hearts, Lens). Our Navi's effect user is NOT muted: she is
+// still ours over the form (her lock-on / talk keys stay). Plus a count log of what our body and the copies emit.
+// Whether `user` is one our Link's mute covers: our sound user, effect user or a held piece's effect user (0: no).
+bool OurLinkUser(std::uint64_t user);
+// The mute's rule (pure on the users set above): `user` is OurLinkUser and, on our sound user, `name` is not OwnOnly.
+bool MuteOurLink(std::uint64_t user, std::string_view name);
+// The emit wrap's phase 0 while our form is on (any game thread): true = answer the call (x0 = 0, the game's function
+// not run). Reads the asset's name only on our sound user (the OwnOnly test). Counts each answer for the form's line.
+bool AnswerFormEmit(std::uint64_t user, std::uint64_t asset_cell, const Read& read);
+// The emits answered since the form began (reset by a new form body).
+std::uint64_t FormEmitsAnswered();
+// An actor's sound link user [[[actor + 0x270] + 0x68] + 0x78] (0: none).
+std::uint64_t SoundUserOf(std::uint64_t actor, const Read& read);
+// Our form body's sound user and its kind's name (the calc thread, every frame; 0 when no body). A body that goes
+// logs `form sound: our Link muted (N emits answered this form)`. Never kept across a walk: set from the live actor.
+void SetFormBody(std::uint64_t user, std::string_view kind);
+// The other players' form copies on this screen (the calc thread, every frame): user 0 = none; label "P<n>'s <kind>".
+inline constexpr std::size_t kFormCopiesMax = 15;
+struct FormCopy {
+    std::uint64_t user = 0;
+    std::string label;
+};
+void SetFormCopies(const std::vector<FormCopy>& copies);
+// Every emit (the emit wrap's phase 0, any game thread; one load + compares when no form is around): counts what our
+// body and each copy emit; each key's first emit and then every kFormLogEvery-th is logged. Never answers.
+inline constexpr std::uint64_t kFormLogEvery = 200;
+inline constexpr std::size_t kFormKeysMax = 64;  // distinct keys counted per body / copy
+void OnFormEmit(std::uint64_t user, std::uint64_t asset_cell, const Read& read);
+std::vector<std::string> TakeFormLines();
+
 // Each frame (the hook's present step): logs the probe's lines and sends the
 // names caught since the last frame through one Limiter. Emulator and Hookshot
 // builds only (LICHII_COOP).

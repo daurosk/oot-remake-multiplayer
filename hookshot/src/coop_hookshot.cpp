@@ -3598,11 +3598,17 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
         return 0;
     }
     if (id == HOS_COOP_WRAP_SOUND_EMIT) {
-        // A sound the game starts (patch 0014): kept when it is on our own Link (coop_link_sound.h). Reads only.
+        // A sound the game starts (patch 0014): kept when it is on our own Link (coop_link_sound.h). While our Link
+        // is inside an enemy form, his own emits are answered here instead (design-form-sound: x0 = 0, the game's
+        // function not run, nothing caught or sent; the form body's own action makes the enemy's sounds).
         if (phase == 0) {
-            CoopLinkSound::OnEmit(x[0], x[1], [](std::uint64_t a, void* out, std::size_t n) {
-                return CoopRuntime::Read(a, out, n);
-            });
+            const auto read = [](std::uint64_t a, void* out, std::size_t n) { return CoopRuntime::Read(a, out, n); };
+            if (CoopEnemyFormsGame::OurFormOn() && CoopLinkSound::AnswerFormEmit(x[0], x[1], read)) {
+                x[0] = 0;
+                return 1;
+            }
+            CoopLinkSound::OnFormEmit(x[0], x[1], read);  // counts our form body's / the copies' emits only
+            CoopLinkSound::OnEmit(x[0], x[1], read);
         }
         return 0;
     }

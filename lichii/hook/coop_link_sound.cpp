@@ -13,6 +13,7 @@
 
 #include "coop/protocol/messages.hpp"
 #include "coop_puppet.h"
+#include "coop_spawn.h"  // design-nayru-puppet: CastFieldStandIn (Din's Fire is never repeated nor carried)
 
 namespace CoopLinkSound {
 
@@ -239,29 +240,43 @@ std::uint64_t OurNaviEffectUser() {
 
 void EffectEnds::Started(std::string_view name, std::uint64_t now_ms) {
     if (const auto it = started_.find(name); it != started_.end()) {
-        it->second = now_ms;  // started again: its end is counted from now
+        it->second = {now_ms, now_ms};  // started again (and sent): its end is counted from now
         return;
     }
     if (started_.size() >= kTrackedMax) {
         auto oldest = started_.begin();
         for (auto i = started_.begin(); i != started_.end(); ++i) {
-            if (i->second < oldest->second) {
+            if (i->second.started_ms < oldest->second.started_ms) {
                 oldest = i;
             }
         }
         started_.erase(oldest);  // its end is not sent: the receiver's kEffectLongestMs stops it
     }
-    started_.emplace(std::string(name), now_ms);
+    started_.emplace(std::string(name), Sent{now_ms, now_ms});
 }
 
 std::vector<std::string> EffectEnds::Check(std::string_view playing, std::uint64_t now_ms) {
     std::vector<std::string> out;
     for (auto i = started_.begin(); i != started_.end();) {
-        if (now_ms >= i->second && now_ms - i->second >= kEndAfterMs && !AlreadyPlaying(playing, i->first)) {
+        if (now_ms >= i->second.started_ms && now_ms - i->second.started_ms >= kEndAfterMs &&
+            !AlreadyPlaying(playing, i->first)) {
             out.push_back(i->first);
             i = started_.erase(i);
         } else {
             ++i;
+        }
+    }
+    return out;
+}
+
+std::vector<std::string> EffectEnds::Refresh(std::string_view playing, std::uint64_t now_ms) {
+    std::vector<std::string> out;
+    for (auto& [name, sent] : started_) {
+        if (now_ms >= sent.started_ms && now_ms - sent.started_ms >= kRefreshAfterMs && now_ms >= sent.sent_ms &&
+            now_ms - sent.sent_ms >= kRefreshEveryMs && AlreadyPlaying(playing, name) &&
+            CoopSpawn::CastFieldStandIn(name).empty()) {
+            sent.sent_ms = now_ms;  // (started_ms kept: Check's end timing does not move)
+            out.push_back(name);
         }
     }
     return out;
@@ -292,6 +307,14 @@ void TrackOurEffects(std::string_view playing, std::uint64_t now_ms, std::uint8_
     for (auto& name : OurEnds(piece).Check(playing, now_ms)) {
         if (CaughtEffects().size() < kCaughtMax) {
             CaughtEffects().push_back(EffectOut{std::move(name), true, piece});
+        }
+    }
+    if (piece != 0) {
+        return;  // design-nayru-puppet: only our Link's own held keys (Nayru's Love, the spin charge) are repeated
+    }
+    for (auto& name : OurEnds(piece).Refresh(playing, now_ms)) {
+        if (CaughtEffects().size() < kCaughtMax) {
+            CaughtEffects().push_back(EffectOut{std::move(name), false, 0});  // the same start again (not Started)
         }
     }
 }
@@ -682,6 +705,7 @@ std::optional<CoopPuppet::Call> Next(Player& player, Budget& budget, CoopPuppet:
         player.missing_said = false;
         player.found = false;
         player.started = {};  // the old puppet's sounds went with it
+        player.carried.clear();
     }
     if (main_base == 0 || actor == 0 || block == 0) {
         return std::nullopt;
@@ -795,10 +819,24 @@ void NoteEffect(std::uint8_t player, std::string_view name, bool end, std::uint6
     std::lock_guard lock(CastMutex());
     auto& casts = Casts()[player];
     DropOldCasts(casts, now_ms);
-    std::erase_if(casts, [name](const Cast& c) { return c.name == name; });
-    if (!end && casts.size() < kTrackedMax) {
-        casts.push_back(Cast{std::string(name), now_ms});
+    const auto it = std::find_if(casts.begin(), casts.end(), [name](const Cast& c) { return c.name == name; });
+    if (end) {
+        if (it != casts.end()) {
+            casts.erase(it);
+        }
+    } else if (it != casts.end()) {
+        it->at_ms = now_ms;  // a repeat (design-nayru-puppet) or a new start: its first start (since_ms) is kept
+    } else if (casts.size() < kTrackedMax) {
+        casts.push_back(Cast{std::string(name), now_ms, now_ms});
     }
+}
+
+void ForgetPlayer(std::uint8_t player) {
+    if (player == 0 || player >= kCastPlayers) {
+        return;
+    }
+    std::lock_guard lock(CastMutex());
+    Casts()[player].clear();
 }
 
 std::vector<Cast> Casting(std::uint8_t player, std::uint64_t now_ms) {
@@ -878,6 +916,87 @@ void End(Player& player, std::string name) {
         player.ended.erase(useless != player.ended.end() ? useless : player.ended.begin());
     }
     player.ended.push_back(std::move(name));
+}
+
+void HeardStart(Player& player, std::string name, std::uint64_t at_ms) {
+    for (auto& st : player.started) {
+        if (st.name == name) {
+            st.at_ms = std::max(st.at_ms, at_ms);  // its life counts from this start (Expired)
+        }
+    }
+    player.heard.Push(std::move(name), at_ms);
+}
+
+std::optional<CoopPuppet::Call> StopAll(Player& player, std::uint64_t main_base, std::uint64_t block) {
+    if (player.pending != Player::Step::none) {
+        return std::nullopt;
+    }
+    player.heard.Clear();
+    player.found = false;
+    player.carried.clear();  // shown again: carried at once
+    if (main_base == 0 || block == 0 || player.actor == 0) {
+        return std::nullopt;
+    }
+    for (std::size_t i = 0; i < player.started.size(); ++i) {
+        if (!player.started[i].name.empty()) {
+            return Kill(player, main_base, block, i);
+        }
+    }
+    return std::nullopt;
+}
+
+namespace {
+bool Carried(const Cast& c, std::uint64_t now_ms) {
+    return now_ms >= c.since_ms && now_ms - c.since_ms >= kCarryAfterMs && CoopSpawn::CastFieldStandIn(c.name).empty();
+}
+}  // namespace
+
+std::vector<std::string> CarryNames(const Player& player, const std::vector<Cast>& held, std::uint64_t now_ms) {
+    std::vector<std::string> out;
+    for (const auto& c : held) {
+        if (!Carried(c, now_ms)) {
+            continue;
+        }
+        const bool started = std::any_of(player.started.begin(), player.started.end(),
+                                         [&c](const Player::Started& s) { return s.name == c.name; });
+        const auto asset = player.assets.find(c.name);
+        const bool missing = asset != player.assets.end() && asset->second == 0;  // not in this body's user
+        const bool busy = (player.found || player.pending != Player::Step::none) && player.name == c.name;
+        const auto pushed = player.carried.find(c.name);
+        const bool waiting = pushed != player.carried.end() && now_ms >= pushed->second &&
+                             now_ms - pushed->second < kCarryAfterMs;
+        if (!started && !missing && !busy && !waiting) {
+            out.push_back(c.name);
+        }
+    }
+    return out;
+}
+
+void Carry(Player& player, const std::vector<Cast>& held, std::uint64_t now_ms) {
+    std::erase_if(player.carried, [&held](const auto& p) {
+        return std::none_of(held.begin(), held.end(), [&p](const Cast& c) { return c.name == p.first; });
+    });
+    for (auto& name : CarryNames(player, held, now_ms)) {
+        player.carried[name] = now_ms;
+        player.heard.Remove(name);  // (once in the queue)
+        player.heard.Push(std::move(name), now_ms);
+    }
+}
+
+bool HeldCheckDue(const Player& player, std::uint64_t now_ms) {
+    return now_ms < player.held_check_ms || now_ms - player.held_check_ms >= kHeldCheckMs;
+}
+
+void ForgetStopped(Player& player, const std::vector<Cast>& held, std::string_view playing, std::uint64_t now_ms) {
+    player.held_check_ms = now_ms;
+    for (auto& st : player.started) {
+        if (st.name.empty() || AlreadyPlaying(playing, st.name)) {
+            continue;
+        }
+        if (std::any_of(held.begin(), held.end(), [&st](const Cast& c) { return c.name == st.name; })) {
+            st = {};  // its handle no longer plays: the next Carry starts it again
+        }
+    }
 }
 
 void MakeRoom(std::vector<Sound>& queue, std::size_t max) {

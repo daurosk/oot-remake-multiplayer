@@ -779,7 +779,7 @@ void Director::NewFrame(Guest& guest, std::uint64_t now_ms) {
                         if (s.end) {
                             CoopLinkSound::End(slot.link_effect, std::move(s.name));
                         } else {
-                            slot.link_effect.heard.Push(std::move(s.name), s.at_ms);
+                            CoopLinkSound::HeardStart(slot.link_effect, std::move(s.name), s.at_ms);  // (a repeat renews)
                         }
                         continue;
                     }
@@ -794,6 +794,17 @@ void Director::NewFrame(Guest& guest, std::uint64_t now_ms) {
             }
         }
         t.sounds.clear();
+    }
+    // design-nayru-puppet: every frame, each heard player's held Link effects (Nayru's Love) on the body shown now
+    // (the real Player, or their donor standing in: the rule above), also on the frame the body swaps.
+    for (const auto& t : input_.targets) {
+        const std::uint8_t shown = HeldEffectsSlot(t, NativeShown(t));
+        if (shown == 0) continue;
+        const auto held = CoopLinkSound::Casting(t.number, now_ms);
+        if (held.empty()) continue;
+        for (auto& slot : slots_) {
+            if (slot.number == shown) CoopLinkSound::Carry(slot.link_effect, held, now_ms);
+        }
     }
     if (input_.scene != scene_) {
         scene_ = input_.scene;
@@ -1970,6 +1981,17 @@ std::optional<Call> Director::Next(Slot& slot, Guest& guest, std::uint64_t now_m
             // The player's own effects (row 310, coop_link_sound.h): their own cells, on the puppet's ELink user.
             {
                 const std::uint64_t user = CoopPuppetSound::EffectUser(guest, slot.actor);
+                // design-nayru-puppet: a started held key this body no longer plays is started again (Carry).
+                const std::uint8_t player = PlayerOf(slot.number);
+                if (user != 0 && CoopLinkSound::HeldCheckDue(slot.link_effect, now_ms) &&
+                    std::any_of(slot.link_effect.started.begin(), slot.link_effect.started.end(),
+                                [](const auto& s) { return !s.name.empty(); })) {
+                    slot.link_effect.held_check_ms = now_ms;
+                    if (const auto held = CoopLinkSound::Casting(player, now_ms); !held.empty()) {
+                        CoopLinkSound::ForgetStopped(slot.link_effect, held, CoopPuppetSound::Playing(guest, user),
+                                                     now_ms);
+                    }
+                }
                 if (auto c = CoopLinkSound::Next(
                         slot.link_effect, effect_budget_, guest, input_.main_base, slot.actor, user,
                         slot.block, now_ms,
@@ -2016,6 +2038,10 @@ std::optional<Call> Director::Next(Slot& slot, Guest& guest, std::uint64_t now_m
                     return c;
                 }
             }
+        } else if (auto c = CoopLinkSound::StopAll(slot.link_effect, input_.main_base, slot.block)) {
+            // design-nayru-puppet: a hidden body plays no Link effect (the body shown carries the held ones).
+            pending_ = Pending::link_effect;
+            return c;
         }
         if (auto c = Dress(slot, *t, guest, now_ms)) {
             return c;
@@ -6329,6 +6355,17 @@ Input Planner::Plan(std::uint64_t main_base, const std::optional<std::string>& s
         if (!in.scene.empty()) NativeLookSceneLoaded();   // (a donor or model that came too late: tried again)
         debug_spot_.reset();
     }
+    {
+        // design-nayru-puppet: a player who left: their held Link effects go (not given to the next of that number).
+        std::uint32_t bits = 0;
+        for (const auto& r : remotes) {
+            if (r.number >= 1 && r.number < 32) bits |= 1u << r.number;
+        }
+        for (std::uint8_t n = 1; n < 32; ++n) {
+            if ((remote_bits_ & ~bits) & (1u << n)) CoopLinkSound::ForgetPlayer(n);
+        }
+        remote_bits_ = bits;
+    }
     if (in.scene.empty()) {
         return in;
     }
@@ -6503,7 +6540,8 @@ Input Planner::Plan(std::uint64_t main_base, const std::optional<std::string>& s
         t.drawn = r.drawn;
         t.lit = r.lit;
         t.ocarina = r.ocarina;
-        if (show != Show::hide && CoopLinkSound::InHearing(position, r.position)) {
+        t.effects_heard = show != Show::hide && CoopLinkSound::InHearing(position, r.position);
+        if (t.effects_heard) {
             t.sounds = r.sounds;  // too far, or out of sight: not heard
         } else {
             for (const auto& s : r.sounds) {

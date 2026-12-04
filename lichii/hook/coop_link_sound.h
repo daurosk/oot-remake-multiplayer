@@ -102,6 +102,14 @@ inline constexpr std::uint64_t kTrackEveryMs = 100;       // our effects user's 
 inline constexpr std::uint64_t kEndAfterMs = 300;         // a sent key is ended only once it was started this long ago
 inline constexpr std::size_t kTrackedMax = 32;            // sent keys watched for their end
 inline constexpr std::size_t kEndedMax = 8;               // ends waiting per player
+// design-nayru-puppet (owner 12-04: "nayrus love shield does not appear around puppets"): a held key (Nayru's Love,
+// 34 s; the spin charge) is per-PLAYER state, kept true on the body shown. The sender sends the start of each key its
+// Link still plays again every kRefreshEveryMs (a lost start, a late joiner, a scene change are healed); the receiver
+// starts each held key older than kCarryAfterMs on whichever body of that player is shown, and stops a hidden body's.
+inline constexpr std::uint64_t kRefreshAfterMs = 2000;    // a key is repeated once it was started this long ago
+inline constexpr std::uint64_t kRefreshEveryMs = 2000;    // and then this often while its user plays it
+inline constexpr std::uint64_t kCarryAfterMs = 1000;      // a held key this old is carried to the body shown
+inline constexpr std::uint64_t kHeldCheckMs = 1000;       // a body's started held keys are checked against its list
 
 // --- Sending ------------------------------------------------------------------
 
@@ -169,10 +177,18 @@ public:
     void Started(std::string_view name, std::uint64_t now_ms);
     // The keys that ended (each once), given what the user plays now.
     std::vector<std::string> Check(std::string_view playing, std::uint64_t now_ms);
+    // design-nayru-puppet: the keys to send again (a start): still in `playing`, started at least kRefreshAfterMs ago
+    // and not sent for kRefreshEveryMs; never a Din's Fire key (CoopSpawn::CastFieldStandIn: a second dome). Does not
+    // change Check's end timing.
+    std::vector<std::string> Refresh(std::string_view playing, std::uint64_t now_ms);
     std::size_t Size() const { return started_.size(); }
 
 private:
-    std::map<std::string, std::uint64_t, std::less<>> started_;
+    struct Sent {
+        std::uint64_t started_ms = 0;  // caught (again): its end is counted from then
+        std::uint64_t sent_ms = 0;     // last sent, a repeat included
+    };
+    std::map<std::string, Sent, std::less<>> started_;
 };
 // Debug (LICHII_COOP_DEBUG_SOUND=1): every emit is counted by user and name,
 // ours or not, and the first sighting of each pair is logged by the frame.
@@ -308,6 +324,9 @@ struct Player {
     bool missing_said = false;
     std::array<Started, block::kHandleSlots> started{};
     std::size_t killing = 0;   // the slot of the kill call made
+    // design-nayru-puppet: held keys pushed by a carry, when (not pushed again while they wait, see CarryNames).
+    std::map<std::string, std::uint64_t, std::less<>> carried;
+    std::uint64_t held_check_ms = 0;  // the last ForgetStopped
 };
 
 using Say = std::function<void(const std::string&)>;
@@ -317,10 +336,14 @@ using Say = std::function<void(const std::string&)>;
 // thread. A key without an end is dropped after kEffectLongestMs.
 struct Cast {
     std::string name;
-    std::uint64_t at_ms = 0;  // its start was received (steady ms)
+    std::uint64_t at_ms = 0;     // its last start was received (steady ms; a repeat renews it)
+    std::uint64_t since_ms = 0;  // its first start was received (kept on a repeat; design-nayru-puppet)
 };
 void NoteEffect(std::uint8_t player, std::string_view name, bool end, std::uint64_t now_ms);
 std::vector<Cast> Casting(std::uint8_t player, std::uint64_t now_ms);
+// design-nayru-puppet: a player number that left the session: its held keys go (the next player of that number
+// starts with none).
+void ForgetPlayer(std::uint8_t player);
 
 // The effect Player's cells (row 310).
 Player::Cells EffectCells();
@@ -336,6 +359,24 @@ std::optional<CoopPuppet::Call> Leave(Player& player, std::uint64_t main_base, s
 // An end for `name` (effects): stops it if it still plays, and drops it from the queue. A name already waiting
 // to end is not added twice; with kEndedMax waiting, an end for a key not started goes first (it stops nothing).
 void End(Player& player, std::string name);
+// design-nayru-puppet: a received start for the Link's effect user. A key this body has started gets its life renewed
+// (its kEffectLongestMs counts from now: a 34 s Nayru's Love sent again every 2 s is never stopped early); it is
+// queued as before too, so a key that is no longer played starts again and one still played is not started twice
+// (Next: AlreadyPlaying).
+void HeardStart(Player& player, std::string name, std::uint64_t at_ms);
+// design-nayru-puppet: the body is hidden: nothing waits to start on it, and the kill call for its first started key
+// (one a call, as Leave); nothing when every key is stopped or a call waits.
+std::optional<CoopPuppet::Call> StopAll(Player& player, std::uint64_t main_base, std::uint64_t block);
+// design-nayru-puppet: the held keys (Casting) to start on this shown body now: older than kCarryAfterMs, not a
+// Din's Fire key, and on this body neither started, waiting, being started nor known missing from its user. A name
+// pushed by a carry is not pushed again for kCarryAfterMs while it waits to play (Player::carried).
+std::vector<std::string> CarryNames(const Player& player, const std::vector<Cast>& held, std::uint64_t now_ms);
+// Pushes CarryNames on the body's queue (and notes them in Player::carried).
+void Carry(Player& player, const std::vector<Cast>& held, std::uint64_t now_ms);
+// design-nayru-puppet, once every kHeldCheckMs on a shown body with held keys: a started held key its user no longer
+// plays (`playing`) is forgotten, so the next Carry starts it again. Returns whether it is time to read the list.
+bool HeldCheckDue(const Player& player, std::uint64_t now_ms);
+void ForgetStopped(Player& player, const std::vector<Cast>& held, std::string_view playing, std::uint64_t now_ms);
 // Room for one more in a received queue of `max`: drops the OLDEST entry that is not an effect's end (an end
 // lost leaves a held effect, the spin charge, on the puppet until kEffectLongestMs); only ends: the oldest.
 void MakeRoom(std::vector<Sound>& queue, std::size_t max);

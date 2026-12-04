@@ -1026,3 +1026,207 @@ TEST_CASE("form sound: an actor's sound user is read through its parts and xlink
     CHECK(SoundUserOf(kActor, g.AsRead()) == 0x50000);
     CHECK(SoundUserOf(0, g.AsRead()) == 0);
 }
+
+// --- design-nayru-puppet: held Link effects (Nayru's Love) follow the body shown ---------------------------------
+
+TEST_CASE("held effect: the sender repeats a key its user still plays every 2 s, never Din's Fire, end timing kept") {
+    EffectEnds e;
+    e.Started("NayruLove", 1000);
+    CHECK(e.Refresh("NayruLove", 1000 + kRefreshAfterMs - 1).empty());
+    CHECK(e.Refresh("NayruLove", 1000 + kRefreshAfterMs) == std::vector<std::string>{"NayruLove"});
+    CHECK(e.Refresh("NayruLove", 1000 + kRefreshAfterMs + kRefreshEveryMs - 1).empty());  // once per 2 s
+    CHECK(e.Refresh("NayruLove", 1000 + kRefreshAfterMs + kRefreshEveryMs) == std::vector<std::string>{"NayruLove"});
+    CHECK(e.Refresh("Charge", 9000).empty());  // no longer in the list: nothing
+    CHECK(e.Check("", 9000) == std::vector<std::string>{"NayruLove"});
+    CHECK(e.Refresh("NayruLove", 20000).empty());  // ended: not repeated
+    // A repeat does not move Check's end: started at 1000, repeated at 3000, gone at 3100 -> ended at once.
+    EffectEnds f;
+    f.Started("NayruLove", 1000);
+    REQUIRE(f.Refresh("NayruLove", 3000).size() == 1);
+    CHECK(f.Check("", 3100) == std::vector<std::string>{"NayruLove"});
+    // Din's Fire (a stand-in actor, its own dome) is never repeated.
+    EffectEnds d;
+    d.Started("DinFire", 1000);
+    CHECK(d.Refresh("DinFire", 10000).empty());
+}
+
+TEST_CASE("held effect: the module's tracker sends the repeat as a plain start of our Link's key, not a piece's") {
+    Clean clean;
+    FakeGuest g;
+    constexpr std::uint64_t kOurEffects = 0x11000;
+    SetOurEffectUser(kOurEffects);
+    PutAsset(g, "NayruLove");
+    REQUIRE(OnEmit(kOurEffects, kCell, g.AsRead()));
+    CHECK(TakeCaughtEffects() == std::vector<EffectOut>{{"NayruLove", false, 0}});
+    // (OnEmit stamps the steady clock: a far later 'now' is past every wait.)
+    TrackOurEffects("NayruLove", ~std::uint64_t{0} / 2);
+    CHECK(TakeCaughtEffects() == std::vector<EffectOut>{{"NayruLove", false, 0}});
+    TrackOurEffects("NayruLove", ~std::uint64_t{0} / 2 + 1);  // not again so soon
+    CHECK(TakeCaughtEffects().empty());
+}
+
+TEST_CASE("held effect: a received repeat renews the started key's life (34 s with repeats is never stopped)") {
+    FakeGuest g = Puppet();
+    Player p = EffectPlayer();
+    Budget b;
+    const auto say = [](const std::string&) {};
+    const auto playing = [] { return std::string("NayruLove"); };
+    p.actor = kActor;  // (this body: Next keeps the assets)
+    p.user = kUser;
+    p.assets["NayruLove"] = 0xa1;
+    HeardStart(p, "NayruLove", 1000);
+    auto c = Next(p, b, g, kMain, kActor, kUser, kBlock, 1000, [] { return std::string(); }, "P2", say, false);
+    REQUIRE(c);
+    CHECK(c->function == kMain + addr::kEmit);
+    Finish(p, 1, g, kBlock, "P2", say, false);
+    Player q = p;  // the same start, no repeats
+    for (std::uint64_t t = 3000; t <= 35000; t += kRefreshEveryMs) {
+        HeardStart(p, "NayruLove", t);
+        CHECK(p.started[0].at_ms == t);
+        // Still played on the puppet: not started twice, not stopped.
+        CHECK_FALSE(Next(p, b, g, kMain, kActor, kUser, kBlock, t, playing, "P2", say, false));
+    }
+    CHECK(p.started[0].name == "NayruLove");
+    c = Next(q, b, g, kMain, kActor, kUser, kBlock, 1000 + kEffectLongestMs, playing, "P2", say, false);
+    REQUIRE(c);  // without repeats: stopped at 30 s
+    CHECK(c->function == kMain + CoopPuppetSound::addr::kKill);
+}
+
+TEST_CASE("held effect: a received start of a key that no longer plays starts it again (no one-shot is lost)") {
+    FakeGuest g = Puppet();
+    Player p = EffectPlayer();
+    Budget b;
+    const auto say = [](const std::string&) {};
+    const auto none = [] { return std::string(); };
+    p.actor = kActor;
+    p.user = kUser;
+    p.assets["Slash"] = 0xa2;
+    HeardStart(p, "Slash", 1000);
+    REQUIRE(Next(p, b, g, kMain, kActor, kUser, kBlock, 1000, none, "P2", say, false));
+    Finish(p, 1, g, kBlock, "P2", say, false);
+    HeardStart(p, "Slash", 1100);  // the sender's game started it again; the puppet's has ended
+    auto c = Next(p, b, g, kMain, kActor, kUser, kBlock, 1100, none, "P2", say, false);
+    REQUIRE(c);
+    CHECK(c->function == kMain + CoopPuppetSound::addr::kKill);  // its old handle, then the emit
+    Finish(p, 0, g, kBlock, "P2", say, false);
+    c = Next(p, b, g, kMain, kActor, kUser, kBlock, 1100, none, "P2", say, false);
+    REQUIRE(c);
+    CHECK(c->function == kMain + addr::kEmit);
+}
+
+TEST_CASE("held effect: StopAll on a hidden body gives one kill per started key, then none, and drops the queue") {
+    FakeGuest g = Puppet();
+    Player p = EffectPlayer();
+    Budget b;
+    const auto say = [](const std::string&) {};
+    const auto none = [] { return std::string(); };
+    p.actor = kActor;
+    p.user = kUser;
+    p.assets["NayruLove"] = 0xa1;
+    p.assets["Charge"] = 0xa3;
+    p.heard.Push("NayruLove", 1000);
+    p.heard.Push("Charge", 1000);
+    for (int i = 0; i < 2; ++i) {
+        REQUIRE(Next(p, b, g, kMain, kActor, kUser, kBlock, 1000, none, "P2", say, false));
+        Finish(p, 1, g, kBlock, "P2", say, false);
+    }
+    p.heard.Push("Late", 1001);
+    for (int i = 0; i < 2; ++i) {
+        auto c = StopAll(p, kMain, kBlock);
+        REQUIRE(c);
+        CHECK(c->function == kMain + CoopPuppetSound::addr::kKill);
+        CHECK_FALSE(StopAll(p, kMain, kBlock));  // a call waits
+        Finish(p, 0, g, kBlock, "P2", say, false);
+    }
+    CHECK_FALSE(StopAll(p, kMain, kBlock));
+    CHECK(p.heard.Empty());
+    CHECK(std::all_of(p.started.begin(), p.started.end(), [](const auto& s) { return s.name.empty(); }));
+}
+
+TEST_CASE("held effect: a repeat keeps the first start, an end removes it, a player who left is forgotten") {
+    NoteEffect(6, "NayruLove", false, 1000);
+    NoteEffect(6, "NayruLove", false, 3000);
+    auto now = Casting(6, 3000);
+    REQUIRE(now.size() == 1);
+    CHECK(now[0].since_ms == 1000);
+    CHECK(now[0].at_ms == 3000);
+    CHECK(Casting(6, 3000 + kEffectLongestMs - 1).size() == 1);  // the repeat keeps it past 30 s from the first
+    NoteEffect(6, "NayruLove", true, 4000);
+    CHECK(Casting(6, 4000).empty());
+    NoteEffect(6, "NayruLove", false, 5000);
+    NoteEffect(6, "Charge", false, 5000);
+    ForgetPlayer(6);
+    CHECK(Casting(6, 5000).empty());
+    ForgetPlayer(0);   // no player: nothing
+    ForgetPlayer(17);
+}
+
+TEST_CASE("held effect: the carry skips young keys, Din's Fire, and keys started, being started or missing") {
+    Player p = EffectPlayer();
+    const std::vector<Cast> held{{"NayruLove", 2000, 1000}, {"DinFire", 2000, 0},   {"Young", 2000, 1500},
+                                 {"Started", 2000, 0},      {"Missing", 2000, 0},   {"Busy", 2000, 0}};
+    p.started[0] = {"Started", 100};
+    p.assets["Missing"] = 0;  // not in this body's user
+    p.found = true;
+    p.name = "Busy";
+    CHECK(CarryNames(p, held, 2000) == std::vector<std::string>{"NayruLove"});
+    Carry(p, held, 2000);
+    CHECK(p.heard.Size() == 1);
+    Carry(p, held, 2400);  // waiting in the queue: not pushed again ("Young" is still under 1 s)
+    CHECK(p.heard.Size() == 1);
+    CHECK(CarryNames(p, held, 2000 + kCarryAfterMs) == std::vector<std::string>{"NayruLove", "Young"});  // (dropped: again)
+}
+
+TEST_CASE("held effect: a body swap with no key arriving carries the held key to the new body that frame") {
+    FakeGuest g = Puppet();
+    Budget b;
+    const auto say = [](const std::string&) {};
+    const auto none = [] { return std::string(); };
+    Player real = EffectPlayer();   // slot n: the real Player
+    Player donor = EffectPlayer();  // slot kDonorBase + n: their look donor
+    real.actor = kActor;
+    real.user = kUser;
+    donor.actor = kActor + 0x1000;
+    donor.user = kUser;
+    real.assets["NayruLove"] = 0xa1;
+    donor.assets["NayruLove"] = 0xb1;
+    NoteEffect(3, "NayruLove", false, 1000);
+    CoopPuppet::Target t;
+    t.number = 3;
+    t.effects_heard = true;
+    // Frame 1 (2000): the real Player is shown: the held key starts there.
+    REQUIRE(CoopPuppet::HeldEffectsSlot(t, true) == 3);
+    Carry(real, Casting(3, 2000), 2000);
+    REQUIRE(Next(real, b, g, kMain, kActor, kUser, kBlock, 2000, none, "P3", say, false));
+    Finish(real, 1, g, kBlock, "P3", say, false);
+    CHECK(real.started[0].name == "NayruLove");
+    // Frame 2 (2016): they roll, the donor stands in. No key arrives this frame.
+    REQUIRE(CoopPuppet::HeldEffectsSlot(t, false) == CoopPuppet::kDonorBase + 3);
+    Carry(donor, Casting(3, 2016), 2016);
+    auto c = Next(donor, b, g, kMain, kActor + 0x1000, kUser, kBlock, 2016, none, "P67", say, false);
+    REQUIRE(c);
+    CHECK(c->function == kMain + addr::kEmit);  // on the donor, that frame
+    c = StopAll(real, kMain, kBlock);           // the real Player is hidden now
+    REQUIRE(c);
+    CHECK(c->function == kMain + CoopPuppetSound::addr::kKill);
+    // Not heard (hidden, or out of hearing): no body gets it.
+    t.effects_heard = false;
+    CHECK(CoopPuppet::HeldEffectsSlot(t, true) == 0);
+    CHECK(CoopPuppet::HeldEffectsSlot(t, false) == 0);
+    ForgetPlayer(3);
+}
+
+TEST_CASE("held effect: a started held key its body no longer plays is forgotten, so the carry starts it again") {
+    Player p = EffectPlayer();
+    const std::vector<Cast> held{{"NayruLove", 2000, 1000}};
+    p.started[0] = {"NayruLove", 1000};
+    p.started[1] = {"Slash", 1000};  // not held: left alone
+    CHECK(HeldCheckDue(p, 1000));
+    ForgetStopped(p, held, "NayruLove", 1000);  // still plays
+    CHECK(p.started[0].name == "NayruLove");
+    CHECK_FALSE(HeldCheckDue(p, 1000 + kHeldCheckMs - 1));
+    ForgetStopped(p, held, "", 2000);
+    CHECK(p.started[0].name.empty());
+    CHECK(p.started[1].name == "Slash");
+    CHECK(CarryNames(p, held, 2000) == std::vector<std::string>{"NayruLove"});
+}

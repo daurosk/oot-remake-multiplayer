@@ -2304,8 +2304,9 @@ public:
     }
 
 private:
-    // design-navi-target phase 3 (coop_navi_override.h): while our lock-on (the cursor manager's ActorLink) names a
-    // live _Pvp body of another player, the Navi manager's attention-type override is Enemy (a direct u32 store), so
+    // design-navi-target phase 3 (coop_navi_override.h): while our Navi's own target (design-form-attack B1: the Navi
+    // manager's target id, CoopFairy::NaviTargetNow) is a live _Pvp body of another player, the Navi manager's
+    // attention-type override is Enemy (a direct u32 store), so
     // our own Navi flies over them in her enemy colour by her own AI; 4 (no override) back when it ends. Only a value
     // we stored is ever put back. PvP off, no session, LICHII_COOP_NAVI_STATE=0: no player lock, so it goes off.
     void NaviOverrideFrame(CoopPuppet::Guest& guest, std::uint64_t main_base) {
@@ -2313,29 +2314,16 @@ private:
             const char* v = std::getenv("LICHII_COOP_NAVI_STATE");
             return v != nullptr && std::string_view(v) == "0";
         }();
-        std::uint8_t player = 0;
-        u64 manager = 0;
-        std::uint32_t lock_id = CoopPvpNative::kNoLockId;
-        if (!off && main_base != 0 && CoopPvpNativeGame::On() &&
-            guest.Read(main_base + CoopPvpNative::kCursorManagerSlot, &manager, 8) && manager != 0 &&
-            guest.Read(manager + CoopPvpNative::kCursorLockLink + CoopPvpNative::kLinkActorId, &lock_id,
-                       sizeof lock_id) &&
-            lock_id != CoopPvpNative::kNoLockId) {
-            const auto& director = CoopPuppet::TheDirector();
-            std::vector<CoopNaviState::Body> bodies;
-            for (std::uint8_t n = 1; n <= coop::protocol::kMaxPlayers; ++n) {
-                std::vector<u64> actors{director.LivePvpAimActor(n), director.LivePvpActor(n)};
-                for (const u64 a : director.LivePvpParkedActors(n)) actors.push_back(a);
-                for (const u64 a : actors) {
-                    CoopNaviState::Body b;
-                    b.player = n;
-                    if (a != 0 && guest.Read(a + CoopPvpNative::kActorId, &b.id, sizeof b.id)) bodies.push_back(b);
-                }
-            }
-            player = CoopNaviState::PlayerOfLock(lock_id, bodies);
-        }
+        const bool on = !off && main_base != 0 && CoopPvpNativeGame::On();
+        const std::uint8_t player = on ? CoopFairy::NaviTargetNow(guest, main_base) : 0;
         const auto read = [&guest](std::uint64_t a, void* o, std::size_t n) { return guest.Read(a, o, n); };
         const std::uint64_t field_at = CoopNaviOverride::FieldAt(read, main_base);
+        if (on && field_at == 0 && !navi_manager_missing_said_) {
+            navi_manager_missing_said_ = true;
+            LOG_INFO(Core, "coop: navi override: the Navi manager was not found");
+        } else if (field_at != 0) {
+            navi_manager_missing_said_ = false;
+        }
         std::optional<std::uint32_t> field;
         if (std::uint32_t v = 0; field_at != 0 && guest.Read(field_at, &v, sizeof v)) field = v;
         const auto out = navi_override_.Frame(player, field);
@@ -2492,6 +2480,7 @@ private:
     std::uint64_t aim_calls_ = 0;
     CoopNaviOverride::Override navi_override_;  // design-navi-target phase 3
     bool navi_override_write_said_ = false;
+    bool navi_manager_missing_said_ = false;  // design-form-attack B1: the "manager was not found" line, once until found
 };
 PvpShieldCaller& ThePvpShield() {
     static PvpShieldCaller caller;

@@ -28,16 +28,19 @@ inline constexpr std::uint64_t kComponentArray = 0x58;       // list -> the comp
 inline constexpr std::uint64_t kNaviManagerIndex = 34;       // the Navi manager's component (getter main+0xcaf800)
 inline constexpr std::int32_t kMinCount = 0x23;              // the getter's own check: count >= 0x23
 inline constexpr std::uint64_t kOverride = 0x1084;           // manager -> u32 the attention-type override
+// design-form-attack B1 (B7): manager -> the u32 actor id of Navi's own target (her target ActorLink at +0xa68, the id
+// at link + 0x10, as CoopPvpNative::kLinkActorId); her update f_7100497ea0 reads it throughout.
+inline constexpr std::uint64_t kTargetId = 0xa78;
 }  // namespace addr
 
 inline constexpr std::uint32_t kEnemy = 3;  // the game's attention type Enemy
 inline constexpr std::uint32_t kNone = 4;   // no override (the manager's reset, main+0x9e50ac)
 
-// The override field's address as the game's getter finds the manager (main+0xcaf800: the component list there and
-// its count >= 0x23); 0 when anything on the way is unreadable or null: never store with the manager unknown.
+// The Navi manager as the game's getter finds it (main+0xcaf800: the component list there and its count >= 0x23); 0
+// when anything on the way is unreadable or null: never store or trust a read with the manager unknown.
 // `read(address, out, size)` -> false when unreadable.
 template <class Read>
-std::uint64_t FieldAt(Read&& read, std::uint64_t main_base) {
+std::uint64_t ManagerAt(Read&& read, std::uint64_t main_base) {
     std::uint64_t got = 0, system = 0, list = 0, array = 0, manager = 0;
     std::int32_t count = 0;
     if (main_base == 0 || !read(main_base + addr::kGameSystemGot, &got, sizeof got) || got == 0 ||
@@ -48,7 +51,13 @@ std::uint64_t FieldAt(Read&& read, std::uint64_t main_base) {
         !read(array + 8u * addr::kNaviManagerIndex, &manager, sizeof manager) || manager == 0) {
         return 0;
     }
-    return manager + addr::kOverride;
+    return manager;
+}
+// The override field's address (ManagerAt + kOverride); 0 when the manager is unknown.
+template <class Read>
+std::uint64_t FieldAt(Read&& read, std::uint64_t main_base) {
+    const std::uint64_t manager = ManagerAt(read, main_base);
+    return manager != 0 ? manager + addr::kOverride : 0;
 }
 
 // One frame's rule. `locked_player`: the player whose body our lock-on names (CoopNaviState::PlayerOfLock; 0: no
@@ -58,7 +67,8 @@ std::uint64_t FieldAt(Read&& read, std::uint64_t main_base) {
 //   ran: store again and count it); any other value -> the game's own override: hands off until it reads 4 again.
 // - No lock on a player: ours and the field still reads 3 -> store 4; ours and anything else -> the game took it over
 //   (forget it, write nothing); not ours -> nothing.
-// One log line when it goes on for a player, and one at each lock's end with the game resets counted.
+// One log line when it goes on for a player, one at each lock's end with the game resets counted, and one per lock
+// when the field reads the game's own override (not 3 or 4).
 class Override {
 public:
     struct Out {
@@ -92,6 +102,11 @@ public:
             return out;
         }
         ours_ = false;  // the game's own override (an event): hands off
+        if (!other_said_) {
+            other_said_ = true;
+            out.log.push_back("coop: navi override: the field reads " + std::to_string(*field) +
+                              " (not 3 or 4): the game's own override, hands off");
+        }
         return out;
     }
     bool Ours() const { return ours_; }
@@ -109,6 +124,7 @@ private:
                               " game resets in " + std::to_string(frames_) + " frames)");
         }
         said_ = 0;
+        other_said_ = false;
         resets_ = 0;
         frames_ = 0;
     }
@@ -116,6 +132,7 @@ private:
     bool ours_ = false;
     std::uint8_t player_ = 0;
     std::uint8_t said_ = 0;  // the player whose 'Enemy for' line was written this lock
+    bool other_said_ = false;  // the 'field reads' line was written this lock
     std::uint32_t resets_ = 0;
     std::uint32_t frames_ = 0;
 };

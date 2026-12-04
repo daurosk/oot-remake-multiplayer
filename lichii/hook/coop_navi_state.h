@@ -19,10 +19,12 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <vector>
 
 #include "coop/protocol/messages.hpp"
+#include "coop_navi_override.h"
 
 namespace CoopNaviState {
 
@@ -108,11 +110,15 @@ std::optional<std::int32_t> FindIndex(Read&& read, std::uint64_t xlink, std::str
                 !read(entry + addr::kEntrySize, &size, sizeof size)) {
                 continue;
             }
-            // The game ends the name at size - 1; only a name of our length can match.
-            if (size - 1 != static_cast<std::int32_t>(name.size())) continue;
+            // design-form-attack B1 (B3): `size` is the entry's BUFFER size (the game writes a zero at chars[size - 1]
+            // and compares byte by byte up to the closing zero, f_7100019160), not the text's length + 1. So: the
+            // buffer holds our name and its zero, the text equals the name, and the byte after it is zero.
             std::array<char, 64> text{};
-            if (name.size() > text.size() || !read(chars, text.data(), name.size())) continue;
-            if (std::string_view(text.data(), name.size()) == name) return i;
+            if (name.size() >= text.size() || size <= static_cast<std::int32_t>(name.size()) ||
+                !read(chars, text.data(), name.size() + 1)) {
+                continue;
+            }
+            if (text[name.size()] == 0 && std::string_view(text.data(), name.size()) == name) return i;
         }
         return std::nullopt;
     };
@@ -126,6 +132,37 @@ std::optional<std::int32_t> FindIndex(Read&& read, std::uint64_t xlink, std::str
         return *i + before;
     }
     return std::nullopt;
+}
+
+// design-form-attack B1: when a name is not found, what the first table holds: its count and its first entry's size
+// and first 16 bytes (hex), so one log shows why. "unreadable" when the walk fails.
+template <class Read>
+std::string TableHead(Read&& read, std::uint64_t xlink) {
+    std::uint64_t first = 0, entries = 0, entry = 0, chars = 0;
+    std::int32_t count = 0, size = 0;
+    if (!read(xlink + addr::kNames, &first, sizeof first) || first == 0 ||
+        !read(first + addr::kNamesCount, &count, sizeof count)) {
+        return "first table unreadable";
+    }
+    std::string out = "first table count " + std::to_string(count);
+    if (count <= 0 || !read(first + addr::kNamesEntries, &entries, sizeof entries) || entries == 0 ||
+        !read(entries, &entry, sizeof entry) || entry == 0 || !read(entry + addr::kEntryName, &chars, sizeof chars) ||
+        chars == 0 || !read(entry + addr::kEntrySize, &size, sizeof size)) {
+        return out + ", entry 0 unreadable";
+    }
+    out += ", entry 0 size " + std::to_string(size) + " text";
+    static constexpr char kHex[] = "0123456789abcdef";
+    for (std::uint64_t i = 0; i < 16; ++i) {
+        std::uint8_t b = 0;
+        if (!read(chars + i, &b, 1)) {
+            out += " ??";
+            break;
+        }
+        out += ' ';
+        out += kHex[b >> 4];
+        out += kHex[b & 15];
+    }
+    return out;
 }
 
 // design-navi-target phase 2: who our Navi is locked on. One live body of another player as our game has it: the
@@ -144,6 +181,68 @@ inline std::uint8_t PlayerOfLock(std::uint32_t lock_id, const std::vector<Body>&
     }
     return 0;
 }
+// design-form-attack B1 (B5-B8): the lock source is Navi's OWN manager, not the cursor link: the u32 actor id at
+// manager + kTargetId (her target, from which her update takes her type and the LockOnCursorAsEnemy tag), named
+// against the live player bodies. One function for the sender (coop_fairy.cpp) and the override (coop_objects.cpp).
+struct NaviLock {
+    bool manager = false;           // the Navi manager and its target id were read
+    std::uint32_t navi_id = kNoLock;  // her target's actor id (kNoLock: none or unread)
+    std::uint8_t player = 0;        // the player whose body it is (0: none, or not a player's body)
+};
+template <class Read>
+NaviLock NaviTarget(Read&& read, std::uint64_t main_base, const std::vector<Body>& bodies) {
+    NaviLock t;
+    const std::uint64_t manager = CoopNaviOverride::ManagerAt(read, main_base);
+    std::uint32_t id = kNoLock;
+    if (manager == 0 || !read(manager + CoopNaviOverride::addr::kTargetId, &id, sizeof id)) return t;
+    t.manager = true;
+    t.navi_id = id;
+    t.player = PlayerOfLock(id, bodies);
+    return t;
+}
+template <class Read>
+std::uint8_t NaviTargetPlayer(Read&& read, std::uint64_t main_base, const std::vector<Body>& bodies) {
+    return NaviTarget(read, main_base, bodies).player;
+}
+// The once-per-change log line (NB2a check: prints both ids). Nothing while there are no player bodies (solo, PvP
+// off) or the manager is unread; a line when her target id, its player or the cursor link id changes.
+class TargetLog {
+public:
+    std::optional<std::string> Line(const NaviLock& t, std::size_t bodies, std::uint32_t cursor_id) {
+        if (bodies == 0 || !t.manager) {
+            said_ = false;
+            return std::nullopt;
+        }
+        if (said_ && t.navi_id == navi_id_ && t.player == player_ && cursor_id == cursor_id_) return std::nullopt;
+        said_ = true;
+        navi_id_ = t.navi_id;
+        player_ = t.player;
+        cursor_id_ = cursor_id;
+        const auto hex = [](std::uint32_t v) {
+            if (v == kNoLock) return std::string("none");
+            static constexpr char kHex[] = "0123456789abcdef";
+            std::string s = "0x";
+            bool lead = true;
+            for (int sh = 28; sh >= 0; sh -= 4) {
+                const unsigned d = (v >> sh) & 15u;
+                if (lead && d == 0 && sh != 0) continue;
+                lead = false;
+                s += kHex[d];
+            }
+            return s;
+        };
+        return "coop: navi target: Navi's target id " + hex(t.navi_id) + " = " +
+               (t.player != 0 ? "P" + std::to_string(t.player) + "'s body"
+                              : "no player body (" + std::to_string(bodies) + " bodies)") +
+               "; cursor link id " + hex(cursor_id);
+    }
+
+private:
+    bool said_ = false;
+    std::uint32_t navi_id_ = kNoLock;
+    std::uint8_t player_ = 0;
+    std::uint32_t cursor_id_ = kNoLock;
+};
 // Our state with her target: `target` the locked player (0 none), `navi` her place, `body` that player's body as SHOWN
 // here (CoopPuppet::ShownBodyPlace: the body every screen anchors to, never a parked one 500 m away). Anything missing,
 // not finite or farther than kMaxNaviOffset on an axis: no target (the others place her by NAVI_SAMPLE, the 0.13.0 way).

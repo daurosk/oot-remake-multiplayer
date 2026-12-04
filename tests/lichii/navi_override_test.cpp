@@ -156,3 +156,37 @@ TEST_CASE("navi override: the manager unknown stores nothing, the lock moving to
     CHECK(out.store == std::optional<std::uint32_t>{kNone});
     CHECK(Has(out, "P3 off"));
 }
+
+TEST_CASE("navi override: design-form-attack B1: ManagerAt is the getter's walk, FieldAt its override field") {
+    OverrideMemory m;
+    const std::uint64_t main = 0x80000000, got = 0x90000000, system = 0x91000000, list = 0x92000000,
+                        array = 0x93000000, manager = 0x94000000;
+    const auto read = [&m](std::uint64_t a, void* o, std::size_t n) { return m.Read(a, o, n); };
+    CHECK(ManagerAt(read, main) == 0);
+    m.Put<std::uint64_t>(main + addr::kGameSystemGot, got);
+    m.Put<std::uint64_t>(got, system);
+    m.Put<std::uint64_t>(system + addr::kComponents, list);
+    m.Put<std::int32_t>(list + addr::kComponentCount, 0x23);
+    m.Put<std::uint64_t>(list + addr::kComponentArray, array);
+    m.Put<std::uint64_t>(array + 0x110, manager);
+    CHECK(ManagerAt(read, main) == manager);
+    CHECK(FieldAt(read, main) == manager + addr::kOverride);
+    CHECK(addr::kTargetId == 0xa78);
+}
+
+TEST_CASE("navi override: design-form-attack B1: the game's own override is logged once per lock") {
+    Override o;
+    auto out = o.Frame(2, 0);
+    CHECK(Has(out, "the field reads 0 (not 3 or 4): the game's own override, hands off"));
+    out = o.Frame(2, 1);
+    CHECK(out.log.empty());  // once per lock, also when the value changes
+    out = o.Frame(0, 1);
+    CHECK(out.log.empty());
+    out = o.Frame(2, 1);  // a new lock: once again
+    CHECK(Has(out, "the field reads 1"));
+    CHECK_FALSE(out.store.has_value());
+    // A plain lock (field 4) writes no such line.
+    Override p;
+    out = p.Frame(3, kNone);
+    CHECK_FALSE(Has(out, "the field reads"));
+}

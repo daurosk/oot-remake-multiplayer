@@ -103,6 +103,92 @@ TEST_CASE("navi state: FindIndex reads the property names as the game's lookup d
     CHECK(FindIndex(read, xlink, kPropNames[kLockingOn]) == std::optional<std::int32_t>{1});
 }
 
+TEST_CASE("navi state: design-form-attack B1: FindIndex takes the entry's size as its BUFFER size, as the game does") {
+    Memory m;
+    const std::uint64_t xlink = 0x1000, first = 0x2000;
+    m.Put<std::uint64_t>(xlink + addr::kNames, first);
+    m.Put<std::uint64_t>(xlink + addr::kNames2, 0);
+    m.Put<std::int32_t>(first + addr::kNamesCount, 4);
+    m.Put<std::uint64_t>(first + addr::kNamesEntries, 0x2100);
+    const std::string type(kPropNames[kType]), lock(kPropNames[kLockingOn]), hidden(kPropNames[kHidden]);
+    // 0: a longer text starting with the type's name, in a 64-byte buffer: not the type.
+    // 1: the type's name + zero + junk in a 64-byte buffer (the game's fixed-size string): the type.
+    // 2: the locking-on name in a buffer exactly its length (no room for the zero): not found.
+    // 3: the hidden name in a 64-byte buffer: found.
+    const auto entry = [&](int i, std::string_view text, std::int32_t size) {
+        const std::uint64_t e = 0x4000 + 0x100 * static_cast<std::uint64_t>(i), c = e + 0x80;
+        m.Put<std::uint64_t>(0x2100 + 8 * static_cast<std::uint64_t>(i), e);
+        m.Put<std::uint64_t>(e + addr::kEntryName, c);
+        m.Put<std::int32_t>(e + addr::kEntrySize, size);
+        m.Text(c, text);
+        for (std::int32_t k = static_cast<std::int32_t>(text.size()) + 1; k < size; ++k) {
+            m.bytes[c + static_cast<std::uint64_t>(k)] = 0x5a;  // junk after the zero
+        }
+    };
+    entry(0, type + "XYZ", 64);
+    entry(1, type, 64);
+    entry(2, lock, static_cast<std::int32_t>(lock.size()));
+    entry(3, hidden, 64);
+    const auto read = [&m](std::uint64_t a, void* out, std::size_t n) { return m.Read(a, out, n); };
+    CHECK(FindIndex(read, xlink, kPropNames[kType]) == std::optional<std::int32_t>{1});
+    CHECK_FALSE(FindIndex(read, xlink, kPropNames[kLockingOn]).has_value());
+    CHECK(FindIndex(read, xlink, kPropNames[kHidden]) == std::optional<std::int32_t>{3});
+    // The table's head for the log: count, entry 0's size and first 16 bytes.
+    const std::string head = TableHead(read, xlink);
+    CHECK(head.find("first table count 4, entry 0 size 64 text e3 82 a2") == 0);
+    CHECK(TableHead(read, 0x9000) == "first table unreadable");
+}
+
+TEST_CASE("navi state: design-form-attack B1: NaviTarget reads Navi's own manager target id, names a player's body") {
+    Memory m;
+    const std::uint64_t main = 0x80000000, got = 0x90000000, system = 0x91000000, list = 0x92000000,
+                        array = 0x93000000, manager = 0x94000000;
+    namespace no = CoopNaviOverride::addr;
+    const std::vector<Body> bodies{{2, 0x100}, {2, 0x101}, {3, 0x200}};
+    const auto read = [&m](std::uint64_t a, void* out, std::size_t n) { return m.Read(a, out, n); };
+    CHECK_FALSE(NaviTarget(read, main, bodies).manager);  // unreadable -> 0
+    CHECK(NaviTargetPlayer(read, main, bodies) == 0);
+    m.Put<std::uint64_t>(main + no::kGameSystemGot, got);
+    m.Put<std::uint64_t>(got, system);
+    m.Put<std::uint64_t>(system + no::kComponents, list);
+    m.Put<std::int32_t>(list + no::kComponentCount, 0x23);
+    m.Put<std::uint64_t>(list + no::kComponentArray, array);
+    m.Put<std::uint64_t>(array + 0x110, manager);
+    CHECK(NaviTargetPlayer(read, main, bodies) == 0);  // the manager, but its target id unreadable
+    m.Put<std::uint32_t>(manager + 0xa78, 0x101);
+    NaviLock t = NaviTarget(read, main, bodies);
+    CHECK(t.manager);
+    CHECK(t.navi_id == 0x101);
+    CHECK(t.player == 2);
+    m.Put<std::uint32_t>(manager + 0xa78, 0x200);
+    CHECK(NaviTargetPlayer(read, main, bodies) == 3);
+    m.Put<std::uint32_t>(manager + 0xa78, 0x999);  // an enemy
+    CHECK(NaviTargetPlayer(read, main, bodies) == 0);
+    m.Put<std::uint32_t>(manager + 0xa78, kNoLock);
+    CHECK(NaviTargetPlayer(read, main, bodies) == 0);
+    m.Put<std::uint32_t>(manager + 0xa78, 0x100);
+    CHECK(NaviTargetPlayer(read, main, {}) == 0);  // solo / PvP off: no bodies
+    CHECK(NaviTargetPlayer(read, 0, bodies) == 0);
+}
+
+TEST_CASE("navi state: design-form-attack B1: the target line names both ids, once per change, never solo") {
+    TargetLog log;
+    NaviLock t{true, 0x1a2, 2};
+    auto line = log.Line(t, 3, 0xbe);
+    REQUIRE(line.has_value());
+    CHECK(*line == "coop: navi target: Navi's target id 0x1a2 = P2's body; cursor link id 0xbe");
+    CHECK_FALSE(log.Line(t, 3, 0xbe).has_value());  // no change
+    CHECK_FALSE(log.Line(t, 4, 0xbe).has_value());  // the body count alone is no change
+    line = log.Line(NaviLock{true, 0x77, 0}, 3, kNoLock);
+    REQUIRE(line.has_value());
+    CHECK(*line == "coop: navi target: Navi's target id 0x77 = no player body (3 bodies); cursor link id none");
+    line = log.Line(NaviLock{true, 0x77, 0}, 3, 0x1a2);  // the cursor id changed
+    CHECK(line.has_value());
+    CHECK_FALSE(log.Line(t, 0, 0xbe).has_value());  // no bodies: nothing
+    CHECK_FALSE(log.Line(NaviLock{}, 3, 0xbe).has_value());  // manager unread: nothing
+    CHECK(log.Line(t, 3, 0xbe).has_value());  // and said again after
+}
+
 TEST_CASE("navi state: Sender sends a change at once, else every 500 ms (33 ms while on a player)") {
     Sender s;
     State none;

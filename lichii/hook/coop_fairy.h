@@ -38,6 +38,7 @@
 #include "coop/protocol/messages.hpp"
 #include "coop_puppet.h"
 #include "coop_caller_orders.h"
+#include "coop_navi_state.h"
 #include "coop_rooms.h"
 
 namespace coop::host {
@@ -344,5 +345,12 @@ std::uint8_t NaviAttention(std::uint8_t number);
 // Any thread: our own Npc_Navi's attention type as last read for NAVI_STATE while we are in a session; nothing when
 // not in a session (or LICHII_COOP_NAVI_SHARE / LICHII_COOP_NAVI_STATE off), for NaviGlowFrame's own-Navi rule.
 std::optional<std::uint8_t> OwnNaviAttention();
+
+// design-form-attack B1: every live body of the other players as our game has them (the shown and aim `_Pvp` bodies,
+// parked twins / donors, lift spares; ids at actor + 0x18). Empty solo and with PvP off.
+std::vector<CoopNaviState::Body> PlayerBodies(CoopPuppet::Guest& guest);
+// design-form-attack B1, any thread: the player whose body our Navi's own manager targets (manager + 0xa78), 0 none;
+// the one lock source of NAVI_STATE's target and the Enemy override. Logs "navi target: ..." once per change.
+std::uint8_t NaviTargetNow(CoopPuppet::Guest& guest, std::uint64_t main_base);
 
 } // namespace CoopFairy

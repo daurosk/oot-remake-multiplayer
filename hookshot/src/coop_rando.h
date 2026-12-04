@@ -138,6 +138,10 @@ struct Want {
     std::string host_hand;
     std::string keep;
     bool hand_pending = false;
+    // Row 470: a guest whose run plays a seed (`keep` = that folder). The server let it in, so the host's run plays the
+    // same seed whatever the host's settings say (a row off, On turned off, another seed word): it stays on, the
+    // host's on / seed / preset are not used to build or switch in this run, and no restart is asked for.
+    bool run_same = false;
 };
 
 struct Plan {
@@ -584,6 +588,7 @@ private:
     std::thread hasher_;                            // hand_mutex_
     std::atomic<bool> stop_hash_{false};
     std::string hand_playing_;  // set at Start: HandPlaying
+    std::string run_seed_;      // set at Start: the seed folder this run plays (its first row), ours or hand-put
     bool plays_seed_ = false;   // set at Start (mutex_): PlaysSeed
     std::string seed_text_;     // set at Start (mutex_): the seed file of the seed this run plays, empty when unread
     std::string hand_said_;     // the host's folder the guest's chat line was said for, with its match (mutex_)

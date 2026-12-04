@@ -88,8 +88,10 @@ TEST_CASE("seed gate: a host on the base game: turn the randomizer off") {
 }
 
 TEST_CASE("seed gate: what this game cannot do itself: a hand-put seed, another kit's build, changed settings") {
-    // A seed folder put in by hand: the host's switch off, or its hand_seed naming the folder.
-    const auto hand = Plan(HostWorld({Seed("randomizer-mine")}, {R("on", "0"), R("seed", "")}), {}, "");
+    // A seed folder put in by hand: its hand_seed naming the folder (sent with the host's switch off too).
+    const auto hand = Plan(HostWorld({Seed("randomizer-mine")},
+                                {R("on", "0"), R("seed", ""), R("hand_seed", "0123456789abcdef randomizer-mine")}),
+                           {}, "");
     CHECK(hand.action == Action::kNone);
     CHECK(hand.yes.empty());
     CHECK(Says(hand, "Saria is playing a hand-made seed."));
@@ -112,6 +114,25 @@ TEST_CASE("seed gate: what this game cannot do itself: a hand-put seed, another 
     CHECK(changed.action == Action::kNone);
     CHECK(changed.title == "Saria's randomizer settings changed");
     CHECK(Says(changed, "Ask the host to restart Squadala,"));
+}
+
+TEST_CASE("seed gate: row 470: the host's game plays a seed with its randomizer off: not called hand-made") {
+    // Switched off since its start (or an older kit's Mods tab row off: no randomizer values at all), no hand_seed.
+    for (const auto& rando : {std::vector<ModSetting>{R("on", "0"), R("seed", "AB12"), R("preset", "default")},
+                              std::vector<ModSetting>{}}) {
+        const auto o = Plan(HostWorld({Seed("randomizer-ab12")}, rando), {}, "");
+        CHECK(o.action == Action::kNone);
+        CHECK(o.yes.empty());
+        CHECK(o.title == "Saria's randomizer is switched off");
+        CHECK(o.lines == std::vector<std::string>{"The host's game still plays a seed,", "but its Randomizer is off.",
+                                                  "Ask the host to turn it on or restart,", "then join again.", ""});
+        CHECK_FALSE(Says(o, "hand-made"));
+        for (const std::string& l : o.lines) CHECK(l.size() <= CoopSeedGate::kLineBytes);
+    }
+    // With the host's switch on and its folder: Build as before.
+    const auto on = Plan(HostWorld({Seed("randomizer-ab12")}, {R("on", "1"), R("seed", "AB12"), R("preset", "default")}),
+                         {}, "");
+    CHECK(on.action == Action::kBuild);
 }
 
 TEST_CASE("seed gate: a short name stays whole, a long one is cut with an ellipsis to fit the line") {

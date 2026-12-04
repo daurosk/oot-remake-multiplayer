@@ -663,8 +663,10 @@ TEST_CASE("rando: a guest of a host without the randomizer plays without it") {
 
 // Row 359 (rc11 hand shots): a preset taken back in a run that plays the default seed left "Randomizer seed ... is
 // ready" as a restart reason, on the host and on the guest.
+// (Row 470: a guest whose run plays a seed keeps it whatever the host's values say, so the guest half of this is
+// the row 470 test below: nothing is built for a host's changed preset.)
 TEST_CASE("rando: row 359 - a preset taken back leaves no restart, alone and as a guest") {
-    for (const bool guest : {false, true}) {
+    for (const bool guest : {false}) {
         CAPTURE(guest);
         World w;
         std::string seed;
@@ -2915,4 +2917,98 @@ TEST_CASE("rando (row 288): a run without the Characters page's layouts says so 
         rando.Wait();
         CHECK_FALSE(rando.LayoutsMissing());
     }
+}
+
+// Row 470: the host's Randomizer row off (or its On setting turned off since its start, or its preset changed) while its
+// game plays a seed: a guest the server let in plays that same seed (the seed gate), so it keeps it, builds nothing and
+// is not told to restart. Rando::Start pins the control mod's row on.
+TEST_CASE("rando: row 470 - a joined guest keeps the seed its run plays, the control row is always on") {
+    World w;
+    std::string seed;
+    {   // Run 1: switched on, the default seed built; then the row switched off (an older kit let it).
+        CoopMods::Loader loader(w.mods, {nullptr, 1, nullptr, nullptr});
+        loader.Start();
+        Rando rando(loader, w.Hooks());
+        rando.Start();
+        w.Settings(loader);
+        REQUIRE(loader.Set(kFolder, "on", "1"));
+        rando.Wait();
+        seed = loader.Value(kId, "seed");
+    }
+    {   // (a loader with no Rando: nothing pins the row)
+        CoopMods::Loader loader(w.mods, {nullptr, 1, nullptr, nullptr});
+        loader.Start();
+        REQUIRE(loader.SetOn(kFolder, false));
+    }
+    const std::string folder = FolderFor(seed, "default");
+    REQUIRE(fs::exists(w.mods / folder));
+    {   // Run 2: the game started with it (Hookshot indexed it).
+        char line[400];
+        hos_coop_mods_applied_head(line, sizeof line, 2);
+        std::string text = line;
+        hos_coop_mods_applied_row(line, sizeof line, folder.c_str(), 1);
+        text += line;
+        Put(w.mods / HOS_COOP_MODS_APPLIED_FILE, text);
+    }
+    std::vector<std::string> log;
+    std::mutex log_mutex;
+    CoopMods::Loader loader(w.mods, {nullptr, 2, nullptr, nullptr});
+    loader.Start();
+    REQUIRE(loader.Current().IsOff(kFolder));
+    std::atomic<bool> for_host{false};
+    auto hooks = w.Hooks();
+    hooks.restart_for_host = [&](bool due) { for_host = due; };
+    hooks.log = [&](const std::string& l) {
+        const std::lock_guard lock(log_mutex);
+        log.push_back(l);
+    };
+    Rando rando(loader, std::move(hooks));
+    rando.Start();
+    rando.Wait();
+    rando.TakeLines();
+    // F1: the row is on again (saved), cannot be switched off, and the host's MOD_SETTINGS carry the randomizer.
+    CHECK_FALSE(loader.Current().IsOff(kFolder));
+    {
+        const std::lock_guard lock(log_mutex);
+        CHECK(std::count(log.begin(), log.end(),
+                         "randomizer: its row in the Mods tab was off: switched on (the Randomizer's own On setting "
+                         "is the switch)") == 1);
+    }
+    CHECK_FALSE(loader.SetOn(kFolder, false));
+    const auto shared = loader.SharedValues();
+    CHECK(std::find(shared.begin(), shared.end(), CoopMods::SharedValue{kId, "on", "1"}) != shared.end());
+    CHECK(std::find(shared.begin(), shared.end(), CoopMods::SharedValue{kId, "seed", seed}) != shared.end());
+
+    // F2: whatever an admitted guest hears, the seed its run plays stays on: nothing built, no restart.
+    const std::size_t runs = w.runs.size();
+    for (const auto& host : {std::vector<CoopMods::SharedValue>{},                                     // an old host, row off
+                             std::vector<CoopMods::SharedValue>{{kId, "on", "0"}, {kId, "seed", seed}},  // On turned off
+                             std::vector<CoopMods::SharedValue>{{kId, "on", "1"}, {kId, "seed", seed},
+                                                                {kId, "preset", "keysanity"}},  // preset changed
+                             std::vector<CoopMods::SharedValue>{{kId, "on", "1"}, {kId, "seed", "OTHER9"}}}) {
+        CAPTURE(host.size());
+        loader.SetHostValues(host);
+        rando.Recheck();
+        rando.Wait();
+        CHECK(w.runs.size() == runs);
+        CHECK(On(loader, folder));
+        CHECK_FALSE(for_host.load());
+        // (the Mods tab may say a host's "restart" setting changes at the next start: the host's values are kept as
+        // this game's own, Loader::SetHostValues; but no seed is switched or ready for a restart)
+        for (const std::string& why : loader.RestartNeeded().why) {
+            CHECK(why != SwitchLine(false));
+            CHECK(why.find("is ready") == std::string::npos);
+            CHECK(why.find(folder) == std::string::npos);
+        }
+        for (const std::string& l : rando.TakeLines()) {
+            CHECK(l != SwitchLine(false));
+            CHECK(l.find("plays without the randomizer") == std::string::npos);
+        }
+        CHECK(rando.Status() == "the host's game plays the seed " + folder + ", the same as yours: it stays on");
+    }
+    loader.SetHostValues(std::nullopt);  // alone again: the player's own values decide (row 145 rules, unchanged)
+    rando.Recheck();
+    rando.Wait();
+    CHECK(rando.Status().find("the host's game plays the seed") == std::string::npos);
+    CHECK_FALSE(for_host.load());
 }

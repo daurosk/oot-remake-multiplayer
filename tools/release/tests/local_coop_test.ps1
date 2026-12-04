@@ -553,6 +553,39 @@ try {
     Check ($null -eq $fallback -and $global:goneGame.Closed -eq 0) 'split screen: the game closed by itself: one window each, nothing to close'
     Check ((Read-KitLocalSplitAnswer $answerFile).State -eq 'none') 'split screen: no file is no answer'
     Check ((Read-File (Join-Path $scripts 'local-coop.ps1')) -match 'Start-KitLocalSplit \$Kit \$Exe \$Players') 'Start-KitLocalCoop tries split screen first'
+
+    # The next local game starts once the one before is past its button prompts (design-crash-0433: the games share
+    # cache\prompts\; a second game rewrote the font the first one read, owner crash 04:33 UTC 12-04).
+    $wg = Join-Path $root 'waitgame'
+    $wlog = Join-Path $wg 'logs\longshot_log.txt'
+    $alive = [pscustomobject]@{ HasExited = $false }
+    $line = "[19:33:14.6] prompts: xbox icons, 18 buttons on these pad's controls`r`n"
+    $since = Get-Date
+    Write-File $wlog "start`r`n$line"
+    $t = [Diagnostics.Stopwatch]::StartNew()
+    $why = Wait-KitLocalPastPrompts $alive $wg $since 1 5 50
+    Check ($why -eq 'prompts' -and $t.Elapsed.TotalSeconds -ge 0.9 -and $t.Elapsed.TotalSeconds -lt 4) "row crash-0433: past its prompts: the next game after the pause, not the cap ($why, $([int]$t.Elapsed.TotalMilliseconds) ms)"
+    $since = Get-Date
+    Write-File $wlog "start`r`nmods: merged`r`n"
+    $t = [Diagnostics.Stopwatch]::StartNew()
+    $why = Wait-KitLocalPastPrompts $alive $wg $since 0 2 50
+    Check ($why -eq 'cap' -and $t.Elapsed.TotalSeconds -ge 1.9) "row crash-0433: no prompts line: the next game at the cap ($why, $([int]$t.Elapsed.TotalMilliseconds) ms)"
+    Write-File $wlog "start`r`n$line"
+    (Get-Item -LiteralPath $wlog).LastWriteTime = (Get-Date).AddMinutes(-5)   # (the run before's log, not yet moved aside)
+    $why = Wait-KitLocalPastPrompts $alive $wg (Get-Date) 0 1 50
+    Check ($why -eq 'cap') "row crash-0433: the run before's log (written before the start) does not count ($why)"
+    Remove-Item -LiteralPath $wlog -Force
+    $why = Wait-KitLocalPastPrompts ([pscustomobject]@{ HasExited = $true }) $wg (Get-Date) 0 30 50
+    Check ($why -eq 'exited') "row crash-0433: a game that closed: the next one at once ($why)"
+    $since = Get-Date
+    $w = New-Object System.IO.FileStream($wlog, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::ReadWrite)
+    try {
+        $bytes = [Text.Encoding]::UTF8.GetBytes("start`r`n$line"); $w.Write($bytes, 0, $bytes.Length); $w.Flush()
+        Check (Test-KitLocalPastPrompts $wg $since) 'row crash-0433: the log is read while the game still writes it'
+    } finally { $w.Dispose() }
+    $lc = Read-File (Join-Path $scripts 'local-coop.ps1')
+    Check ($lc -notmatch 'Start-Sleep -Seconds \$Pause') 'row crash-0433: no fixed pause between two games is left'
+    Check (([regex]::Matches($lc, 'Wait-KitLocalPastPrompts \$')).Count -ge 3) 'row crash-0433: Start-KitLocalCoop, the restarted game 1 and each further player of Add-KitLocalCoop wait for the prompts'
 } finally {
     if (Test-Path -LiteralPath $root) {
         # (the junctions first: removing a junction leaves what it names)

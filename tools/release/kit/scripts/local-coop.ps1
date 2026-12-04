@@ -636,6 +636,41 @@ function Start-KitLocalSplit([string]$Kit, [string]$Exe, [int]$Players, [int]$Wa
     return $null
 }
 
+# Has the game in $Folder, started at $Since, logged its button-prompts line (host/prompts.c build(): 'prompts: <face>
+# icons, ...')? Until then it is writing cache\prompts\ (External.bfotf.zs, rsizetable.zs), which every local player's
+# game shares through the cache link (Sync-KitLocalInstance): a second game starting then rewrote the font the first one
+# was reading (owner crash 04:33 UTC 12-04, reports/design-crash-0433.md). Each start moves the last log to
+# longshot_log.1.txt, so a log not written since $Since is the run before's and does not count.
+$script:KitLocalPromptsLine = 'prompts: \w+ icons, '
+function Test-KitLocalPastPrompts([string]$Folder, [datetime]$Since) {
+    $log = Join-Path $Folder 'logs\longshot_log.txt'
+    try {
+        $f = Get-Item -LiteralPath $log -ErrorAction Stop
+        if ($f.LastWriteTime -lt $Since) { return $false }
+        $s = New-Object System.IO.FileStream($log, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read,
+            ([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete))
+        try { $text = (New-Object System.IO.StreamReader($s)).ReadToEnd() } finally { $s.Dispose() }
+        return [regex]::IsMatch($text, $script:KitLocalPromptsLine)
+    } catch { return $false }
+}
+
+# Before the next local game starts: at least $Pause s after $Game (in $Folder) started at $Since, and then until it is
+# past its prompts (Test-KitLocalPastPrompts), it exited, or $Cap s passed since its start (an older game build, a log
+# that cannot be read: the next game starts anyway). Returns why it went on: prompts, exited or cap.
+function Wait-KitLocalPastPrompts($Game, [string]$Folder, [datetime]$Since, [int]$Pause = 12, [int]$Cap = 90, [int]$PollMs = 500) {
+    $least = $Since.AddSeconds($Pause)
+    $until = $Since.AddSeconds([math]::Max($Cap, $Pause))
+    while ($true) {
+        $now = Get-Date
+        if ($now -ge $least) {
+            if (Test-KitLocalPastPrompts $Folder $Since) { return 'prompts' }
+            if ($Game -and $Game.HasExited) { return 'exited' }
+            if ($now -ge $until) { return 'cap' }
+        }
+        Start-Sleep -Milliseconds $PollMs
+    }
+}
+
 # The whole start: $Players games of $Exe (the kit's built game). Returns the game processes (game 1 first); one game
 # when split screen is on (Start-KitLocalSplit), else one per player.
 function Start-KitLocalCoop([string]$Kit, [string]$Exe, [int]$Players, [int]$Pause = 12) {
@@ -682,9 +717,12 @@ function Start-KitLocalCoop([string]$Kit, [string]$Exe, [int]$Players, [int]$Pau
         for ($p = 1; $p -le $Players; $p++) {
             $exeN = if ($p -eq 1) { $Exe } else { Join-Path $folders[$p - 2] (Split-Path -Leaf $Exe) }
             Set-KitLocalEnvironment $p $port $password $fps (Get-KitLocalPlayerShape $layout $p (Split-Path -Parent $exeN))
+            $since = Get-Date
             $g = Start-Process -FilePath $exeN -WorkingDirectory (Split-Path -Parent $exeN) -PassThru
             $games += $g
-            if ($p -lt $Players) { Start-Sleep -Seconds $Pause }   # (game 1 first: it hosts; the first player in hosts)
+            # (game 1 first: it hosts; the first player in hosts. Each next game only once this one is past its prompts:
+            # the games share cache\prompts\, design-crash-0433)
+            if ($p -lt $Players) { [void](Wait-KitLocalPastPrompts $g (Split-Path -Parent $exeN) $since $Pause) }
         }
     } finally {
         foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) }
@@ -748,6 +786,7 @@ function Restart-KitLocalHost([string]$Exe, [int]$HostPid, [int]$Port, [string]$
     try {
         Remove-Item -Path 'env:HOS_RESTART_OF' -ErrorAction SilentlyContinue   # (game 1 may itself have been a restart of Longshot's)
         Set-KitLocalEnvironment 1 $Port $Password $Fps (Get-KitLocalPlayerShape $Layout 1 $dir)
+        $since = Get-Date   # (its log from here on is the new run's: Wait-KitLocalPastPrompts)
         for ($try = 1; $try -le 2 -and -not $g; $try++) {   # (one more try: the old one's files may still be let go)
             try {
                 $g = if ($Launch) { & $Launch } else { Start-Process -FilePath $Exe -WorkingDirectory $dir -PassThru -ErrorAction Stop }
@@ -758,7 +797,7 @@ function Restart-KitLocalHost([string]$Exe, [int]$HostPid, [int]$Port, [string]$
         foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) }
     }
     if (-not $g) { return @{ State = 'lost'; Game = $null; Why = "Game 1 did not start again: $why" } }
-    return @{ State = 'restarted'; Game = $g; Why = '' }
+    return @{ State = 'restarted'; Game = $g; Why = ''; Since = $since }
 }
 
 # Row 446: a problem the player must see when no game is left to show it (game 1 closed for its restart and did not
@@ -825,7 +864,9 @@ function Add-KitLocalCoop([string]$Kit, [string]$Exe, [int]$Players, [int]$Port,
         Write-Host "Local co-op: game 1: $($r.State)$(if ($r.Why) { ": $($r.Why)" })"
         if ($r.State -eq 'restarted') {
             $host1 = $r.Game
-            if ($want.Count) { Start-Sleep -Seconds $Pause }   # (game 1 first: it hosts; the others keep trying until it is up)
+            # (game 1 first: it hosts; the others keep trying until it is up. They start once it is past its prompts: the
+            # games share cache\prompts\, design-crash-0433)
+            if ($want.Count) { [void](Wait-KitLocalPastPrompts $host1 $game $(if ($r.Since) { $r.Since } else { Get-Date }) $Pause) }
         } elseif ($r.State -eq 'lost') {
             # (game 1 closed and did not start again: no host for the others, so none is started; nobody's page is left
             # to say it, so the player is told on the screen and in the kit's log)
@@ -835,12 +876,15 @@ function Add-KitLocalCoop([string]$Kit, [string]$Exe, [int]$Players, [int]$Port,
         } elseif ($r.Why) { $problem = $r.Why }
     }
     try {
+        $last = $null   # (the game started before: the next one waits until it is past its prompts, design-crash-0433)
         foreach ($p in $want) {
             $exeN = Join-Path $folders[$p - 2] (Split-Path -Leaf $Exe)
+            if ($last) { [void](Wait-KitLocalPastPrompts $last.Game $last.Folder $last.Since $Pause) }
             Set-KitLocalEnvironment $p $Port $Password $fps (Get-KitLocalPlayerShape $layout $p (Split-Path -Parent $exeN))
             $g = $null
+            $since = Get-Date
             try { $g = Start-Process -FilePath $exeN -WorkingDirectory (Split-Path -Parent $exeN) -PassThru -ErrorAction Stop } catch { if (-not $problem) { $problem = "Player $p's game did not start: $($_.Exception.Message)" } }
-            if ($g) { $started += $p; $games += $g } else { $failed += $p }
+            if ($g) { $started += $p; $games += $g; $last = @{ Game = $g; Folder = (Split-Path -Parent $exeN); Since = $since } } else { $failed += $p }
         }
     } finally {
         foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) }

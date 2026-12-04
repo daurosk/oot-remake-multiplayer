@@ -1,0 +1,230 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: coop-fetch <coop-fetch@localhost>
+Date: Fri, 4 Dec 2026 05:30:00 +0000
+Subject: [PATCH] Co-op cache: a shared cache file is written whole under its
+ own name
+
+For oot-remake-multiplayer (reports/design-crash-0433.md, part B). The
+kit's local co-op links every local player's cache\ and modcache\ to
+game 1's. Both games made cache/prompts/External.bfotf.zs (fopen "wb" on
+the fixed name: emptied first) in the same second of their start, and
+game 1 read the font half-made: its load failed, the game asked for the
+.bfttf the game does not have and crashed on the null font (owner game
+1, 04:33 UTC 12-04).
+
+zs.c: hos_zs_write writes "<path>.<pid>.tmp" (two games never share the
+stand-in; it was "<path>.new") and moves it over the file, tried again
+for about a second while the other game holds it; the stand-in is
+removed when the move fails. New hos_zs_write_shared: the same, and when
+the move stays refused, the game serves its own stand-in (the path is
+changed to it) and removes it at the exit.
+prompts.c: the font (build), cache/prompts/rsizetable.zs (own_sizes) and
+rsizetable.mod.zs (sizes) go through hos_zs_write_shared;
+write_zstd_raw (in place) is gone. Common.bntx.zs (write_patched) is
+written to a stand-in of this process's own name.
+mods.c: modcache/rsizetable.zs (merge_sizes) through
+hos_zs_write_shared; modcache/mods_json.txt (write_file) through a
+stand-in of this process's own name.
+---
+ host/mods.c    |  8 +++---
+ host/prompts.c | 29 +++++----------------
+ host/zs.c      | 70 +++++++++++++++++++++++++++++++++++++++++++++-----
+ 3 files changed, 74 insertions(+), 33 deletions(-)
+
+diff --git a/host/mods.c b/host/mods.c
+index 6022e8fb..f75fcfcc 100644
+--- a/host/mods.c
++++ b/host/mods.c
+@@ -40,7 +40,7 @@
+ 
+ uint8_t *hos_zs_read(const char *path, size_t *n, size_t limit);   /* zs.c */
+ uint64_t hos_zs_content_size(const char *path);
+-int hos_zs_write(const char *path, const uint8_t *data, size_t n);
++int hos_zs_write_shared(char *path, size_t cap, const uint8_t *data, size_t n);   /* zs.c: the cache may be another game's too (patch 0073) */
+ extern const char *hos_romfs_dir;   /* nn_fs.c */
+ 
+ typedef struct { char *key; char *host; char *rel; uint64_t size; int is_dir, logged, mod; } Entry;   /* key: romfs path, lower case, '/' */
+@@ -313,8 +313,8 @@ static int same_path(const char *a, const char *b) {
+ /* text as the file at path, whole or not at all: written beside it and moved over it. Another program that has the file open
+    (a launcher reading it, a scanner) stops the move on Windows for a moment: tried again for about a tenth of a second */
+ static int write_file(const char *path, const char *text, size_t len) {
+-    char tmp[MAX_PATH + 8];
+-    snprintf(tmp, sizeof tmp, "%s.new", path);
++    char tmp[MAX_PATH + 24];   /* (this process's own name: two games on one folder never write the same one, patch 0073) */
++    snprintf(tmp, sizeof tmp, "%s.%lu.new", path, (unsigned long)GetCurrentProcessId());
+     FILE *f = fopen(tmp, "wb");
+     if (!f) return 0;
+     const int written = fwrite(text, 1, len, f) == len, closed = fclose(f) == 0;
+@@ -810,7 +810,7 @@ static int fit_sizes(void) {
+         uint8_t *bytes = restbl_write(out, &rn);
+         CreateDirectoryA(cache_dir, NULL);
+         snprintf(sizes_served, sizeof sizes_served, "%srsizetable.zs", cache_dir);
+-        served = sizes_merged = bytes && hos_zs_write(sizes_served, bytes, rn);
++        served = sizes_merged = bytes && hos_zs_write_shared(sizes_served, sizeof sizes_served, bytes, rn);
+         free(bytes);
+         if (!served) {
+             hos_log("mods: cannot write %s: the last mod's own table is served, if one has it", sizes_served);
+diff --git a/host/prompts.c b/host/prompts.c
+index 2106d3f7..032b5847 100644
+--- a/host/prompts.c
++++ b/host/prompts.c
+@@ -43,7 +43,7 @@
+ 
+ uint8_t *hos_zs_read(const char *path, size_t *n, size_t limit);   /* zs.c */
+ uint64_t hos_zs_content_size(const char *path);
+-int hos_zs_write(const char *path, const uint8_t *data, size_t n);
++int hos_zs_write_shared(char *path, size_t cap, const uint8_t *data, size_t n);   /* zs.c: the cache may be another game's too (patch 0073) */
+ int hos_binding(int set, int button, int slot);   /* nn_hid.c */
+ int hos_sdl_pads(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input);   /* pad_sdl.c */
+ void hos_sdl_pad_first(char *out, size_t cap, int *type, int *sdl);
+@@ -338,23 +338,6 @@ static int zstd_block(FILE *o, const uint8_t *data, size_t k, int last) {
+     return fwrite(b3, 1, 3, o) == 3 && fwrite(data, 1, k, o) == k;
+ }
+ 
+-/* data as a zstd frame of raw blocks (zstd_head) */
+-static int write_zstd_raw(const char *path, const uint8_t *data, size_t n) {
+-    FILE *f = fopen(path, "wb");
+-    if (!f) return 0;
+-    uint8_t head[10];
+-    zstd_head(head, n);
+-    int ok = fwrite(head, 1, 10, f) == 10;
+-    size_t at = 0;
+-    do {
+-        const size_t k = n - at < 131072 ? n - at : 131072;
+-        ok &= zstd_block(f, data + at, k, at + k == n);
+-        at += k;
+-    } while (at < n);
+-    ok &= fclose(f) == 0;
+-    return ok;
+-}
+-
+ static uint8_t *read_all(const char *path, const char *magic, long *n) {   /* (the whole file, if it starts with magic: NULL any) */
+     FILE *f = fopen(path, "rb");
+     if (!f) return NULL;
+@@ -516,7 +499,7 @@ static int own_sizes(const char *key, char *out, size_t cap) {
+                 uint8_t *w = restbl_raise(t, font_key, need) ? restbl_write(t, &wn) : NULL;
+                 const int have = made_dir(made, sizeof made);
+                 snprintf(path, sizeof path, "%srsizetable.zs", made);
+-                r = w && have && hos_zs_write(path, w, wn) ? 2 : 4;
++                r = w && have && hos_zs_write_shared(path, sizeof path, w, wn) ? 2 : 4;
+                 why = "cache/prompts/rsizetable.zs could not be written";
+                 free(w);
+             }
+@@ -566,7 +549,7 @@ static int sizes(const char *key, const char *mod, char *out, size_t cap) {
+             char made[MAX_PATH];
+             const int have = made_dir(made, sizeof made);
+             snprintf(path, sizeof path, "%srsizetable.mod.zs", made);
+-            r = t && have && write_zstd_raw(path, t, n) ? 2 : 4;
++            r = t && have && hos_zs_write_shared(path, sizeof path, t, n) ? 2 : 4;
+             if (r == 2)
+                 hos_log("prompts: %s: the button prompts' sizes merged into the mod's resource size table (%d entries raised or added)",
+                         mod, raised);
+@@ -647,8 +630,8 @@ static int write_patched(const char *game, const char *out, const char *keypath,
+     snprintf(want, sizeof want, "%016llx", (unsigned long long)h);
+     int ok = !strcmp(keyline, want) && GetFileAttributesA(out) != INVALID_FILE_ATTRIBUTES;
+     if (!ok) {   /* the game's file through, the chosen runs written over it, out as raw zstd blocks */
+-        char tmp[MAX_PATH + 8];
+-        snprintf(tmp, sizeof tmp, "%s.tmp", out);
++        char tmp[MAX_PATH + 24];   /* (this process's own name: another game on the same cache folder writes its own, patch 0073) */
++        snprintf(tmp, sizeof tmp, "%s.%lu.tmp", out, (unsigned long)GetCurrentProcessId());
+         FILE *in = fopen(game, "rb"), *o = fopen(tmp, "wb");
+         uint8_t *chunk = (uint8_t *)malloc(131072);
+         ok = in && o && chunk;
+@@ -1582,7 +1565,7 @@ static int build(char *out, size_t cap) {
+     char made[MAX_PATH];
+     const int have = made_dir(made, sizeof made);
+     snprintf(out, cap, "%sExternal.bfotf.zs", made);
+-    const int ok = have && write_zstd_raw(out, b, (size_t)n);
++    const int ok = have && hos_zs_write_shared(out, cap, b, (size_t)n);
+     if (ok) {
+         int bind[BINDS];
+         current_binds(bind);
+diff --git a/host/zs.c b/host/zs.c
+index 61583031..bd682daa 100644
+--- a/host/zs.c
++++ b/host/zs.c
+@@ -118,11 +118,10 @@ uint64_t hos_zs_content_size(const char *path) {
+     return c == ZSTD_CONTENTSIZE_ERROR ? (uint64_t)size : c == ZSTD_CONTENTSIZE_UNKNOWN ? (uint64_t)size * 4 : c;
+ }
+ 
+-/* data as a zstd frame of raw blocks of 128 KB: the 4-byte content size, a window of 128 KB (raw blocks never look back) */
+-int hos_zs_write(const char *path, const uint8_t *data, size_t n) {
+-    char tmp[MAX_PATH];
+-    snprintf(tmp, sizeof tmp, "%s.new", path);
+-    FILE *f = fopen(tmp, "wb");
++/* data as a zstd frame of raw blocks of 128 KB, into file: the 4-byte content size, a window of 128 KB (raw blocks never look
++   back). 1 when all of it was written */
++static int zs_write_file(const char *file, const uint8_t *data, size_t n) {
++    FILE *f = fopen(file, "wb");
+     if (!f) return 0;
+     const uint8_t head[10] = {0x28, 0xB5, 0x2F, 0xFD, 0x80, 7 << 3, (uint8_t)n, (uint8_t)(n >> 8), (uint8_t)(n >> 16),
+                               (uint8_t)(n >> 24)};
+@@ -136,5 +135,64 @@ int hos_zs_write(const char *path, const uint8_t *data, size_t n) {
+         at += k;
+     } while (at < n);
+     ok &= fclose(f) == 0;
+-    return ok && MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING);
++    return ok;
++}
++
++/* (oot-remake-multiplayer, patch 0073, reports/design-crash-0433.md) Two games can share one cache folder: the kit's local
++   co-op links every local player's cache\ and modcache\ to game 1's (tools/release/kit/scripts/local-coop.ps1). Both make the
++   same files in the same second of their start; a file written in place under its own name (fopen "wb" empties it first) was
++   read half-made by the other game: the button prompts' font did not load and the game crashed (owner, 04:33 UTC 12-04). So a
++   shared cache file is written beside itself under a name of this process's own ("<path>.<pid>.tmp": two games never write
++   the same stand-in) and moved over <path> in one step: the other game opens the old file or the new one, never a part.
++   A file the other game holds open without letting it be replaced (Windows) refuses the move for a moment: tried again for
++   about a second. */
++static int zs_stand_in(char *tmp, size_t cap, const char *path) {
++    return (size_t)snprintf(tmp, cap, "%s.%lu.tmp", path, (unsigned long)GetCurrentProcessId()) < cap;
++}
++static int zs_move(const char *tmp, const char *path) {
++    for (int i = 0; i < 40; i++) {
++        if (i) Sleep(25);
++        if (MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING)) return 1;
++    }
++    return 0;
++}
++
++/* the stand-ins this game serves itself (hos_zs_write_shared): removed when it ends */
++static char zs_kept[4][MAX_PATH + 24];
++static volatile LONG zs_nkept;
++static void zs_remove_kept(void) {
++    const LONG n = zs_nkept < 4 ? zs_nkept : 4;
++    for (LONG i = 0; i < n; i++) DeleteFileA(zs_kept[i]);
++}
++
++/* data as the frame at path, whole or not at all (zs_stand_in). 1 when path is the new file; 0 (path as it was) when not */
++int hos_zs_write(const char *path, const uint8_t *data, size_t n) {
++    char tmp[MAX_PATH + 24];
++    if (!zs_stand_in(tmp, sizeof tmp, path)) return 0;
++    if (zs_write_file(tmp, data, n) && zs_move(tmp, path)) return 1;
++    DeleteFileA(tmp);
++    return 0;
++}
++
++/* hos_zs_write for a file this game then serves from path (cap: path's room): when the move is refused for a second (the other
++   game reads the file it made), this game serves its own stand-in instead: path is changed to it, it is removed at the exit.
++   1 when path is the new file, 2 when path now names the stand-in, 0 when nothing could be written */
++int hos_zs_write_shared(char *path, size_t cap, const uint8_t *data, size_t n) {
++    char tmp[MAX_PATH + 24];
++    if (!zs_stand_in(tmp, sizeof tmp, path)) return 0;
++    if (!zs_write_file(tmp, data, n)) {
++        DeleteFileA(tmp);
++        return 0;
++    }
++    if (zs_move(tmp, path)) return 1;
++    const LONG k = strlen(tmp) < cap ? InterlockedIncrement(&zs_nkept) - 1 : 4;
++    if (k >= 4) {
++        DeleteFileA(tmp);
++        return 0;
++    }
++    snprintf(zs_kept[k], sizeof zs_kept[k], "%s", tmp);
++    if (k == 0) atexit(zs_remove_kept);
++    hos_log("cache: %s is held by another game: this game's own copy %s is served", path, tmp);
++    snprintf(path, cap, "%s", tmp);
++    return 2;
+ }
+-- 
+2.56.0.windows.4
+

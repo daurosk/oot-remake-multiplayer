@@ -2186,6 +2186,190 @@ TEST_CASE("puppet: LiveMask has a live puppet shown or held, not one parked or g
     CHECK(d.LiveMask() == 0u);
 }
 
+TEST_CASE("puppet (row 469): NoCopyMask after 3 refusals in a row, cleared by a made create and by leaving") {
+    Game g;
+    std::vector<std::string> log;
+    Director d([&](const std::string& line) { log.push_back(line); });
+    d.SetInput(Wants({At(1, 0, 0, 0)}));
+    g.create_result = 0;  // the game refuses (no row for the actor in the table it reads)
+    Frame(d, g, 0);       // the block, refused 1
+    CHECK(d.NoCopyMask() == 0u);
+    Frame(d, g, 1000);  // refused 2
+    CHECK(d.NoCopyMask() == 0u);
+    Frame(d, g, 2000);  // refused 3 (counted after this frame's mask)
+    CHECK(d.NoCopyMask() == 0u);
+    Frame(d, g, 3000);  // the next frame: marked
+    CHECK(d.NoCopyMask() == 1u << 1);
+    CHECK(d.LiveMask() == 0u);
+    int said = 0;
+    for (const auto& line : log) said += line == "coop: P1: no copy here (refused 3x): shown by name tag and fairy";
+    CHECK(said == 1);
+    Frame(d, g, 3500);
+    CHECK(d.NoCopyMask() == 1u << 1);
+    said = 0;
+    for (const auto& line : log) said += line.find("no copy here") != std::string::npos ? 1 : 0;
+    CHECK(said == 1);  // once while it stays set
+
+    // The player leaves our place: cleared, and the count starts again when they come back.
+    d.SetInput(Wants({}));
+    Frame(d, g, 4000);
+    CHECK(d.NoCopyMask() == 0u);
+    d.SetInput(Wants({At(1, 0, 0, 0)}));
+    Frame(d, g, 7000);  // refused 1 of a new streak
+    CHECK(d.NoCopyMask() == 0u);
+
+    // A made create ends the streak; the copy goes live and the bit stays clear.
+    Game g2;
+    Director d2;
+    d2.SetInput(Wants({At(1, 0, 0, 0)}));
+    g2.create_result = 0;
+    Frame(d2, g2, 0);
+    Frame(d2, g2, 1000);
+    Frame(d2, g2, 2000);
+    Frame(d2, g2, 3000);
+    REQUIRE(d2.NoCopyMask() == 1u << 1);
+    g2.create_result = 1;
+    for (std::uint64_t t = 7000; t <= 7300; t += 50) Frame(d2, g2, t);
+    CHECK(d2.NoCopyMask() == 0u);
+}
+
+TEST_CASE("puppet (row 469): a create still pending is no 'no copy' before 15 s, a hidden target never is") {
+    Game g;
+    Director d;
+    // Wanted, never refused, never live (the create not asked yet: Input::settle_ms, as any copy still coming).
+    const auto wants = [](std::string scene = "KokiriForest_Child", CoopPuppet::Show show = CoopPuppet::Show::show) {
+        Target t = At(1, 0, 0, 0);
+        t.show = show;
+        auto in = Wants({t}, std::move(scene));
+        in.settle_ms = 1000000;
+        return in;
+    };
+    d.SetInput(wants());
+    Frame(d, g, 1000);
+    Frame(d, g, 10000);  // 9 s
+    CHECK(d.NoCopyMask() == 0u);
+    Frame(d, g, 15999);
+    CHECK(d.NoCopyMask() == 0u);
+    Frame(d, g, 16000);  // 15 s wanted, never live
+    CHECK(d.NoCopyMask() == 1u << 1);
+    // Hidden by the plan (another scene, our cutscene): no bit, the wait starts again.
+    d.SetInput(wants("KokiriForest_Child", CoopPuppet::Show::hide));
+    Frame(d, g, 16100);
+    CHECK(d.NoCopyMask() == 0u);
+    d.SetInput(wants());
+    Frame(d, g, 16200);
+    CHECK(d.NoCopyMask() == 0u);
+    // A scene change starts the wait again too.
+    Frame(d, g, 31200);
+    REQUIRE(d.NoCopyMask() == 1u << 1);
+    d.SetInput(wants("KakarikoVillage_Child"));
+    Frame(d, g, 31300);
+    CHECK(d.NoCopyMask() == 0u);
+    // The pack off for a frame (no game): nothing.
+    CoopPuppet::Input none;
+    d.SetInput(none);
+    Frame(d, g, 50000);
+    CHECK(d.NoCopyMask() == 0u);
+}
+
+TEST_CASE("puppet (row 469): the tunic fallback zeroes the slot's refusals, not the NoCopyMask streak") {
+    Game g;
+    g.create_result = 0;
+    Director d;
+    d.SetInput(Wants({At(1, 0, 0, 0, "CoopPuppet_Child_Blue")}));
+    std::uint64_t t = 0;
+    for (; t < 60000 && d.FailedTunics().empty(); t += 250) Frame(d, g, t);
+    REQUIRE(d.FailedTunics() == std::vector<std::string>{"CoopPuppet_Child_Blue"});
+    CHECK(d.NoCopyMask() == 1u << 1);
+    Frame(d, g, t + 250);  // the plain puppet asked at once, refused too
+    CHECK(d.NoCopyMask() == 1u << 1);
+}
+
+namespace {
+struct CreatesHeldFor {  // row 469: the module's hold for one test (a global flag), always released after
+    explicit CreatesHeldFor(const char* why) { CoopPuppet::SetCreatesHeld(true, why); }
+    ~CreatesHeldFor() { CoopPuppet::SetCreatesHeld(false); }
+    CreatesHeldFor(const CreatesHeldFor&) = delete;
+    CreatesHeldFor& operator=(const CreatesHeldFor&) = delete;
+};
+}  // namespace
+
+TEST_CASE("puppet (row 469 step 7/8): held bodies are never asked for, no fallback, a no-copy bit at once") {
+    Game g;
+    std::vector<std::string> log;
+    Director d([&](const std::string& line) { log.push_back(line); });
+    d.SetInput(Wants({At(1, 0, 0, 0, "CoopPuppet_Child_Cyan_Pvp")}));
+    {
+        CreatesHeldFor hold("the randomizer seed's size table");
+        CHECK(CoopPuppet::CreateHeld("CoopPuppet_Child_Cyan_Pvp"));
+        CHECK_FALSE(CoopPuppet::CreateHeld("Dm_Npc_Navi_Look1"));  // the Navi copy is the game's own actor
+        std::size_t creates = 0;
+        for (std::uint64_t t = 0; t < 60000; t += 250) {
+            for (const auto& call : Frame(d, g, t)) creates += call.function == kBase + addr::kCreate ? 1 : 0;
+            if (t == 0) CHECK(d.NoCopyMask() == 1u << 1);  // the first frame
+        }
+        CHECK(creates == 0);
+        CHECK(d.FailedTunics().empty());  // no false 'no tunic colours'
+        CHECK(d.NoCopyMask() == 1u << 1);
+        int held = 0, refused = 0, no_copy = 0;
+        for (const auto& line : log) {
+            held += line.find("bodies held (the randomizer seed's size table)") != std::string::npos ? 1 : 0;
+            refused += line.find("refused") != std::string::npos ? 1 : 0;
+            no_copy += line == "coop: P1: no copy here (bodies held: the randomizer seed's size table): shown by name "
+                               "tag and fairy";
+        }
+        CHECK(held == 1);
+        CHECK(refused == 0);
+        CHECK(no_copy == 1);
+    }
+    // Released: the create is asked at once.
+    auto calls = Frame(d, g, 60000);
+    bool asked = false;
+    for (const auto& call : calls) asked = asked || call.function == kBase + addr::kCreate;
+    CHECK(asked);
+}
+
+TEST_CASE("puppet (row 469 step 8): only a player whose own body is held is a no-copy bit at once") {
+    Game g;
+    Director d;
+    d.SetInput(Wants({At(1, 0, 0, 0, "CoopNative_Child"), At(2, 0, 0, 0, "CoopPuppet_Child_Blue")}));
+    CoopPuppet::SetCreatesHeld(true, "no puppet guard", "CoopPuppet_");  // (Hookshot: Link puppets only)
+    Frame(d, g, 0);
+    CoopPuppet::SetCreatesHeld(false);
+    CHECK(d.NoCopyMask() == 1u << 2);  // P1's real Player is not held: it may still come
+}
+
+TEST_CASE("puppet (row 469 step 7): a refusal answered by our hold is not counted as the game's") {
+    Game g;
+    g.create_result = 0;
+    Director d;
+    d.SetInput(Wants({At(1, 0, 0, 0, "CoopPuppet_Child_Blue")}));
+    Frame(d, g, 0);  // the block + refused 1 (the game's own)
+    {
+        // The module set the hold in the same call that answered 0 (coop_hookshot.cpp Refused -> HoldBodies).
+        CreatesHeldFor hold("no puppet guard");
+        for (std::uint64_t t = 250; t < 60000; t += 250) Frame(d, g, t);
+        CHECK(d.FailedTunics().empty());
+    }
+}
+
+TEST_CASE("puppet planner (row 469 step 9): a failed _Pvp tunic copy falls back to the plain copy") {
+    CoopPuppet::PlannerSettings s;
+    s.tunics = true;
+    s.green_puppet = false;
+    CoopPuppet::Planner p(s);
+    const std::optional<std::string> cyan = std::string("Cyan");
+    CHECK(p.ActorFor(false, std::nullopt, 0, cyan, false, true) == "CoopPuppet_Child_Cyan");
+    // Velvet's log L22698: the Director put the name it made, with _Pvp, on the failed list.
+    p.SetFailedTunics({"CoopPuppet_Child_Cyan_Pvp"});
+    CHECK(p.ActorFor(false, std::nullopt, 0, cyan, false, true) == "CoopPuppet_Child");  // its twin: _Child_Pvp
+    // Without PvP the _Pvp copy's failure says nothing about the plain tunic copy.
+    CHECK(p.ActorFor(false, std::nullopt, 0, cyan, false, false) == "CoopPuppet_Child_Cyan");
+    // The plain name failing still falls back with PvP on (as before).
+    p.SetFailedTunics({"CoopPuppet_Child_Cyan"});
+    CHECK(p.ActorFor(false, std::nullopt, 0, cyan, false, true) == "CoopPuppet_Child");
+}
+
 TEST_CASE("puppet planner: scene and cutscene rules, actor by age, animation passed on") {
     CoopPuppet::Planner p;
     std::vector<CoopPuppet::Remote> remotes(3);
@@ -3014,7 +3198,8 @@ TEST_CASE("puppet: refused creates slow down, one with a request is waited for")
     CHECK(calls[0].function == kBase + addr::kCreate);
     int said = 0;
     for (const auto& line : log) {
-        said += line.find("refused") != std::string::npos ? 1 : 0;
+        // (row 469's 'no copy here (refused 3x)' line is the mask's, not a refusal line)
+        said += line.find("refused") != std::string::npos && line.find("no copy here") == std::string::npos ? 1 : 0;
     }
     CHECK(said == 2);  // the first and the slow-down, not every try
 

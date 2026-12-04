@@ -1021,7 +1021,9 @@ void Publish(std::uint64_t main_base, const std::optional<std::string>& scene,
             on_player[number] = {state.target, CoopNaviState::Place(state, number, self, position, shown)};
         }
     }
-    glue.director->SetInput(glue.follower->Follow(puppets, now_ms, CoopPuppet::LivePuppets(), position,
+    // (row 469: a player whose copy will not come here keeps their Navi at their place, beside their name tag)
+    glue.director->SetInput(glue.follower->Follow(puppets, now_ms,
+                                                  CoopPuppet::LivePuppets() | CoopPuppet::NoCopyPuppets(), position,
                                                   TheShare().samples.Fresh(SteadyMs(), [](std::uint8_t number) {
                                                       return CoopShowDelay::Us(number) / 1000;  // the puppet's lateness
                                                   }),

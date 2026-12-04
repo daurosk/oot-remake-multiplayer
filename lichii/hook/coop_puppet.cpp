@@ -809,6 +809,7 @@ void Director::NewFrame(Guest& guest, std::uint64_t now_ms) {
     if (input_.scene != scene_) {
         scene_ = input_.scene;
         scene_since_ms_ = now_ms;
+        not_live_since_ms_ = {};  // row 469: a new place: each player's 'not live' wait starts again
         // A load deletes every actor itself: what was a stray is gone or freed
         // memory now, never to be called on.
         for (auto& slot : slots_) {
@@ -837,6 +838,7 @@ void Director::NewFrame(Guest& guest, std::uint64_t now_ms) {
     std::array<std::uint64_t, coop::protocol::kMaxPlayers + 1> seen_actors{};  // LiveSeenActor(): the same
     if (input_.main_base == 0) {
         live_mask_.store(0, std::memory_order_relaxed);
+        NoCopyFrame(0, now_ms);  // row 469: no game, no target: every streak and timer ends
         for (auto& a : live_pvp_actor_) a.store(0, std::memory_order_relaxed);
         for (auto& a : live_pvp_parked_) a.store(0, std::memory_order_relaxed);
         for (auto& a : live_pvp_aim_) a.store(0, std::memory_order_relaxed);
@@ -1387,6 +1389,7 @@ void Director::NewFrame(Guest& guest, std::uint64_t now_ms) {
             FoeBodies::Apply(form_foe_[n].load(std::memory_order_relaxed), pvp_actors[n], pvp_parked[n], pvp_aim[n]);
         if (swap.parked != 0) park_body(static_cast<std::uint8_t>(n), swap.parked);
     }
+    NoCopyFrame(live, now_ms);  // row 469
     for (std::size_t n = 0; n < pvp_actors.size(); ++n) live_pvp_actor_[n].store(pvp_actors[n], std::memory_order_relaxed);
     for (std::size_t n = 0; n < pvp_parked.size(); ++n) live_pvp_parked_[n].store(pvp_parked[n], std::memory_order_relaxed);
     for (std::size_t n = 0; n < pvp_aim.size(); ++n) live_pvp_aim_[n].store(pvp_aim[n], std::memory_order_relaxed);
@@ -1423,6 +1426,80 @@ void Director::NewFrame(Guest& guest, std::uint64_t now_ms) {
     Status(guest, now_ms);
 }
 
+// Row 469 step 7 (SetCreatesHeld): string literals only, so a reader never sees a freed text.
+namespace {
+std::atomic<bool> g_creates_held{false};
+std::atomic<const char*> g_creates_held_why{""};
+std::atomic<const char*> g_creates_held_prefix{"Coop"};
+}  // namespace
+
+void SetCreatesHeld(bool held, const char* why, const char* prefix) {
+    g_creates_held_why.store(held && why != nullptr ? why : "", std::memory_order_relaxed);
+    g_creates_held_prefix.store(prefix != nullptr ? prefix : "Coop", std::memory_order_relaxed);
+    g_creates_held.store(held, std::memory_order_relaxed);
+}
+
+bool CreatesHeld() {
+    return g_creates_held.load(std::memory_order_relaxed);
+}
+
+const char* CreatesHeldWhy() {
+    return CreatesHeld() ? g_creates_held_why.load(std::memory_order_relaxed) : "";
+}
+
+bool CreateHeld(std::string_view actor) {
+    if (!CreatesHeld()) return false;
+    const std::string_view prefix = g_creates_held_prefix.load(std::memory_order_relaxed);
+    return actor.substr(0, prefix.size()) == prefix;
+}
+
+// Row 469 (NoCopyMask): run at the end of each calc frame with that frame's LiveMask. A player wanted shown here whose
+// copy is not live is marked once the game refused it kRefusedFast times in a row or kNoCopyMs went by; a pending
+// create shorter than that stays unmarked (row 352: no tag over nothing while the copy is still coming).
+void Director::NoCopyFrame(std::uint32_t live, std::uint64_t now_ms) {
+    std::uint32_t wanted = 0;
+    std::uint32_t held = 0;  // (step 8: their wanted body is one the module holds now)
+    if (input_.main_base != 0 && !input_.scene.empty()) {
+        for (const auto& t : input_.targets) {
+            if (t.number >= 32 || !TargetDrawn(t)) continue;
+            wanted |= 1u << t.number;
+            if (CreateHeld(t.actor)) held |= 1u << t.number;
+        }
+    }
+    // (the line is the players' Director's only: the fairies' Director keeps its own mask, never read, unsaid)
+    const void* main = g_main_director.load(std::memory_order_relaxed);
+    const bool says = log_ && (main == nullptr || main == this);
+    const std::uint32_t before = no_copy_mask_.load(std::memory_order_relaxed);
+    std::uint32_t mask = 0;
+    for (std::size_t n = 0; n < 32; ++n) {
+        const std::uint32_t bit = 1u << n;
+        if ((wanted & bit) == 0) {
+            not_live_since_ms_[n] = 0;
+            refused_streak_[n] = 0;  // they left (or are hidden): a new count when they come back
+            continue;
+        }
+        if ((live & bit) != 0) {
+            not_live_since_ms_[n] = 0;
+            continue;
+        }
+        if (not_live_since_ms_[n] == 0) not_live_since_ms_[n] = now_ms == 0 ? 1 : now_ms;
+        // (step 8: while the module holds their body, at once: no 3 refusals, no 15 s)
+        const bool holding = (held & bit) != 0;
+        const bool refused = refused_streak_[n] >= kRefusedFast;
+        const bool waited = now_ms >= not_live_since_ms_[n] && now_ms - not_live_since_ms_[n] >= kNoCopyMs;
+        if (!holding && !refused && !waited) continue;
+        mask |= bit;
+        if ((before & bit) == 0 && says) {
+            log_("coop: P" + std::to_string(n) + ": no copy here (" +
+                 (holding   ? std::string("bodies held: ") + CreatesHeldWhy()
+                  : refused ? "refused " + std::to_string(refused_streak_[n]) + "x"
+                            : std::string("not live 15 s")) +
+                 "): shown by name tag and fairy");
+        }
+    }
+    no_copy_mask_.store(mask, std::memory_order_relaxed);
+}
+
 void Director::Finish(Guest& guest, std::uint64_t result, std::uint64_t now_ms) {
     if (pending_ == Pending::own_state) {
         // Its own clock: the hook's reader compares it with its own (coop_puppet_own.h).
@@ -1452,6 +1529,7 @@ void Director::Finish(Guest& guest, std::uint64_t result, std::uint64_t now_ms) 
             Hex(result & 0xffffffff) + "), handle slot " + Hex(slot.handle));
         if ((result & 0xffffffff) != 0) {
             slot.refused = 0;
+            if (slot.number < refused_streak_.size()) refused_streak_[slot.number] = 0;  // row 469
             break;
         }
         // Refused (seen right after a load deleted the puppet, while the old
@@ -1461,7 +1539,16 @@ void Director::Finish(Guest& guest, std::uint64_t result, std::uint64_t now_ms) 
         if (std::uint64_t queued = 0; ReadValue(guest, slot.handle, queued) && queued != 0) {
             break;
         }
+        // Row 469 step 7: our own hold answered (the module's Refused, set held in the same call): not the game's
+        // refusal, so no count, no fallback, no 'game does not know' line; asked again when the hold ends.
+        if (CreateHeld(slot.actor_name)) {
+            slot.phase = Phase::idle;
+            slot.retry_ms = now_ms;
+            break;
+        }
         ++slot.refused;
+        // Row 469: the same count per player number, which the tunic / native fallbacks below do not zero (NoCopyMask).
+        if (slot.number < refused_streak_.size()) ++refused_streak_[slot.number];
         slot.phase = Phase::idle;
         // A tunic actor the game keeps refusing is not in its ActorInfo: an
         // older puppet pack without the colours (Hookshot proof 3: the pairs
@@ -1802,6 +1889,16 @@ std::optional<Call> Director::Next(Slot& slot, Guest& guest, std::uint64_t now_m
                     slot.wait_said = true;
                     Say("P" + std::to_string(slot.number) + ": waiting for the game to draw");
                 }
+                return std::nullopt;
+            }
+            // Row 469 step 7: a body the module holds (SetCreatesHeld) is not asked for at all; asked at once when
+            // the hold ends (retry_ms stays due). Said once a run.
+            if (CreateHeld(t->actor)) {
+                if (!held_said_) {
+                    held_said_ = true;
+                    Say(std::string("bodies held (") + CreatesHeldWhy() + "): players shown by name tag and fairy");
+                }
+                slot.retry_ms = now_ms;
                 return std::nullopt;
             }
             auto c = Create(slot, *t, guest);
@@ -6464,7 +6561,7 @@ Input Planner::Plan(std::uint64_t main_base, const std::optional<std::string>& s
         t.actor = ActorFor(r.adult, t.color, r.character, r.tunic_copy, native_ok, pvp);
         if (CoopNativePlayer::IsPlayerActor(t.actor)) {
             t.native_parked = !native;  // the real Player kept, parked; their donor shows it
-            t.donor = ActorFor(r.adult, t.color, r.character, r.tunic_copy, false);  // row 11 looks
+            t.donor = ActorFor(r.adult, t.color, r.character, r.tunic_copy, false, pvp);  // row 11 looks (row 469: its _Pvp twin's fails)
             t.look_key = LookKey(r);
         }
         // The copy's twins, in this order: its PvP copy, then a dropped lift's no-lift twin or the carry twin.
@@ -7117,8 +7214,13 @@ std::string Planner::ActorFor(bool adult, std::optional<std::uint32_t> color, st
                        std::find(settings_.quiet_scenes.begin(), settings_.quiet_scenes.end(), scene_) !=
                            settings_.quiet_scenes.end();
     // Row 11: the real Player only where guards cannot see it (a real Player is never a quiet copy).
-    const auto works = [this](const std::string& name) {
-        return std::find(failed_tunics_.begin(), failed_tunics_.end(), name) == failed_tunics_.end();
+    // Row 469 step 9: with PvP on for them (`pvp`) the copy really made is the name's _Pvp twin (Plan's twins), and
+    // that is the name a refusal puts on the failed list (Director::TunicFails): either failing falls back.
+    const auto works = [this, pvp](const std::string& name) {
+        const auto failed = [this](const std::string& n) {
+            return std::find(failed_tunics_.begin(), failed_tunics_.end(), n) != failed_tunics_.end();
+        };
+        return !failed(name) && !(pvp && failed(CoopPvpNative::PvpActor(name)));
     };
     if (settings_.native_player && native && !quiet) {
         if (character == 0) {
@@ -7835,6 +7937,10 @@ std::vector<GamePlace> GamePlaces() {
 
 std::uint32_t LivePuppets() {
     return g_configured && g_director ? g_director->LiveMask() : 0;
+}
+
+std::uint32_t NoCopyPuppets() {
+    return g_configured && g_director ? g_director->NoCopyMask() : 0;
 }
 
 bool PuppetsOn() {

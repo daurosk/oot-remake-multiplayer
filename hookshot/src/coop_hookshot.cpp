@@ -331,6 +331,28 @@ bool PerceivedSafe() {
     return CoopNullPage::Armable(Env("HOS_COOP_NULL_READS"), CoopNullPage::Query());
 }
 
+// Row 469 (design-fix-469 step 7): a run-long refusal of every Link puppet (null reads not armable, no puppet guard),
+// set by Refused() below on the first create it stops; a string literal, nullptr while none.
+std::atomic<const char*> g_run_hold{nullptr};
+
+// Row 469 step 7: each calc frame, before the Director runs: tell it which bodies Refused() would stop now, so it asks
+// for none of them (no refusal counted as the game's, no colour/carry fallback, no 'game does not know' line) and shows
+// those players by name tag and fairy at once (CoopPuppet::NoCopyMask).
+void HoldBodies() {
+    if (const CoopRando::Rando* r = CoopModsRuntime::Rando(); r != nullptr && r->HoldPack()) {
+        CoopPuppet::SetCreatesHeld(true,
+                                   r->RowsMissing() ? "the game's actor table comes from a mod without the puppet "
+                                                      "pack's rows"
+                                                    : "the randomizer seed's size table is being checked or was made "
+                                                      "again: restart the game",
+                                   "Coop");
+    } else if (const char* run = g_run_hold.load(std::memory_order_relaxed); run != nullptr) {
+        CoopPuppet::SetCreatesHeld(true, run, "CoopPuppet_");
+    } else {
+        CoopPuppet::SetCreatesHeld(false);
+    }
+}
+
 // coop_hookshot.h AllowLinkPuppets / RefuseCreate: without patch 0002 a Link-model puppet crashes Hookshot's game.
 bool Refused(const CoopPuppet::Call& c) {
     static const bool allow = [] {
@@ -370,8 +392,13 @@ bool Refused(const CoopPuppet::Call& c) {
         }
     }
     if (!CoopHookshot::RefuseCreate(actor, allow)) {
-        return !ArmNullPage(actor);
+        if (ArmNullPage(actor)) return false;
+        g_run_hold.store("null-pointer reads cannot give 0 in this longshot.exe", std::memory_order_relaxed);
+        HoldBodies();  // (row 469: held before the Director reads this answer)
+        return true;
     }
+    g_run_hold.store("this longshot.exe has no puppet guard", std::memory_order_relaxed);
+    HoldBodies();
     static bool said = false;
     if (!said) {
         said = true;
@@ -1021,6 +1048,7 @@ void NativeTags(void* ctx) {
 
 void RunCalls(void* ctx) {
     BridgeGuest guest;
+    HoldBodies();  // row 469
     CoopCallers::RunFrame(guest, SteadyMs(), CoopSvc::kCallsPerFrame, [ctx, &guest](const CoopPuppet::Call& c) {
         if (Refused(c)) {
             return std::optional<std::uint64_t>(0);  // as the game refusing it: asked again later

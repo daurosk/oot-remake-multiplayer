@@ -739,6 +739,14 @@ public:
     // shown or held (not parked for a hide), as of the last calc frame. The
     // fairies follow it, so a Navi never shows without her puppet (issue 145).
     std::uint32_t LiveMask() const { return live_mask_.load(std::memory_order_relaxed); }
+    // Any thread (row 469): bit n set while player n is wanted shown here (a target in our scene, not hidden), their
+    // LiveMask bit is clear, and their copy will not come: the game refused it kRefusedFast times in a row (a streak
+    // only a made create or their leaving ends: the tunic/native fallbacks do not), or they have been wanted and not
+    // live for kNoCopyMs (a create timeout + a retry, a randomizer hold, any failure not counted as a refusal). Their
+    // name tag, marker and Navi then show at their network place (scene.hpp marker_shown) instead of nothing.
+    std::uint32_t NoCopyMask() const { return no_copy_mask_.load(std::memory_order_relaxed); }
+    // Row 469: wanted and not live this long = no copy here (10 s create timeout + one 5 s retry).
+    static constexpr std::uint64_t kNoCopyMs = 15000;
     // Any thread (native puppets phase 4, coop_pvp_native.h): player `number`'s copy actor while it is a live,
     // present `_Pvp` actor in this scene, as of the last calc frame; 0 otherwise (a plain copy, none, a load).
     // rc17 (native-pvp-0130): the body SHOWN for that player: their real Player's PvP twin while it is shown, its
@@ -1505,6 +1513,13 @@ private:
     std::size_t first_slot_ = 0;  // where this frame's Step starts (round robin)
     std::uint64_t frames_ = 0;
     std::atomic<std::uint32_t> live_mask_{0};  // LiveMask(); written by the calc thread
+    // Row 469: NoCopyMask() (calc thread writes); per player number, since when they are wanted and not live (0: not
+    // so), their creates refused in a row (reset only by a made create or their leaving) and whether the line was said.
+    void NoCopyFrame(std::uint32_t live, std::uint64_t now_ms);
+    std::atomic<std::uint32_t> no_copy_mask_{0};
+    bool held_said_ = false;  // the 'bodies held' line said (once a run)
+    std::array<std::uint64_t, 32> not_live_since_ms_{};
+    std::array<int, 32> refused_streak_{};
     std::array<std::atomic<std::uint64_t>, coop::protocol::kMaxPlayers + 1> native_dressed_{};  // SetNativeDressed
     std::array<std::atomic<std::uint32_t>, coop::protocol::kMaxPlayers + 1> native_undressed_{};  // SetNativeUndressed
     std::array<std::atomic<std::uint64_t>, coop::protocol::kMaxPlayers + 1> live_pvp_actor_{};  // LivePvpActor()
@@ -2015,6 +2030,19 @@ void NativeDressed(std::uint8_t number, std::uint64_t actor);
 void NativeUndressed(std::uint8_t number, std::uint32_t handles);
 // Any thread: TheDirector's LiveMask(), 0 while the puppets are off.
 std::uint32_t LivePuppets();
+// Any thread (row 469): TheDirector's NoCopyMask(), 0 while the puppets are off.
+std::uint32_t NoCopyPuppets();
+// Any thread (row 469, design-fix-469 step 7): the module holds every create of an actor whose name starts with
+// `prefix` for now (a randomizer seed's size-table hold, coop_rando HoldPack: "Coop"; null reads not armable or no
+// puppet guard in this longshot.exe: "CoopPuppet_"). While held the Director asks for no such body at all (no create,
+// no refusal counted, no TunicFails / CarryFails / NativeFails, no "game does not know" line) and every wanted player
+// not live is a no-copy bit at once (NoCopyMask). Cleared (held false): those creates start at once. `why` and
+// `prefix`: string literals only.
+void SetCreatesHeld(bool held, const char* why = "", const char* prefix = "Coop");
+// Any thread: whether a create of `actor` is held now (SetCreatesHeld), and why ("" when not held).
+bool CreateHeld(std::string_view actor);
+bool CreatesHeld();
+const char* CreatesHeldWhy();
 // Any thread: whether this game makes copies of the other players at all (the puppets are configured): LivePuppets'
 // 0 then means 'no copy live', not 'no copies' (row 352: the name tags follow the live bits only then).
 bool PuppetsOn();

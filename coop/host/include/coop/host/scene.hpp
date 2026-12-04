@@ -132,8 +132,12 @@ inline Visibility visibility(const std::optional<std::string_view>& local_scene,
 // still being made, refused, timed out or deleted shows no tag over nothing (rc8 tour: 'B' over the Kakariko gate for
 // the 10 s a real Player's create took and then timed out). Without copies the marker is the only sign of a player and
 // stays. Their Navi follows the same live bit (CoopFairy::Follower).
-inline bool marker_shown(Visibility v, bool copies_on, bool copy_live) {
-  return v != Visibility::hide && (!copies_on || copy_live);
+// Row 469: `no_copy` (CoopPuppet::NoCopyPuppets): their copy will not come here (refused kRefusedFast times in a row,
+// or wanted and not live for 15 s: a randomizer hold, a pack row the game lacks, creates that time out). Then the tag,
+// marker and Navi show at their network place, as with no copies, so a player is never invisible here; a short pending
+// create still shows nothing (row 352).
+inline bool marker_shown(Visibility v, bool copies_on, bool copy_live, bool no_copy = false) {
+  return v != Visibility::hide && (!copies_on || copy_live || no_copy);
 }
 
 // Whether a remote player's voice is heard here (docs/voice.md, "Playback"; tracker row 155): only the place counts,

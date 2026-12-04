@@ -271,6 +271,22 @@ TEST_CASE("row 352: a marker and name tag stand for a live copy when this game m
   CHECK(marker_shown(Visibility::hold, false, false));
 }
 
+TEST_CASE("row 469: a player whose copy will not come here keeps the marker and name tag") {
+  using coop::host::Visibility;
+  using coop::host::marker_shown;
+  // The pack is on, the copy is not live and will not come (refused 3x / not live 15 s): tag + marker at their place.
+  CHECK(marker_shown(Visibility::show, true, false, true));
+  CHECK(marker_shown(Visibility::hold, true, false, true));
+  CHECK(marker_shown(Visibility::ride, true, false, true));
+  // Another scene or our cutscene: still never.
+  CHECK_FALSE(marker_shown(Visibility::hide, true, false, true));
+  CHECK_FALSE(marker_shown(Visibility::hide, true, true, true));
+  // Row 352 kept: a copy still coming (no_copy clear) shows no tag over nothing.
+  CHECK_FALSE(marker_shown(Visibility::show, true, false, false));
+  CHECK_FALSE(marker_shown(Visibility::show, true, false));
+  CHECK_FALSE(marker_shown(Visibility::hold, true, false, false));
+}
+
 TEST_CASE("row 352: the marker rule on the visibility of another scene and of ours") {
   // B fell into the well (BottomOfTheWell) while A stands in Kakariko: hide, whatever the live bit says (a copy
   // still being deleted).

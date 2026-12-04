@@ -1,0 +1,287 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: coop-fetch <coop-fetch@localhost>
+Date: Fri, 4 Dec 2026 04:30:00 +0000
+Subject: [PATCH] Co-op restart: a kit game restarts through the kit's start
+ file
+
+For oot-remake-multiplayer rows 472 + 473 (reports/design-restart-472.md
+phase 1). The Insert menu's Restart (the Gameplay row and the "Restart
+now" asked when the menu closes) started this executable again with the
+environment of the first start, so none of the kit's start steps ran:
+no update, no game build for a mod switched on the Mods tab, no pack,
+options or problem report. In a game the kit started, relaunch() now
+asks the kit's start file and the launcher runs as at a double-click:
+- Windows: "<kit>\Start Squadala.bat" in a new console (cmd /d /s /c,
+  the kit's folder as the current directory: no path in the line), out
+  of the game's job when allowed, no handles inherited, with the block
+  the game started with plus OOT_COOP_RESTART_OF=<this pid> (start.ps1
+  waits for this process) and without HOS_RESTART_OF and
+  OOT_COOP_RESTART. Then the game exits. A failed start is logged and
+  falls to the restart as before.
+- Linux: start.sh waits for the game and exported
+  OOT_COOP_RESTART_LOOP=1: the game exits with code 75 (its own restart
+  is not run) and start.sh starts itself again.
+host/hos_coop_restart.h (the same file as the module's) says which:
+the kit's start file only with OOT_COOP_KIT_START on, OOT_COOP_KIT a
+folder (Windows: with the .bat in it), Linux: the loop set, and no
+OOT_COOP_LOCAL_HOST (local co-op games on one PC keep the restart as
+before). Every other game (by hand, Nucleus, a test) is unchanged,
+patch 0011's OOT_COOP_RESTART merge included.
+---
+ host/hos_coop_restart.h | 107 ++++++++++++++++++++++++++++++++++++++++
+ host/hos_relaunch.c     |  90 ++++++++++++++++++++++++++++++++-
+ 2 files changed, 195 insertions(+), 2 deletions(-)
+ create mode 100644 host/hos_coop_restart.h
+
+diff --git a/host/hos_coop_restart.h b/host/hos_coop_restart.h
+new file mode 100644
+index 00000000..0fe3e955
+--- /dev/null
++++ b/host/hos_coop_restart.h
+@@ -0,0 +1,107 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later
++   The Insert menu's Restart through the kit's start file (oot-remake-multiplayer rows 472 + 473,
++   reports/design-restart-472.md).
++
++   Hookshot's restart (host/hos_relaunch.c: the Gameplay tab's Restart, the "Restart now" asked when the menu closes)
++   started the game's own executable again with the environment of the first start. Every step of the kit's start
++   (update, the game built with the mods switched on the Mods tab, pack, merge, options, problem report) was skipped.
++   In a game the kit started, relaunch() now asks the kit's start file instead, and the launcher runs as at a
++   double-click:
++     Windows (HOS_COOP_RESTART_KIT_SPAWN): the game starts "<kit>\Start Squadala.bat" in a new console, with the
++       environment block it started with plus HOS_COOP_RESTART_OF_ENV=<its process id> (scripts\start.ps1 waits for
++       that process to end) and without Hookshot's own restart marks, then exits.
++     Linux (HOS_COOP_RESTART_KIT_EXIT): start.sh still waits for the game (it exported HOS_COOP_RESTART_LOOP_ENV=1),
++       so the game exits with HOS_COOP_RESTART_EXIT_CODE and start.sh starts itself again.
++   Every other game (started by hand, Nucleus Co-op, local co-op on one PC, a test without the kit's mark) keeps
++   Hookshot's own restart (HOS_COOP_RESTART_DIRECT).
++
++   The same file is in Hookshot's host/ through our patch 0072 and in our repository (hookshot/src): keep them equal
++   (tests/hookshot/kit_restart_test.cpp checks it). Plain C, header only, no Hookshot or co-op include. */
++#ifndef HOS_COOP_RESTART_H
++#define HOS_COOP_RESTART_H
++#include <stdlib.h>
++#include <string.h>
++#include <wchar.h>
++#include <wctype.h>
++
++#define HOS_COOP_RESTART_DIRECT 0      /* Hookshot's own restart: the executable started again (unchanged) */
++#define HOS_COOP_RESTART_KIT_SPAWN 1   /* Windows: the kit's Start Squadala.bat started, then the game exits */
++#define HOS_COOP_RESTART_KIT_EXIT 2    /* Linux: the game exits with HOS_COOP_RESTART_EXIT_CODE for start.sh */
++
++#define HOS_COOP_RESTART_KIT_START_ENV "OOT_COOP_KIT_START"   /* set by the kit's start file (play.ps1, start.sh) */
++#define HOS_COOP_RESTART_KIT_ENV "OOT_COOP_KIT"               /* the kit's folder (start.ps1, start.sh) */
++#define HOS_COOP_RESTART_LOCAL_HOST_ENV "OOT_COOP_LOCAL_HOST" /* a local co-op game on one PC (local-coop.ps1) */
++#define HOS_COOP_RESTART_LOOP_ENV "OOT_COOP_RESTART_LOOP"     /* Linux: start.sh starts itself again on the exit code */
++#define HOS_COOP_RESTART_OF_ENV "OOT_COOP_RESTART_OF"         /* Windows: the old game's process id, for start.ps1 */
++#define HOS_COOP_RESTART_START_FILE "Start Squadala.bat"      /* Windows: the kit's start file, in the kit's folder */
++#define HOS_COOP_RESTART_EXIT_CODE 75   /* Linux: "start me again" (free in Hookshot: no exit(75) in host/) */
++/* Hookshot's own restart marks, left out of the block the kit's start file gets: the game the launcher starts is a
++   first start (HOS_RESTART_OF would make it wait for a process long gone; OOT_COOP_RESTART would run the in-game merge
++   the launcher has run already, hos_coop_mods.h) */
++#define HOS_COOP_RESTART_DROP_1 L"HOS_RESTART_OF"
++#define HOS_COOP_RESTART_DROP_2 L"OOT_COOP_RESTART"
++
++static inline int hos_coop_restart_env_on(const char *v) { return v && v[0] && !(v[0] == '0' && !v[1]); }
++
++/* Which restart this game makes. kit_start, kit_dir, local_host, loop: those variables' values (NULL: not set);
++   start_file_exists: Windows: <kit_dir>\Start Squadala.bat is a file; Linux: kit_dir is a folder; windows: 1 on Windows.
++   The kit's start file only when ALL hold: the kit started the game, names its folder, the start file is there (Windows)
++   or start.sh waits to start itself again (Linux), and the game is not a local co-op game on one PC. */
++static inline int hos_coop_restart_how(const char *kit_start, const char *kit_dir, const char *local_host,
++                                       const char *loop, int start_file_exists, int windows) {
++    if (!hos_coop_restart_env_on(kit_start) || !kit_dir || !kit_dir[0] || !start_file_exists) return HOS_COOP_RESTART_DIRECT;
++    if (local_host && local_host[0]) return HOS_COOP_RESTART_DIRECT;
++    if (windows) return HOS_COOP_RESTART_KIT_SPAWN;
++    return hos_coop_restart_env_on(loop) ? HOS_COOP_RESTART_KIT_EXIT : HOS_COOP_RESTART_DIRECT;
++}
++
++/* Two names of an environment block, each ended by '=' or a NUL, as Windows compares them (case left out) */
++static inline int hos_coop_restart_name_cmp(const wchar_t *a, const wchar_t *b) {
++    for (;; a++, b++) {
++        const wint_t x = *a == L'=' ? 0 : towupper((wint_t)*a), y = *b == L'=' ? 0 : towupper((wint_t)*b);
++        if (x != y || !x) return x < y ? -1 : x > y;
++    }
++}
++
++/* Windows: the block the kit's start file is given: start_env (the block the game started with, strings ended by a NUL
++   each and the block by one more) without HOS_COOP_RESTART_DROP_1/2 and any old HOS_COOP_RESTART_OF_ENV, with
++   HOS_COOP_RESTART_OF_ENV=<pid> put in at its place by name (as Windows keeps a block). A new block (malloc), or NULL */
++static inline wchar_t *hos_coop_restart_env_block(const wchar_t *start_env, unsigned long pid) {
++    static const wchar_t of[] = L"OOT_COOP_RESTART_OF";
++    wchar_t value[24];
++    {   /* (the id in decimal, without swprintf: MinGW's and MSVC's disagree on its arguments) */
++        wchar_t rev[24];
++        int n = 0;
++        do rev[n++] = (wchar_t)(L'0' + pid % 10), pid /= 10; while (pid && n < 23);
++        for (int i = 0; i < n; i++) value[i] = rev[n - 1 - i];
++        value[n] = 0;
++    }
++    size_t total = 0;
++    for (const wchar_t *e = start_env; e && *e; e += wcslen(e) + 1) total += wcslen(e) + 1;
++    const size_t on = wcslen(of), vn = wcslen(value), add = on + 1 + vn + 1;
++    wchar_t *out = (wchar_t *)malloc((total + add + 1) * sizeof *out), *o = out;
++    if (!out) return NULL;
++    int put = 0;
++    for (const wchar_t *e = start_env; e && *e; e += wcslen(e) + 1) {
++        const int skip = *e != L'=' && (!hos_coop_restart_name_cmp(e, HOS_COOP_RESTART_DROP_1) ||
++                                        !hos_coop_restart_name_cmp(e, HOS_COOP_RESTART_DROP_2));
++        const int c = *e == L'=' ? -1 : hos_coop_restart_name_cmp(e, of);   /* (=C: and the like stay first) */
++        if (!put && c >= 0) {
++            memcpy(o, of, on * sizeof *o), o[on] = L'=', memcpy(o + on + 1, value, (vn + 1) * sizeof *o);
++            o += add;
++            put = 1;
++        }
++        if (skip || c == 0) continue;
++        const size_t n = wcslen(e) + 1;
++        memcpy(o, e, n * sizeof *o);
++        o += n;
++    }
++    if (!put) {
++        memcpy(o, of, on * sizeof *o), o[on] = L'=', memcpy(o + on + 1, value, (vn + 1) * sizeof *o);
++        o += add;
++    }
++    *o = 0;
++    return out;
++}
++
++#endif
+diff --git a/host/hos_relaunch.c b/host/hos_relaunch.c
+index 079d5861..e989ee35 100644
+--- a/host/hos_relaunch.c
++++ b/host/hos_relaunch.c
+@@ -10,15 +10,22 @@
+      the same folder, with the environment this one started with (kept by hos_relaunch_keep_env before longshot_env.txt
+      was read: the file's lines are read again, and its edits since are taken, not left out as the environment's own),
+      and the standard handles it was started with when it was given a stderr (a run's log.txt), inherited alone;
+-     then this one exits. */
++     then this one exits.
++   (co-op, patch 0072, oot-remake-multiplayer rows 472 + 473) A game the kit's start file started asks that file instead,
++   so every step of the kit's start runs as at a double-click (update, the game built with the mods switched on the Mods
++   tab, pack, merge, options, problem report): Windows starts "<kit>\Start Squadala.bat" in a new console and exits;
++   Linux exits with HOS_COOP_RESTART_EXIT_CODE, on which start.sh (still waiting for the game) starts itself again.
++   hos_coop_restart.h says which; every other game restarts as above. */
+ #include "hos.h"
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #include <windows.h>
+ #include "hos_relaunch.h"
++#include "hos_coop_restart.h"
+ 
+ static volatile LONG relaunch_asked;
++static int relaunch_exit_code;   /* (co-op, patch 0072: the exit code after the close; Linux's kit restart sets it) */
+ 
+ void hos_relaunch_ask(void) { InterlockedExchange(&relaunch_asked, 1); }
+ 
+@@ -45,7 +52,72 @@ void hos_relaunch_keep_env(void) {
+     FreeEnvironmentStringsW(b);
+ }
+ 
++/* (co-op, patch 0072) The kit's start file started in a new console, with the environment the game started with plus
++   OOT_COOP_RESTART_OF=<this process> (scripts\start.ps1 waits for this process to end before its start lock) and without
++   Hookshot's own restart marks. No path in the command line (the kit's folder is the current directory): a ' or & in it
++   cannot break the line. 1 when started; 0: Hookshot's own restart (not a kit game, or the start failed: logged) */
++static int relaunch_kit(void) {
++    wchar_t kit[MAX_PATH * 4], bat[MAX_PATH * 4 + 64];
++    const DWORD kn = GetEnvironmentVariableW(L"" HOS_COOP_RESTART_KIT_ENV, kit, MAX_PATH * 4);
++    int file = 0;
++    if (kn && kn < MAX_PATH * 4) {
++        wcscpy(bat, kit);
++        if (bat[kn - 1] != L'\\' && bat[kn - 1] != L'/') wcscat(bat, L"\\");
++        wcscat(bat, L"" HOS_COOP_RESTART_START_FILE);
++        const DWORD a = GetFileAttributesW(bat);
++        file = a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
++    }
++    const char *kit_start = getenv(HOS_COOP_RESTART_KIT_START_ENV);
++    char kit8[MAX_PATH * 4 * 3];
++    if (!kn || kn >= MAX_PATH * 4 || !WideCharToMultiByte(CP_UTF8, 0, kit, -1, kit8, (int)sizeof kit8, NULL, NULL)) kit8[0] = 0;
++    const int how = hos_coop_restart_how(kit_start, kn && kn < MAX_PATH * 4 ? kit8 : NULL,
++                                         getenv(HOS_COOP_RESTART_LOCAL_HOST_ENV), NULL, file, 1);
++    if (how != HOS_COOP_RESTART_KIT_SPAWN) {
++        if (hos_coop_restart_env_on(kit_start) && kit8[0] && !file)
++            hos_log("restart: the kit's start file is not in %s (moved or renamed): the game starts again by itself", kit8);
++        return 0;
++    }
++    wchar_t *own = NULL;
++    const wchar_t *from = start_env;
++    if (!from) from = own = GetEnvironmentStringsW();
++    wchar_t *env = from ? hos_coop_restart_env_block(from, (unsigned long)GetCurrentProcessId()) : NULL;
++    if (own) FreeEnvironmentStringsW(own);
++    if (!env) {
++        hos_log("restart: out of memory for the kit's start file: the game starts again by itself");
++        return 0;
++    }
++    wchar_t comspec[MAX_PATH * 2];
++    const DWORD cn = GetEnvironmentVariableW(L"ComSpec", comspec, MAX_PATH * 2);
++    if (!cn || cn >= MAX_PATH * 2) {
++        const UINT sn = GetSystemDirectoryW(comspec, MAX_PATH);
++        if (!sn || sn >= MAX_PATH) wcscpy(comspec, L"C:\\Windows\\System32");
++        wcscat(comspec, L"\\cmd.exe");
++    }
++    wchar_t cmd[] = L"cmd.exe /d /s /c \"\"" HOS_COOP_RESTART_START_FILE "\"\"";   /* (CreateProcessW may write into it) */
++    STARTUPINFOW si;
++    PROCESS_INFORMATION pi;
++    memset(&si, 0, sizeof si);
++    si.cb = sizeof si;
++    const DWORD flags = CREATE_NEW_CONSOLE | CREATE_UNICODE_ENVIRONMENT;
++    /* (out of the game's job first, as coop_local_start_os.cpp: the launcher outlives the game; inside it when refused) */
++    BOOL ok = CreateProcessW(comspec, cmd, NULL, NULL, FALSE, flags | CREATE_BREAKAWAY_FROM_JOB, env, kit, &si, &pi);
++    if (!ok) ok = CreateProcessW(comspec, cmd, NULL, NULL, FALSE, flags, env, kit, &si, &pi);
++    const DWORD error = ok ? 0 : GetLastError();
++    free(env);
++    if (!ok) {
++        hos_log("restart: the kit's start file could not be started (error %lu): the game starts again by itself",
++                (unsigned long)error);
++        return 0;
++    }
++    CloseHandle(pi.hThread);
++    CloseHandle(pi.hProcess);
++    hos_log("restart: through the kit's start file (%s)", kit8);
++    hos_log_flush();
++    return 1;
++}
++
+ static void relaunch(void) {
++    if (relaunch_kit()) return;
+     wchar_t exe[MAX_PATH * 4];
+     const DWORD n = GetModuleFileNameW(NULL, exe, MAX_PATH * 4);
+     if (!n || n >= MAX_PATH * 4) {
+@@ -140,6 +212,7 @@ static void relaunch(void) {
+ #else
+ #include <dirent.h>
+ #include <fcntl.h>
++#include <sys/stat.h>
+ #include <unistd.h>
+ 
+ extern char **environ;
+@@ -154,6 +227,19 @@ void hos_relaunch_keep_env(void) {
+ }
+ 
+ static void relaunch(void) {
++    {   /* (co-op, patch 0072) start.sh waits for the game and starts itself again on this exit code (it exported
++           OOT_COOP_RESTART_LOOP=1): every step of the kit's start runs again, the start lock taken anew */
++        const char *kit = getenv(HOS_COOP_RESTART_KIT_ENV);
++        struct stat st;
++        const int dir = kit && kit[0] && !stat(kit, &st) && S_ISDIR(st.st_mode);
++        if (hos_coop_restart_how(getenv(HOS_COOP_RESTART_KIT_START_ENV), kit, getenv(HOS_COOP_RESTART_LOCAL_HOST_ENV),
++                                 getenv(HOS_COOP_RESTART_LOOP_ENV), dir, 0) == HOS_COOP_RESTART_KIT_EXIT) {
++            hos_log("restart: the kit's start file starts the game again (exit code %d)", HOS_COOP_RESTART_EXIT_CODE);
++            hos_log_flush();
++            relaunch_exit_code = HOS_COOP_RESTART_EXIT_CODE;
++            return;
++        }
++    }
+     HosRelaunch r;
+     if (!hos_relaunch_command("/proc/self/cmdline", "/proc/self/environ", &r)) {
+         hos_log("restart: this process's command was not found: the game only exits");
+@@ -226,5 +312,5 @@ void hos_window_closed_exit(void) {
+     hos_log(again ? "display: window closed for a restart (the Insert menu's Restart now)" : "display: window closed, exiting");
+     hos_close_finish();
+     if (again) relaunch();
+-    ExitProcess(0);
++    ExitProcess((UINT)relaunch_exit_code);
+ }
+-- 
+2.56.0.windows.4
+

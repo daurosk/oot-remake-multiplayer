@@ -22,6 +22,20 @@ set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 no_update=0 pack_only=0 build_args=()
+# A restart from the game's menu (rows 472 + 473, reports/design-restart-472.md; the game's host/hos_relaunch.c, patch
+# 0072): the game exits with restart_code and this script starts itself again with its own arguments, without the
+# one-time ones (a game file, a rebuild, the pack, logs, problem-report answers, the check, and --no-update: a restart
+# looks for an update as a start does).
+restart_code=75   # (hookshot/src/hos_coop_restart.h HOS_COOP_RESTART_EXIT_CODE)
+restart_args=() skip_next=0
+for a in "$@"; do
+    if ((skip_next)); then skip_next=0; continue; fi
+    case $a in
+        --game | --exefs | --problem-reports) skip_next=1 ;;
+        --rebuild | --pack | --logs | --check-only | --no-update) ;;
+        *) restart_args+=("$a") ;;
+    esac
+done
 while (($#)); do
     case $1 in
         --no-update) no_update=1 ;;
@@ -242,9 +256,12 @@ export HOS_WINDOW_TITLE=$title HOS_WM_CLASS=squadala
 [[ -f $DATA/squadala-icon.png ]] && cp -f -- "$DATA/squadala-icon.png" "$GAME/longshot.png" 2>/dev/null || true
 kit_steam_input_hint   # (player report 202: a Steam Controller outside Steam; a warning only)
 export OOT_COOP_KIT_START=1   # the marker the co-op module looks for (a game started by hand says to use start-squadala.sh)
+export OOT_COOP_RESTART_LOOP=1   # (the game's menu Restart exits with restart_code: this script starts itself again)
 cd "$GAME"
 # Not exec'd: once the game closes (a crash too), its problems are sent when the player said yes (problem_report.py
 # after-game-bg starts it on its own and returns at once; nothing waits for the upload).
+# 9>&-: the game and everything after it get no copy of the start lock's file (fd 9): a background report still running
+# after a restart from the game's menu would hold the lock, and the start after it would say "starting already".
 code=0
 # (the game's output log, appended each start: over 20 MB it becomes game-output.1.log, so --logs stays quick)
 if [[ -f $LOGS/game-output.log ]] && (($(stat -c %s -- "$LOGS/game-output.log" 2>/dev/null || echo 0) > 20971520)); then
@@ -257,15 +274,23 @@ if kit_tty; then
     # warn-nopipe: a log that cannot be written (a full disk) never stops the game's own output.
     if [[ -w $LOGS ]] && tee --output-error=warn-nopipe </dev/null >/dev/null 2>&1; then
         say "--- $(date '+%Y-%m-%d %H:%M:%S') the game, from a terminal" >>"$LOGS/game-output.log"
-        ./longshot > >(tee -i --output-error=warn-nopipe -a "$LOGS/game-output.log") 2>&1 || code=$?
+        ./longshot > >(exec 9>&-; tee -i --output-error=warn-nopipe -a "$LOGS/game-output.log") 2>&1 9>&- || code=$?
         wait "$!" 2>/dev/null || true   # (the copy's last lines before the problem report and the exit)
     else
-        ./longshot || code=$?
+        ./longshot 9>&- || code=$?
     fi
 else
-    ./longshot >>"$LOGS/game-output.log" 2>&1 || code=$?
+    ./longshot >>"$LOGS/game-output.log" 2>&1 9>&- || code=$?
 fi
 if [[ -n $py && -f $KIT/scripts/problem_report.py ]] && grep -qs '"send": "on"' "$LOGS/problem-send.json"; then
-    "$py" -I -B "$KIT/scripts/problem_report.py" --kit "$KIT" after-game-bg >/dev/null 2>&1 || true
+    "$py" -I -B "$KIT/scripts/problem_report.py" --kit "$KIT" after-game-bg >/dev/null 2>&1 9>&- || true
+fi
+if ((code == restart_code)); then
+    say "The game's menu asked for a restart: start-squadala.sh starts again${restart_args[*]:+ (${restart_args[*]})}."
+    # (the lock let go and its file closed, so the start below takes it anew as at any start)
+    if command -v flock >/dev/null 2>&1; then flock -u 9 2>/dev/null || true; fi
+    exec 9>&-
+    cd "$KIT"
+    exec bash "$KIT/start-squadala.sh" "${restart_args[@]}"
 fi
 exit "$code"

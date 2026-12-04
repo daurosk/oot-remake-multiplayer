@@ -1025,6 +1025,54 @@ EOF
          [ -n "$m3" ] && [ -n "$m4" ] && [ -n "$g" ] && [ "$m3" -lt "$t" ] && [ "$t" -lt "$m4" ] && [ "$m4" -lt "$g" ]' _ "$log" "$tmp/start265.txt"
     rm -rf "$D/game/mods/contents/0400486024DEC000/coop-puppet/_coop-menus"
     rm -f "$D/tools/puppet_pack/self_tunic.py" "$D/tools/puppet_pack/merge_tables.py"
+    # Rows 472 + 473 (design-restart-472 phase 2): the game's menu Restart exits with code 75 (hos_coop_restart.h) and
+    # start.sh starts itself again, as a start does: without the one-time arguments, the start lock taken again although
+    # the after-game problem report (a stand-in that leaves a child running past the restart) is still there, and the
+    # game never holding the lock's file. The stand-in game exits 75 once, then 0.
+    check 'restart: start.sh'"'"'s restart code is hos_coop_restart.h'"'"'s' bash -c \
+        'grep -q "^#define HOS_COOP_RESTART_EXIT_CODE 75 " "$1" && grep -q "^restart_code=75 " "$2"' _ \
+        "$repo/hookshot/src/hos_coop_restart.h" "$src/scripts/start.sh"
+    mv "$D/game/longshot" "$tmp/longshot-before-restart"
+    cat >"$D/game/longshot" <<'EOF'
+#!/bin/sh
+held=no; [ -e /proc/self/fd/9 ] && held=yes
+echo "restart-game loop=${OOT_COOP_RESTART_LOOP-} start=${OOT_COOP_KIT_START-} fd9=$held" >>"$FAKE_LOG"
+[ -e "$FAKE_RESTART_MARK" ] && exit 0
+: >"$FAKE_RESTART_MARK"
+exit 75
+EOF
+    chmod +x "$D/game/longshot"
+    cp "$kit/scripts/problem_report.py" "$tmp/problem_report-before-restart.py"
+    cat >"$kit/scripts/problem_report.py" <<'EOF'
+import os, subprocess, sys
+if "after-game-bg" in sys.argv:
+    held = os.path.exists("/proc/self/fd/9")
+    with open(os.environ["FAKE_LOG"], "a") as f:
+        f.write("restart-report fd9=%s\n" % ("yes" if held else "no"))
+    # (a report still sending when the start runs again: a child that keeps every file this one was given)
+    subprocess.Popen(["sleep", "8"], close_fds=False, pass_fds=(9,) if held else ())
+EOF
+    [ -f "$D/logs/problem-send.json" ] && cp "$D/logs/problem-send.json" "$tmp/problem-send-before-restart.json"
+    printf '{"send": "on"}\n' >"$D/logs/problem-send.json"
+    : >"$log"; rm -f "$tmp/restart-mark"
+    FAKE_RESTART_MARK=$tmp/restart-mark OOT_COOP_NO_UPDATE=1 https_proxy=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 \
+        bash "$kit/start-squadala.sh" --no-update --jobs 2 </dev/null >"$tmp/start-restart.txt" 2>&1; export CODE=$?
+    check 'restart: exit code 75 -> start.sh runs again and the game starts a second time (exit 0 at the end)' bash -c \
+        '[ $CODE -eq 0 ] && [ "$(grep -c "^restart-game " "$1")" = 2 ] && grep -q "asked for a restart" "$2"' _ "$log" "$tmp/start-restart.txt"
+    check 'restart: the game knows start.sh loops (OOT_COOP_RESTART_LOOP=1) and is a kit start' bash -c \
+        '[ "$(grep -c "^restart-game loop=1 start=1 " "$1")" = 2 ]' _ "$log"
+    check 'restart: the game and the after-game report never hold the start lock'"'"'s file (fd 9)' bash -c \
+        '! grep -q "fd9=yes" "$1" && grep -q "^restart-report fd9=no" "$1"' _ "$log"
+    check 'restart: the second start took the lock although the report'"'"'s child still runs (no "starting already")' bash -c \
+        '! grep -q "starting already" "$1"' _ "$tmp/start-restart.txt"
+    check 'restart: the one-time arguments dropped (--no-update: a restart looks for updates), the others kept (--jobs 2)' bash -c \
+        'grep -q "starts again (--jobs 2)\.$" "$1"' _ "$tmp/start-restart.txt"
+    check 'restart: --game, --exefs, --problem-reports (with their values), --rebuild, --pack, --logs, --check-only are one-time' bash -c \
+        'grep -qF -- "--game | --exefs | --problem-reports) skip_next=1 ;;" "$1" && grep -qF -- "--rebuild | --pack | --logs | --check-only | --no-update) ;;" "$1"' _ "$src/scripts/start.sh"
+    rm -f "$D/logs/problem-send.json"
+    [ -f "$tmp/problem-send-before-restart.json" ] && mv -f "$tmp/problem-send-before-restart.json" "$D/logs/problem-send.json"
+    mv -f "$tmp/problem_report-before-restart.py" "$kit/scripts/problem_report.py"
+    mv -f "$tmp/longshot-before-restart" "$D/game/longshot"
     chmod -w "$D"
     if [[ ! -w $D ]]; then
         bash "$kit/start-squadala.sh" --no-update </dev/null >"$tmp/start4.txt" 2>&1

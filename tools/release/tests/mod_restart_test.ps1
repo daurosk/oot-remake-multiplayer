@@ -232,6 +232,64 @@ try {
     Check (@(Get-KitStaleRandoSeeds $exe) -contains 'randomizer-abc') 'seeds: a mod with a table taken out -> stale'
     $kp = [System.IO.File]::ReadAllText((Join-Path $scripts 'kit-paths.ps1'))
     Check ($kp -match "WriteAllText\(\(Join-Path \`$seedDir 'coop-seed-tables.txt'\), \(Get-KitSeedTablesText \`$mods\)\)") 'seeds: a seed built again by the kit gets its content stamp'
+
+    # --- Restart from the game's menu through Start Squadala (rows 472 + 473, design-restart-472 phase 1) ---------
+    $env:OOT_COOP_RESTART_OF = '1234'
+    Check ((Get-KitRestartOf) -eq 1234) 'restart: the old game''s id read from OOT_COOP_RESTART_OF'
+    Check (-not (Test-Path 'env:OOT_COOP_RESTART_OF')) 'restart: OOT_COOP_RESTART_OF taken out (the new game never gets it)'
+    Check ((Get-KitRestartOf) -eq 0) 'restart: a double-click (no variable) -> 0'
+    $env:OOT_COOP_RESTART_OF = '12; calc'
+    Check ((Get-KitRestartOf) -eq 0 -and -not (Test-Path 'env:OOT_COOP_RESTART_OF')) 'restart: not a number -> 0, taken out too'
+    Check (Wait-KitProcessGone 0 1) 'restart: no old game -> nothing waited for'
+    $ps = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+    $gone = Start-Process -FilePath $ps -ArgumentList '-NoProfile', '-Command', 'exit 0' -WindowStyle Hidden -PassThru
+    $gone.WaitForExit()
+    Check (Wait-KitProcessGone $gone.Id 1) 'restart: an old game already gone -> true at once'
+    $slow = Start-Process -FilePath $ps -ArgumentList '-NoProfile', '-Command', 'Start-Sleep -Seconds 20' -WindowStyle Hidden -PassThru
+    try {
+        $t0 = Get-Date
+        Check (-not (Wait-KitProcessGone $slow.Id 1)) 'restart: an old game still there after the wait -> false (start.ps1 stops with "Close it")'
+        Check (((Get-Date) - $t0).TotalSeconds -lt 10) 'restart: the wait ends at its limit'
+    } finally { try { $slow.Kill() } catch { } }
+    $quick = Start-Process -FilePath $ps -ArgumentList '-NoProfile', '-Command', 'Start-Sleep -Milliseconds 1500' -WindowStyle Hidden -PassThru
+    Check (Wait-KitProcessGone $quick.Id 30) 'restart: an old game that closes within the wait -> true'
+
+    # The first start's option variables, inherited by the restart: a key taken out of coop-options.ini is gone.
+    $env:LICHII_COOP_GONE_KEY = 'on'
+    $env:LICHII_COOP_KEPT_KEY = '1'
+    $env:LICHII_COOP_NOT_MINE = 'x'
+    $env:OOT_COOP_KIT_OPTION_KEYS = 'LICHII_COOP_GONE_KEY;LICHII_COOP_KEPT_KEY;bad name;'
+    Clear-KitOptionVariables
+    Check (-not (Test-Path 'env:LICHII_COOP_GONE_KEY') -and -not (Test-Path 'env:LICHII_COOP_KEPT_KEY')) 'restart: the first start''s option variables taken away before the options are read again'
+    Check ("$env:LICHII_COOP_NOT_MINE" -eq 'x') 'restart: a variable the kit did not set from coop-options.ini stays'
+    Check (-not (Test-Path 'env:OOT_COOP_KIT_OPTION_KEYS')) 'restart: the key list taken away too'
+    Clear-KitOptionVariables
+    Check ("$env:LICHII_COOP_NOT_MINE" -eq 'x') 'restart: a double-click (no key list) changes nothing'
+    Save-KitOptionKeys @('LICHII_COOP_KEPT_KEY', 'color_key', '')
+    Check ("$env:OOT_COOP_KIT_OPTION_KEYS" -eq 'LICHII_COOP_KEPT_KEY;color_key') 'restart: the keys set are written for the next restart'
+    Remove-Item 'env:LICHII_COOP_NOT_MINE', 'env:OOT_COOP_KIT_OPTION_KEYS' -ErrorAction SilentlyContinue
+    $play = [System.IO.File]::ReadAllText((Join-Path $scripts 'play.ps1'))
+    $set = $play.Substring($play.IndexOf('function Set-KitOptionVariables {'))
+    $set = $set.Substring(0, $set.IndexOf("`n}") + 2)
+    Check ($set.IndexOf('Clear-KitOptionVariables') -ge 0 -and $set.IndexOf('Clear-KitOptionVariables') -lt $set.IndexOf('Read-KitOptions')) 'restart: play.ps1 clears the old option variables before it reads coop-options.ini'
+    Check ($set -match 'Save-KitOptionKeys @\(\$options\.Keys\)') 'restart: play.ps1 writes the keys it set'
+    Check ($play -match "-and \`$RestartOf -le 0\) \{\s*\r?\n\s*\. \(Join-Path \`$PSScriptRoot 'local-coop.ps1'\)") 'restart: play.ps1 asks no local co-op players question at a restart'
+    Check ($play -match "if \(\`$RestartOf -gt 0\) \{ \`$next \+= @\('-RestartOf', `"\`$RestartOf`"\) \}") 'restart: play.ps1 passes -RestartOf on after an update'
+    $start = [System.IO.File]::ReadAllText((Join-Path $scripts 'start.ps1'))
+    $lockAt = $start.IndexOf('$lock = Enter-KitStartLock $kit')
+    Check ($start.IndexOf('$restartOf = Get-KitRestartOf') -ge 0 -and $start.IndexOf('$restartOf = Get-KitRestartOf') -lt $start.IndexOf('$kit = Split-Path')) 'restart: start.ps1 takes OOT_COOP_RESTART_OF out first'
+    Check ($start.IndexOf('Wait-KitProcessGone $restartOf 30') -gt 0 -and $start.IndexOf('Wait-KitProcessGone $restartOf 30') -lt $lockAt) 'restart: start.ps1 waits for the old game before the start lock'
+    Check ($start -match 'if \(\$restartOf -le 0 -and \(Test-Path -LiteralPath \$localCoop\)\)') 'restart: start.ps1 shows no local co-op hint at a restart'
+    Check ($start -match "if \(\`$restartOf -gt 0\) \{ \`$next \+= @\('-RestartOf', `"\`$restartOf`"\) \}") 'restart: start.ps1 passes -RestartOf to play.ps1'
+    Check ($start -notmatch 'NoUpdate.*restartOf|restartOf.*NoUpdate') 'restart: the update check runs at a restart too (owner Q1)'
+    # Row 281: rejoin_once and the last invite survive the start's session clear (coop-ini.ps1 Clear-CoopIniSession)
+    . (Join-Path $scripts 'coop-ini.ps1')
+    $ini = Join-Path $tmp 'coop.ini'
+    Write-File $ini "[coop]`r`nname = Saria`r`nserver = 127.0.0.1`r`npassword = pw`r`nrejoin_once = 1`r`nlast_invite = ABCD`r`n"
+    Clear-CoopIniSession (Join-Path $scripts 'coop.ini.template') $ini
+    $after = Read-File $ini
+    Check ($after -match '(?m)^rejoin_once = 1\r?$' -and $after -match '(?m)^last_invite = ABCD\r?$' -and $after -match '(?m)^name = Saria\r?$') 'restart: rejoin_once, the last invite and the name kept (row 281 rejoins after a restart)'
+    Check ($after -match '(?m)^# server = 127\.0\.0\.1\r?$' -and $after -match '(?m)^# password = pw\r?$') 'restart: the session''s server and password commented out, as at any start'
 } finally {
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 }

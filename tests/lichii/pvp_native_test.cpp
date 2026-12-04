@@ -1605,26 +1605,16 @@ TEST_CASE("pvp native (pvp-knockdown): a strike's kind carries the record's stre
     CHECK(s->kind == kind);
 }
 
-// design-forms-native-463 P1 (c), row 466: our enemy form's own attack on a copy is our player's hit (a sword strike);
-// none of our Link, made object, cast or form: nothing is sent.
-TEST_CASE("pvp native: forms native P1: our form's hit is a sword strike") {
-    CHECK(StrikeSource(RecordFrom{false, std::nullopt, false, false, true}, 1) == proto::PvpSource::sword);
-    CHECK_FALSE(StrikeSource(RecordFrom{false, std::nullopt, false, false, false}, 1));
-    // Made into a strike as our sword's.
-    CopyHit hit;
-    hit.victim = 2;
-    hit.from.our_form = true;
-    hit.at = {0.3f, 1.0f, 0};
-    hit.attacker_at = {1, 0, 0};
-    const auto s = MakeStrike(hit, 1, 7, kSeen, Vec3{0, 0, 0});
-    REQUIRE(s);
-    CHECK(s->source == proto::PvpSource::sword);
-    CHECK(s->object == proto::ObjectId{});
+// design-form-attack A3m step 2: our enemy form's hit on a copy is no strike (coop_objects.cpp shows it only; the
+// victim's game shows the form as its Foe copy, whose swing is the enemy's own hit): a record of nothing of ours
+// (no Link, made object or cast) makes no strike source.
+TEST_CASE("pvp native: form attack A3m: no form strike: a record that is not our Link's is no sword strike") {
+    CHECK_FALSE(StrikeSource(RecordFrom{false, std::nullopt, false, false}, 1));
+    CHECK(StrikeSource(RecordFrom{true, std::nullopt, false, false}, 1) == proto::PvpSource::sword);
 }
 
-// Review A1: the reach is judged on the VICTIM's game from its own view of the attacker: an attacker in an enemy form
-// (their PLAYER_FORM's kind) reaches as far as that kind's reach_m, not the 1.3 m sword floor.
-TEST_CASE("pvp native: forms native P1: the victim takes a formed attacker's kind reach") {
+// A3m: the formed attacker's kind reach is gone with the form strike: a sword strike reaches as its weapon's Range.
+TEST_CASE("pvp native: form attack A3m: a sword strike's reach is the weapon's") {
     Scene sc;
     sc.attacker.Clear();
     for (std::uint64_t t = kNow - 900'000; t <= kNow; t += 50'000) sc.attacker.Push(t, Vec3{3, 0, 0});
@@ -1633,18 +1623,9 @@ TEST_CASE("pvp native: forms native P1: the victim takes a formed attacker's kin
     s.from = {3, 0, 0};  // 2.9 m from the hit place: past a sword's reach
     CHECK(Refusal(s, sc.view, kNow) == proto::PvpOutcome::out_of_reach);
     CHECK(StrikeReach(sc.view, s.source) == doctest::Approx(SwordReach(std::nullopt)));
-    sc.view.form_reach = 4.0f;  // a Moblin form
-    CHECK_FALSE(Refusal(s, sc.view, kNow));
+    sc.view.weapon_range = 4.0f;
     CHECK(StrikeReach(sc.view, s.source) == doctest::Approx(4.0f + kJitterM));
-    // The form's reach is taken over the weapon's.
-    sc.view.weapon_range = 1.0f;
     CHECK_FALSE(Refusal(s, sc.view, kNow));
-    // A short form still has the sword's floor.
-    sc.view.form_reach = 0.5f;
-    CHECK(StrikeReach(sc.view, s.source) == doctest::Approx(SwordReach(std::nullopt)));
-    CHECK(Refusal(s, sc.view, kNow) == proto::PvpOutcome::out_of_reach);
-    // Not a sword strike: the form's reach is not used.
-    sc.view.form_reach = 4.0f;
     CHECK(StrikeReach(sc.view, proto::PvpSource::other) == doctest::Approx(SwordReach(std::nullopt)));
 }
 
@@ -1673,4 +1654,193 @@ TEST_CASE("pvp native: forms pvp hit P1: our form on -> the strike hurts Link by
     PathBDecision settled;
     CHECK(ApplyPathB(settled, true) == PathBApply::none);
     CHECK(ApplyPathB(settled, false) == PathBApply::none);
+}
+
+// design-pvp-nut-stun phase 1. The owner's owner-0140b play (P2 threw, P1 was hit): P 26357 is the nut flash's record
+// ("+0x228 0: .. 00000009 40000001 .."); P 11505, 11643, 11930, 12426, 25628 are that play's other records of ours
+// (sword, bow, boomerang, slingshot, spin), with the game's count.
+TEST_CASE("pvp nut stun P1: only the nut flash's record (its two words, counted 0) is a nut's flash") {
+    CHECK(IsNutFlash(0x00000009, 0x40000001, 0));        // P 26357 (and the 5 other nut hits)
+    CHECK_FALSE(IsNutFlash(0x00000009, 0x40000001, 1));  // counted: not the nut's (its BaseAttackPower is 0)
+    struct Logged {
+        std::uint32_t k0, k1;
+        std::int32_t amount;
+    };
+    for (const Logged l : {Logged{0x00000000, 0x00000000, 1}, Logged{0x00000001, 0x00000100, 1},
+                           Logged{0x00840001, 0x40000000, 2}, Logged{0x80060010, 0x40000111, 2},
+                           Logged{0x00060000, 0x40000100, 2}, Logged{0x00060001, 0x40040000, 1},
+                           Logged{0x00000001, 0x40000101, 6}}) {
+        CHECK_FALSE(IsNutFlash(l.k0, l.k1, l.amount));
+        CHECK_FALSE(IsNutFlash(l.k0, l.k1, 0));  // also at 0 (a slash in the copy's invincible frames)
+    }
+}
+
+TEST_CASE("pvp nut stun P1: our nut's flash is a shot naming our nut, amount 0, and no nut known is no strike at all") {
+    const proto::ObjectId nut{proto::ObjectKind::made, 1, 41};
+    const proto::ObjectId theirs{proto::ObjectKind::made, 3, 41};
+    CHECK(StrikeSource(RecordFrom{true, nut, false, false, true}, 1) == proto::PvpSource::shot);
+    // Never the sword strike it was (fact 9: a quarter heart): without our nut, nothing is sent.
+    CHECK_FALSE(StrikeSource(RecordFrom{true, std::nullopt, false, false, true}, 1));
+    CHECK_FALSE(StrikeSource(RecordFrom{true, theirs, false, false, true}, 1));
+    CHECK_FALSE(StrikeSource(RecordFrom{true, nut, false, false, true}, 0));
+    CHECK_FALSE(StrikeSource(RecordFrom{false, nut, false, false, true}, 1));  // not our Link's record
+    CopyHit hit;
+    hit.victim = 2;
+    hit.from.our_link = true;
+    hit.from.stun = true;
+    hit.from.made = nut;
+    hit.kind[0] = kNutFlashKind0;
+    hit.kind[1] = kNutFlashKind1;
+    hit.amount = 0;
+    hit.at = {0, 1.0f, 0};
+    hit.attacker_at = {3.5f, 0, 0};  // inside the flash's 4 m sphere, past a shot's 1.5 m rewind reach
+    const auto s = MakeStrike(hit, 1, 13, 5'000'000, Vec3{0, 0, 0});
+    REQUIRE(s);
+    CHECK(s->source == proto::PvpSource::shot);
+    CHECK(s->object == nut);
+    CHECK(s->amount == 0);
+    CHECK(s->kind[0] == kNutFlashKind0);
+    CHECK(s->kind[1] == kNutFlashKind1);
+    // The codec's rule (strike_object_ok): a shot names our own made object, so the strike goes on the wire.
+    std::vector<std::uint8_t> bytes;
+    CHECK(proto::encode(proto::Message{*s}, bytes) == proto::Error::none);
+    // A shot with no object is what the codec refuses (the DESIGN QUESTION of 2026-12-04 01:53).
+    auto bare = *s;
+    bare.object = proto::ObjectId{};
+    CHECK(proto::encode(proto::Message{bare}, bytes) != proto::Error::none);
+    // Every other record of ours is unchanged: our Link's slash stays a sword strike with the game's count.
+    CopyHit slash = hit;
+    slash.from.stun = false;
+    slash.from.made.reset();
+    slash.kind[0] = 0x00060001;
+    slash.kind[1] = 0x40040000;
+    slash.amount = 1;
+    const auto sw = MakeStrike(slash, 1, 14, 5'000'000, Vec3{0, 0, 0});
+    REQUIRE(sw);
+    CHECK(sw->source == proto::PvpSource::sword);
+    CHECK(sw->amount == 1);
+    CHECK(sw->object == proto::ObjectId{});
+}
+
+namespace {
+proto::PvpStrike NutStrike(std::uint32_t seq) {
+    auto s = Strike(seq);
+    s.source = proto::PvpSource::shot;
+    s.object = proto::ObjectId{proto::ObjectKind::made, 1, 41};
+    s.kind = {};
+    s.kind[0] = kNutFlashKind0;
+    s.kind[1] = kNutFlashKind1;
+    s.amount = 0;
+    s.from = {3.5f, 0, 0};  // 3.5 m away: inside the nut's 4 m sphere
+    return s;
+}
+}  // namespace
+
+TEST_CASE("pvp nut stun P1: the victim takes a nut's strike as a stun: no life, no replay of the record, PVP_RESULT 0") {
+    const Tables t = KokiriTables();
+    Scene sc;
+    SeqGate seq;
+    Mercy mercy;
+    const auto s = NutStrike(1);
+    CHECK(IsStunStrike(s, 0));
+    CHECK_FALSE(IsStunStrike(s, 1));
+    auto d = DecidePathB(s, true, sc.view, PathBInput{11}, t, seq, mercy, kNow);
+    REQUIRE(d);
+    CHECK(d->stun);
+    CHECK(d->take == 0);
+    CHECK(d->result.outcome == proto::PvpOutcome::taken);  // review n1: 3.5 m away, taken on the attacker's word
+    CHECK(d->result.amount == 0);
+    CHECK(d->result.life == 48);
+    CHECK(ApplyPathB(*d, false) == PathBApply::stun);  // never link_native (the record's no-life hit)
+    CHECK(ApplyPathB(*d, true) == PathBApply::stun);   // our form on: phase 2 decides
+    CHECK_FALSE(mercy.Refuses(kNow + 1));               // the sword mercy is untouched
+    // One runs or just ended (the stun mercy, CoopPvpStunGame::Refuses): invincible, nothing applied.
+    d = DecidePathB(NutStrike(2), true, sc.view, PathBInput{11}, t, seq, mercy, kNow, nullptr, std::nullopt, nullptr,
+                    StunGate{true, false});
+    REQUIRE(d);
+    CHECK_FALSE(d->stun);
+    CHECK(d->result.outcome == proto::PvpOutcome::invincible);
+    CHECK(ApplyPathB(*d, false) == PathBApply::none);
+    // Gate S1: our Link carried by another player: kept off, no stun (the carry holds him already).
+    d = DecidePathB(NutStrike(9), true, sc.view, PathBInput{11}, t, seq, mercy, kNow, nullptr, std::nullopt, nullptr,
+                    StunGate{false, true});
+    REQUIRE(d);
+    CHECK_FALSE(d->stun);
+    CHECK(d->result.outcome == proto::PvpOutcome::kept_off);
+    CHECK(ApplyPathB(*d, false) == PathBApply::none);
+    // A carried player's slash is unchanged (S1 is the stun's rule only).
+    d = DecidePathB(Strike(10), true, sc.view, PathBInput{11}, t, seq, mercy, kNow, nullptr, std::nullopt, nullptr,
+                    StunGate{false, true});
+    REQUIRE(d);
+    CHECK(d->result.outcome == proto::PvpOutcome::taken);
+    // Guarded stays guarded (no stun), as for any strike.
+    d = DecidePathB(NutStrike(13), true, sc.view, PathBInput{11, true, false}, t, seq, mercy, kNow);
+    REQUIRE(d);
+    CHECK_FALSE(d->stun);
+    CHECK(d->result.outcome == proto::PvpOutcome::guarded);
+    // Kept off (downed) and PvP off: no stun.
+    Scene down;
+    down.view.downed = true;
+    d = DecidePathB(NutStrike(14), true, down.view, PathBInput{11}, t, seq, mercy, kNow);
+    REQUIRE(d);
+    CHECK(d->result.outcome == proto::PvpOutcome::kept_off);
+    CHECK_FALSE(d->stun);
+    CHECK_FALSE(DecidePathB(NutStrike(15), false, sc.view, PathBInput{11}, t, seq, mercy, kNow));
+    // An older thrower's nut (source sword, counted 0) still takes the weapon's count as before: no stun.
+    auto old = NutStrike(16);
+    old.source = proto::PvpSource::sword;
+    old.object = {};
+    d = DecidePathB(old, true, sc.view, PathBInput{11}, t, seq, mercy, kNow);
+    REQUIRE(d);
+    CHECK_FALSE(d->stun);
+    CHECK(d->take > 0);
+    // A sword strike counted 0 still takes the weapon's count (sweep-fix-b1), unchanged.
+    auto zero = Strike(17);
+    zero.kind[1] = 9;
+    zero.amount = 0;
+    d = DecidePathB(zero, true, sc.view, PathBInput{11}, t, seq, mercy, kNow + 5'000'000);
+    REQUIRE(d);
+    CHECK_FALSE(d->stun);
+    CHECK(d->take > 0);
+    // Another shot counted 0 that is not the nut's flash (another kind) is not a stun: taken 0 as before.
+    auto other = NutStrike(18);
+    other.kind[0] = 0x00000001;
+    other.kind[1] = 0x00000100;
+    d = DecidePathB(other, true, sc.view, PathBInput{11}, t, seq, mercy, kNow + 6'000'000);
+    REQUIRE(d);
+    CHECK_FALSE(d->stun);
+    CHECK(d->take == 0);
+    CHECK(ApplyPathB(*d, false) == PathBApply::link_native);
+}
+
+TEST_CASE("pvp nut stun phase 3: a result about another player starts or ends the stun look on our copy of them") {
+    proto::PvpResult r;
+    r.player_number = 2;  // the victim
+    r.attacker = 1;
+    r.outcome = proto::PvpOutcome::taken;
+    r.amount = 0;
+    r.kind[0] = kNutFlashKind0;
+    r.kind[1] = kNutFlashKind1;
+    CHECK(CopyStunOf(r, 1) == CopyStunLook::start);  // the thrower's game
+    CHECK(CopyStunOf(r, 3) == CopyStunLook::start);  // a third game
+    CHECK(CopyStunOf(r, 2) == CopyStunLook::none);   // the victim: its own round
+    CHECK(CopyStunOf(r, 0) == CopyStunLook::none);
+    proto::PvpResult refused = r;
+    refused.outcome = proto::PvpOutcome::invincible;  // the stun mercy (or one runs)
+    CHECK(CopyStunOf(refused, 3) == CopyStunLook::none);
+    proto::PvpResult guarded = r;
+    guarded.outcome = proto::PvpOutcome::guarded;
+    CHECK(CopyStunOf(guarded, 3) == CopyStunLook::none);
+    proto::PvpResult other0 = r;  // another kind taking 0 (a seed in invincible frames): no look
+    other0.kind[0] = 0x00000001;
+    other0.kind[1] = 0x00000100;
+    CHECK(CopyStunOf(other0, 3) == CopyStunLook::none);
+    proto::PvpResult hit = other0;  // a damaging hit landed: their game ends the stun on its flinch
+    hit.amount = 1;
+    CHECK(CopyStunOf(hit, 3) == CopyStunLook::end);
+    CHECK(CopyStunOf(hit, 1) == CopyStunLook::end);
+    hit.outcome = proto::PvpOutcome::guard_broken;
+    CHECK(CopyStunOf(hit, 3) == CopyStunLook::end);
+    hit.outcome = proto::PvpOutcome::guarded;
+    CHECK(CopyStunOf(hit, 3) == CopyStunLook::none);
 }

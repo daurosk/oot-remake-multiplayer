@@ -51,12 +51,13 @@ inline constexpr int kHeldGravity = 75;   // carry-held-grav: our Link's gravity
 inline constexpr int kCarriedPose = 76;   // lift-anim-0131: our carried Link held in the carried pose on our screen (coop_carried_pose.h)
 // 77 stays reserved: lift-throw-0131-2's throw order, no AddCaller since row 402 (the throw is a moving hold).
 inline constexpr int kLiftHeldStill = 78; // row 419: our Link's Liftable gate (LiftGateStep, coop_objects.cpp); no speed or put
+inline constexpr int kPvpStun = 79;       // design-pvp-nut-stun: a nut's stun of our Link, Paralyze then Wait (coop_pvp_stun_game.h)
 
 inline constexpr std::array kAll{kSpawn,     kShotReflect, kFairy,       kMover,     kDrops,   kGrass,        kTime,
                                  kSwitchStand, kBrainState, kBossTable, kBossOrders, kLiftRide,    kDbnoBody,  kSwitchShare, kBossRooms, kBossShots, kBossShooter, kEventResult, kEyeSwitch,
                                  kLiveEvents, kTeleportEvent, kScrubs, kCounters, kStory,      kHorseCall, kOcarinaEquip, kPvpShield,
                                  kTestDress, kKeptShield, kLifeGauge, kEmote, kEnemyForms, kFormCopies, kPvpBlade,
-                                 kHeldGravity, kCarriedPose, kLiftHeldStill};
+                                 kHeldGravity, kCarriedPose, kLiftHeldStill, kPvpStun};
 
 constexpr bool Unique() {
     for (std::size_t i = 0; i < kAll.size(); ++i) {

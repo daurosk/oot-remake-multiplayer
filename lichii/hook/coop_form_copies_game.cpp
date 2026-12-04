@@ -27,7 +27,11 @@
 #include "coop_enemy_forms_unlock.h"
 #include "coop_fairy.h"
 #include "coop_form_copies.h"
+#include "coop_link_sound.h"
+#include "coop_lift_player.h"
+#include "coop_objects.h"
 #include "coop_puppet.h"
+#include "coop_pvp_native_game.h"
 #include "coop_spawn.h"
 #include "coop_svc.h"
 
@@ -50,10 +54,24 @@ constexpr std::uint64_t kPendingBit = 1ull << 14;
 constexpr std::int32_t kMaxBodyList = 64;  // (a sanity bound for the read)
 static_assert(fc::Copies::kCopyNode == CoopEnemyFormsGame::kNoNode, "a copy asks as the game's own node-less ask");
 constexpr float kPlaceM = 0.01f;           // put on its player's place when farther than this (every frame, moving)
+// design-form-attack A3m: a sensor body's live layer, [[body+0x150]+8] & 0x3f (design-form-attack section 3, read in
+// the game's per-body layer setter main+0x8d53c0, dump c_051.cpp f_71008d53c0), for NC1's log line only.
+constexpr std::uint64_t kBodyLayerCell = 0x150, kLayerWord = 8;
+constexpr std::uint32_t kLayerBits = 0x3f;
+// A3m step 1c: our Link's Rider (coop_lift_player.h seat::, each cited there from the main read; fact C17).
+namespace seat = CoopLiftPlayer::seat;
+// The Foe copy bit of a copy's key (KeyOf): a PvP switch is a new key, so the copy director deletes the old actor
+// and makes the other one (CoopSpawn::Copy: a copy that changes kind comes with a new key). Bits 32-39 hold the player.
+constexpr std::uint64_t kFoeKeyBit = 1ull << 40;
 
-// The copy's bodies as the game's OneshotChangeForceNoHitMode walks them (fc::Body). A part unread: skipped.
-std::vector<fc::Body> ReadBodies(CoopPuppet::Guest& guest, std::uint64_t actor) {
-    std::vector<fc::Body> out;
+// The copy's bodies as the game's OneshotChangeForceNoHitMode walks them (fc::Body), each list on its own. A part
+// unread: skipped.
+struct BodyLists {
+    std::vector<fc::Body> entities;
+    std::vector<fc::Body> sensors;
+};
+BodyLists ReadBodies(CoopPuppet::Guest& guest, std::uint64_t actor) {
+    BodyLists out;
     std::uint64_t table = 0, physics = 0, lists = 0;
     if (actor == 0 || !guest.Read(actor + kActorComponents, &table, sizeof table) || table == 0 ||
         !guest.Read(table + kComponentPhysics, &physics, sizeof physics) || physics == 0 ||
@@ -62,6 +80,7 @@ std::vector<fc::Body> ReadBodies(CoopPuppet::Guest& guest, std::uint64_t actor) 
     }
     constexpr std::array<std::pair<std::uint64_t, std::uint64_t>, 2> kLists{{{0x18, 0x20}, {0x38, 0x40}}};
     for (const auto& [count_at, list_at] : kLists) {
+        std::vector<fc::Body>& into = count_at == 0x18 ? out.entities : out.sensors;
         std::int32_t n = 0;
         std::uint64_t list = 0;
         if (!guest.Read(lists + count_at, &n, sizeof n) || n <= 0 || n > kMaxBodyList ||
@@ -88,11 +107,39 @@ std::vector<fc::Body> ReadBodies(CoopPuppet::Guest& guest, std::uint64_t actor) 
                 }
                 b.settled = a == 0 && (pending == 0 || (guest.Read(pending + kPendingFlags, &flags, sizeof flags) &&
                                                         (flags & kPendingBit) == 0));
-                out.push_back(b);
+                into.push_back(b);
             }
         }
     }
     return out;
+}
+
+// A3m step 1b: the bodies a copy's clear sets to mask 0 (fc::ClearsSensors: a Foe keeps its sensors).
+std::vector<std::uint64_t> ToClear(const BodyLists& lists, bool foe) {
+    std::vector<fc::Body> bodies = lists.entities;
+    if (fc::ClearsSensors(foe)) {
+        bodies.insert(bodies.end(), lists.sensors.begin(), lists.sensors.end());
+    }
+    return fc::BodiesToClear(bodies);
+}
+
+// NC1's first line: each sensor body's live layer ("7 7 8 8": 8 EnemyAttack, PhiveConfig LayerSensorCollection).
+std::string SensorLayers(CoopPuppet::Guest& guest, const std::vector<fc::Body>& sensors) {
+    std::string out;
+    for (const fc::Body& b : sensors) {
+        std::uint64_t cell = 0;
+        std::uint32_t word = 0;
+        if (!out.empty()) {
+            out += ' ';
+        }
+        if (guest.Read(b.body + kBodyLayerCell, &cell, sizeof cell) && cell != 0 &&
+            guest.Read(cell + kLayerWord, &word, sizeof word)) {
+            out += std::to_string(word & kLayerBits);
+        } else {
+            out += '?';
+        }
+    }
+    return out.empty() ? std::string("none read") : out;
 }
 
 std::uint64_t SteadyMs() {
@@ -149,8 +196,8 @@ std::set<std::string> InstalledCopies() {
     return copies;
 }
 
-std::uint64_t KeyOf(std::uint8_t player, std::uint32_t epoch) {
-    return CoopSpawn::Director::kFormCopyKeyBit | (std::uint64_t{player} << 32) | epoch;
+std::uint64_t KeyOf(std::uint8_t player, std::uint32_t epoch, bool foe) {
+    return CoopSpawn::Director::kFormCopyKeyBit | (foe ? kFoeKeyBit : 0) | (std::uint64_t{player} << 32) | epoch;
 }
 
 // What the threads share.
@@ -169,16 +216,26 @@ struct Shared {
         std::uint8_t player = 0;
         std::uint32_t epoch = 0;
         std::array<float, 3> at{};
+        bool foe = false;   // A3m: the Foe (its sensors kept)
+        bool held = false;  // A3m 1c: its delete is held (our Link rides it): asked Wait once, nothing else
     };
     std::uint64_t main_base = 0;
     std::vector<Target> targets;
     // The caller to the present thread: the keys whose copy is on our actor list.
     std::set<std::uint64_t> live;
+    // A3m 1c, the caller to the present thread: our Link's Rider as this frame read it (C17).
+    std::uint64_t ridden_key = 0;  // the copy our Rider rides (0: none of ours)
+    bool rider_any = false;        // it rides something
+    bool rider_idle = true;        // its state is idle
 
     // The wraps' side (any game thread): each live copy's BSA.
     std::mutex bsa_mutex;
     std::set<std::uint64_t> bsas;  // (bsa_mutex)
     std::atomic<std::size_t> bsa_count{0};
+    // A3m (NC1's second line): each live Foe copy's actor and its player (bsa_mutex).
+    std::map<std::uint64_t, std::uint8_t> foes;
+    std::atomic<std::size_t> foe_count{0};
+    std::atomic<std::uint32_t> foe_hits{0};
 };
 
 Shared& TheShared() {
@@ -225,6 +282,20 @@ public:
                 pending_ = Pending::layer;
                 return c;
             }
+            if (st.held) {
+                // A3m 1c: under our riding Link it takes ONE Wait (its grab module's own exit = the game's own
+                // release, NC3) and nothing else: no place, no move, until the held delete runs.
+                if (!st.wait_done) {
+                    st.wait_done = true;
+                    proto::BossAction wait;
+                    wait.verb = CoopEnemyForms::verb::kWait;
+                    Say("foe copy P" + std::to_string(st.player) + ": asked Wait once (held under our Link)");
+                    if (auto call = Ask(guest, key, st, wait, st.done)) {
+                        return call;
+                    }
+                }
+                continue;
+            }
             if (!st.snap_done && st.target_known) {
                 st.snap_done = true;
                 const float dx = st.at[0] - st.target[0], dy = st.at[1] - st.target[1], dz = st.at[2] - st.target[2];
@@ -263,6 +334,10 @@ private:
         bool target_known = false;
         std::uint32_t done = 0;  // the seq of the newest move asked (fc::Copies::After)
         std::vector<std::uint64_t> clear;  // bodies still to set to layer mask 0 this frame
+        bool foe = false;        // A3m: the Foe copy (its sensors are not cleared)
+        bool held = false;       // A3m 1c: its delete is held under our riding Link
+        bool wait_done = false;  // its one Wait of this hold asked
+        bool said_layers = false;
         // This frame's:
         bool snap_done = false;
         bool move_done = false;
@@ -320,6 +395,25 @@ private:
             states_.clear();
         }
         malloc_tried_ = false;
+        // A3m 1c: our Link's Rider (fact C17): the generation (-1: rides nothing), its state, the ridden actor.
+        std::uint64_t ridden = 0;
+        bool rider_any = false, rider_idle = true;
+        if (const auto link = CoopObjects::OurLinkActor(); link && *link != 0) {
+            std::uint64_t table = 0, rider = 0, record = 0;
+            std::uint32_t generation = seat::kNoGeneration, state = 0;
+            if (guest.Read(*link + kActorComponents, &table, sizeof table) && table != 0 &&
+                guest.Read(table + seat::kComponentRider, &rider, sizeof rider) && rider != 0 &&
+                guest.Read(rider + seat::kRiderGeneration, &generation, sizeof generation) &&
+                guest.Read(rider + seat::kRiderState, &state, sizeof state)) {
+                rider_any = generation != seat::kNoGeneration;
+                rider_idle = state == 0;
+                if (rider_any && guest.Read(rider + seat::kRiderRecord, &record, sizeof record) && record != 0) {
+                    guest.Read(record + seat::kRecordActor, &ridden, sizeof ridden);
+                }
+            }
+        }
+        std::uint64_t ridden_key = 0;
+        std::map<std::uint64_t, std::uint8_t> foes;
         const auto live = CoopSpawn::TheDirector().Live();
         std::map<std::uint64_t, State> next;
         std::set<std::uint64_t> live_keys;
@@ -331,7 +425,12 @@ private:
             st.player = t.player;
             st.epoch = t.epoch;
             st.target = t.at;
-            st.target_known = true;
+            st.target_known = !t.held;  // (held: stays where it holds our Link)
+            st.foe = t.foe;
+            if (!t.held) {
+                st.wait_done = false;  // (a next hold asks its own Wait)
+            }
+            st.held = t.held;
             st.snap_done = st.move_done = false;
             std::uint64_t actor = 0;
             if (const auto it = live.find(t.key); it != live.end()) {
@@ -356,9 +455,23 @@ private:
             }
             st.actor = actor;
             st.bsa = bsa;
-            st.clear = actor != 0 ? fc::BodiesToClear(ReadBodies(guest, actor)) : std::vector<std::uint64_t>{};
+            st.clear.clear();
             if (actor != 0) {
+                const BodyLists lists = ReadBodies(guest, actor);
+                st.clear = ToClear(lists, st.foe);
+                if (st.foe && !st.said_layers && !lists.sensors.empty()) {
+                    // NC1's first line: the Foe's sensors as the game has them now (8 = EnemyAttack: live).
+                    st.said_layers = true;
+                    Say("foe copy P" + std::to_string(t.player) + ": sensor layers " + SensorLayers(guest, lists.sensors) +
+                        " (kept: its attack sensors hit our Link as the enemy's)");
+                }
                 live_keys.insert(t.key);
+                if (st.foe) {
+                    foes.emplace(actor, t.player);
+                }
+                if (ridden != 0 && ridden == actor) {
+                    ridden_key = t.key;
+                }
             }
             next.emplace(t.key, std::move(st));
         }
@@ -373,9 +486,25 @@ private:
             }
             s.bsas = std::move(bsas);
             s.bsa_count.store(s.bsas.size(), std::memory_order_release);
+            s.foes = std::move(foes);
+            s.foe_count.store(s.foes.size(), std::memory_order_release);
         }
         std::lock_guard lock(s.mutex);
         s.live = std::move(live_keys);
+        // design-form-sound: each live copy's own sound user, for the count log (the copy's action makes its sounds).
+        std::vector<CoopLinkSound::FormCopy> sound;
+        for (const auto& [key, st] : states_) {
+            if (st.actor != 0) {
+                sound.push_back({CoopLinkSound::SoundUserOf(st.actor, [&guest](std::uint64_t a, void* o, std::size_t n) {
+                                     return guest.Read(a, o, n);
+                                 }),
+                                 "P" + std::to_string(st.player) + "'s " + s.copies.FormKindOf(st.player).value_or("form")});
+            }
+        }
+        CoopLinkSound::SetFormCopies(sound);
+        s.ridden_key = ridden_key;
+        s.rider_any = rider_any;
+        s.rider_idle = rider_idle;
     }
 
     std::optional<CoopPuppet::Call> Move(CoopPuppet::Guest& guest, std::uint64_t key, State& st) {
@@ -401,7 +530,16 @@ private:
                 " seq " + std::to_string(move.seq) + " asked (slot was " + std::to_string(slot) + ")");
         }
         ++st.asks_noted;
-        const bn::Request r = bn::RequestFromAction(move.action, ask->node);
+        proto::BossAction action = move.action;
+        action.changed = ask->changed;
+        return Ask(guest, key, st, action, move.seq);
+    }
+
+    // One ask of the request action verb on the copy, with no AI node (Copies::kCopyNode); `seq` the move's (st.done
+    // after the answer).
+    std::optional<CoopPuppet::Call> Ask(CoopPuppet::Guest& guest, std::uint64_t key, const State& st,
+                                        const proto::BossAction& action, std::uint32_t seq) {
+        const bn::Request r = bn::RequestFromAction(action, fc::Copies::kCopyNode);
         if (!guest.Write(block_, r.data(), r.size())) {
             return std::nullopt;
         }
@@ -409,12 +547,12 @@ private:
         c.function = main_ + bn::addr::kRequestActionVerb;
         c.x[0] = st.bsa;
         c.x[1] = block_;
-        c.x[2] = ask->changed ? 1 : 0;
+        c.x[2] = action.changed ? 1 : 0;
         c.copy_game = true;  // (what its move makes, a shot, is a copy's: harmless here, docs/objects.md)
         pending_ = Pending::move;
         pending_key_ = key;
-        pending_seq_ = move.seq;
-        pending_verb_ = move.action.verb;
+        pending_seq_ = seq;
+        pending_verb_ = action.verb;
         return c;
     }
 
@@ -451,6 +589,15 @@ struct FrameSide {
     std::optional<std::set<std::string>> pack;  // the installed packs' copies (read once)
     bool drawing = false;
     std::set<std::uint64_t> asked;  // keys asked from the director (for the log lines)
+    // A3m: last frame's copies (their director entry and target), the Foe copies' held deletes (step 1c), and
+    // which copy each player's form was last said to be (step 3).
+    std::map<std::uint64_t, CoopSpawn::Copy> shown_copies;
+    std::map<std::uint64_t, Shared::Target> shown_targets;
+    std::map<std::uint64_t, fc::Hold> holds;
+    std::map<std::uint8_t, bool> foe_said;
+    bool HasFoe() const {
+        return std::any_of(shown_targets.begin(), shown_targets.end(), [](const auto& e) { return e.second.foe; });
+    }
 };
 
 FrameSide& TheFrameSide() {
@@ -464,6 +611,10 @@ void Stop(Shared& s, FrameSide& f) {
         f.drawing = false;
         f.asked.clear();
     }
+    f.shown_copies.clear();
+    f.shown_targets.clear();
+    f.holds.clear();
+    f.foe_said.clear();
     std::lock_guard lock(s.mutex);
     s.copies.Clear();
     s.sender.Reset();
@@ -543,81 +694,196 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, coo
            std::uint64_t server_now_us) {
     Shared& s = TheShared();
     FrameSide& f = TheFrameSide();
-    if (!SwitchOnNow() || session == nullptr || main_base == 0) {
+    // A3m 1c: with no session a Foe copy our Link rides is still held (below); nothing else is shown.
+    if (!SwitchOnNow() || main_base == 0 || (session == nullptr && f.holds.empty() && !f.HasFoe())) {
         Stop(s, f);
         return;
     }
     if (!f.pack) {
         f.pack = InstalledCopies();
+        const bool foes = std::any_of(f.pack->begin(), f.pack->end(), [](const std::string& a) {
+            return fc::IsFoeActor(a);
+        });
         Say(f.pack->empty() ? std::string("the puppet pack has no form copy (made before row 342 P3): the others' "
                                           "forms show as their Link")
-                            : "on: the others' forms show as the enemy");
+                            : std::string("on: the others' forms show as the enemy") +
+                                  (foes ? " (PvP on: their foe copy, whose swing hits our Link as the enemy's)"
+                                        : " (the pack has no foe copy: a form never hits our Link)"));
     }
     const std::uint64_t now_ms = SteadyMs();
 
     // Ours.
-    fc::Sender::Out out;
-    {
-        std::lock_guard lock(s.mutex);
-        fc::Sender::Ours ours{s.ours_on, s.ours_epoch, s.ours_kind, scene.value_or("")};
-        out = s.sender.Tick(ours, std::exchange(s.resend, false), now_ms);
-    }
-    if (out.form) {
-        const bool sent = session->with_client([&](coop::net::Client& c) { return c.send(*out.form); });
-        Say(std::string(out.form->on ? "our form " + out.form->kind + " (epoch " + std::to_string(out.form->epoch) +
-                                           ") said to the others"
-                                     : "back to Link said to the others") +
-            (sent ? "" : " (not sent)"));
-    }
-    if (out.moves) {
-        session->with_client([&](coop::net::Client& c) { return c.send(*out.moves); });
-    }
-    {
-        std::uint8_t self = 0;
-        session->with_client([&](coop::net::Client& c) {
-            self = c.player_number();
-            return true;
-        });
-        std::lock_guard lock(s.mutex);
-        s.self = self;
-    }
-
-    // Theirs.
     std::vector<fc::Copies::Want> wants, gave_up;
-    {
-        std::lock_guard lock(s.mutex);
-        wants = s.copies.Plan(scene, *f.pack, now_ms, &gave_up);
-    }
-    for (const auto& g : gave_up) {
-        Say("player " + std::to_string(g.player) + "'s " + g.actor + " was not made within " +
-            std::to_string(fc::Copies::kMakeMs) + " ms: their Link copy stays shown for this form");
-    }
     std::vector<Shared::Target> targets;
     std::vector<CoopSpawn::Copy> copies;
-    if (!wants.empty()) {
-        UseCaller();
-        std::map<std::uint8_t, CoopPuppet::Vec3> places;
-        for (const CoopPuppet::Remote& r : CoopPuppet::Collect(session, server_now_us)) {
-            places[r.number] = r.position;
+    if (session != nullptr) {
+        fc::Sender::Out out;
+        {
+            std::lock_guard lock(s.mutex);
+            fc::Sender::Ours ours{s.ours_on, s.ours_epoch, s.ours_kind, scene.value_or("")};
+            out = s.sender.Tick(ours, std::exchange(s.resend, false), now_ms);
+        }
+        if (out.form) {
+            const bool sent = session->with_client([&](coop::net::Client& c) { return c.send(*out.form); });
+            Say(std::string(out.form->on ? "our form " + out.form->kind + " (epoch " +
+                                               std::to_string(out.form->epoch) + ") said to the others"
+                                         : "back to Link said to the others") +
+                (sent ? "" : " (not sent)"));
+        }
+        if (out.moves) {
+            session->with_client([&](coop::net::Client& c) { return c.send(*out.moves); });
+        }
+        {
+            std::uint8_t self = 0;
+            session->with_client([&](coop::net::Client& c) {
+                self = c.player_number();
+                return true;
+            });
+            std::lock_guard lock(s.mutex);
+            s.self = self;
+        }
+
+        // Theirs. A3m step 1: PvP on for a player as for their _Pvp body (CoopPvpNativeGame::Wants: the session's
+        // PvP, our glue + pack, their PVP_NATIVE, up) -> their Foe copy when the pack has it.
+        std::set<std::uint8_t> pvp;
+        for (std::uint8_t n = 1; n <= proto::kMaxPlayers; ++n) {
+            if (CoopPvpNativeGame::Wants(n)) {
+                pvp.insert(n);
+            }
+        }
+        {
+            std::lock_guard lock(s.mutex);
+            wants = s.copies.Plan(scene, *f.pack, now_ms, &gave_up, pvp);
+        }
+        for (const auto& g : gave_up) {
+            Say("player " + std::to_string(g.player) + "'s " + g.actor + " was not made within " +
+                std::to_string(fc::Copies::kMakeMs) + " ms: their Link copy stays shown for this form");
         }
         for (const auto& w : wants) {
-            const auto it = places.find(w.player);
-            if (it == places.end()) {
-                continue;  // (no fresh place of theirs: made once one comes)
-            }
-            const std::uint64_t key = KeyOf(w.player, w.epoch);
-            CoopSpawn::Copy c;
-            c.key = key;
-            c.actor = w.actor;
-            c.position = it->second;
-            c.place = false;  // (the caller moves it)
-            c.real = true;    // the pack's own actor by its name, never a stand-in
-            copies.push_back(std::move(c));
-            targets.push_back({key, w.player, w.epoch, it->second});
-            if (f.asked.insert(key).second) {
-                Say("player " + std::to_string(w.player) + " is a " + w.actor + ": asked at their place");
+            // A3m step 3: once per change, which copy a player's form is (PvP on: the Foe; off: the plain one).
+            const auto said = f.foe_said.find(w.player);
+            if (said == f.foe_said.end() || said->second != w.foe) {
+                f.foe_said[w.player] = w.foe;
+                Say(w.foe ? "foe copy P" + std::to_string(w.player) + ": PvP on, " + w.actor +
+                                " (its swing hits our Link as the enemy's)"
+                          : "foe copy P" + std::to_string(w.player) + ": PvP off, plain copies (" + w.actor + ")");
             }
         }
+        if (!wants.empty()) {
+            std::map<std::uint8_t, CoopPuppet::Vec3> places;
+            for (const CoopPuppet::Remote& r : CoopPuppet::Collect(session, server_now_us)) {
+                places[r.number] = r.position;
+            }
+            for (const auto& w : wants) {
+                const auto it = places.find(w.player);
+                if (it == places.end()) {
+                    continue;  // (no fresh place of theirs: made once one comes)
+                }
+                const std::uint64_t key = KeyOf(w.player, w.epoch, w.foe);
+                CoopSpawn::Copy c;
+                c.key = key;
+                c.actor = w.actor;
+                c.position = it->second;
+                c.place = false;  // (the caller moves it)
+                c.real = true;    // the pack's own actor by its name, never a stand-in
+                copies.push_back(std::move(c));
+                targets.push_back({key, w.player, w.epoch, it->second, w.foe, false});
+                if (f.asked.insert(key).second) {
+                    Say("player " + std::to_string(w.player) + " is a " + w.actor + ": asked at their place");
+                }
+            }
+        }
+    }
+
+    // A3m step 1c: a Foe copy shown last frame and not wanted now is deleted only once our Link's Rider is free of
+    // it (fc::HoldDelete); meanwhile it stays, and its player's new copy waits for it.
+    fc::RiderView rider_now;
+    std::uint64_t ridden_key = 0;
+    {
+        std::lock_guard lock(s.mutex);
+        ridden_key = s.ridden_key;
+        rider_now.rides_any = s.rider_any;
+        rider_now.idle = s.rider_idle;
+    }
+    std::set<std::uint8_t> held_players;
+    std::vector<CoopSpawn::Copy> held_copies;
+    std::vector<Shared::Target> held_targets;
+    for (const auto& [key, old] : f.shown_targets) {
+        const bool wanted = std::any_of(targets.begin(), targets.end(),
+                                        [&](const Shared::Target& t) { return t.key == key; });
+        if (wanted || !old.foe) {
+            f.holds.erase(key);
+            continue;
+        }
+        fc::Hold& h = f.holds[key];
+        fc::RiderView rider = rider_now;
+        rider.rides_this = ridden_key == key;
+        const std::string who = "foe copy P" + std::to_string(old.player);
+        switch (fc::HoldDelete(h, true, rider)) {
+        case fc::HoldStep::none:
+        case fc::HoldStep::run:
+            if (h.frames != 0) {
+                Say(who + ": released after " + std::to_string(h.frames) + " frames, deleted");
+            }
+            f.holds.erase(key);
+            continue;
+        case fc::HoldStep::hold_wait: {
+            std::string reason = "no longer wanted";
+            {
+                std::lock_guard lock(s.mutex);
+                const auto kind = s.copies.FormKindOf(old.player);
+                reason = !kind ? "back to Link, left or stale"
+                         : std::any_of(wants.begin(), wants.end(),
+                                       [&](const fc::Copies::Want& w) { return w.player == old.player && !w.foe; })
+                             ? "PvP off"
+                             : "kind change, scene or remake";
+            }
+            Say(who + ": our Link rides it, delete held (" + reason + ")");
+            break;
+        }
+        case fc::HoldStep::hold_long:
+            Say(who + ": still ridden after " + std::to_string(fc::kHoldLongFrames) +
+                " frames: the copy stays (DESIGN QUESTION design-form-attack: A3 held grab)");
+            break;
+        case fc::HoldStep::hold:
+            break;
+        }
+        const auto copy = f.shown_copies.find(key);
+        if (copy == f.shown_copies.end()) {
+            f.holds.erase(key);
+            continue;
+        }
+        held_players.insert(old.player);
+        held_copies.push_back(copy->second);
+        Shared::Target t = old;
+        t.held = true;
+        held_targets.push_back(t);
+    }
+    if (!held_players.empty()) {
+        // The remake waits for the held delete: no second copy of that player beside the held one.
+        const auto of_held = [&](std::uint8_t player) { return held_players.contains(player); };
+        std::erase_if(copies, [&](const CoopSpawn::Copy& c) {
+            return of_held(static_cast<std::uint8_t>((c.key >> 32) & 0xff));
+        });
+        std::erase_if(targets, [&](const Shared::Target& t) { return of_held(t.player); });
+        std::lock_guard lock(s.mutex);
+        for (const std::uint8_t p : held_players) {
+            s.copies.Delay(p, now_ms);
+        }
+    }
+    copies.insert(copies.end(), held_copies.begin(), held_copies.end());
+    targets.insert(targets.end(), held_targets.begin(), held_targets.end());
+    f.shown_copies.clear();
+    for (const CoopSpawn::Copy& c : copies) {
+        f.shown_copies.emplace(c.key, c);
+    }
+    f.shown_targets.clear();
+    for (const Shared::Target& t : targets) {
+        f.shown_targets.emplace(t.key, t);
+    }
+
+    if (!targets.empty()) {
+        UseCaller();
     }
     std::erase_if(f.asked, [&](std::uint64_t key) {
         return std::none_of(targets.begin(), targets.end(), [&](const Shared::Target& t) { return t.key == key; });
@@ -629,7 +895,7 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, coo
     std::lock_guard lock(s.mutex);
     s.main_base = main_base;
     for (const auto& w : wants) {
-        s.copies.Live(w.player, w.epoch, s.live.contains(KeyOf(w.player, w.epoch)));
+        s.copies.Live(w.player, w.epoch, s.live.contains(KeyOf(w.player, w.epoch, w.foe)));
     }
     s.targets = std::move(targets);
 }
@@ -643,25 +909,25 @@ std::set<std::uint8_t> HideLinkOf() {
     return s.copies.HideLinkOf();
 }
 
-std::optional<float> FormReachOf(std::uint8_t player) {
-    if (!SwitchOnNow()) {
+std::optional<std::uint8_t> FoeCopyOf(std::uint64_t actor) noexcept {
+    Shared& s = TheShared();
+    if (actor == 0 || s.foe_count.load(std::memory_order_acquire) == 0) {
         return std::nullopt;
     }
-    std::optional<std::string> kind;
-    {
-        Shared& s = TheShared();
-        std::lock_guard lock(s.mutex);
-        kind = s.copies.FormKindOf(player);
-    }
-    if (!kind) {
+    std::lock_guard lock(s.bsa_mutex);
+    const auto it = s.foes.find(actor);
+    if (it == s.foes.end()) {
         return std::nullopt;
     }
-    for (const CoopEnemyForms::Kind& k : CoopEnemyForms::kKinds) {
-        if (k.enemy == *kind) {
-            return k.reach_m;
-        }
+    return it->second;
+}
+
+void NoteFoeHit(std::uint8_t player, std::int32_t sum) {
+    const std::uint32_t n = TheShared().foe_hits.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 16 || (n & (n - 1)) == 0) {
+        Say("our Link was hit by P" + std::to_string(player) + "'s foe copy: " + std::to_string(sum) +
+            " quarter hearts (the game's own hit; " + std::to_string(n) + " so far)");
     }
-    return std::nullopt;
 }
 
 bool IsCopy(std::uint64_t bsa) noexcept {

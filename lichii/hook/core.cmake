@@ -44,6 +44,7 @@ target_sources(core PRIVATE
     "${_coop_hook}/coop_native_guard.cpp"
     "${_coop_hook}/coop_native_player_game.cpp"
     "${_coop_hook}/coop_pvp_native_game.cpp"
+    "${_coop_hook}/coop_pvp_stun_game.cpp"
     "${_coop_hook}/coop_lobby.cpp"
     "${_coop_hook}/coop_lobby_game.cpp"
     "${_coop_hook}/coop_mod_share.cpp"

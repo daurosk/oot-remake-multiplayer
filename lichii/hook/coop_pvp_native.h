@@ -132,10 +132,27 @@ struct RecordFrom {
     std::optional<proto::ObjectId> made;   // else: the shot's or blast's object, if our spawn sync has it
     bool blast = false;                    // that object is a bomb's or a bombchu's blast
     bool cast = false;                     // else: our Link's cast field (Din's Fire's dome, CoopSpawn::CastFieldKey)
-    // design-forms-native-463 P1 (c), row 466: the attacker is our live enemy form (its BSA is our form's,
-    // CoopEnemyFormsGame::IsForm) or a piece it holds: our player's own attack, sent as the sword's (no wire change).
-    bool our_form = false;
+    // design-pvp-nut-stun: the record is our nut's flash on the copy (IsNutFlash; our Link named as its attacker, fact
+    // 7): sent as a shot with amount 0 naming our newest nut (`made`, OwnShots::NewestOf, fact 16), the victim's stun.
+    bool stun = false;
+    // (design-form-attack A3m: our enemy form's hit on a copy is no strike any more: the victim's game shows our form
+    // as its Foe copy, whose swing is the enemy's own hit on their Link. coop_objects.cpp only shows and logs it.)
 };
+
+// design-pvp-nut-stun fact 6: a Deku Nut's flash on a `_Pvp` copy. Its record's kind words (+0x250 / +0x254,
+// CoopHitReplay::kRecKind) are 00000009 40000001 and the game counts 0 for it (the nut's AttackParam BaseAttackPower
+// 0): all 6 nut hits of the owner's owner-0140b play, P 26357, 26944, 26986, 27019, 27068, 27093 ("U2 record of our
+// hit on P1's copy (id .., +0x228 0): .. 00000001 00000009 40000001 00000014 .."); no other record of that play
+// (sword, bow, boomerang, slingshot, spin: P 11505, 11643, 11930, 12426, 25628) has these words. N2: an adult's nut
+// is assumed the same (one Item_DekuNut actor and one AttackParam row for both ages).
+inline constexpr std::uint32_t kNutFlashKind0 = 0x00000009;
+inline constexpr std::uint32_t kNutFlashKind1 = 0x40000001;
+inline bool IsNutFlashWords(std::uint32_t kind0, std::uint32_t kind1) {
+    return kind0 == kNutFlashKind0 && kind1 == kNutFlashKind1;
+}
+inline bool IsNutFlash(std::uint32_t kind0, std::uint32_t kind1, std::int32_t amount) {
+    return IsNutFlashWords(kind0, kind1) && amount == 0;
+}
 
 // The strike's source, or nothing when the record is not ours (an enemy's,
 // another player's shot, an object of no one). Every item that can hit a
@@ -145,7 +162,15 @@ struct RecordFrom {
 // and bombchus (a blast: a made object); Din's Fire (a cast: `other`, no
 // object, the victim checks that the attacker cast one: CastWatch).
 inline std::optional<proto::PvpSource> StrikeSource(const RecordFrom& r, std::uint8_t self) {
-    if (r.our_link || r.our_form) return proto::PvpSource::sword;  // (our form's attack: the body's reach, A1)
+    if (r.stun) {
+        // design-pvp-nut-stun: our nut's flash is a shot naming our nut (the codec's rule: a shot names its made
+        // object); none known: no strike at all (never a sword strike: that took a quarter heart, fact 9).
+        if (r.our_link && r.made && r.made->kind == proto::ObjectKind::made && self != 0 && r.made->maker == self) {
+            return proto::PvpSource::shot;
+        }
+        return std::nullopt;
+    }
+    if (r.our_link) return proto::PvpSource::sword;
     if (r.made && r.made->kind == proto::ObjectKind::made && self != 0 && r.made->maker == self) {
         return r.blast ? proto::PvpSource::blast : proto::PvpSource::shot;
     }
@@ -442,9 +467,6 @@ struct StrikeView {
     // The weapon's reach from the game's data (WeaponParam.Range of the
     // weapon PLAYER_EQUIP says the attacker holds); nothing: it has none.
     std::optional<float> weapon_range;
-    // design-forms-native-463 P1 (c, review A1): the attacker is in an enemy form (their PLAYER_FORM, our game's
-    // view): that kind's reach (CoopEnemyForms::Kind::reach_m) is their sword strike's reach instead of the weapon's.
-    std::optional<float> form_reach;
     // A shot or blast: how far the hit place is from the path our game has for the strike's object
     // (MadePaths::Gap); nothing when our game does not have that object as the attacker's.
     std::optional<float> object_gap;
@@ -534,11 +556,11 @@ inline float SwordReach(std::optional<float> weapon_range) {
     return std::max(range, kSwordReachFloorM) + kJitterM;
 }
 
-// A sword strike's reach on the victim's game (design-forms-native-463 P1 (c), review A1): an attacker in an enemy form
-// reaches as far as its kind (form_reach), else as its weapon's Range (weapon_range); any other source has no Range.
+// A sword strike's reach on the victim's game: its weapon's Range (weapon_range); any other source has no Range.
+// (design-form-attack A3m: the formed attacker's kind reach is gone with the form strike: a form sends none.)
 inline float StrikeReach(const StrikeView& v, proto::PvpSource source) {
     if (source != proto::PvpSource::sword) return SwordReach(std::nullopt);
-    return SwordReach(v.form_reach ? v.form_reach : v.weapon_range);
+    return SwordReach(v.weapon_range);
 }
 
 // The kept-off cases of today's PvP (coop_pvp.cpp Victim::Hit) plus a
@@ -1028,7 +1050,21 @@ struct PathBDecision {
     // when an enemy's blade meets it; before, a guarded strike played nothing on the victim's screen.
     bool replay = false;
     CountFrom from = CountFrom::game;  // where `take` came from (CountPathB)
+    bool stun = false;  // design-pvp-nut-stun: a nut's stun (take 0, no record replayed): CoopPvpStunGame holds our Link
 };
+
+// design-pvp-nut-stun: a strike that is a nut's stun once taken: a shot the attacker's game counted 0 for, with the nut
+// flash's kind words (IsNutFlash: the thrower sends only those as a shot naming its nut), taking 0.
+// What our game says of a stun now (the glue's read): `refused` = one runs or just ended (CoopPvpStunGame::Refuses,
+// the stun mercy); `carried` = our Link is lifted by another player (CoopLiftPlayerGame::Carried, design fact 17: the
+// carry holds him already, gate S1).
+struct StunGate {
+    bool refused = false;
+    bool carried = false;
+};
+inline bool IsStunStrike(const proto::PvpStrike& s, std::int32_t take) {
+    return s.source == proto::PvpSource::shot && take == 0 && IsNutFlash(s.kind[0], s.kind[1], s.amount);
+}
 
 // Path B: the checks, the guard, the mercy, the amount. Nothing when the
 // strike is dropped with no result (another victim, our own, a repeated seq,
@@ -1037,7 +1073,7 @@ inline std::optional<PathBDecision> DecidePathB(const proto::PvpStrike& s, bool 
                                                 const PathBInput& in, const Tables& t, SeqGate& seq,
                                                 Mercy& mercy, std::uint64_t now_us, NativeLedger* ledger = nullptr,
                                                 std::optional<std::int32_t> legacy_paid = std::nullopt,
-                                                KnownCounts* known = nullptr) {
+                                                KnownCounts* known = nullptr, StunGate stun_gate = {}) {
     const std::uint8_t self = v.local.self;
     if (!pvp_on || self == 0 || s.victim != self || s.player_number == self || s.player_number < 1 ||
         s.player_number > proto::kMaxPlayers || !seq.Take(s.player_number, s.seq)) {
@@ -1094,6 +1130,26 @@ inline std::optional<PathBDecision> DecidePathB(const proto::PvpStrike& s, bool 
         known->Note(s.player_number, in.weapon, s.kind, count.amount);
     }
     d.from = count.from;
+    if (IsStunStrike(s, count.amount)) {
+        // design-pvp-nut-stun: no life, no replay of the nut's record (the Player ignores it, fact 10): the stun is
+        // our Link's own Paralyze (PathBApply::stun). Carried by another player (gate S1): kept off, as a downed
+        // Link. One runs or just ended (the stun mercy): answered invincible. Nothing happens either way.
+        if (stun_gate.carried) {
+            d.result.outcome = proto::PvpOutcome::kept_off;
+            return d;
+        }
+        if (stun_gate.refused) {
+            d.result.outcome = proto::PvpOutcome::invincible;
+            return d;
+        }
+        d.stun = true;
+        d.replay = true;
+        d.take = 0;
+        d.result.outcome = proto::PvpOutcome::taken;
+        d.result.amount = 0;
+        d.result.life = life;
+        return d;
+    }
     d.take = std::min(count.amount, life);
     d.replay = true;
     d.result.outcome = in.guarding ? proto::PvpOutcome::guard_broken : proto::PvpOutcome::taken;
@@ -1112,9 +1168,11 @@ enum class PathBApply : std::uint8_t {
     none,         // nothing to replay (a settled, refused or dropped strike)
     link_native,  // the game's own hit on our Link (HurtOurLinkNative), as before
     form_hurt,    // our form is on: HurtOurLink(take), never HurtOurLinkNative
+    stun,         // design-pvp-nut-stun: a nut's stun (CoopPvpStunGame::Start); with our form on too (phase 2)
 };
 inline PathBApply ApplyPathB(const PathBDecision& d, bool our_form_on) {
     if (!d.replay) return PathBApply::none;
+    if (d.stun) return PathBApply::stun;
     if (our_form_on) return d.take > 0 ? PathBApply::form_hurt : PathBApply::none;
     return PathBApply::link_native;
 }
@@ -1812,7 +1870,7 @@ inline std::optional<proto::PvpStrike> MakeStrike(const CopyHit& hit, std::uint8
     s.seq = seq;
     s.seen_us = seen_us;
     s.kind = hit.kind;
-    s.amount = std::clamp<std::int32_t>(hit.amount, 0, proto::kMaxPvpLife);
+    s.amount = hit.from.stun ? 0 : std::clamp<std::int32_t>(hit.amount, 0, proto::kMaxPvpLife);
     s.source = *source;
     if (*source != proto::PvpSource::sword && hit.from.made) s.object = *hit.from.made;
     s.at = hit.at;
@@ -1875,6 +1933,21 @@ inline ResultPlay PlayResult(const proto::PvpResult& r, std::uint8_t self) {
         return r.outcome == proto::PvpOutcome::guarded ? ResultPlay::attacker_recoil : ResultPlay::none;
     }
     return landed ? ResultPlay::replay_on_copy : ResultPlay::none;
+}
+
+// design-pvp-nut-stun phase 3: what a PVP_RESULT about ANOTHER player (the attacker's game and every third game)
+// does to the stun look on our copy of them: a nut's stun taken (taken, amount 0, the nut flash's kind words: the
+// victim's path B answers a stun so, IsStunStrike) starts it for kStunMs; a damaging strike that landed on them ends
+// it (their game ends the stun on the hit's flinch, coop_pvp_stun.h StunEnds). Our own results (we are the victim)
+// are none: our look follows our own round.
+enum class CopyStunLook : std::uint8_t { none, start, end };
+inline CopyStunLook CopyStunOf(const proto::PvpResult& r, std::uint8_t self) {
+    if (self == 0 || r.player_number == self || r.player_number == 0) return CopyStunLook::none;
+    if (r.outcome == proto::PvpOutcome::taken && r.amount == 0 && IsNutFlashWords(r.kind[0], r.kind[1])) {
+        return CopyStunLook::start;
+    }
+    const bool landed = r.outcome == proto::PvpOutcome::taken || r.outcome == proto::PvpOutcome::guard_broken;
+    return landed && r.amount > 0 ? CopyStunLook::end : CopyStunLook::none;
 }
 
 }  // namespace CoopPvpNative

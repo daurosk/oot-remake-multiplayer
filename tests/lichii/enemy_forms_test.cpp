@@ -52,6 +52,19 @@ TEST_CASE("enemy forms: the game's verb and attention numbers") {
     CHECK_FALSE(SendsBackToLink(3));  // Lift: not a door, ladder, crawlspace or talk
 }
 
+TEST_CASE("enemy forms: carry-form: a form hides Link's action prompt but where A sends back to Link") {
+    CHECK_FALSE(HidesPrompt(false, action::kNone));
+    CHECK_FALSE(HidesPrompt(false, 3));
+    CHECK_FALSE(HidesPrompt(false, action::kOpenDoor));
+    CHECK(HidesPrompt(true, action::kNone));
+    CHECK(HidesPrompt(true, 3));  // Lift: the carry prompt (owner 12-04)
+    for (std::uint32_t a : {action::kTalk, action::kOpenDoor, action::kOpenShutter, action::kCrawl,
+                            action::kOpenForEvent, action::kTalkOnRide, action::kClimb, action::kOpen}) {
+        CHECK(SendsBackToLink(a));
+        CHECK_FALSE(HidesPrompt(true, a));
+    }
+}
+
 TEST_CASE("enemy forms: the form actor only when the pack has it, else plain Link") {
     const std::string with =
         R"({"actors": ["CoopPuppet_Child"], "forms": [{"actor": "CoopForm_Stalchild", "from": "Enemy_Stalchild"}]})";
@@ -151,6 +164,28 @@ TEST_CASE("enemy forms: a form starts only from plain play, as a child, with the
     CHECK(NoStartName(NoStart::not_killed) != "?");
     t.form_in_pack = false;  // (the pack's actor is checked first)
     CHECK(CanStart(t) == NoStart::not_in_pack);
+    // carry-form: no form while carried or holding something; dead still wins
+    t = s;
+    t.carried = true;
+    CHECK(CanStart(t) == NoStart::carried);
+    t = s;
+    t.lifting = true;
+    CHECK(CanStart(t) == NoStart::carrying);
+    t.carried = true;
+    CHECK(CanStart(t) == NoStart::carried);
+    t.link_life = 0;
+    CHECK(CanStart(t) == NoStart::dead);
+    t = s;
+    t.lifting = true;
+    t.link_life.reset();
+    CHECK(CanStart(t) == NoStart::dead);
+    for (NoStart n : {NoStart::none, NoStart::switch_off, NoStart::not_in_pack, NoStart::not_killed, NoStart::event,
+                      NoStart::menu, NoStart::in_air, NoStart::adult, NoStart::dead, NoStart::carrying,
+                      NoStart::carried}) {
+        CHECK(NoStartName(n) != "?");
+    }
+    CHECK(NoStartName(NoStart::carrying) == "holding something");
+    CHECK(NoStartName(NoStart::carried) == "being carried");
 }
 
 TEST_CASE("enemy forms: the forms button (left stick in): an armed press is kept from the game, a hold toggles once") {
@@ -325,6 +360,23 @@ TEST_CASE("enemy forms: every missing part ends in plain Link") {
         CHECK_FALSE(s.Step(i, 0).want);
         CHECK_FALSE(s.On());
     }
+    {
+        Session s;  // carry-form: holding something / being carried refuses a toggle, the form stays off
+        Session::In i = PlainIn();
+        i.toggle = true;
+        i.start.lifting = true;
+        auto o = s.Step(i, 0);
+        CHECK_FALSE(o.want);
+        CHECK(o.refused == NoStart::carrying);
+        CHECK_FALSE(s.On());
+        i = PlainIn();
+        i.toggle = true;
+        i.start.carried = true;
+        o = s.Step(i, 0);
+        CHECK_FALSE(o.want);
+        CHECK(o.refused == NoStart::carried);
+        CHECK_FALSE(s.On());
+    }
 }
 
 TEST_CASE("enemy forms: the stick press is the game's as it comes while unarmed (an event's held press), held too") {
@@ -365,6 +417,29 @@ TEST_CASE("enemy forms: the stick press is the game's as it comes while unarmed 
     CHECK(toggles == 0);
     CHECK_FALSE(d.Step(false, 1016, false).to_game);
     CHECK(d.Step(true, 1100, false).to_game);  // (a new unarmed press: the game's)
+}
+
+TEST_CASE("enemy forms: R3 on the fallback: the right stick in before the toggle makes the hold the game's") {
+    StickButton b;
+    CHECK_FALSE(b.Step(true, 0, true).to_game);
+    int toggles = 0;
+    auto o = b.Step(true, 200, true, true);  // (both sticks in: OOTRR's Spawn enemies chord)
+    CHECK(o.to_game);
+    for (std::uint64_t t = 216; t <= 1500; t += 16) {
+        o = b.Step(true, t, true, t < 400);  // (the right stick let go, the left one still in)
+        CHECK(o.to_game);
+        toggles += o.toggle;
+    }
+    CHECK(toggles == 0);
+    CHECK_FALSE(b.Step(false, 1516, true).to_game);
+    // The next hold toggles; the right stick pressed after the toggle changes nothing.
+    for (std::uint64_t t = 2000; t <= 2600; t += 16) {
+        toggles += b.Step(true, t, true).toggle;
+    }
+    CHECK(toggles == 1);
+    o = b.Step(true, 2616, true, true);
+    CHECK_FALSE(o.to_game);
+    CHECK_FALSE(o.toggle);
 }
 
 TEST_CASE("enemy forms: the forms button is watched only while a form could start or is on") {

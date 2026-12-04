@@ -82,6 +82,7 @@
 #include "coop_carried_pose.h"
 #include "coop_dbno_game.h"
 #include "coop_pvp_native.h"
+#include "coop_pvp_stun_game.h"
 #include "coop_enemy_forms_game.h"
 #include "coop_form_unlock_notice.h"
 #include "coop_form_camera.h"
@@ -3183,6 +3184,51 @@ int World(std::uint32_t event, std::uint64_t a, std::uint64_t b) {
                 CoopObjects::NoteOurLinkStepHit(id, rec, *sum);
             }
         }
+        // design-form-attack A1 step 4b: the hits our own form's Life takes, read here where its step has them (the
+        // form's Life step is a Life step as any: TakeHits on the present thread only sees the life fall). A new record
+        // (its Fingerprint moved, not our replay): the attacker the game takes is logged; our own form's own swing
+        // (step 3c makes it impossible: PlayerAttack never pairs with Player) is refused with sum 0, as OnOurLinkStep
+        // refuses, so it never reaches Link's hearts (fable-gate F1's fence; its line seen = 3c failed).
+        if (taken_copy && a != 0 && a == CoopEnemyFormsGame::OurFormLife()) {
+            static std::atomic<std::uint64_t> form_last_life{0};
+            static std::atomic<std::uint64_t> form_last_print{CoopHitReplay::kNoPrint};
+            static std::atomic<std::uint32_t> form_hits_said{0};
+            static std::atomic<std::uint32_t> form_self_said{0};
+            const std::uint64_t id = CoopHitReplay::Fingerprint(*taken_copy);
+            const bool same_life = form_last_life.exchange(a, std::memory_order_relaxed) == a;
+            const std::uint64_t before = form_last_print.exchange(id, std::memory_order_relaxed);
+            CoopPvpNative::CopyRecord rec{};
+            if (same_life && before != id && replay_taken == CoopHitReplay::kNoId &&
+                CoopRuntime::Read(a + CoopHitReplay::kHitRecord, rec.data(), sizeof rec) &&
+                CoopPvpNative::RecordHasAttack(rec)) {
+                const std::uint64_t attacker = CoopHitReplay::ResolveLifeAttacker(a, CoopRuntimeRead);
+                std::uint64_t table = 0, bsa = 0;
+                const bool own = attacker != 0 &&
+                                 CoopRuntime::Read(attacker + CoopBossNative::addr::kActorComponents, &table,
+                                                   sizeof table) &&
+                                 table != 0 &&
+                                 CoopRuntime::Read(table + CoopBossNative::addr::kComponentBsa, &bsa, sizeof bsa) &&
+                                 CoopEnemyFormsGame::IsForm(bsa);
+                if (own) {
+                    *sum = 0;
+                    if (const auto n = ++form_self_said; n <= 8 || (n & (n - 1)) == 0) {
+                        LOG_WARNING(Core, "coop: form: own swing on itself dropped (3c: must never happen; {} so far)", n);
+                    }
+                } else if (const auto n = ++form_hits_said; n <= 64 || (n & (n - 1)) == 0) {
+                    std::uint8_t player = 0;
+                    for (std::uint8_t m = 1; attacker != 0 && m <= coop::protocol::kMaxPlayers; ++m) {
+                        if (CoopPuppet::TheDirector().LivePvpActor(m) == attacker) {
+                            player = m;
+                        }
+                    }
+                    if (player != 0) {
+                        LOG_INFO(Core, "coop: form: hit from P{}'s copy (sum {}; {} hits so far)", player, *sum, n);
+                    } else {
+                        LOG_INFO(Core, "coop: form: hit from actor {:#x} (sum {}; {} hits so far)", attacker, *sum, n);
+                    }
+                }
+            }
+        }
         // pvp-knockdown-2 (coop_pvp_native.h CopySteps): a _Pvp copy's hits, read here too, where its step has them.
         // The record holds an attack for this one frame (the next step takes the emptied slot) and the walk runs
         // every two, so the walk read half of the hits with no count, no kind and no strength. The count is the
@@ -3568,11 +3614,17 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
         return 0;
     }
     if (id == HOS_COOP_WRAP_SOUND_EMIT) {
-        // A sound the game starts (patch 0014): kept when it is on our own Link (coop_link_sound.h). Reads only.
+        // A sound the game starts (patch 0014): kept when it is on our own Link (coop_link_sound.h). While our Link
+        // is inside an enemy form, his own emits are answered here instead (design-form-sound: x0 = 0, the game's
+        // function not run, nothing caught or sent; the form body's own action makes the enemy's sounds).
         if (phase == 0) {
-            CoopLinkSound::OnEmit(x[0], x[1], [](std::uint64_t a, void* out, std::size_t n) {
-                return CoopRuntime::Read(a, out, n);
-            });
+            const auto read = [](std::uint64_t a, void* out, std::size_t n) { return CoopRuntime::Read(a, out, n); };
+            if (CoopEnemyFormsGame::OurFormOn() && CoopLinkSound::AnswerFormEmit(x[0], x[1], read)) {
+                x[0] = 0;
+                return 1;
+            }
+            CoopLinkSound::OnFormEmit(x[0], x[1], read);  // counts our form body's / the copies' emits only
+            CoopLinkSound::OnEmit(x[0], x[1], read);
         }
         return 0;
     }
@@ -4035,6 +4087,12 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
         // Down but not out (coop_dbno_body.h): while our Link is down it stays in the game's Crawl; the
         // game's other actions for it (a hit's reaction, walk, items) are skipped, answered as taken.
         if (crawl.Skip(x[0], r, t_own_call)) {
+            x[0] = CoopBossNative::addr::kActionTaken;
+            return 1;
+        }
+        // design-pvp-nut-stun: while a nut's stun holds our Link in the game's Paralyze, the game's other actions on its
+        // slot are skipped (the world's and the body's reactions run). After the crawl's: a downed Link is never stunned.
+        if (CoopPvpStunGame::Skip(x[0], r, t_own_call, crawl.IsOurs(x[0]))) {
             x[0] = CoopBossNative::addr::kActionTaken;
             return 1;
         }

@@ -149,7 +149,7 @@ TEST_CASE("form copies: a copy is wanted in our scene with our pack, Link hidden
     c.Form(On(2, 1), 0);
     auto wants = c.Plan(kField, kPack, 0);
     REQUIRE(wants.size() == 1);
-    CHECK(wants[0] == Copies::Want{2, 1, "CoopFormCopy_Stalchild"});
+    CHECK(wants[0] == Copies::Want{2, 1, "CoopFormCopy_Stalchild", false});
     CHECK(c.HideLinkOf().empty());  // not made yet: their Link copy stays shown
     c.Live(2, 1, true);
     CHECK(c.HideLinkOf() == std::set<std::uint8_t>{2});
@@ -404,4 +404,91 @@ TEST_CASE("form copies native P1: the kind a player's form is now") {
     CHECK_FALSE(c.FormKindOf(3));
     c.Form(Off(2, 1), 2000);
     CHECK_FALSE(c.FormKindOf(2));  // their Link again
+}
+
+// design-form-attack A3m step 1: PvP on for a player (as for their _Pvp body) -> their Foe copy when the pack has it;
+// else (PvP off, or no Foe: Like Like, an older pack) the plain copy; neither in the pack: none.
+TEST_CASE("form attack A3m: the copy's name: the Foe with PvP on and in the pack, else the plain copy") {
+    const std::set<std::string> both{"CoopFormCopy_ReDead", "CoopFormFoe_ReDead"};
+    CHECK(CopyActorFor("Enemy_ReDead", true, both) == std::optional<std::string>{"CoopFormFoe_ReDead"});
+    CHECK(CopyActorFor("Enemy_ReDead", false, both) == std::optional<std::string>{"CoopFormCopy_ReDead"});
+    const std::set<std::string> plain{"CoopFormCopy_LikeLike"};  // FOE_REFUSED: no Foe in the pack
+    CHECK(CopyActorFor("Enemy_LikeLike", true, plain) == std::optional<std::string>{"CoopFormCopy_LikeLike"});
+    CHECK_FALSE(CopyActorFor("Enemy_ReDead", true, std::set<std::string>{}));
+    CHECK_FALSE(CopyActorFor("Npc_Talon", true, both));
+    CHECK(IsFoeActor("CoopFormFoe_ReDead"));
+    CHECK_FALSE(IsFoeActor("CoopFormCopy_ReDead"));
+    CHECK_FALSE(IsFoeActor("CoopFormFoe_"));
+    // The manifest lists the Foe beside the copy (phase A3p); only kinds the hook knows.
+    CHECK(PackCopiesIn(R"({"forms": [{"actor": "CoopFormCopy_Stalchild"}, {"actor": "CoopFormFoe_Stalchild"}]})") ==
+          std::set<std::string>{"CoopFormCopy_Stalchild", "CoopFormFoe_Stalchild"});
+    CHECK(PackCopiesIn(R"({"forms": [{"actor": "CoopFormFoe_Octorok"}]})").empty());
+}
+
+TEST_CASE("form attack A3m: a PvP switch remakes the copy as a kind change does") {
+    const std::set<std::string> pack{"CoopFormCopy_Stalchild", "CoopFormFoe_Stalchild"};
+    Copies c;
+    c.Form(On(2, 1), 0);
+    auto wants = c.Plan(kField, pack, 0, nullptr, {2});
+    REQUIRE(wants.size() == 1);
+    CHECK(wants[0] == Copies::Want{2, 1, "CoopFormFoe_Stalchild", true});
+    c.Live(2, 1, true);
+    CHECK(c.HideLinkOf() == std::set<std::uint8_t>{2});
+    // PvP off for player 2: the plain copy, a new copy (not live yet), its own make time.
+    wants = c.Plan(kField, pack, 1000, nullptr, {});
+    REQUIRE(wants.size() == 1);
+    CHECK(wants[0] == Copies::Want{2, 1, "CoopFormCopy_Stalchild", false});
+    CHECK(c.HideLinkOf().empty());
+    CHECK(c.Plan(kField, pack, 1000 + Copies::kMakeMs - 1, nullptr, {}).size() == 1);  // not given up: time anew
+    // Held (a Foe under our riding Link): the new copy's make time starts again each frame of the hold.
+    c.Delay(2, 1000 + Copies::kMakeMs);
+    CHECK(c.Plan(kField, pack, 1000 + 2 * Copies::kMakeMs - 1, nullptr, {}).size() == 1);
+    c.Live(2, 1, true);
+    CHECK(c.HideLinkOf() == std::set<std::uint8_t>{2});
+    // Unchanged PvP: the same copy, still live.
+    CHECK(c.Plan(kField, pack, 1000 + 2 * Copies::kMakeMs, nullptr, {}).size() == 1);
+    CHECK(c.HideLinkOf() == std::set<std::uint8_t>{2});
+}
+
+// Step 1b (C15): a Foe's sensors are not cleared (attack sensors live); a plain copy's are.
+TEST_CASE("form attack A3m: a Foe copy keeps its sensors list, a plain copy clears both") {
+    CHECK(ClearsSensors(false));
+    CHECK_FALSE(ClearsSensors(true));
+}
+
+// Step 1c (C17 + C18): a Foe copy our Link rides is held, asked Wait once, deleted once he is free.
+TEST_CASE("form attack A3m: a ridden Foe copy's delete is held until the game's own release") {
+    Hold h;
+    const RiderView free{false, false, true};
+    const RiderView rides{true, true, false};
+    const RiderView landing{false, false, false};  // off it, the Rider not idle yet
+    const RiderView horse{false, true, true};      // rides something else
+    // Nothing wanted: nothing.
+    CHECK(HoldDelete(h, false, rides) == HoldStep::none);
+    // Not ridden: runs at once.
+    CHECK(HoldDelete(h, true, free) == HoldStep::run);
+    CHECK(h.frames == 0);
+    CHECK(HoldDelete(h, true, horse) == HoldStep::run);
+    // Ridden: held, ONE Wait, then held quietly.
+    h = Hold{};
+    CHECK(HoldDelete(h, true, rides) == HoldStep::hold_wait);
+    CHECK(HoldDelete(h, true, rides) == HoldStep::hold);
+    CHECK(HoldDelete(h, true, landing) == HoldStep::hold);  // the release landing: still held
+    CHECK(HoldDelete(h, true, free) == HoldStep::run);      // free: runs once
+    CHECK(h.frames == 3);
+    CHECK_FALSE(h.held);
+    // A hold that is no longer wanted (the copy wanted again) starts afresh.
+    h = Hold{};
+    CHECK(HoldDelete(h, true, rides) == HoldStep::hold_wait);
+    CHECK(HoldDelete(h, false, rides) == HoldStep::none);
+    CHECK(HoldDelete(h, true, rides) == HoldStep::hold_wait);
+    // Held too long: said once at kHoldLongFrames, the copy stays.
+    h = Hold{};
+    int longs = 0;
+    for (std::uint32_t i = 0; i < kHoldLongFrames + 50; ++i) {
+        const HoldStep step = HoldDelete(h, true, rides);
+        CHECK(step != HoldStep::run);
+        longs += step == HoldStep::hold_long ? 1 : 0;
+    }
+    CHECK(longs == 1);
 }

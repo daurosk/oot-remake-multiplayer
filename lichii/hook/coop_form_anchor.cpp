@@ -57,6 +57,7 @@ void Follow::Begin(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t l
         // Another form (or none): its bodies and its gap are counted afresh; never a call on the old form's bodies.
         cleared_.clear();
         bodies_said_ = false;
+        layers_said_ = false;
         placed_last_ = false;  // (the gap itself is logged by Show and reset there, or reset below for a new form)
     }
     link_at_.reset();
@@ -219,8 +220,97 @@ void Follow::ClearForm(CoopPuppet::Guest& guest) {
         // (design-forms-native-463 section 7: the builder logs the counts; only entity bodies are cleared)
         say_("follow: the form's " + std::to_string(bodies.entities.size()) +
              " entity bodies to layer mask 0 (as a copy's), its " + std::to_string(bodies.sensors) +
-             " sensor bodies kept (its attack sensors hit)");
+             " sensor bodies kept");
     }
+    if (!layers_said_ && bodies_said_) {
+        if (const auto note = FormSensorLayersNote(guest, form_)) {
+            layers_said_ = true;
+            say_(*note);
+        }
+    }
+}
+
+std::vector<std::uint64_t> SensorBodiesOf(CoopPuppet::Guest& guest, std::uint64_t actor) {
+    std::vector<std::uint64_t> out;
+    std::uint64_t table = 0, physics = 0, lists = 0, list = 0;
+    std::int32_t n = 0;
+    if (actor == 0 || !guest.Read(actor + kActorComponents, &table, sizeof table) || table == 0 ||
+        !guest.Read(table + addr::kComponentPhysics, &physics, sizeof physics) || physics == 0 ||
+        !guest.Read(physics + addr::kPhysicsBodies, &lists, sizeof lists) || lists == 0 ||
+        !guest.Read(lists + addr::kSensorCount, &n, sizeof n) || n <= 0 || n > addr::kMaxBodyList ||
+        !guest.Read(lists + addr::kSensorList, &list, sizeof list) || list == 0) {
+        return out;
+    }
+    for (std::int32_t i = 0; i < n; ++i) {
+        std::uint64_t entry = 0, group = 0, items = 0;
+        std::int32_t m = 0;
+        if (!guest.Read(list + 8 * static_cast<std::uint64_t>(i), &entry, sizeof entry) || entry == 0 ||
+            !guest.Read(entry + 8, &group, sizeof group) || group == 0 ||
+            !guest.Read(group + 0x10, &m, sizeof m) || m <= 0 || m > addr::kMaxBodyList ||
+            !guest.Read(group + 0x18, &items, sizeof items) || items == 0) {
+            continue;
+        }
+        for (std::int32_t j = 0; j < m; ++j) {
+            std::uint64_t body = 0;
+            if (guest.Read(items + 0x18 * static_cast<std::uint64_t>(j) + 8, &body, sizeof body) && body != 0) {
+                out.push_back(body);
+            }
+        }
+    }
+    return out;
+}
+
+std::optional<std::vector<std::uint32_t>> SensorLayers(CoopPuppet::Guest& guest,
+                                                       const std::vector<std::uint64_t>& bodies) {
+    std::vector<std::uint32_t> layers;
+    for (const std::uint64_t body : bodies) {
+        std::uint64_t pending = 0, flags = 0, info = 0;
+        std::uint32_t layer = 0;
+        if (!guest.Read(body + addr::kBodyPendingB, &pending, sizeof pending)) {
+            return std::nullopt;
+        }
+        if (pending != 0 && guest.Read(pending + addr::kBodyPendingFlags, &flags, sizeof flags) &&
+            (flags & addr::kBodyPendingLayerBit) != 0) {
+            if (!guest.Read(pending + addr::kBodyPendingLayer, &layer, sizeof layer)) {
+                return std::nullopt;
+            }
+        } else if (!guest.Read(body + addr::kBodyLayerInfo, &info, sizeof info) || info == 0 ||
+                   !guest.Read(info + addr::kBodyLayerInfoLayer, &layer, sizeof layer)) {
+            return std::nullopt;
+        } else {
+            layer &= addr::kBodyLayerBits;
+        }
+        layers.push_back(layer);
+    }
+    return layers;
+}
+
+std::string SensorLayersLine(const std::vector<std::uint32_t>& layers) {
+    std::string line = "follow: the form's sensor layers:";
+    std::size_t attack = 0, enemy_attack = 0, target = 0, enemy = 0;
+    for (const std::uint32_t l : layers) {
+        line += " " + std::to_string(l);
+        attack += l == addr::kLayerPlayerAttack ? 1 : 0;
+        enemy_attack += l == addr::kLayerEnemyAttack ? 1 : 0;
+        target += l == addr::kLayerPlayer ? 1 : 0;
+        enemy += l == addr::kLayerEnemy ? 1 : 0;
+    }
+    line += " (" + std::to_string(attack) + " attack sensors on PlayerAttack, " + std::to_string(target) +
+            " target sensors on Player";
+    if (enemy_attack != 0 || enemy != 0) {
+        line += "; still on EnemyAttack " + std::to_string(enemy_attack) + ", on Enemy " + std::to_string(enemy) +
+                ": the pack's edit did not reach them";
+    }
+    return line + ")";
+}
+
+std::optional<std::string> FormSensorLayersNote(CoopPuppet::Guest& guest, std::uint64_t form) {
+    const std::vector<std::uint64_t> bodies = SensorBodiesOf(guest, form);
+    if (bodies.empty()) {
+        return std::nullopt;
+    }
+    const auto layers = SensorLayers(guest, bodies);
+    return layers ? std::optional<std::string>(SensorLayersLine(*layers)) : std::nullopt;
 }
 
 void Follow::Show(CoopPuppet::Guest& guest) {

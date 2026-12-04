@@ -19,10 +19,14 @@ namespace CoopLiftPrompt {
 // The word's values (= hookshot/src/hos_coop_lift_prompt.h HOS_COOP_LIFT_PROMPT_*).
 enum class Mode : std::uint32_t {
     none = 0,     // the game's own prompt
-    carried = 1,  // another player carries our Link (CoopLiftPlayer::Victim::Carried)
+    carried = 1,  // 1 = no action prompt (carried, or a form whose A is not Link's)
 };
 
-constexpr Mode ModeOf(bool carried) { return carried ? Mode::carried : Mode::none; }
+// carried: another player carries our Link (CoopLiftPlayer::Victim::Carried). form_hides: our Link is in an enemy
+// form and his picker's action is not one A gives back to Link (CoopEnemyForms::HidesPrompt; carry-form, owner 12-04).
+constexpr Mode ModeOf(bool carried, bool form_hides = false) {
+    return carried || form_hides ? Mode::carried : Mode::none;
+}
 
 // The patch 0062 guard's rule at main+0x2e73d84 (its C text in nx2/coop_copy_prompt.py; tools/hookshot/tests/
 // test_lift_prompt.py runs both with the same frames). `action` is w8 (Player+0x1850, the picker's action). Returns
@@ -36,8 +40,11 @@ constexpr Step Guard(Mode mode, std::uint32_t action) {
     return mode == Mode::carried ? Step{0, true} : Step{action, false};
 }
 
-// The word Hookshot reads (any thread; relaxed). Set by CoopLiftPlayerGame::Frame each frame, none when it ends.
-void Set(Mode mode);
+// The word Hookshot reads (any thread; relaxed) = ModeOf(carried, form_hides). Two writers, each every frame with
+// its own flag (a lost race between the two stores heals on the next frame): SetCarried by CoopLiftPlayerGame::Frame
+// (false when it ends), SetFormHides by the forms' calc-thread caller (false when no form is on).
+void SetCarried(bool carried);
+void SetFormHides(bool form_hides);
 Mode Get();
 const std::uint32_t* Word();  // valid for the module's life
 

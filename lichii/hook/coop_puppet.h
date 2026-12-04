@@ -509,6 +509,9 @@ struct Target {
     // LINK_SOUNDs received since the last frame, near enough to hear
     // (coop_link_sound.h): the director takes each one once.
     std::vector<CoopLinkSound::Sound> sounds;
+    // design-nayru-puppet: the player is heard this frame by the Planner's rule (shown and InHearing), whether a key
+    // came or not: the Director then carries their held Link effects to whichever of their bodies is shown.
+    bool effects_heard = false;
     // Row 11 looks (coop_native_look.h): while `actor` is the real Player_<Age>, the copy the player would have
     // without it (their tunic copy, look copy, slot colour): the Director keeps it made and parked out of sight as
     // number kDonorBase + `number`, and the real Player wears its textures. Empty: none.
@@ -541,6 +544,13 @@ inline constexpr std::uint8_t PlayerOf(std::uint8_t slot_number) {
     return slot_number > kDonorBase && slot_number <= kDonorBase + coop::protocol::kMaxPlayers
                ? static_cast<std::uint8_t>(slot_number - kDonorBase)
                : slot_number;
+}
+// design-nayru-puppet: the slot whose body plays player t's held Link effects this frame (Nayru's Love): their own
+// (the real Player, or their only puppet) when `native_shown` (Director::NativeShown), else their donor standing in;
+// 0 when they are not heard this frame (Target::effects_heard) or t is not a player's target.
+inline std::uint8_t HeldEffectsSlot(const Target& t, bool native_shown) {
+    if (!t.effects_heard || t.number < 1 || t.number > coop::protocol::kMaxPlayers) return 0;
+    return native_shown ? t.number : static_cast<std::uint8_t>(kDonorBase + t.number);
 }
 // Row 376: whose poses a slot's actor takes in the full-body pose copy (Director::PoseFrame, and the check in
 // Director::Next that lets the copy drive it). A look donor drawn as player n's puppet (kDonorBase + n, shown while
@@ -1795,6 +1805,7 @@ private:
     std::string scene_;
     std::uint64_t scene_since_ms_ = 0;
     std::optional<Vec3> debug_spot_;
+    std::uint32_t remote_bits_ = 0;  // design-nayru-puppet: bit n = player n was in the remotes (ForgetPlayer on leave)
     // Row 11 animations: per player, whether its real Player may show its moves now (NativeMoves, held), and since
     // when that was last seen different (0: never).
     struct MovesHold {

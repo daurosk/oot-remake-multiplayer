@@ -1557,6 +1557,9 @@ struct Local {
     // (repro-lift-0130n-1 B 11096 -> 11156): our input off for nothing, the carrier's Link dropping the copy.
     // No: refused at once (not_sharing). Not known (tests that do not model it): no check.
     std::optional<bool> can_hold;
+    // carry-form (owner 12-04: "the carry prompt should go away when you're a form"): our player is an enemy form
+    // (CoopEnemyFormsGame::OurFormOn): never lifted (busy).
+    bool formed = false;
 };
 
 // carry-edge-0121: held (not thrown), our real Link must be in the carrier copy's hands: nothing of ours moves it
@@ -1593,6 +1596,8 @@ public:
         proto::LiftAnswer a{proto::kPlayerSelf, m.player_number, proto::LiftRefusal::none, m.lift};
         if (m.lifted != local.self || m.player_number == local.self || m.player_number == 0) {
             a.refusal = proto::LiftRefusal::busy;  // not for us (the server names us; kept for safety)
+        } else if (local.formed) {
+            a.refusal = proto::LiftRefusal::busy;  // carry-form: our player is an enemy form (owner 12-04)
         } else if (!local.young) {
             a.refusal = proto::LiftRefusal::not_young;  // only a young Link is lifted (owner rule)
         } else if (local.can_hold.has_value() && !*local.can_hold) {

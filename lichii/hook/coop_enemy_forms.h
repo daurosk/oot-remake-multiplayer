@@ -95,6 +95,10 @@ constexpr bool SendsBackToLink(std::uint32_t do_action) {
         return false;
     }
 }
+// carry-form (owner 12-04: "the carry prompt should go away when you're a form"): while a form is on, the game's
+// action prompt of Link's hidden picker names an A he cannot do (A is the form's own), so it is hidden (patch 0062's
+// no-prompt word, CoopLiftPrompt::SetFormHides), except the actions whose A sends back to Link.
+constexpr bool HidesPrompt(bool form_on, std::uint32_t do_action) { return form_on && !SendsBackToLink(do_action); }
 
 // The forms (tools/puppet_pack/enemy_forms.py FORMS: the enemy, the pack's actor made from it).
 struct Form {
@@ -134,20 +138,22 @@ private:
 // hold is counted, and the toggle fires once it has lasted HoldToggle::kHoldMs; an armed hold is kept from the game
 // from its first read until let go, also when arming ends under it (no game action reads the press in free play; an
 // event reads a held press as "hide the text box", design-ootrr-buttons B0). Not armed (a menu, an event, adult Link,
-// a pack without the form, forms off): as it comes, held too, never a toggle. One Step per pad read.
+// a pack without the form, forms off): as it comes, held too, never a toggle. R3 (design-ootrr-buttons 4.3): the right
+// stick pressed in (`stick_r`) before the toggle makes the whole hold the game's (OOTRR's Spawn enemies chord), never
+// a toggle. One Step per pad read.
 class StickButton {
 public:
     struct Out {
         bool toggle = false;   // the hold reached HoldToggle::kHoldMs this read
         bool to_game = false;  // the game gets the stick press this read
     };
-    Out Step(bool held, std::uint64_t now_ms, bool armed = true);
+    Out Step(bool held, std::uint64_t now_ms, bool armed = true, bool stick_r = false);
 
 private:
     HoldToggle hold_;
     bool fired_ = false;  // this hold toggled (or began unarmed): not counted again until let go
     bool ours_ = false;   // this hold is kept from the game (began or went on armed), until let go
-    bool game_ = false;   // this hold began unarmed: the game's until let go
+    bool game_ = false;   // this hold began unarmed (or R3): the game's until let go
 };
 
 // Whether the forms button is ours to watch now (StickButton's `armed`), the module frame's view: a form is on, or one could
@@ -387,8 +393,14 @@ struct StartWorld {
     bool child = true;
     bool adult_ok = false;  // the chosen kind takes adult Link too (AgeFits)
     std::optional<std::int32_t> link_life;
+    // carry-form (owner 12-04): our Link holds something (his own lift verbs: a pot, a rock, a cucco, a player's
+    // copy) / another player carries or threw our Link (CoopLiftPlayerGame::OurInputOff or Carried).
+    bool lifting = false;
+    bool carried = false;
 };
-enum class NoStart : std::uint8_t { none, switch_off, not_in_pack, not_killed, event, menu, in_air, adult, dead };
+enum class NoStart : std::uint8_t {
+    none, switch_off, not_in_pack, not_killed, event, menu, in_air, adult, dead, carrying, carried
+};
 NoStart CanStart(const StartWorld& w);
 std::string_view NoStartName(NoStart n);
 

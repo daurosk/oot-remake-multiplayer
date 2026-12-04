@@ -6,7 +6,9 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <vector>
 
+#include "coop_enemy_shots.h"
 #include "coop_kill_gate.h"
 
 using namespace CoopKillGate;
@@ -78,6 +80,32 @@ TEST_CASE("kill gate: last hit by another enemy or an enemy shot -> no, by a bom
         CHECK(f.attacker == Attacker::player);
         CHECK(Decide(f).counted);
     }
+}
+
+TEST_CASE("kill gate: our own Dodongo form's fire is our hit, the same shot while Link or another kind is not (v3.3)") {
+    // design-form-unlock-counts v3.3, phase 2b step 2x: the handler passes OwnFormShot(MakersOf(shot), our form's enemy).
+    const std::vector<std::string_view> makers = CoopEnemyShots::MakersOf("Dodongo_Bullet_Fire");
+    REQUIRE_FALSE(makers.empty());
+    REQUIRE(CoopEnemyShots::IsEnemyShot("Dodongo_Bullet_Fire"));
+    Facts f = On();
+    f.attacker = Classify(0x1000, "Dodongo_Bullet_Fire", true, OwnFormShot(makers, "Enemy_Dodongo"));
+    CHECK(f.attacker == Attacker::own_form_shot);
+    CHECK(Decide(f).counted);
+    CHECK(Decide(f).why == Why::count);
+    CHECK(Line("Enemy_Wolfos", 1, "DodongoCavern", Decide(f), "Dodongo_Bullet_Fire", f.attacker, 2) ==
+          "kill-gate Enemy_Wolfos scene=DodongoCavern why=count attacker=Dodongo_Bullet_Fire(own_form_shot) taken=2 counted=1");
+    // As Link (no form) or as another kind: an enemy's shot, no.
+    for (const std::string_view form : {std::string_view{}, std::string_view("Enemy_Wolfos"), std::string_view("Enemy_Stalchild")}) {
+        f.attacker = Classify(0x1000, "Dodongo_Bullet_Fire", true, OwnFormShot(makers, form));
+        CHECK(f.attacker == Attacker::enemy_shot);
+        CHECK_FALSE(Decide(f).counted);
+        CHECK(Decide(f).why == Why::no_player_hit);
+    }
+    // King Dodongo's fire is not our Dodongo form's; an Octorok's rock never is.
+    CHECK_FALSE(OwnFormShot(CoopEnemyShots::MakersOf("DungeonBossDodongo_Bullet_Fire"), "Enemy_Dodongo"));
+    CHECK_FALSE(OwnFormShot(CoopEnemyShots::MakersOf("Octorok_Bullet"), "Enemy_Dodongo"));
+    CHECK_FALSE(OwnFormShot({}, "Enemy_Dodongo"));
+    CHECK(std::string(NameOf(Attacker::own_form_shot)) == "own_form_shot");
 }
 
 TEST_CASE("kill gate: no attacker the game still names (never hit, or the bomb is gone) is counted and logged") {

@@ -935,6 +935,12 @@ public:
     // Row 342 P3: KILL_CREDIT sent for another player's kill (CreditKill). Only while enemy forms are in the build
     // (forms-off-0131: CoopEnemyForms::kBuilt, false for 0.13.0: no form needs it); the unit tests set it.
     bool credit_kills = CoopEnemyForms::kBuilt;
+    // design-form-unlock-counts 2b: a shared kill (CoopEnemyFormsUnlock::SharedKill) of our enemy whose last hit was
+    // another player's: our own game's count was refused by the count gate (rule 4), so our game credits itself
+    // (the enemy's name, folded to its counter: CreditOurCounter -> CoopEnemyFormsUnlock::Credit; the unit tests set
+    // their own). None: nothing.
+    static void CreditOurCounter(const std::string& enemy);
+    std::function<void(const std::string& enemy)> credit_self = CreditOurCounter;
     // A hold that waits for the owner's answer to our hit (kHitHoldUs, kHitNoWakeUs) is set for a LAN; over a
     // slower line the answer is later by the extra delay both ways (report 37: at 300 ms ping it came after the
     // hold, the copy played its old animation again and the hit was sent once more).
@@ -1730,7 +1736,10 @@ private:
         std::optional<std::int32_t> owner_life;  // its owner's last life, from the owner's samples (KeepBossLives)
         bool owner_life_rose = false;  // a boss copy: its owner's life went back up (a refill) and ours has not followed yet
         bool death_given = false;      // a dying copy boss's remaining life went to its own Life step (once)
-        bool kill_credited = false;    // row 342 P3: KILL_CREDIT sent for its death (Sync::CreditKill, once)
+        // row 342 P3 / design-form-unlock-counts 2b: the players a KILL_CREDIT was sent to for its death. CreditKill
+        // (the last hitter) puts in the first and only killer; the shared-kill fan-out (Flush) every other player in
+        // the scene, each once (review x1: the killer's credit never blocks the fan-out).
+        std::set<std::uint8_t> kill_credited;
         // boss-body-life: a boss part's killing hit its game refused while its owner's still lives here: its own
         // Life step holds a copy at 1 until then (CoopBossNative::HeldLifeStep): not given (said once).
         bool kill_held = false;
@@ -1804,6 +1813,11 @@ private:
     // Row 342 P3: another player's DAMAGE took our enemy `o` to 0 (its death runs here, so only our kill record goes
     // up): KILL_CREDIT to `killer`, once per object, for an Enemy_ actor only.
     void CreditKill(Object& o, std::uint8_t killer, std::uint8_t self, std::vector<coop::protocol::Message>& send);
+    // design-form-unlock-counts 2b: every Enemy_ object of the walk into the count gate's table (ours or a copy).
+    void PublishKillGate(std::uint8_t self) const;
+    // design-form-unlock-counts 2b: our enemy died here: a shared kill (SharedKill) a player's hit made goes to every
+    // player in our scene (each once) and to us when our own count was refused.
+    void ShareKill(Object& o, std::uint8_t self, std::uint64_t now_us, std::vector<coop::protocol::Message>& send);
 
     void Flush(std::uint8_t self, std::uint64_t now_us, std::vector<Object>& gone,
                std::vector<coop::protocol::Message>& send);

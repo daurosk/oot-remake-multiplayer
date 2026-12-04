@@ -1562,6 +1562,59 @@ def pvp_position_calculator(members, player_components, actor, age):
     return {native_copy._own_path(src, actor): (byml.dumps(doc), src)}
 
 
+# Row 481 phase 2 (design-row481 P2-A + U4 N1-N3): Navi on a Z-targeted player. An enemy's GameParameterTable names a
+# NaviAttentionParam whose CenterPosOffset lifts the centre she circles (romfs: Enemy_Stalchild (0, 0.7, 0), Enemy_Skulltula
+# (0, 1.5, 0) + CenterPosRadiusOffset -0.4); the player's table names none (Player_Child -> Player), so on a PvP copy
+# she circled its NaviPos itself: 0.54 m out beside the face, 0.96 m up (owner host log, 'navi state: ours ... target P2').
+# Each PvP copy (plain `_Pvp` and native twin; nothing else) gets its own param: centre 0.6 m over NaviPos and Skulltula's
+# "sit on the point" radius. Only these two keys: no HintEventName, no IsMoveAsEnemy, no $parent (class defaults).
+# Both values are tuning constants (the owner's eye); NaviPos (the lock-on cursor's base, PVP_NAVI_Y) is not touched.
+PVP_NAVI_CENTER_Y = 0.6
+PVP_NAVI_RADIUS_OFFSET = -0.4
+NAVI_PARAM_DIR, NAVI_PARAM_SUFFIX = "GameParameter/NaviAttentionParam/", ".game__navi__NaviAttentionParam.bgyml"
+GAME_PARAM_TABLE_REF = "GameParameterTableRef"
+GAME_PARAM_TABLE_DIR = "GameParameter/GameParameterTable/"
+GAME_PARAM_TABLE_SUFFIX = ".engine__actor__GameParameterTable.bgyml"
+# Sizes: the param in the room of Skulltula's (the game's file with the same two keys, plus a hint name); the plain
+# copy's first table in the room of the player's table chain (chain_entry), the twin's cut table as its other own files.
+PVP_NAVI_SIZE_FROM = f"{NAVI_PARAM_DIR}Enemy_Skulltula{NAVI_PARAM_SUFFIX}"
+
+
+def pvp_navi_param(actor):
+    """(member path, bytes) of PvP copy `actor`'s own NaviAttentionParam (row 481 phase 2)."""
+    doc = {"CenterPosOffset": [{"X": 0.0, "Y": PVP_NAVI_CENTER_Y, "Z": 0.0}],
+           "CenterPosRadiusOffset": PVP_NAVI_RADIUS_OFFSET}
+    return f"{NAVI_PARAM_DIR}{actor}{NAVI_PARAM_SUFFIX}", byml.dumps(doc)
+
+
+def pvp_navi_table_path(actor):
+    """The plain `_Pvp` copy's own GameParameterTable member path (pvp_navi_table)."""
+    return f"{GAME_PARAM_TABLE_DIR}{actor}{GAME_PARAM_TABLE_SUFFIX}"
+
+
+def pvp_navi_table(members, actor, cut_from=None, size_from=None):
+    """{member path: (bytes, the member it is sized from)} of PvP copy `actor`'s GameParameterTable naming its own
+    NaviAttentionParam, and the param itself (row 481 phase 2). Its path is the copy's GameParameterTableRef.
+    The plain `_Pvp` copy (`cut_from` None) has no table (make_actor_param keeps no GameParameterTableRef): its
+    first table, `<actor>`'s own, holds only the param (every other GameParameter component stays the class
+    default, as before); sized from `size_from` (the player's table: its `$parent` chain, chain_entry). A native
+    twin carries Player_<age>'s table (the real Link's, `cut_from`): an own cut copy of it, its `$parent` kept and
+    only the param added (native_copy._own_path); the player's own table is never changed."""
+    param_path, param = pvp_navi_param(actor)
+    navi_ref = "?" + param_path
+    if cut_from is not None:
+        if cut_from not in members:
+            raise BuildError(f"the player's {GAME_PARAM_TABLE_REF} {cut_from} is not in the pack")
+        table = dict(byml.loads(members[cut_from]))
+        table["Components"] = dict(table.get("Components") or {}, NaviAttentionParam=navi_ref)
+        table_path, size_from = native_copy._own_path(cut_from, actor), cut_from
+    else:
+        table = {"Category": "GameParameterTableDefault", "Components": {"NaviAttentionParam": navi_ref}}
+        table_path = pvp_navi_table_path(actor)
+        size_from = size_from or table_path
+    return {table_path: (byml.dumps(table), size_from), param_path: (param, PVP_NAVI_SIZE_FROM)}
+
+
 def puppet_pvp(members, player_components, actor, clients, age):
     """The `_Pvp` copy's own files besides its body: {member path: (bytes, the member it is cut from)}."""
     missing = [k for k in PVP_COMPONENTS if ref_to_member(player_components.get(k)) not in members]
@@ -1573,6 +1626,8 @@ def puppet_pvp(members, player_components, actor, clients, age):
                    f"{ATTENTION_SENDER_DIR}EnemyCommon{ATTENTION_SENDER_SUFFIX}")
     own.update(pvp_life(members, ref_to_member(player_components["LifeRef"]), actor))  # row 367
     own.update(pvp_position_calculator(members, player_components, actor, age))  # pvp-aim-pos
+    own.update(pvp_navi_table(members, actor, size_from=ref_to_member(
+        player_components.get(GAME_PARAM_TABLE_REF))))  # row 481 phase 2: Navi over the head
     react_src = ref_to_member(player_components["ReactionRef"])
     try:
         own[pvp_reaction_path(react_src, actor)] = (byml.dumps(native_copy.pvp_reaction(members, react_src)),
@@ -1590,7 +1645,8 @@ def pvp_reaction_path(reaction_src, actor):
 def add_pvp(doc, player_components, members, actor, files, clients, age):
     """Gives the `_Pvp` copy's ActorParam `doc` the player's PVP_COMPONENTS (its Life one of its own, pvp_life; its
     Reaction one of its own, native_copy.pvp_reaction: an enemy's hit effect and sound, row 383),
-    the player's AttackParam rows and an attention sender of its own (puppet_pvp). Returns puppet_pvp's files."""
+    the player's AttackParam rows, an attention sender of its own (puppet_pvp) and its first GameParameterTable, naming
+    its own NaviAttentionParam (pvp_navi_table, row 481 phase 2). Returns puppet_pvp's files."""
     for k in PVP_COMPONENTS:
         if k == "LifeRef":
             doc["Components"][k] = "?" + pvp_life_path(ref_to_member(player_components[k]), actor)  # row 367
@@ -1609,6 +1665,7 @@ def add_pvp(doc, player_components, members, actor, files, clients, age):
     doc["Components"]["AttentionSenderRef"] = "?" + attention_paths(actor)[0]
     calc = native_copy._own_path(ref_to_member(player_components[POSITION_CALCULATOR_REF]), actor)
     doc["Components"][POSITION_CALCULATOR_REF] = "?" + calc  # pvp-aim-pos
+    doc["Components"][GAME_PARAM_TABLE_REF] = "?" + pvp_navi_table_path(actor)  # row 481 phase 2 (its first table)
     return own
 
 

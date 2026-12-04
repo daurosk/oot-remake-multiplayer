@@ -537,7 +537,7 @@ struct Copy {
         std::vector<Copies::Ask> asks;
         auto ask = Copies::AskNow(true, moves, done);
         if (ask) {
-            repeat = RepeatsEachFrame(ask->move.action.verb, loco) ? ask->move : std::optional<proto::FormMove>{};
+            repeat = RepeatsEachFrame(ask->move.action.verb, loco, ask->move.variant) ? ask->move : std::optional<proto::FormMove>{};
             done = ask->move.seq;
         } else {
             ask = Copies::RepeatNow(true, repeat, slot, at, rows);
@@ -559,7 +559,7 @@ TEST_CASE("form move r5 P2: a received Walk: one changed ask, then a changed-0 a
     Copy c;
     proto::BossAction walk = Act(1, 9.0f);
     walk.flags = 0x10;  // (a start-over the sender's ask might carry: never on a repeat)
-    const std::vector<proto::FormMove> moves{{1, walk}};
+    const std::vector<proto::FormMove> moves{{1, walk, ""}};
     const Place at{10, 2, 20};
     auto asks = c.Frame(moves, 40, at, Facing(90));
     REQUIRE(asks.size() == 1);
@@ -588,7 +588,7 @@ TEST_CASE("form move r5 P2: a received Walk: one changed ask, then a changed-0 a
 
 TEST_CASE("form move r5 P2: Wait and abilities are asked once, a Wait stops the repeat, a world verb blocks it") {
     Copy c;
-    std::vector<proto::FormMove> moves{{1, Act(4)}};  // Run
+    std::vector<proto::FormMove> moves{{1, Act(4), ""}};  // Run
     const Place at{0, 0, 0};
     REQUIRE(c.Frame(moves, 40, at, Facing(0)).size() == 1);
     CHECK(c.Frame(moves, 4, at, Facing(0)).size() == 1);  // repeated
@@ -597,7 +597,7 @@ TEST_CASE("form move r5 P2: Wait and abilities are asked once, a Wait stops the 
     CHECK(c.Frame(moves, 32, at, Facing(0)).empty());
     CHECK(c.Frame(moves, 4, at, Facing(0)).size() == 1);  // (back on its walk: repeated again)
     // Wait received: one ask, the repeats stop.
-    moves.push_back({2, Act(40)});
+    moves.push_back({2, Act(40), ""});
     auto asks = c.Frame(moves, 4, at, Facing(0));
     REQUIRE(asks.size() == 1);
     CHECK(asks[0].move.action.verb == 40);
@@ -605,13 +605,13 @@ TEST_CASE("form move r5 P2: Wait and abilities are asked once, a Wait stops the 
         CHECK(c.Frame(moves, 40, at, Facing(0)).empty());
     }
     // An ability (BasicAttack 20): one ask, never repeated.
-    moves.push_back({3, Act(20)});
+    moves.push_back({3, Act(20), ""});
     REQUIRE(c.Frame(moves, 40, at, Facing(0)).size() == 1);
     for (int f = 0; f < 100; ++f) {
         CHECK(c.Frame(moves, 20, at, Facing(0)).empty());
     }
     // Not live: nothing.
-    const std::optional<proto::FormMove> walk = proto::FormMove{4, Act(1)};
+    const std::optional<proto::FormMove> walk = proto::FormMove{4, Act(1), ""};
     CHECK_FALSE(Copies::RepeatNow(false, walk, 1, at, Facing(0)));
     CHECK_FALSE(Copies::RepeatNow(true, std::nullopt, 1, at, Facing(0)));
     CHECK(Copies::RepeatNow(true, walk, std::nullopt, at, Facing(0)));  // (slot unread: asked)
@@ -634,7 +634,7 @@ TEST_CASE("form move r5 P2: which verbs repeat: the kind's walk and run, never a
     CHECK_FALSE(RepeatsEachFrame(4, tektite));
     Copy c;
     c.loco = tektite;
-    const std::vector<proto::FormMove> moves{{1, Act(4)}};
+    const std::vector<proto::FormMove> moves{{1, Act(4), ""}};
     REQUIRE(c.Frame(moves, 40, Place{}, Facing(0)).size() == 1);
     CHECK(c.Frame(moves, 4, Place{}, Facing(0)).empty());
 }
@@ -876,4 +876,33 @@ TEST_CASE("form copies actions P2: a Foe copy given Walk:Paralysis is asked it w
     CHECK(plug == block + CoopEnemyFormsGame::kVariantPoolAt +
                       *CoopEnemyForms::VariantIndex("Paralysis") * CoopBossNative::addr::kVariantSlotSize);
     CHECK(wants[0].foe);
+}
+
+// review-0140-j: a received Walk:Paralysis (the ReDead / Gibdo scream) is one ability: asked once, never repeated
+// every frame as their plain Walk is; the plain Walk after it repeats again.
+TEST_CASE("form actions P2: a copy never repeats Walk:Paralysis, the plain walk after it repeats") {
+    CHECK_FALSE(RepeatsEachFrame(1, Loco{1, 0, false}, "Paralysis"));
+    CHECK(RepeatsEachFrame(1, Loco{1, 0, false}));
+    Copy c;
+    c.loco = Loco{1, 0, false};  // (ReDead: walk 1, no run)
+    std::vector<proto::FormMove> moves{proto::FormMove{1, Act(1, 9.0f), "Paralysis"}};
+    const Place at{10, 2, 20};
+    auto asks = c.Frame(moves, 40, at, Facing(90));
+    REQUIRE(asks.size() == 1);
+    CHECK(asks[0].move.variant == "Paralysis");
+    CHECK_FALSE(c.repeat);
+    for (int f = 2; f <= 60; ++f) {
+        CAPTURE(f);
+        CHECK(c.Frame(moves, 1, at, Facing(90)).empty());
+    }
+    moves.push_back(proto::FormMove{2, Act(1, 9.0f), ""});
+    asks = c.Frame(moves, 1, at, Facing(90));
+    REQUIRE(asks.size() == 1);
+    CHECK(asks[0].move.variant.empty());
+    REQUIRE(c.repeat);
+    asks = c.Frame(moves, 1, at, Facing(90));
+    REQUIRE(asks.size() == 1);
+    CHECK(asks[0].move.action.verb == 1);
+    CHECK(asks[0].move.variant.empty());
+    CHECK_FALSE(asks[0].changed);
 }

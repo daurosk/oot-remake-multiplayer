@@ -424,8 +424,8 @@ float GapBoundM(float native_mps) {
     return 1.5f * native_mps * kGapFrameS;
 }
 
-bool RepeatsEachFrame(std::int32_t verb, const Loco& kind) {
-    return !kind.hop && verb != 0 && (verb == kind.walk || verb == kind.run);
+bool RepeatsEachFrame(std::int32_t verb, const Loco& kind, std::string_view variant) {
+    return variant.empty() && !kind.hop && verb != 0 && (verb == kind.walk || verb == kind.run);
 }
 
 Place LeadPlace(const Place& at, const std::optional<Rows>& rows, float m) {

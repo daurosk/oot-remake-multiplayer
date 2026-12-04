@@ -2922,7 +2922,7 @@ TEST_CASE("rando (row 288): a run without the Characters page's layouts says so 
 // Row 470: the host's Randomizer row off (or its On setting turned off since its start, or its preset changed) while its
 // game plays a seed: a guest the server let in plays that same seed (the seed gate), so it keeps it, builds nothing and
 // is not told to restart. Rando::Start pins the control mod's row on.
-TEST_CASE("rando: row 470 - a joined guest keeps the seed its run plays; the control row is always on") {
+TEST_CASE("rando: row 470 - a joined guest keeps the seed its run plays, the control row is always on") {
     World w;
     std::string seed;
     {   // Run 1: switched on, the default seed built; then the row switched off (an older kit let it).

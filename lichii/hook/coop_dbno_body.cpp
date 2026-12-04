@@ -1340,7 +1340,7 @@ std::optional<CoopPuppet::Call> Crawl::Step(CoopPuppet::Guest& guest, Hold& h, P
     }
     if (!want_on && h.on_at != now_at) {
         if (now_at == 0 && kind != Pending::puppet) {
-            // Row 329 (hot-ideas item 3: "impossible to hurt after the revive"): our Link's component not read this
+            // Row 329 (ideas-study item 3: "impossible to hurt after the revive"): our Link's component not read this
             // frame is not a gone one: our key stays noted, and is taken out the frame it is read again. (Before, a
             // frame with no read at the up forgot the key, and our revived Link could stay invincible and unseen.)
             return std::nullopt;

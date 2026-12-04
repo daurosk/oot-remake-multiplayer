@@ -657,7 +657,7 @@ public:
     static constexpr int kSpotRounds = 3;
     // The request's result when the slot already took one this frame.
     static constexpr std::uint64_t kSlotBusy = CoopBossNative::addr::kActionSlotBusy;
-    // Row 329 ("revived, stuck in place": a revived Link who cannot move until a reload) + hot-ideas-study item 3
+    // Row 329 ("revived, stuck in place": a revived Link who cannot move until a reload) + ideas-study item 3
     // (a revive is watched through to the end, and what the down left behind is cleared). Our Crawl (verb 234) holds
     // our Link's main action slot for the whole down (the adult has no crawl clips: it only holds the slot; a laid
     // down child's crawl node ended or never started). Getting up was left to ONE ask (Wait, or the adult's

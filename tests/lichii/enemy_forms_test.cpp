@@ -1077,6 +1077,53 @@ TEST_CASE("enemy forms P2 native: a made form asks its Appear first, it plays kA
     }
 }
 
+// design-forms-pvp-hit P2: a PvP strike applied on our form asks its small-hit reaction once (Pad::hit), cutting an
+// ability that plays; it plays kHitFrames with nothing asked, then the want. No hit, no reaction; a kind whose root
+// refused it never asks it again; sunk, none.
+TEST_CASE("forms pvp hit P2: a hit on our form asks its small-hit reaction once, then the want") {
+    const Kind& k = Row("CoopForm_Wolfos");
+    Driver d(k);
+    Run(d, LinkPad(5.0f), 1, 20);  // settled on the want (Run)
+    CHECK(Run(d, LinkPad(5.0f), 21, 40, verb::kRun).empty());  // no hit: nothing asked
+    Pad hit = LinkPad(5.0f);
+    hit.hit = true;
+    auto m = d.Step(hit, 41, Slot{verb::kRun, false});
+    REQUIRE(m);
+    CHECK(m->verb == verb::kInterruptSmallHit);
+    CHECK_FALSE(m->place);  // (a reaction goes nowhere)
+    d.Answer(true, 41);
+    CHECK(d.Playing());
+    CHECK(Run(d, LinkPad(5.0f), 42, 41 + Driver::kHitFrames - 1, verb::kInterruptSmallHit).empty());
+    m = d.Step(LinkPad(5.0f), 41 + Driver::kHitFrames, Slot{verb::kInterruptSmallHit, false});
+    REQUIRE(m);
+    CHECK(m->verb == verb::kRun);  // the want again
+    d.Answer(true, 41 + Driver::kHitFrames);
+
+    // A hit while an attack plays cuts it (as a hit enemy's own reaction does).
+    Pad attack = LinkPad(0.0f);
+    attack.attack = true;
+    std::uint64_t f = 100;
+    m = d.Step(attack, f, Slot{verb::kRun, false});
+    REQUIRE(m);
+    REQUIRE(m->verb == k.attack);
+    d.Answer(true, f);
+    hit = LinkPad(0.0f);
+    hit.hit = true;
+    m = d.Step(hit, f + 3, Slot{k.attack, false});
+    REQUIRE(m);
+    CHECK(m->verb == verb::kInterruptSmallHit);
+    const auto ended = d.TakeEnded();
+    REQUIRE(ended);
+    CHECK(ended->verb == k.attack);
+
+    // Refused by the game (its action root lacks it): never asked again for this form; the hearts path is the glue's.
+    d.Refused();
+    CHECK(d.HitRefused());
+    hit.hit = true;
+    m = d.Step(hit, f + 10, Slot{verb::kWait, false});
+    CHECK((!m || m->verb != verb::kInterruptSmallHit));
+}
+
 TEST_CASE("enemy forms P2 native: a refused move is never asked every frame") {
     // A refused attack is not asked again by itself.
     Driver e(Row("CoopForm_Wolfos"));

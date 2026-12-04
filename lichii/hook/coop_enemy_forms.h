@@ -189,6 +189,10 @@ struct Pad {
     std::optional<float> facing_yaw;
     // Link's lock-on target's place (design-forms-control-452 P3): an attack, A or R move goes at it.
     std::optional<std::array<float, 3>> lock_at;
+    // design-forms-pvp-hit P2: a PvP strike on our form was applied since the last frame (CoopEnemyFormsGame::
+    // AskReaction): the body's small-hit reaction (verb::kInterruptSmallHit) is asked, as the game asks it of a hit
+    // enemy, ahead of any press or locomotion.
+    bool hit = false;
 };
 // One move for the form's main action slot.
 struct Move {
@@ -248,6 +252,9 @@ public:
     static constexpr std::uint64_t kPressKeepFrames = 20;
     // The made form's Appear plays this many frames (a CHOICE: 1200 ms, the a_ms the Appear kinds had, at 60 a second).
     static constexpr std::uint64_t kAppearFrames = 72;
+    // design-forms-pvp-hit P2: a PvP hit's reaction (kInterruptSmallHit) plays this many frames, every kind (a CHOICE
+    // like kAppearFrames: the kinds table has no hit column; 500 ms at 60 a second), no locomotion asked meanwhile.
+    static constexpr std::uint64_t kHitFrames = 30;
     // The locomotion verb Link's speed wants (no hold applied).
     std::int32_t WantFor(float speed, float top) const;
     // `frame`: the caller's count, raised once a frame. `slot`: the main slot now (none: unread; no re-ask then).
@@ -264,6 +271,9 @@ public:
     // which then plays kAppearFrames like any ability.
     void Start() { appear_due_ = kind_->appear != 0; }
     void Reset() { *this = Driver{*kind_}; }
+    // design-forms-pvp-hit P2: the game refused this form's small-hit reaction (its action root lacks it): never
+    // asked again for this form (each form has its own Driver).
+    bool HitRefused() const { return hit_refused_; }
     // An ability that ended (for the caller's "form move" log line), taken once.
     struct Ended {
         std::int32_t verb = 0;
@@ -314,6 +324,7 @@ private:
     std::optional<Kept> kept_;  // the newest press made while a move played
     bool sunk_ = false;
     bool appear_due_ = false;   // Start: Appear asked next
+    bool hit_refused_ = false;  // design-forms-pvp-hit P2: HitRefused
     std::uint64_t step_frame_ = 0;  // the last Step's frame (a refusal comes in that frame)
 };
 

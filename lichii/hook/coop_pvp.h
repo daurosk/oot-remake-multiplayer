@@ -119,7 +119,7 @@ struct Local {
     bool rising = false;
 };
 
-// --- Up again (gap 10 of reports/hot-pvp-study.md) ---
+// --- Up again (gap 10 of reports/pvp-study.md) ---
 
 // After our Link gets up (a revive, the bottle fairy, a respawn after the game's death), no PvP hit for this long.
 // Row 388 (OWNER: NO invincibility frames in PvP): 0. It was 3 s (180 frames); a hit the attacker

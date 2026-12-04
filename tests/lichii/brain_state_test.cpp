@@ -957,8 +957,8 @@ TEST_CASE("row 149: the hand-over goes before the boss table's caller") {
     CHECK(Table::kCallerOrder == CoopCallerOrders::kBrainState);
 }
 
-// boss-copy-hot (rows 222, 286, 287; hot-ideas-study item 4): a copy never runs ahead of its owner's move state.
-TEST_CASE("boss-copy-hot: the copy plan puts back only s32 and bool keys that differed kCopyBackFrames frames") {
+// boss-copy-sync (rows 222, 286, 287; ideas-study item 4): a copy never runs ahead of its owner's move state.
+TEST_CASE("boss-copy-sync: the copy plan puts back only s32 and bool keys that differed kCopyBackFrames frames") {
     const std::vector<Key> keys = KeysOf(kKing);
     std::map<std::uint32_t, std::uint64_t> differ;
     const BrainState theirs = State({C(2), R(1), S(0), {kCctMoveKey.id, 3}, {KeyId("Coop_RollTargetPosX"), 9}});
@@ -981,7 +981,7 @@ TEST_CASE("boss-copy-hot: the copy plan puts back only s32 and bool keys that di
     CHECK(differ.empty());
 }
 
-TEST_CASE("boss-copy-hot: a copy's own blackboard write is put back to its owner's value through the game's setters") {
+TEST_CASE("boss-copy-sync: a copy's own blackboard write is put back to its owner's value through the game's setters") {
     Table t;
     FakeGuest g;
     // The copy's own AI counted to corner 0, the other way round; the owner's is at corner 2, reversed.
@@ -1027,7 +1027,7 @@ TEST_CASE("boss-copy-hot: a copy's own blackboard write is put back to its owner
     CHECK(t.GetCounts().copy_back == 3);
 }
 
-TEST_CASE("boss-copy-hot: no put-back while the copy runs its own changes, before the owner's values, or a locked key") {
+TEST_CASE("boss-copy-sync: no put-back while the copy runs its own changes, before the owner's values, or a locked key") {
     Table t;
     FakeGuest g;
     King(g, 0, false);

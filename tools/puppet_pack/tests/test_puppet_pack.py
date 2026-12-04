@@ -968,7 +968,7 @@ class BuildPackTest(unittest.TestCase):
         for k in PVP_REFS:
             self.assertEqual(comps[k], pvp_ref(k, actor))
             self.assertIn(pvp_ref(k, actor)[1:], names)
-        # pvp-aim-pos (row 382, hot-pvp-study F2): its own position calculator, so the lock-on cursor, Navi and the
+        # pvp-aim-pos (row 382, pvp-study F2): its own position calculator, so the lock-on cursor, Navi and the
         # lock-on camera point at the body, not the feet (the player's calculator names no Navi / next-attention /
         # lock-on camera point). Child: Navi Skl_Root + 1.125, the cursor 0.125 above; camera at the player's AttackPos.
         calc_path = pvp_calc_file(actor)

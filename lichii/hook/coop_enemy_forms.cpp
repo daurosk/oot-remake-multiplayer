@@ -203,6 +203,22 @@ std::optional<Move> Driver::Step(const Pad& pad, std::uint64_t frame, std::optio
         asked_frames_ = kAppearFrames;
         return asked_;
     }
+    // design-forms-pvp-hit P2: a PvP hit on our form: its small-hit reaction cuts what plays (as a hit enemy's does),
+    // with no place, for kHitFrames; not under the ground (sunk) and never again once the game refused it.
+    if (pad.hit && !sunk_ && !hit_refused_) {
+        if (playing_) {
+            ended_ = Ended{playing_->verb, frame - playing_->from, playing_->seen};
+            playing_.reset();
+        }
+        kept_.reset();
+        loco_ = 0;  // (the locomotion want is asked again after it)
+        Move m;
+        m.verb = verb::kInterruptSmallHit;
+        m.start_over = last_ability_ == m.verb;
+        asked_ = m;
+        asked_frames_ = kHitFrames;
+        return asked_;
+    }
     // This frame's press (A first for a sinking kind: sunk, only A brings it up).
     std::optional<Button> press;
     if (k.a_press == APress::hide && k.a_verb != 0 && pad.sink) {
@@ -285,6 +301,9 @@ void Driver::Answer(bool taken, std::uint64_t frame) {
 }
 
 void Driver::Refused() {
+    if (asked_ && asked_frames_ != 0 && asked_->verb == verb::kInterruptSmallHit) {
+        hit_refused_ = true;  // design-forms-pvp-hit P2: the kind's action root lacks it
+    }
     if (asked_ && asked_frames_ == 0) {
         loco_ = asked_->verb;  // (asked again only by the re-ask rule, never every frame)
         loco_at_ = step_frame_;

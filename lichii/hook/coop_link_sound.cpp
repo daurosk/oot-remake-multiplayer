@@ -39,7 +39,7 @@ static_assert(block::kEffectEnd <= CoopPuppet::block::kSize);
 static_assert(block::kNaviRedText == block::kNaviEnd && block::kNaviRedRequest == block::kNaviRedText + 0x20);
 static_assert(kNaviRedCommand.size() + 1 <= 0x20);
 static_assert(block::kNaviRedEnd == block::kNaviRedRequest + 0x30 && block::kNaviRedEnd <= CoopPuppet::block::kSize);
-static_assert(block::kNaviRedEnd <= CoopPuppet::block::kThirdLink);  // the third-game hold's cells (lift-hot-model-b) follow her Navi's
+static_assert(block::kNaviRedEnd <= CoopPuppet::block::kThirdLink);  // the third-game hold's cells (lift-model-b) follow her Navi's
 
 namespace {
 

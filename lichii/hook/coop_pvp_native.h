@@ -139,7 +139,7 @@ struct RecordFrom {
 
 // The strike's source, or nothing when the record is not ours (an enemy's,
 // another player's shot, an object of no one). Every item that can hit a
-// player is one of these (gap 8, reports/hot-pvp-study.md): the sword, the
+// player is one of these (gap 8, reports/pvp-study.md): the sword, the
 // stick, the hammer and the body (our Link); arrows of every element, seeds,
 // nuts, the boomerang and the hookshot's tip (a shot: a made object); bombs
 // and bombchus (a blast: a made object); Din's Fire (a cast: `other`, no
@@ -1024,7 +1024,7 @@ struct PathBDecision {
     proto::PvpResult result;      // to send (player field 0)
     std::int32_t take = 0;        // life to take off our Link through the hit replay
     // Replay the kind on our Link (knockback, hurt reaction). Also when guarded, with take 0 (gap 6 of
-    // reports/hot-pvp-study.md): the game's own hit meets our raised shield, so its guard push and clang play as
+    // reports/pvp-study.md): the game's own hit meets our raised shield, so its guard push and clang play as
     // when an enemy's blade meets it; before, a guarded strike played nothing on the victim's screen.
     bool replay = false;
     CountFrom from = CountFrom::game;  // where `take` came from (CountPathB)
@@ -1102,6 +1102,21 @@ inline std::optional<PathBDecision> DecidePathB(const proto::PvpStrike& s, bool 
     mercy.Taken(now_us);
     if (ledger != nullptr && sword) ledger->Paid(s.player_number, now_us);  // a late native hit of this swing: refused
     return d;
+}
+
+// design-forms-pvp-hit P1: how the victim applies a path B decision. With our own enemy form on, our Link's sensors
+// carry the no-hit bit (coop_form_anchor.h), so the game's own hit (HurtOurLinkNative, which never writes the life)
+// would take nothing: the strike goes through the form's own damage door instead (CoopObjects::HurtOurLink, as a hit
+// on the form does), with the amount path B decided from our tables. A guarded strike (take 0) applies nothing then.
+enum class PathBApply : std::uint8_t {
+    none,         // nothing to replay (a settled, refused or dropped strike)
+    link_native,  // the game's own hit on our Link (HurtOurLinkNative), as before
+    form_hurt,    // our form is on: HurtOurLink(take), never HurtOurLinkNative
+};
+inline PathBApply ApplyPathB(const PathBDecision& d, bool our_form_on) {
+    if (!d.replay) return PathBApply::none;
+    if (our_form_on) return d.take > 0 ? PathBApply::form_hurt : PathBApply::none;
+    return PathBApply::link_native;
 }
 
 // --- Glue part 2: the pieces the hook's glue runs each frame ---
@@ -1310,7 +1325,7 @@ private:
     std::array<std::array<LegacyTake, kLegacyKeys>, proto::kMaxPlayers + 1> taken_{};
 };
 
-// Our Link guards toward the attacker (path B, 5.3; gap 5 of reports/hot-pvp-study.md): the game's own rule for a
+// Our Link guards toward the attacker (path B, 5.3; gap 5 of reports/pvp-study.md): the game's own rule for a
 // Link, read from main and the romfs (reports/pvp-guard.md):
 // - The guard state is the game's: EquipmentUser +0x13a0 bit 5. The EquipmentUser's frame step clears it
 //   (main+0x20f430) and sets it (main+0x20f5e8, its only setter) when the shield in hand slot 4 is up (its component
@@ -1478,7 +1493,7 @@ private:
 // Before (5.1, review M1 of glue part 2) each _Pvp copy's Life was made invincible through the game's
 // OneShotLifeSetInvincible list (main+0xb34800): no life fell, so the game played no hit reaction on the copy and
 // the attacker saw his opponent stand through the slash until the victim's own pose came back a round trip later
-// (gap 7 of reports/hot-pvp-study.md). Now the copy's Life takes the hit as any enemy's does (flash, knockback,
+// (gap 7 of reports/pvp-study.md). Now the copy's Life takes the hit as any enemy's does (flash, knockback,
 // hit-stop, the game's own), and the module's hook in the game's Life step (patch 0007, hookshot's
 // HOS_COOP_WORLD_LIFE_STEP) keeps it alive: a hit takes at most the copy's life less one, and a step with no hit
 // gives the copy back its full life (a negative sum, which the hook writes as life before the game's step reads

@@ -1258,7 +1258,7 @@ late join and reconnect (no put-back until the owner's values came), every hand-
 put-back). Twinrova's sisters carry no blackboard keys: their battle state is the manager's orders (row 222).
 Solo or co-op idle: no boss is listed, nothing is read or written.
 
-**Tests.** `brain_state_test` (boss-copy-hot cases: the plan's kinds and frames; the copy's writes go back through the
+**Tests.** `brain_state_test` (boss-copy-sync cases: the plan's kinds and frames; the copy's writes go back through the
 setters, again after its own AI moves them, not when the owner's own change comes; nothing before the owner's values,
 while it runs its own, or for a locked key; nothing once made ours). **Not proven in game.**
 

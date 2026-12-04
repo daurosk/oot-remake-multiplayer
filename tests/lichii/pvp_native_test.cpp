@@ -758,7 +758,7 @@ TEST_CASE("pvp native: guarding is a guard animation facing the attacker") {
     CHECK_FALSE(Guarding(false, false, ahead, self, Vec3{0, 0, 2}));
 }
 
-// Gap 5 (reports/hot-pvp-study.md, reports/pvp-guard.md): blocking failed while strafing. The game's guard is
+// Gap 5 (reports/pvp-study.md, reports/pvp-guard.md): blocking failed while strafing. The game's guard is
 // EquipmentUser +0x13a0 bit 5, set from ANY AS slot (main+0x20f430..0x20f5e8), and its angle is
 // GuardableAngleMaxDeg 120 from the facing, cut to BackwardAtkAngleMinDegForToggle 90 while Z-targeting.
 TEST_CASE("pvp native: guarding is the game's guard bit at the game's angle (gap 5)") {
@@ -1646,4 +1646,31 @@ TEST_CASE("pvp native: forms native P1: the victim takes a formed attacker's kin
     // Not a sword strike: the form's reach is not used.
     sc.view.form_reach = 4.0f;
     CHECK(StrikeReach(sc.view, proto::PvpSource::other) == doctest::Approx(SwordReach(std::nullopt)));
+}
+
+// design-forms-pvp-hit P1: a strike on a victim whose own enemy form is on goes through the form's damage door
+// (HurtOurLink) with path B's table amount; never the game's hit on our Link (HurtOurLinkNative), whose sensors carry
+// the no-hit bit under a form and would take nothing. Form off: as before.
+TEST_CASE("pvp native: forms pvp hit P1: our form on -> the strike hurts Link by the table amount, never natively") {
+    const Tables t = KokiriTables();
+    Scene sc;
+    SeqGate seq;
+    Mercy mercy;
+    auto d = DecidePathB(Strike(1), true, sc.view, PathBInput{12}, t, seq, mercy, kNow);
+    REQUIRE(d);
+    REQUIRE(d->take == 2);  // the Master Sword's slash from our tables
+    CHECK(ApplyPathB(*d, true) == PathBApply::form_hurt);
+    CHECK(d->result.outcome == proto::PvpOutcome::taken);  // PVP_RESULT: taken with that amount
+    CHECK(d->result.amount == 2);
+    CHECK(ApplyPathB(*d, false) == PathBApply::link_native);  // form off: the game's own hit, as today
+    // Guarded (take 0): the form takes nothing and nothing is replayed on our hidden Link.
+    d = DecidePathB(Strike(2), true, sc.view, PathBInput{11, true, false}, t, seq, mercy, kNow);
+    REQUIRE(d);
+    REQUIRE(d->replay);
+    CHECK(ApplyPathB(*d, true) == PathBApply::none);
+    CHECK(ApplyPathB(*d, false) == PathBApply::link_native);
+    // A strike that settles (no replay): nothing either way.
+    PathBDecision settled;
+    CHECK(ApplyPathB(settled, true) == PathBApply::none);
+    CHECK(ApplyPathB(settled, false) == PathBApply::none);
 }

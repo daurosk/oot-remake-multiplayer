@@ -362,7 +362,7 @@ inline constexpr std::uint64_t kSize = 0xb88;  // (0xab0 to 0xb88: kWalkRequest;
 inline constexpr std::uint64_t kDress = 0x780;      // CoopCharColours::kCellBytes
 // Row 11 looks: a real Player's texture copier's argument (CoopNativeLook::kCellBytes).
 inline constexpr std::uint64_t kNativeLook = 0x980;
-// lift-hot-model-b step 2: a carrier's real Player's actor link to the donor it holds (CoopLiftPlayer::third_hold,
+// lift-model-b step 2: a carrier's real Player's actor link to the donor it holds (CoopLiftPlayer::third_hold,
 // 0x18 bytes), and the const char* name its lift call is given a pointer to.
 inline constexpr std::uint64_t kThirdLink = 0xa60;  // rc17r merge: after her Navi's red cells (0x990 to 0xa60, coop_link_sound.h), where it collided
 inline constexpr std::uint64_t kThirdName = 0xa78;
@@ -518,7 +518,17 @@ struct Target {
     // swing, a roll, an item...): their real Player is kept, parked out of sight with no input, and the donor is
     // drawn as their puppet. Back to the real Player = show/hide only: the real Player is never deleted for it.
     bool native_parked = false;
+    // design-forms-pvp-hit P1: the player is shown as their enemy form's copy and this is their PvP hurt body (the
+    // body LivePvpActor names: their real Player twin, its _Pvp donor standing in, or their plain _Pvp puppet). It
+    // keeps `show` and is placed and posed as shown, so the others' weapons hit it by the game's own collision, but
+    // it is NOT DRAWN (Director::UnseenHide: the visible bits, gear and shadow NativeHide clears). Everywhere else it
+    // counts as hidden (TargetDrawn): no LiveMask bit, no seen actor, no Navi, no flame. Set by HideFormed only.
+    bool unseen = false;
 };
+// design-forms-pvp-hit C2: THE rule for "is this target drawn": an unseen hurt body counts as shown only for its
+// placement, pose, LivePvpActor and LivePvpAimActor (phase 2: the lock-on); every other reader goes through these.
+inline bool TargetDrawn(const Target& t) { return t.show != Show::hide && !t.unseen; }
+inline Show SeenShow(const Target& t) { return t.unseen ? Show::hide : t.show; }
 // Row 11 looks: the number of player n's parked look donor is kDonorBase + n (no player's: never a bit of a mask,
 // never a protocol number, never a local player's, coop_local_game.h).
 inline constexpr std::uint8_t kDonorBase = 0x40;
@@ -656,6 +666,8 @@ public:
         // Row 11 first run: its strays that are real Players (CoopNative_<Age>) still in the game: until gone they
         // get a still pad (CoopPlayerInput::Wraps::SetStill), never the local pad.
         std::vector<std::uint64_t> stray_players;
+        Show shown = Show::show;  // design-forms-pvp-hit: Slot::shown (poses) and Slot::seen (drawn), for tests
+        Show seen = Show::show;
     };
     std::vector<SlotView> Slots() const;  // the calc thread, or tests
     // Every live puppet, for co-op's own Customize colours (coop_char_colours.h): its actor, its block's dress
@@ -947,7 +959,11 @@ private:
         CoopSnap::Smoother smooth;          // issue 194: where it is drawn, jumps eased
         CoopSnap::Meter meter;              // issue 194: its place read back, snaps logged
         bool meter_skip = false;            // the next read is still the parked spot
-        Show shown = Show::show;            // the last `show` acted on (log on change)
+        Show shown = Show::show;            // the last `show` acted on (poses: an unseen hurt body is shown)
+        // design-forms-pvp-hit C2: the last SeenShow acted on (the "P n show -> hide" line, meter_skip, throw_left:
+        // an unseen hurt body counts as hidden there).
+        Show seen = Show::show;
+        bool unseen_said = false;           // design-forms-pvp-hit P1: the "hurt body not drawn" line (once an unseen)
         bool model_checked = false;         // a tunic puppet's model (kTunicModelCheckMs)
         bool native = false;                // a real Player_<Age> (coop_native_player.h): run by the game
         std::uint32_t native_far = 0;       // its frames in a row put back on its player's place (row 11)
@@ -1084,10 +1100,10 @@ private:
         // carry-smooth-0121 (a): our Link threw this copy: left to the game's own throw until it lands and its samples
         // catch up (CoopLiftPlayer::ThrowLeft), not put back into the hands by the late samples.
         CoopLiftPlayer::ThrowLeft throw_left;
-        // lift-hot-model (CoopLiftPlayer::LetGo): our Link's Lifter holds this copy while we would place, park or
+        // lift-model (CoopLiftPlayer::LetGo): our Link's Lifter holds this copy while we would place, park or
         // delete it: the game's own let-go call is owed first (LetGoFirst, LetGoCall).
         CoopLiftPlayer::LetGo let_go;
-        // lift-hot-model-b step 2 (a real Player only): its Lifter holds the donor of the player it carries on a third
+        // lift-model-b step 2 (a real Player only): its Lifter holds the donor of the player it carries on a third
         // game (ThirdHoldCall); `third_carried`: that player's number while the hold is kept or let go (0 none).
         CoopLiftPlayer::ThirdHold third_hold;
         std::uint8_t third_carried = 0;
@@ -1228,6 +1244,10 @@ private:
     // NativeUnhide sets back only the bits and pieces WE turned off (one the game had off stays so).
     void NativeHide(Slot& slot, Guest& guest);
     void NativeUnhide(Slot& slot, Guest& guest);
+    // design-forms-pvp-hit P1: an unseen hurt body (Target::unseen) not drawn by the same calls as NativeHide (the
+    // visible bits of actor+0x4ac, its gear pieces, its shadow), each frame it is unseen; given back by NativeUnhide.
+    // Logs once an unseen: "form copy: player N hurt body <actor> (<which>) not drawn (bits a -> b, G gear pieces)".
+    void UnseenHide(Slot& slot, Guest& guest, const char* which);
     enum class Pending {
         none, malloc, create, take, drop, remove, play, frame, sync, equip, unequip, hold, gravity,
         hold_check, move, sound, link_sound, link_effect, link_piece, link_navi, navi_red, stray, own_state, head_show, head_hair, flame, dress, as_var,
@@ -1331,10 +1351,10 @@ private:
     // Row 312 round 5: our own Link's lift from its BSA action verbs (CoopLiftPlayer::LiftOfVerbs), read once a
     // frame; nothing when its BSA could not be read. Published for the lift glue (OurLinkLift).
     std::optional<CoopLiftPlayer::OurLift> OwnLift(Guest& guest);
-    // lift-hot-model: true when our Link's Lifter holds this copy and the lift does not keep it (`kept`): the game's
+    // lift-model: true when our Link's Lifter holds this copy and the lift does not keep it (`kept`): the game's
     // own let-go is owed (LetGoCall) and the caller leaves the copy where the game has it this frame.
     bool LetGoFirst(Slot& slot, Guest& guest, bool kept, const char* what);
-    // lift-hot-model-b step 2: the carrier's real Player's Lifter holds the carried player's donor (third games).
+    // lift-model-b step 2: the carrier's real Player's Lifter holds the carried player's donor (third games).
     std::optional<Call> ThirdHoldCall(Slot& slot, Guest& guest, bool ending);
     void ThrowTrace(Slot& slot, Guest& guest);  // throw-up-fable-2: log only
     bool ThrowClear(Slot& slot, Guest& guest);  // throw-up-fable-2: kept out from under our thrown Link
@@ -1395,7 +1415,7 @@ private:
     std::optional<CoopLiftPlayer::OurLift> own_lift_;
     std::optional<CoopLiftPlayer::OurLift> own_lift_before_;  // round 6: the reading of the director frame before
     std::optional<CoopLiftPlayer::GameHeld> own_held_;  // round 7: what our Link's Lifter holds (nothing: not read)
-    std::uint64_t own_lifter_ = 0;  // lift-hot-model: our Link's Lifter as OwnLift read it on own_lift_frame_ (0 none)
+    std::uint64_t own_lifter_ = 0;  // lift-model: our Link's Lifter as OwnLift read it on own_lift_frame_ (0 none)
     bool own_held_read_said_ = false;
     std::optional<CoopLiftPlayer::OurLift> own_lift_said_;  // the last one logged
     bool own_lift_read_said_ = false;                       // 'verbs not read' logged
@@ -1845,7 +1865,7 @@ std::optional<std::int32_t> OurLinkMainVerb();
 // its last frame (not read or stale: no). Any thread.
 bool OurLinkThrows();
 std::uint8_t GameHolds();
-// lift-hot-model-b (third games, CoopLiftPlayer::Watcher): bit n of `lifters` = player n carries another player in our
+// lift-model-b (third games, CoopLiftPlayer::Watcher): bit n of `lifters` = player n carries another player in our
 // scene, bit n of `lifted` = player n is carried there (set each frame by the lift glue; 0, 0: none). The planner keeps
 // a carried player on their liftable look donor (their real Player parked, as for our own lift) and a carrying one on
 // their real Player, for the whole carry. Any thread.
@@ -1890,7 +1910,7 @@ void NoteHeldPreAbyssSkipped();
 std::uint32_t HeldPreAbyssSkipped();
 std::uint32_t TakeHeldPreAbyssSkipped();
 std::uint32_t ThirdLifted();
-// lift-hot-model-b step 2: `held_by[n]`: the number + 1 of the player carrying player n in our scene while that carry
+// lift-model-b step 2: `held_by[n]`: the number + 1 of the player carrying player n in our scene while that carry
 // is held (not thrown), 0 none (set each frame by the lift glue). Any thread.
 void SetThirdHolders(const std::array<std::uint8_t, 32>& held_by);
 // Row 449 (owner: "Player two has player one's name tag above their character"): a name tag sits just over its
@@ -1979,13 +1999,18 @@ std::vector<Remote> Collect(coop::host::Session* session, std::uint64_t server_n
 void StampDrawing(Input& input, std::uint64_t now_ms);
 
 // design-forms-native-463 P1 (b): a player shown as the enemy of their form (CoopFormCopiesGame::HideLinkOf: their
-// form's copy is live here) has NO Link body in our game. Every target of that player (PlayerOf) is hidden and, when
-// it is their real Player (a donor), parked: the Director then parks the real Player out of sight and not drawn
+// form's copy is live here) has NO Link body drawn in our game. Every target of that player (PlayerOf) is hidden and,
+// when it is their real Player (a donor), parked: the Director then parks the real Player out of sight and not drawn
 // (NativeParked), its look donor stands in as a copy of this hidden target (hidden too), a fresh spare after a lift
 // and the parked _Pvp body follow the hidden target. Returns the players hidden. Called on the puppets' plan
 // (Publish) and on the fairies' (CoopFairy::Publish), so their Navi is hidden as before.
+// design-forms-pvp-hit P1 (C1): with `keep_hurt_body` (the puppets' plan), the player's own target when it is a _Pvp
+// body (IsPvpActor: their plain _Pvp puppet, or their real Player twin with its _Pvp donor) is NOT hidden or parked:
+// it keeps its show and gets Target::unseen (placed and posed, not drawn), so it stays their PvP hurt body; the
+// Director's donor of it copies `unseen` while it stands in (a swing, a roll, row 381 settling). The fairies' plan
+// passes false: every fairy target of a formed player hidden. No _Pvp body (PvP off, an old peer): all hidden.
 inline constexpr const char* kFormHiddenWhy = "their enemy form's copy is shown (design-forms-native-463)";
-std::set<std::uint8_t> HideFormed(Input& input, const std::set<std::uint8_t>& formed);
+std::set<std::uint8_t> HideFormed(Input& input, const std::set<std::uint8_t>& formed, bool keep_hurt_body);
 // CoopHook::OnFrame, before Publish: the players HideFormed hides in the puppets' plan (CoopFormCopiesGame::
 // HideLinkOf, which is empty with forms off or no session).
 void SetFormed(std::set<std::uint8_t> formed);

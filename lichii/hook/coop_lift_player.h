@@ -253,7 +253,7 @@ inline bool PickUpStarts(std::optional<OurLift> before) {
 inline bool MovedTowardUs(const Vec3& game, const Vec3& drawn, const Vec3& our_link) {
     return Flat(game, our_link) <= Flat(drawn, our_link) + kMovedM / 2;
 }
-// Row 312 round 7 (hot-lift-0130's finding 1, each site read again in our dump): the game's own record of what our
+// Row 312 round 7 (lift-0130's finding 1, each site read again in our dump): the game's own record of what our
 // Link holds, the ground truth the three checks above only start. Our Player's Lifter component is
 // [[player+0x270]+0x2c8] (main+0x7fa908 and main+0x2e4c8ac read [[x+0x270]+0x2c8]+0x2b0); its state word +0x2b0 is 0
 // when it holds nothing (its SetState main+0xff10f0: state 0 clears the link at +0x1b0 through main+0x20b6f0 and
@@ -281,7 +281,7 @@ inline HeldBy HeldOf(const GameHeld& g, std::uint32_t copy_id) {
     return g.id == copy_id && copy_id != held::kNoId ? HeldBy::this_copy : HeldBy::other;
 }
 
-// lift-hot-model (a replica leaves a puppet's hands only by the game's own drop): the
+// lift-model (a replica leaves a puppet's hands only by the game's own drop): the
 // game lets go of a copy only by its own drop, never by our moving the copy out of its hands (rc17n-q: placed again,
 // parked or deleted while our Link's Lifter still held it; the game's Lifter kept a link to a copy that was gone or
 // elsewhere). main+0x2e50d00 (Lifter*, bool drop), dump/main.plain: in state 2 (the pick-up) with its held link alive
@@ -334,7 +334,7 @@ private:
     int tries_ = 0;
 };
 
-// lift-hot-model-b step 2 (third games): while another pair's carry is held, the carrier's real Player's own Lifter
+// lift-model-b step 2 (third games): while another pair's carry is held, the carrier's real Player's own Lifter
 // holds the carried player's liftable donor, as the game holds any carried thing (no place of ours). The game's own
 // way into a carry (dump/main.plain, the caller main+0xdd920..0xdd99c): an actor link (0x18 bytes) made on its stack
 // by main+0x8954a0: +0 vtable [GOT main+0x4c7db48]+0x10, +8 record 0, +0x10 u32 generation -1, +0x14 u8 1, +0x15 u8 0,
@@ -764,7 +764,7 @@ inline bool NearestCopy(const Vec3& drawn, const std::vector<Vec3>& others, cons
     return true;
 }
 
-// lift-hot-model (each claim on a carried thing is numbered): a message names the same lift as ours, or one
+// lift-model (each claim on a carried thing is numbered): a message names the same lift as ours, or one
 // of them is not numbered (0: a game before the number; it matches any, as before).
 inline bool SameLift(std::uint16_t message, std::uint16_t ours) { return message == 0 || ours == 0 || message == ours; }
 
@@ -921,7 +921,7 @@ public:
     }
 
     // The lifted game's answer (or the server's not_sharing). False: not for our lift now (another player's, or
-    // lift-hot-model: an older lift's, e.g. the `freed` of the last lift arriving after this ask).
+    // lift-model: an older lift's, e.g. the `freed` of the last lift arriving after this ask).
     bool Answer(const proto::LiftAnswer& a, std::uint64_t now_us) {
         if (a.player_number != who_ || who_ == 0) return false;
         if (!SameLift(a.lift, lift_)) return false;
@@ -962,7 +962,7 @@ public:
         Drop();
         return p;
     }
-    // (lift-hot-model: the lift count goes on over a reset, so a late answer to a lift before it is never taken.)
+    // (lift-model: the lift count goes on over a reset, so a late answer to a lift before it is never taken.)
     void Reset() {
         const std::uint16_t count = count_;
         *this = Lifter{};
@@ -1155,7 +1155,7 @@ private:
 
     State state_ = State::idle;
     std::uint8_t who_ = 0;
-    std::uint16_t lift_ = 0;   // lift-hot-model: the number of the lift asked last
+    std::uint16_t lift_ = 0;   // lift-model: the number of the lift asked last
     std::uint16_t count_ = 0;  // the last number given
     std::uint64_t since_us_ = 0;
     std::optional<Carried> carried_;
@@ -1639,7 +1639,7 @@ public:
     // A LIFT_PLACE: only the lifter's, only while lifted.
     void Place(const proto::LiftPlace& m, std::uint64_t now_us) {
         if (by_ == 0 || m.player_number != by_ || m.lifted == 0) return;
-        if (!SameLift(m.lift, lift_)) return;  // lift-hot-model: a place of an older lift (its late 'landed')
+        if (!SameLift(m.lift, lift_)) return;  // lift-model: a place of an older lift (its late 'landed')
         // lift-throw-0131-2: thrown, our own game flies our Link: no place is put on it any more (the carrier sends
         // none; a late one is not taken).
         if (thrown_) return;
@@ -1798,7 +1798,7 @@ private:
     }
 
     std::uint8_t by_ = 0;
-    std::uint16_t lift_ = 0;  // lift-hot-model: the number of the lift we took
+    std::uint16_t lift_ = 0;  // lift-model: the number of the lift we took
     std::uint64_t place_us_ = 0;
     std::uint64_t hold_us_ = 0;    // carry-edge-0121: the yes, or the last frame the carrier copy's Lifter held us
     bool landed_ = false;
@@ -1819,7 +1819,7 @@ private:
     Vec3 throw_velocity_{};        // carry-fable S3: the throw's measured velocity (Place)
 };
 
-// lift-hot-model-b (third games): a game that neither lifts nor is lifted sees another pair's lift by the server's
+// lift-model-b (third games): a game that neither lifts nor is lifted sees another pair's lift by the server's
 // copies of its places and its end (server on_lift). Per lifted player: who holds them, since the first held place,
 // until the lift ends: a landed place, an answer that ends it (freed or any refusal), no place for kPlaceWaitUs, either
 // player gone or not a young Link now (Forget), our own Link in it (that game's Lifter/Victim decide), the scene

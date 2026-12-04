@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Row 294 family (hot-ideas-study item 5, B #212): Epona given by co-op in the middle of an area answers Epona's Song
+// Row 294 family (ideas-study item 5, B #212): Epona given by co-op in the middle of an area answers Epona's Song
 // there, not only after the next area load.
 //
 // Read from the game's code (build e0f3ccfa, dump/main.plain; docs/flags.md "Epona's Song and the game's horse

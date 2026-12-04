@@ -3517,7 +3517,7 @@ Error decode_body(Reader& r, BombShare& m) {
   return Error::none;
 }
 
-// LIFT_ASK: u8 player, u8 lifted (1 to 4, not the player), u16 lift (the lift's number; lift-hot-model: always
+// LIFT_ASK: u8 player, u8 lifted (1 to 4, not the player), u16 lift (the lift's number; lift-model: always
 // written; a body without it, from a game before it, reads as 0).
 Error encode_body(const LiftAsk& m, Writer& w) {
   if (!valid_player_or_self(m.player_number) || !valid_player(m.lifted) || m.lifted == m.player_number) {

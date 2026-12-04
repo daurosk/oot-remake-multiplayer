@@ -2258,7 +2258,7 @@ std::atomic<u64>& TheLinkGuardWords() {
 constexpr u64 kGuardPartPlayer = 0x358;   // component table -> the player part (coop_native_player.h kPartPlayer)
 constexpr u64 kGuardPartByte = 0x32;      // its guard byte (U5 read: bit 4 = guards to the front)
 constexpr u64 kGuardEuWord = 0x13a0;      // EquipmentUser (table + kPartsEquipmentUser) -> the word (U5 read: bit 5)
-// Native puppets phase 4, gap 7 of reports/hot-pvp-study.md: each live _Pvp copy's Life component (both bodies of
+// Native puppets phase 4, gap 7 of reports/pvp-study.md: each live _Pvp copy's Life component (both bodies of
 // a player, so each stays held over every show/hide swap) goes into CoopPvpNative::TheCopyLives each frame, where the
 // game's Life step (hookshot's HOS_COOP_WORLD_LIFE_STEP) lets it take a hit and its reaction but never die. No game
 // call: the copy's Life is no longer made invincible (that list hid the hit reaction on the attacker's screen).
@@ -3339,7 +3339,7 @@ public:
                 CoopBrainState::Table& board = CoopBrainState::TheTable();
                 std::vector<CoopBrainState::Member> members;
                 members.reserve(list.size());
-                // boss-copy-hot: a copy running its own changes keeps its own blackboard writes meanwhile.
+                // boss-copy-sync: a copy running its own changes keeps its own blackboard writes meanwhile.
                 const std::vector<std::uint64_t> own = bosses.CopiesRunningOwn();
                 for (const CoopBossNative::Boss& b : list) {
                     members.push_back({b.actor,
@@ -8369,7 +8369,7 @@ std::optional<LinkLifeWords> FindOurLinkLife(Core::System& system, std::uint64_t
 // Row 419 (owner: "The player should literally be lifted and thrown"): the pack gives the real Player_Child Ruto's
 // LiftableRef (tools/puppet_pack/build.py write_player_liftable), so the carrier copy's own Lifter can lift our Link.
 // Every Lifter's try step (main+0x2e50570) takes a target only when its Liftable [[actor+0x270]+0x2c0] has halfword
-// +0x276 bit 2 set (lift-hot-model-3 (4)b.2). This step, on the calc thread every game frame, keeps that bit CLEAR on
+// +0x276 bit 2 set (lift-model-3 (4)b.2). This step, on the calc thread every game frame, keeps that bit CLEAR on
 // our Link except while our co-op carry is on (held or thrown: OurInputOff) and the carrier's Lifter does NOT hold us
 // yet (CoopLiftPlayer::LiftGateOpen), so nothing else (baby Dodongo, a hook, solo play) can ever take a real Link.
 // carry-fable-5 (owner rc0130 0931c9bff: "the player is just immediately dropped"; A 10426-10442, B 9313-9328: Lifter

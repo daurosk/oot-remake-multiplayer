@@ -23,6 +23,7 @@
 #include "coop/net/client.hpp"
 #include "coop/presence/presence.hpp"
 #include "coop_dbno_game.h"
+#include "coop_enemy_forms_game.h"  // design-forms-pvp-hit P1: a strike on us while our own enemy form is on
 #include "coop_form_copies_game.h"  // design-forms-native-463 P1 (c, review A1): an attacker's form reach
 #include "coop_hit_replay.h"
 #include "coop_objects.h"
@@ -38,6 +39,17 @@ namespace proto = coop::protocol;
 using CoopPvpNative::PlaceRing;
 
 constexpr std::uint64_t kNativeEveryUs = 5'000'000;  // PVP_NATIVE again (docs/protocol.md)
+// design-forms-pvp-hit P1 (N3): our life read back this long after a strike on our form went to HurtOurLink (which
+// writes it when the game takes no hit within 0.4 s, at the next walk), to log whether the write landed.
+constexpr std::uint64_t kFormLifeCheckUs = 1'000'000;
+
+// design-forms-pvp-hit P1 (N3): the last strike on our form, its life read back once (present thread).
+struct FormLifeCheck {
+    std::int32_t want = -1;  // the life it should leave (-1: none pending)
+    std::uint64_t due_us = 0;
+    std::uint8_t attacker = 0;
+    std::uint32_t seq = 0;
+};
 constexpr std::size_t kQueued = 32;                  // strikes, results and copy hits waiting for a frame
 
 std::uint64_t SteadyUs() {
@@ -127,6 +139,8 @@ struct Glue {
     std::uint64_t judged = 0;
     std::uint64_t trusted = 0;  // row 388: strikes taken that the rewind would have refused
     std::array<std::uint64_t, proto::kPvpOutcomeMax + 1> outcomes{};
+    FormLifeCheck form_check;  // design-forms-pvp-hit P1 (N3), present thread only
+    std::uint32_t form_checks_said = 0;
 };
 
 Glue& TheGlue() {
@@ -510,6 +524,18 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
     local.event = reading && coop::host::our_link_in_event(reading->event_running.value_or(false),
                                                            reading->event_whose);
     local.life = CoopObjects::OurLinkLife();
+    if (g.form_check.want >= 0 && server_now_us >= g.form_check.due_us) {
+        // design-forms-pvp-hit P1 (N3): did HurtOurLink's life write land with our form on (our Link's sensors no-hit)?
+        if (g.form_checks_said < 64) {
+            ++g.form_checks_said;
+            const bool landed = local.life && *local.life <= g.form_check.want;
+            LOG_INFO(Core, "coop: pvp: strike on our form: life {} {} ms later (P{}'s strike {} wanted <= {}): {}",
+                     local.life ? std::to_string(*local.life) : std::string("not read"), kFormLifeCheckUs / 1000,
+                     g.form_check.attacker, g.form_check.seq, g.form_check.want,
+                     landed ? "taken" : "NOT taken (design-forms-pvp-hit N3)");
+        }
+        g.form_check = {};
+    }
     local.rising = CoopPvp::Rising(server_now_us);  // pvp-feel: just up again, kept off (KeptOff) for the gate too
     if (!reading) {
         local.status |= proto::status::loading;  // no Link to read: a load
@@ -756,7 +782,20 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
                          g.outcomes[static_cast<std::size_t>(proto::PvpOutcome::out_of_reach)],
                          g.outcomes[static_cast<std::size_t>(proto::PvpOutcome::kept_off)], g.judged);
             }
-            if (d->replay) {
+            const auto apply = CoopPvpNative::ApplyPathB(*d, CoopEnemyFormsGame::OurFormOn());
+            if (apply == CoopPvpNative::PathBApply::form_hurt) {
+                // design-forms-pvp-hit P1: our enemy form is us (our Link's sensors no-hit): the form's own damage
+                // door, as a hit on the form takes Link's hearts (written if the game takes no hit within 0.4 s).
+                CoopPvp::NoteHurt(now_us);
+                CoopObjects::HurtOurLink(d->take, s.at, s.from);
+                CoopEnemyFormsGame::AskReaction();  // design-forms-pvp-hit P2: the form flinches on every screen
+                const std::int32_t before = d->result.life + d->take;
+                LOG_INFO(Core, "coop: pvp: strike on our form: {} quarters, life {} -> {} (P{}'s strike {}, {})", d->take,
+                         before, d->result.life, a, s.seq,
+                         d->from == CoopPvpNative::CountFrom::table ? "our tables" : "path B's amount");
+                g.form_check = {d->result.life, now_us + kFormLifeCheckUs, a, s.seq};
+                local.life = d->result.life;
+            } else if (apply == CoopPvpNative::PathBApply::link_native) {
                 if (d->take > 0) CoopPvp::NoteHurt(now_us);  // today's PVP_HIT path's mercy too
                 CoopObjects::HurtOurLinkNative(d->take, s.at, s.from, s.kind);
                 local.life = d->result.life;

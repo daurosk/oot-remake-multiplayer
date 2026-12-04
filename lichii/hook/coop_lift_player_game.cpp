@@ -93,7 +93,7 @@ struct Glue {
     std::atomic<int> presses{0};
     Lifter lifter;                          // present thread
     Victim victim;                          // present thread
-    Watcher watcher;                        // present thread: lift-hot-model-b, other pairs' lifts in our scene
+    Watcher watcher;                        // present thread: lift-model-b, other pairs' lifts in our scene
     std::optional<std::string> watch_scene; // present thread: the scene the watcher's lifts are in
     std::size_t watch_count = 0;            // present thread: the carries last said
     std::uint64_t share_at_us = 0;          // present thread
@@ -302,7 +302,7 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
     // Lifter: our Link and the copies the director drew.
     for (const auto& a : answers) {
         if (a.lifter != self) {
-            g.watcher.Answer(a);  // lift-hot-model-b: the server's copy of another pair's end
+            g.watcher.Answer(a);  // lift-model-b: the server's copy of another pair's end
             continue;
         }
         const std::uint8_t was = g.lifter.Held();
@@ -310,7 +310,7 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
         if (g.lifter.Answer(a, now_us)) {
             LOG_INFO(Core, "coop: lift: P{} answered our lift {}: {}", a.player_number, lift, RefusalText(a.refusal));
         } else if (was == a.player_number) {
-            // lift-hot-model: the answer to an older lift (its late 'freed'): it does not end this one.
+            // lift-model: the answer to an older lift (its late 'freed'): it does not end this one.
             LOG_INFO(Core, "coop: lift: P{}'s answer ({}) is for our lift {}, not for lift {}: ignored",
                      a.player_number, RefusalText(a.refusal), a.lift, lift);
         }
@@ -481,7 +481,7 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
         g.victim.Place(p, now_us);           // (only ours: it checks lifter and lifted)
         g.watcher.Place(p, self, now_us);    // (only other pairs': it skips every lift our Link is in)
     }
-    // lift-hot-model-b (third games): every end path of another pair's lift. Our scene changed: all end. Either player
+    // lift-model-b (third games): every end path of another pair's lift. Our scene changed: all end. Either player
     // gone, in another place, or not a young Link now (the lifted): that lift ends. No place for kPlaceWaitUs: ends.
     if (scene != g.watch_scene) {
         g.watcher.Reset();

@@ -1009,7 +1009,7 @@ void Publish(std::uint64_t main_base, const std::optional<std::string>& scene,
     auto puppets = glue.planner->Plan(main_base, scene, position, local_event, remotes, now_ms);
     // Row 342 P3: a player shown as the enemy of their form (coop_form_copies_game.h) has no Navi here either. Their
     // Link bodies are hidden in the puppets' own plan (CoopPuppet::Publish, design-forms-native-463 P1 (b)).
-    CoopPuppet::HideFormed(puppets, CoopFormCopiesGame::HideLinkOf());
+    CoopPuppet::HideFormed(puppets, CoopFormCopiesGame::HideLinkOf(), false);  // (design-forms-pvp-hit C1: all hidden)
     CoopPuppet::StampDrawing(puppets, now_ms);
     // design-navi-target phase 2: each player whose Navi is locked on a player: her place over that body as shown here.
     Follower::OnPlayer on_player;

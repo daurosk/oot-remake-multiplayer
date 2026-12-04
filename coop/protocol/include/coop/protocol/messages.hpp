@@ -2459,7 +2459,7 @@ struct BombAnswer {
 // LIFT_ASK: our Link lifted `lifted`'s copy (the game's own lift). To the
 // lifted player only; it answers with LIFT_ANSWER.
 //
-// `lift` (lift-hot-model, all three messages): the lift's number: each claim on a carried thing is
+// `lift` (lift-model, all three messages): the lift's number: each claim on a carried thing is
 // numbered. The lifter's game counts its asks
 // from 1 (0 is never sent); the lifted game echoes it in every LIFT_ANSWER and
 // takes only the LIFT_PLACEs of the lift it took; the lifter takes only the

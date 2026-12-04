@@ -172,6 +172,7 @@ struct Shared {
     std::array<float, 3> link_at{};     // (place_mutex)
     std::atomic<bool> form_live{false};
     std::atomic<std::uint64_t> form_bsa{0};  // the wrap's fast check (0 none)
+    std::atomic<bool> hit{false};  // design-forms-pvp-hit P2: AskReaction, taken by the caller's Move
 
 };
 
@@ -570,6 +571,15 @@ private:
             p.sink = std::exchange(s.sink, false);
             p.second = std::exchange(s.second, false);
         }
+        p.hit = s.hit.exchange(false, std::memory_order_acq_rel);  // design-forms-pvp-hit P2
+        if (p.hit && driver_.HitRefused() && hit_refused_noted_++ == 0) {
+            Say("pvp hit on the form: its kind's action root refused InterruptSmallHit: no reaction asked (hearts "
+                "still drop)");
+        } else if (p.hit && hit_noted_++ < 6) {
+            Say("pvp hit on the form: its small-hit reaction asked (verb " +
+                std::to_string(ef::verb::kInterruptSmallHit) + ", " + std::to_string(ef::Driver::kHitFrames) +
+                " frames)");
+        }
         if (ef::SendsBackToLink(s.do_action.load(std::memory_order_acquire))) {
             p.sink = false;  // (A at a door, a ladder, a talk is Link's: the Session ends the form, no A move asked)
         }
@@ -671,6 +681,8 @@ private:
     std::optional<std::uint8_t> status_;  // slot 0's status byte last read (N1)
     int status_notes_ = 0;
     int walk_left_noted_ = 0;
+    int hit_noted_ = 0;          // design-forms-pvp-hit P2: the reaction lines
+    int hit_refused_noted_ = 0;
     std::uint64_t moves_noted_ = 0;
     std::optional<std::array<float, 3>> lock_at_;  // Link's lock-on target's place this frame (P3)
     std::uint64_t lock_actor_ = 0;
@@ -1054,6 +1066,15 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, boo
 
 bool IsForm(std::uint64_t bsa) noexcept {
     return bsa != 0 && bsa == TheShared().form_bsa.load(std::memory_order_acquire);
+}
+
+bool OurFormOn() noexcept {
+    return TheShared().form_live.load(std::memory_order_acquire);
+}
+
+void AskReaction() noexcept {
+    Shared& s = TheShared();
+    if (s.form_live.load(std::memory_order_acquire)) s.hit.store(true, std::memory_order_release);
 }
 
 

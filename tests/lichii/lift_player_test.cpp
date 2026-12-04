@@ -59,7 +59,7 @@ TEST_CASE("lift player: a copy the game raises beside our Link is asked for once
     CHECK_FALSE(lifter.Frame(kLink, {Lifted()}, now += kFrame).ask);
     const auto out = lifter.Frame(kLink, {Lifted()}, now += kFrame);
     REQUIRE(out.ask);
-    CHECK(*out.ask == proto::LiftAsk{proto::kPlayerSelf, 2, 1});  // lift-hot-model: the first lift is number 1
+    CHECK(*out.ask == proto::LiftAsk{proto::kPlayerSelf, 2, 1});  // lift-model: the first lift is number 1
     CHECK(lifter.Held() == 2);
     CHECK(lifter.Now() == Lifter::State::asking);
     // Waiting: no second ask, no place before the yes.
@@ -1023,9 +1023,9 @@ TEST_CASE("lift player: round 8, every skip of a copy our Link's lift is on is s
     }
 }
 
-// lift-hot-model: the carried-thing model of our player lift. Each lift has a number; a stale answer or
+// lift-model: the carried-thing model of our player lift. Each lift has a number; a stale answer or
 // place of an older lift never ends the next one; the game lets go of a held copy by its own drop.
-TEST_CASE("lift-hot-model: a late 'freed' of the last lift does not end the next one") {
+TEST_CASE("lift-model: a late 'freed' of the last lift does not end the next one") {
     Lifter lifter = Lifting();
     std::uint64_t now = 0;
     lifter.Frame(kLink, {Lifted()}, now += kFrame);
@@ -1057,7 +1057,7 @@ TEST_CASE("lift-hot-model: a late 'freed' of the last lift does not end the next
     CHECK(lifter.Held() == 0);
 }
 
-TEST_CASE("lift-hot-model: the lift count goes on over a reset (a reconnect)") {
+TEST_CASE("lift-model: the lift count goes on over a reset (a reconnect)") {
     Lifter lifter = Lifting();
     std::uint64_t now = 0;
     lifter.Frame(kLink, {Lifted()}, now += kFrame);
@@ -1072,7 +1072,7 @@ TEST_CASE("lift-hot-model: the lift count goes on over a reset (a reconnect)") {
     CHECK(lifter.Now() == Lifter::State::asking);
 }
 
-TEST_CASE("lift-hot-model: the lifted game echoes the lift and takes only its places") {
+TEST_CASE("lift-model: the lifted game echoes the lift and takes only its places") {
     const Vec3 close_by{10.5f, 0.0f, 10.0f};
     Victim v;
     // A refusal names the asked lift too.
@@ -1097,7 +1097,7 @@ TEST_CASE("lift-hot-model: the lifted game echoes the lift and takes only its pl
     CHECK(v.Lift() == 0);
 }
 
-TEST_CASE("lift-hot-model: SameLift: 0 (a game before the number) matches any") {
+TEST_CASE("lift-model: SameLift: 0 (a game before the number) matches any") {
     CHECK(SameLift(3, 3));
     CHECK_FALSE(SameLift(3, 4));
     CHECK(SameLift(0, 4));
@@ -1144,7 +1144,7 @@ TEST_CASE("row 448 third games: a donor a carrier holds is not let go, parked or
     CHECK(del < src.find("ThirdHoldCall(slot, guest, true)"));
 }
 
-TEST_CASE("lift-hot-model: a held copy is let go by the game's own drop before it is placed, parked or deleted") {
+TEST_CASE("lift-model: a held copy is let go by the game's own drop before it is placed, parked or deleted") {
     // The game's own functions (dump/main.plain, coop_lift_player.h namespace release).
     CHECK(release::kLetGo == 0x2e50d00);
     CHECK(release::kGetLifter == 0x973230);
@@ -1166,7 +1166,7 @@ TEST_CASE("lift-hot-model: a held copy is let go by the game's own drop before i
     CHECK(g.Frame(true, false) == LetGo::Do::let_go);
 }
 
-// lift-hot-model-b: a third game sees another pair's lift by the server's copies of its places and its end.
+// lift-model-b: a third game sees another pair's lift by the server's copies of its places and its end.
 TEST_CASE("player lift: a third game's watcher starts on a held place and ends on every end path") {
     using P = proto::LiftPhase;
     const std::uint8_t self = 3;
@@ -1229,7 +1229,7 @@ TEST_CASE("player lift: a third game's watcher keeps one lift per player") {
     CHECK(w.Carries().size() == 1);
 }
 
-TEST_CASE("lift-hot-model-b step 2: a carrier's Lifter takes the donor by the game's own carry and drops it at every end") {
+TEST_CASE("lift-model-b step 2: a carrier's Lifter takes the donor by the game's own carry and drops it at every end") {
     using D = ThirdHold::Do;
     ThirdHold h;
     // Held carry, not held yet: bind, lift, then the link is let go the frame after (as the game's caller does).
@@ -1276,7 +1276,7 @@ TEST_CASE("lift-hot-model-b step 2: a carrier's Lifter takes the donor by the ga
     CHECK(l.Frame(false, false, false) == D::nothing);
 }
 
-TEST_CASE("lift-hot-model-b step 2: the link gate takes a donor only when its record names it with its generation") {
+TEST_CASE("lift-model-b step 2: the link gate takes a donor only when its record names it with its generation") {
     CHECK(LinkGateOk(0x1000, 0x1000, 7, 7));
     CHECK_FALSE(LinkGateOk(0x1000, 0x2000, 7, 7));       // the record is another actor's
     CHECK_FALSE(LinkGateOk(0x1000, 0x1000, 6, 7));       // an older generation
@@ -1285,7 +1285,7 @@ TEST_CASE("lift-hot-model-b step 2: the link gate takes a donor only when its re
     CHECK(third_hold::kLinkGeneration == 0x1ffffffffull);  // main+0x8954a0's one store at +0x10
 }
 
-TEST_CASE("lift-hot-model-b step 2 (review-c123-35): a held donor stays left to the game while its carrier gets no call, and is freed on every end") {
+TEST_CASE("lift-model-b step 2 (review-c123-35): a held donor stays left to the game while its carrier gets no call, and is freed on every end") {
     using D = ThirdHold::Do;
     // A small director: the carrier slot (live real Player carrying P2) and the game's Lifter. The carrier is judged
     // only on the frames the call budget reaches it; the donor every frame: placed or deleted only when not held.
@@ -1330,7 +1330,7 @@ TEST_CASE("lift-hot-model-b step 2 (review-c123-35): a held donor stays left to 
     CHECK(CarrierHolds(true, 2, 2, true, false));
 }
 
-TEST_CASE("lift-hot-model-b (review-c123-35 nit): a carrier that goes idle without a delete starts its next carry clean") {
+TEST_CASE("lift-model-b (review-c123-35 nit): a carrier that goes idle without a delete starts its next carry clean") {
     using D = ThirdHold::Do;
     // A carrier mid-carry: bound cell, carries P2, its Lifter held P2's donor when last read, the gate line said.
     ThirdHold h;

@@ -1346,7 +1346,7 @@ void Session::on_pvp_hit(ConnectionId id, Connection& c, Message& message) {
 void Session::on_lift(ConnectionId id, Connection& c, Message& message,
                       std::uint64_t now_us) {
   std::uint8_t to_number = 0;
-  std::uint16_t lift = 0;  // lift-hot-model: an answer of ours names the ask's lift
+  std::uint16_t lift = 0;  // lift-model: an answer of ours names the ask's lift
   if (const auto* a = std::get_if<LiftAsk>(&message)) {
     to_number = a->lifted;
     lift = a->lift;
@@ -1402,7 +1402,7 @@ void Session::on_lift(ConnectionId id, Connection& c, Message& message,
   send(*target, channel_of(message), message);
   ++stats_.lifts_relayed;
   ++stats_.relayed;
-  // lift-hot-model-b (third games): a lift's places and its end (an answer) also go to every other sharing game in
+  // lift-model-b (third games): a lift's places and its end (an answer) also go to every other sharing game in
   // the sender's scene (either era), so a third game can show the carry with the game's own hold
   // (CoopLiftPlayer::Watcher). An ask stays the named player's only: it takes nothing on a third game.
   if (std::holds_alternative<LiftAsk>(message)) return;

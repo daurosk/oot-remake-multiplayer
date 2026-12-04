@@ -1524,7 +1524,7 @@ def attention_paths(actor):
             {c: f"{ATTENTION_CLIENT_DIR}{actor}_{c}{ATTENTION_CLIENT_SUFFIX}" for c in ATTENTION_CLIENTS})
 
 
-# pvp-aim-pos (row 382, hot-pvp-study F2): Z-targeting, Navi and the lock-on camera read a target's points from its
+# pvp-aim-pos (row 382, pvp-study F2): Z-targeting, Navi and the lock-on camera read a target's points from its
 # ActorPositionCalculatorParam. An enemy names them (Enemy_MiddleBoss_DarkLink: NaviPos / NextAttentionPos on
 # Spine_2 + 0.75, LockOnCameraLookPos Root + 1.0); the player's own (Player_<Age> -> Player -> BattleTargetBase) names
 # none, so on a `_Pvp` copy the lock-on cursor, Navi and the lock-on camera's look point sat at its feet. Each `_Pvp`

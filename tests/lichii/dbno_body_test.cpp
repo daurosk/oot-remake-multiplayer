@@ -3155,7 +3155,7 @@ TEST_CASE("dbno body (downed-fp-adult): the Crawl camera bit is never written on
     }
 }
 
-// Row 329 ("revived, stuck in place") + hot-ideas-study item 3: after up, our Link's main action is read where the
+// Row 329 ("revived, stuck in place") + ideas-study item 3: after up, our Link's main action is read where the
 // game keeps it (the BSA's action verbs, bn::addr::ActionVerbAt); our Crawl still there is cleared by the game's own
 // stand-up, bounded; the holds of the down are checked once.
 namespace {
@@ -3299,7 +3299,7 @@ TEST_CASE("dbno body (row 329): the watch ends when he is down again or another 
 }
 
 TEST_CASE("dbno body (row 329): a frame with no component read at the up does not forget our keys") {
-    // Hot-ideas item 3 ("impossible to hurt after the revive"): our key went with a component read as 0 for one
+    // Ideas-study item 3 ("impossible to hurt after the revive"): our key went with a component read as 0 for one
     // frame, so the next frame's read never took it out: the revived Link stayed invincible and unseen.
     Guest g;
     Crawl c;

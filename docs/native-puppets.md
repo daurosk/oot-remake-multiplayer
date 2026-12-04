@@ -305,8 +305,8 @@ or for `kYieldMaxUs` at most; a refused or ended hold is not held on (spent unti
 `P<n> lift: the game raised it ... left to the game for our lift` / `... placed again`. Link's Ruto clips
 (Player_Child/Adult AS: `Lift_Ready_Ruto`, `Lift_Up_Ruto`, `Pose_Ruto`, `Lift_Throw_Ruto` ...) all match `OurLinkLifts`.
 
-**Row 312, lift-hot-model (a carried-thing model, part A).** Two rules for a carried thing
-that our player lift lacked (reports/lift-hot-model.md, the point-by-point table):
+**Row 312, lift-model (a carried-thing model, part A).** Two rules for a carried thing
+that our player lift lacked (reports/lift-model.md, the point-by-point table):
 - **A held copy leaves our Link's hands only by the game's own drop.** Before, a refused or freed lift (the carried
   player struggled free, died, went into an event, grew up), LiftYield's cap, a hide that parks the copy, or the copy
   deleted (its player left, a re-make) moved the copy out of the hands while our Link's Lifter still held it.
@@ -342,7 +342,7 @@ left to the game (`GamePlace::left`, written with the game's place under one loc
 lift_player_test (a pot carried, a copy moved 0.25 m in one frame, standing and downed; two copies near). Owner
 check: carry a pot into the other player: no lift.
 
-**Row 312, round 7: the game's own word.** hot-lift-0130 found what our Link's Lifter holds, and each site was read
+**Row 312, round 7: the game's own word.** lift-0130 found what our Link's Lifter holds, and each site was read
 again in our dump (`coop_lift_player.h` namespace `held`): the Lifter is `[[player+0x270]+0x2c8]`, its state
 `+0x2b0` (0: holds nothing; SetState main+0xff10f0 then writes -1 to `+0x1a8` and clears the link), and `+0x1a8` is
 the held actor's id, which the game's link resolver (main+0x5f0920) matches with an actor's `+0x458`. Round 6's checks

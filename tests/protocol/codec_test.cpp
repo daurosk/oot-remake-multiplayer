@@ -3501,7 +3501,7 @@ TEST_CASE("player lift messages: types 535 to 538, round-trip and refuse bad val
   CHECK(check_received(ask, Sender::client, kChannelSession) == Error::wrong_channel);
   CHECK(check_received(LiftAsk{1, 2, 0}, Sender::server, kChannelOwnership) == Error::none);
   Bytes b = must_encode(ask);
-  CHECK(b.size() == kHeaderSize + 4);  // lift-hot-model: u16 lift last
+  CHECK(b.size() == kHeaderSize + 4);  // lift-model: u16 lift last
   Message back;
   REQUIRE(decode(b, back) == Error::none);
   CHECK(std::get<LiftAsk>(back) == std::get<LiftAsk>(ask));
@@ -3548,7 +3548,7 @@ TEST_CASE("player lift messages: types 535 to 538, round-trip and refuse bad val
   CHECK(sender_of(self) == std::optional<std::uint8_t>(1));
 }
 
-// lift-hot-model: the lift's number is the last u16 of LIFT_ASK, LIFT_ANSWER and LIFT_PLACE; a body without it (a game
+// lift-model: the lift's number is the last u16 of LIFT_ASK, LIFT_ANSWER and LIFT_PLACE; a body without it (a game
 // before it) reads as lift 0, which matches any lift.
 TEST_CASE("player lift messages: the lift number, and a body without it") {
   const Message messages[] = {LiftAsk{0, 2, 0x1234}, LiftAnswer{0, 1, LiftRefusal::freed, 0x1234},

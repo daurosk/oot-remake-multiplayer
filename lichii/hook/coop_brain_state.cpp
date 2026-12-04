@@ -160,7 +160,7 @@ void Table::Publish(std::span<const Member> members) {
             e.back.reset();
             e.put_back = false;
             e.back_asked = false;
-            e.copy_todo = false;  // (boss-copy-hot: a copy's put-back is not the new role's)
+            e.copy_todo = false;  // (boss-copy-sync: a copy's put-back is not the new role's)
             e.differ.clear();
             e.left.clear();
             e.left_own.clear();
@@ -187,7 +187,7 @@ void Table::Receive(std::uint64_t actor, const BrainState& board) {
     }
     Entry& e = it->second;
     e.in = board;
-    // boss-copy-hot (review-b213-1): a value the game refused is asked again only when the owner's value of THAT key
+    // boss-copy-sync (review-b213-1): a value the game refused is asked again only when the owner's value of THAT key
     // changed. The board changes much more often (its CCT move state, its target place): a locked key is not asked
     // again for those.
     std::erase_if(e.left, [&board, &e](const BrainValue& v) {
@@ -444,7 +444,7 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
                 const std::optional<BrainState> now = ReadValues(guest, e);
                 const BrainValue* have = now ? ValueOf(*now, asked.key) : nullptr;
                 if (e.copy_todo) {
-                    // boss-copy-hot: a copy's own write put back to its owner's value.
+                    // boss-copy-sync: a copy's own write put back to its owner's value.
                     if (have != nullptr && have->value == asked.value) {
                         ++counts_.copy_back;
                         if (!std::exchange(e.copy_said, true)) {
@@ -507,7 +507,7 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
     }
     for (auto& [actor, e] : entries_) {
         if (e.member.role != Role::owner) {
-            // boss-copy-hot (rows 222, 286, 287): a copy runs on its owner's move state. Its own AI's writes are put
+            // boss-copy-sync (rows 222, 286, 287): a copy runs on its owner's move state. Its own AI's writes are put
             // back to the owner's newest values (CopyPlan), except while it runs its own changes (runs_own) or
             // before any value of the owner's came.
             if (e.in.values.empty() || e.member.runs_own) {

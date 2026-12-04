@@ -4022,10 +4022,11 @@ TEST_CASE("player form + form moves: types 570/571, session and samples channels
 
   BossAction walk{0x2a, 0, 0x1, {Vec3{1.0f, 2.0f, 3.0f}, std::nullopt, std::nullopt}, std::nullopt, true};
   BossAction swing{0x2b, 0, 0, {}, std::array<float, 2>{0.5f, -1.0f}, false};
-  const FormMoves moves{0, 3, 9, {FormMove{8, walk}, FormMove{9, swing}}};
+  const FormMoves moves{0, 3, 9, {FormMove{8, walk, ""}, FormMove{9, swing, "Fast"}}};
   const Bytes mb = must_encode(Message{moves});
-  // player, epoch, seq, count; per move seq + verb, slot, flags, mask + floats (3 for walk, 2 for swing)
-  CHECK(mb.size() == 4 + 1 + 4 + 4 + 1 + (4 + 4 + 4 + 2 + 1 + 12) + (4 + 4 + 4 + 2 + 1 + 8));
+  // player, epoch, seq, count; per move seq + verb, slot, flags, mask + floats (3 for walk, 2 for swing), then its
+  // variation (u16 length + chars: design-form-actions-all P2)
+  CHECK(mb.size() == 4 + 1 + 4 + 4 + 1 + (4 + 4 + 4 + 2 + 1 + 12 + 2) + (4 + 4 + 4 + 2 + 1 + 8 + 2 + 4));
   REQUIRE(decode(mb, back) == Error::none);
   CHECK(back == Message{moves});
   CHECK(check_received(Message{moves}, Sender::client, kChannelPlayerSamples) == Error::none);
@@ -4045,8 +4046,20 @@ TEST_CASE("player form + form moves: types 570/571, session and samples channels
   bad_moves = moves;
   bad_moves.recent[0].action.places[0] = Vec3{std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f};
   CHECK(encode(Message{bad_moves}, out) == Error::bad_value);
+  // design-form-actions-all P2: a bad variation name drops the whole message.
+  bad_moves = moves;
+  bad_moves.recent[1].variant = "Has space";
+  CHECK(encode(Message{bad_moves}, out) == Error::bad_value);
+  bad_moves.recent[1].variant = std::string(kMaxBossVariantChars + 1, 'a');
+  CHECK(encode(Message{bad_moves}, out) == Error::bad_value);
+  Bytes bad_name = mb;
+  bad_name[bad_name.size() - 2] = ' ';  // ("Fast" -> "Fa t" on the wire)
+  CHECK(decode(bad_name, back) == Error::bad_value);
+  bad_moves = moves;
+  bad_moves.recent[1].variant = std::string(kMaxBossVariantChars, 'a');
+  CHECK(encode(Message{bad_moves}, out) == Error::none);
   bad_moves = FormMoves{0, 1, 20, {}};
-  for (std::uint32_t s = 11; s <= 20; ++s) bad_moves.recent.push_back(FormMove{s, walk});
+  for (std::uint32_t s = 11; s <= 20; ++s) bad_moves.recent.push_back(FormMove{s, walk, ""});
   CHECK(encode(Message{bad_moves}, out) == Error::bad_value);  // more than kMaxBossChanges
   Bytes count_byte = mb;
   count_byte[4 + 1 + 4 + 4] = static_cast<std::uint8_t>(kMaxBossChanges + 1);

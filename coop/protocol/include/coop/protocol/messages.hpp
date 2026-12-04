@@ -2644,9 +2644,14 @@ struct PlayerForm {
 // the moves of this epoch, from 1 (0: none yet); `recent` holds the newest kMaxBossChanges, oldest first, seqs
 // rising, none 0 and none above seq, every float finite. Sent at each new move and about five times a second while
 // the form is on (channel 3, unreliable: a lost message loses no move). Same player field rules.
+// design-form-actions-all P2: `variant` is the move's variation (the request's plug name: the game runs the command
+// '<verb's name>:<variant>', as BossVariant::name), empty for the plain command; ValidVariantName (printable ASCII, at
+// most kMaxBossVariantChars). Written after the action in every record (no per-record length, so an older decoder
+// cannot skip it): changed inside protocol 20, which was never released (v0.13.x are protocol 19).
 struct FormMove {
   std::uint32_t seq = 0;
   BossAction action;
+  std::string variant;
   bool operator==(const FormMove&) const = default;
 };
 struct FormMoves {

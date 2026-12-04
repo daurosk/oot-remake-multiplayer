@@ -200,7 +200,7 @@ inline std::vector<Message> every_message() {
   {
     BossAction walk{0x2a, 0, 0x1, {Vec3{1.0f, 2.0f, 3.0f}, std::nullopt, std::nullopt}, std::nullopt, true};
     BossAction swing{0x2b, 0, 0, {}, std::array<float, 2>{0.5f, -1.0f}, false};
-    all.push_back(FormMoves{0, 3, 9, {FormMove{8, walk}, FormMove{9, swing}}});
+    all.push_back(FormMoves{0, 3, 9, {FormMove{8, walk, ""}, FormMove{9, swing, "Paralysis"}}});
     all.push_back(FormMoves{2, 1, 0, {}});
     all.push_back(KillCredit{0, 2, "Enemy_Stalchild"});
     all.push_back(KillCredit{3, 1, "Enemy_Moblin"});

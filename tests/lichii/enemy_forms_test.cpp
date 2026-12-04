@@ -656,7 +656,7 @@ TEST_CASE("enemy forms kinds: one row per kind, row 0 is P1's Stalchild, kForms 
         REQUIRE(k.enemy.substr(0, 6) == "Enemy_");
         CHECK(k.actor == "CoopForm_" + std::string(k.enemy.substr(6)));
         CHECK(actors.insert(std::string(k.actor)).second);
-        CHECK(k.attack != 0);
+        CHECK(!k.attack.Empty());
         CHECK(KindOf(k.actor) == &k);
         CHECK(FormActorFor(k.enemy, {std::string(k.actor)}) == k.actor);
     }
@@ -664,22 +664,22 @@ TEST_CASE("enemy forms kinds: one row per kind, row 0 is P1's Stalchild, kForms 
     const Kind& s = kKinds[0];
     CHECK(s.actor == "CoopForm_Stalchild");
     CHECK(s.age == Age::child);
-    CHECK(s.a_press == APress::hide);
+    CHECK(s.Hides());
     CHECK_FALSE(s.places);
     CHECK(Driver().kind().actor == "CoopForm_Stalchild");
     // Verbs (the game's enum, coop_enemy_forms_kinds.h top): each is one the enemy's own AI asks.
     CHECK(KindOf("CoopForm_Moblin_Club") == nullptr);  // none of its AI asks Walk or Run
     CHECK(s.run == 0);  // design-form-move P1 (3) R1: no Run clip in its AS (enemy_forms.py P1_KEPT now empty)
-    CHECK(Row("CoopForm_Moblin").attack == 116);       // RushAttack
-    CHECK(Row("CoopForm_Moblin").a_verb == 118);       // DodgeAttack
+    CHECK(Row("CoopForm_Moblin").attack.verb == 116);  // RushAttack (its only attack, T1)
+    CHECK(Row("CoopForm_Moblin").special.verb == 118);  // DodgeAttack (ZR on both kinds that have it, T1)
     CHECK(Row("CoopForm_Moblin").run == 0);            // no Run asked
     CHECK(Row("CoopForm_Stalfos").walk == verb::kRun);  // no Walk asked: the stick runs
     CHECK(Row("CoopForm_Stalfos").run == 0);
     CHECK(Row("CoopForm_Wolfos").run == verb::kRun);
-    CHECK(Row("CoopForm_Stalfos").a_verb == 13);       // Jump
-    CHECK(Row("CoopForm_Stalfos").r_verb == 9);        // BackStep
-    CHECK(Row("CoopForm_Wolfos").a_verb == 13);        // Jump
-    CHECK(Row("CoopForm_Wolfos").r_verb == 10);        // BackFlip
+    CHECK(Row("CoopForm_Stalfos").jump.verb == 13);    // Jump
+    CHECK(Row("CoopForm_Stalfos").evade.verb == 9);    // BackStep
+    CHECK(Row("CoopForm_Wolfos").jump.verb == 13);     // Jump
+    CHECK(Row("CoopForm_Wolfos").evade_back.verb == 10);  // BackFlip (R + back, T1)
 }
 
 TEST_CASE("enemy forms kinds: the pack lists only the kinds it made") {
@@ -723,14 +723,15 @@ TEST_CASE("enemy forms kinds P4: each new kind maps only moves its own AI asks (
     const Kind& dino = Row("CoopForm_Dinolfos");
     CHECK(dino.walk == verb::kWalk);
     CHECK(dino.run == verb::kRun);
-    CHECK(dino.attack == 116);  // RushAttack (no BasicAttack asked)
-    CHECK(dino.a_verb == 13);   // Jump
-    CHECK(dino.r_verb == 9);    // BackStep
+    CHECK(dino.attack == Ask{.verb = 112, .root_only = true});  // its plain swing (T1: root-only, N3)
+    CHECK(dino.special.verb == 116);  // RushAttack: the charge on ZR (T1 slot rule)
+    CHECK(dino.jump.verb == 13);      // Jump
+    CHECK(dino.evade.verb == 9);      // BackStep
     const Kind& iron = Row("CoopForm_IronKnuckle_Black");
     CHECK(iron.run == verb::kRun);
-    CHECK(iron.attack == verb::kBasicAttack);
-    CHECK(iron.a_verb == 118);  // DodgeAttack
-    CHECK(iron.r_verb == 0);
+    CHECK(iron.attack.verb == verb::kBasicAttack);
+    CHECK(iron.special.verb == 118);  // DodgeAttack
+    CHECK(iron.evade.Empty());
     CHECK(Row("CoopForm_TorchSlug").walk == verb::kRun);  // design-form-move P1 (3) R2: its Walk is a wander
     CHECK(Row("CoopForm_TorchSlug").run == 0);
     for (const char* walker : {"CoopForm_LikeLike", "CoopForm_ReDead", "CoopForm_Gibdo"}) {
@@ -738,14 +739,14 @@ TEST_CASE("enemy forms kinds P4: each new kind maps only moves its own AI asks (
         const Kind& k = Row(walker);
         CHECK(k.walk == verb::kWalk);
         CHECK(k.run == 0);  // no Run asked: the stick walks at every length
-        CHECK(k.attack == verb::kBasicAttack);
-        CHECK(k.a_verb == 0);
-        CHECK(k.r_verb == 0);
+        CHECK(k.attack.verb == verb::kBasicAttack);
+        CHECK(k.jump.Empty());
+        CHECK(k.evade.Empty());
     }
     for (std::size_t i = 4; i < 10; ++i) {  // the P4 rows
         CAPTURE(kKinds[i].actor);
         CHECK(kKinds[i].age == Age::any);
-        CHECK(kKinds[i].a_press == APress::move);
+        CHECK_FALSE(kKinds[i].Hides());
         CHECK(kKinds[i].places);
         CHECK(kKinds[i].camera_radius_m > 0);
     }
@@ -795,24 +796,25 @@ TEST_CASE("enemy forms kinds P5: each new kind maps only moves its own AI asks (
         CHECK(k.walk == black.walk);
         CHECK(k.run == black.run);
         CHECK(k.attack == black.attack);
-        CHECK(k.a_verb == 118);  // DodgeAttack
-        CHECK(k.r_verb == 0);
+        CHECK(k.attack2 == black.attack2);
+        CHECK(k.special.verb == 118);  // DodgeAttack
+        CHECK(k.poses == black.poses);
     }
     const Kind& white = Row("CoopForm_Wolfos_White");
     CHECK(white.run == verb::kRun);
-    CHECK(white.attack == verb::kBasicAttack);
-    CHECK(white.a_verb == 13);   // Jump
-    CHECK(white.r_verb == 10);   // BackFlip
+    CHECK(white.attack.verb == verb::kBasicAttack);
+    CHECK(white.jump.verb == 13);         // Jump
+    CHECK(white.evade_back.verb == 10);   // BackFlip
     const Kind& dodongo = Row("CoopForm_Dodongo");
     CHECK(dodongo.walk == verb::kWalk);
     CHECK(dodongo.run == 0);       // no Run asked
-    CHECK(dodongo.attack == verb::kBasicAttack);
-    CHECK(dodongo.a_press == APress::move);
-    CHECK(dodongo.a_verb == 117);  // SpinAttack
+    CHECK(dodongo.attack.verb == verb::kBasicAttack);
+    CHECK_FALSE(dodongo.Hides());
+    CHECK(dodongo.attack2.verb == 117);  // SpinAttack: the tail on X (T1)
     const Kind& baby = Row("CoopForm_BabyDodongo");
-    CHECK(baby.a_press == APress::hide);
-    CHECK(baby.a_verb == 93);  // Dive
-    CHECK(baby.a_back == verb::kAppear);
+    CHECK(baby.Hides());
+    CHECK(baby.sink == 93);  // Dive
+    CHECK(baby.rise == verb::kAppear);
     for (std::size_t i = 10; i < 15; ++i) {
         CAPTURE(kKinds[i].actor);
         CHECK(kKinds[i].age == Age::any);
@@ -831,26 +833,27 @@ TEST_CASE("enemy forms kinds P6: each new kind maps only moves its own AI asks (
     const Kind& freezard = Row("CoopForm_Freezard");
     CHECK(freezard.walk == verb::kRun);  // no Walk asked: the stick runs
     CHECK(freezard.run == 0);
-    CHECK(freezard.attack == verb::kBasicAttack);
-    CHECK(freezard.a_press == APress::hide);
-    CHECK(freezard.a_verb == verb::kDisappear);
-    CHECK(freezard.a_back == verb::kAppear);
+    CHECK(freezard.attack.verb == verb::kBasicAttack);
+    CHECK(freezard.Hides());
+    CHECK(freezard.sink == verb::kDisappear);
+    CHECK(freezard.rise == verb::kAppear);
     const Kind& liz = Row("CoopForm_MiddleBoss_Lizalfos");
     CHECK(liz.walk == verb::kWalk);
     CHECK(liz.run == verb::kRun);
-    CHECK(liz.attack == verb::kBasicAttack);
-    CHECK(liz.a_press == APress::move);
-    CHECK(liz.a_verb == 13);  // Jump
-    CHECK(liz.r_verb == 0);
+    CHECK(liz.attack.verb == verb::kBasicAttack);
+    CHECK_FALSE(liz.Hides());
+    CHECK(liz.jump.verb == 13);  // Jump
+    CHECK(liz.evade.Empty());
+    CHECK(liz.evade_fwd.verb == 31);  // StepJump: its only hop (T1)
     for (const char* tek : {"CoopForm_Tektite_Blue", "CoopForm_Tektite_Red"}) {
         CAPTURE(tek);
         const Kind& k = Row(tek);
-        CHECK(k.walk == verb::kRun);  // design-form-move P1 (3) C3: the stick's hop (plain Run = one hop)
+        CHECK(k.walk == verb::kRun);   // T2 a: its Run is its travelling hop, the stick asks Run only
         CHECK(k.run == 0);
-        CHECK(k.hop);
-        CHECK(k.attack == 13);  // Jump: no attack asked, B jumps
-        CHECK(k.a_verb == 0);
-        CHECK(k.r_verb == 0);
+        CHECK(k.hop);  // design-form-move P1 (3) C3: the stick's hop
+        CHECK(k.attack.verb == verb::kWalk);  // T2 a: its Walk runs its JumpAttack module
+        CHECK(k.jump.verb == 13);             // its first big jump
+        CHECK(k.evade.Empty());
     }
     for (std::size_t i = 15; i < 19; ++i) {
         CAPTURE(kKinds[i].actor);
@@ -869,10 +872,11 @@ TEST_CASE("enemy forms kinds P7: Big Octo maps only moves its own AI asks (coop_
     const Kind& octo = Row("CoopForm_MiddleBoss_BigOcto");
     CHECK(octo.walk == verb::kWalk);
     CHECK(octo.run == 0);  // no Run asked: the stick walks
-    CHECK(octo.attack == 117);  // SpinAttack
-    CHECK(octo.a_press == APress::move);
-    CHECK(octo.a_verb == 13);  // Jump
-    CHECK(octo.r_verb == 0);
+    CHECK(octo.attack.verb == 117);  // SpinAttack
+    CHECK_FALSE(octo.Hides());
+    CHECK(octo.jump.verb == 13);  // Jump
+    CHECK(octo.special == Ask{.verb = 23, .needs_target = true});  // Warp (P3)
+    CHECK(octo.evade.Empty());
     CHECK(octo.age == Age::any);
     CHECK(octo.places);
     CHECK(octo.camera_radius_m > 0);
@@ -1425,17 +1429,19 @@ TEST_CASE("forms pvp hit P2: a hit on our form asks its small-hit reaction once,
     const std::uint64_t f = 100;
     m = d.Step(attack, f, Slot{verb::kRun, false});
     REQUIRE(m);
-    REQUIRE(m->verb == k.attack);
+    REQUIRE(m->verb == k.attack.verb);
     d.Answer(true, f);
     hit = LinkPad(0.0f);
     hit.hit = true;
-    m = d.Step(hit, f + 3, Slot{k.attack, false});
+    m = d.Step(hit, f + 3, Slot{k.attack.verb, false});
     REQUIRE(m);
     CHECK(m->verb == verb::kInterruptSmallHit);
     const auto ended = d.TakeEnded();
     REQUIRE(ended);
-    CHECK(ended->verb == k.attack);
+    CHECK(ended->verb == k.attack.verb);
     CHECK(ended->by == Driver::EndBy::hit);
+
+    // Refused by the game (its action root lacks it): never asked again for this form; the hearts path is the glue's.
     d.Refused();
     CHECK(d.HitRefused());
     m = d.Step(hit, f + 10, Slot{verb::kWait, false});
@@ -1463,14 +1469,19 @@ TEST_CASE("form move P1: a refused move is never asked every frame") {
     CHECK(asks == 0);
 }
 
-TEST_CASE("enemy forms P2 native: every move a kind maps has a frame count, none without a move") {
+TEST_CASE("enemy forms P2 native: every kind's moves have a frame count (design-form-actions-all P1: kept counts)") {
     for (const Kind& k : kKinds) {
         CAPTURE(k.actor);
-        CHECK((k.attack != 0) == (k.attack_frames != 0));
-        CHECK((k.a_verb != 0) == (k.a_frames != 0));
-        CHECK((k.r_verb != 0) == (k.r_frames != 0));
+        CHECK(k.attack_frames != 0);  // (Y always has a move; a 0 count of another button plays attack_frames)
+        CHECK((k.Hides() ? k.a_frames != 0 : true));
+        // (the old ms at 60 a second: whole frames between 0.5 s and 2 s)
         for (const std::uint64_t f : {k.attack_frames, k.a_frames, k.r_frames}) {
             CHECK((f == 0 || (f >= 30 && f <= 120)));
+        }
+        const Driver d(k);
+        for (const auto b : {Driver::Button::attack, Driver::Button::attack2, Driver::Button::special,
+                             Driver::Button::jump, Driver::Button::evade, Driver::Button::pose}) {
+            CHECK(d.CountFor(b) >= 30);
         }
     }
 }
@@ -1597,4 +1608,296 @@ TEST_CASE("form move P1: no wall-clock speed, Link-drives code or form mask 0 is
         CAPTURE(gone);
         CHECK(anchor.find(gone) == std::string::npos);
     }
+}
+
+// design-form-actions-all phase 1: every native move on its button (coord reports/design-form-actions-all.md 4.3,
+// appendix T1 = coop_enemy_forms_kinds.h rows).
+namespace {
+// One press of `b` (R: with the stick `dir`) at frame `f`, nothing playing, the slot in Wait.
+std::optional<Move> Press(Driver& d, Driver::Button b, std::uint64_t f, Dir dir = Dir::none) {
+    Pad p = LinkPad(0.0f);
+    p.attack = b == Driver::Button::attack;
+    p.attack2 = b == Driver::Button::attack2;
+    p.special = b == Driver::Button::special;
+    p.sink = b == Driver::Button::jump;
+    p.evade = b == Driver::Button::evade;
+    p.pose = b == Driver::Button::pose;
+    p.dir = dir;
+    return d.Step(p, f, Slot{verb::kWait, false});
+}
+}  // namespace
+
+TEST_CASE("enemy forms actions P1: each button asks its row's Ask, verb and variation, an empty one nothing") {
+    const Kind& k = Row("CoopForm_Stalfos");
+    struct Want {
+        Driver::Button b;
+        std::int32_t verb;
+        std::string_view variant;
+    };
+    for (const Want w : {Want{Driver::Button::attack, 112, ""}, Want{Driver::Button::attack2, 180, ""},
+                         Want{Driver::Button::special, 114, "Chance"}, Want{Driver::Button::jump, 13, ""},
+                         Want{Driver::Button::evade, 9, ""}, Want{Driver::Button::pose, 80, ""}}) {
+        CAPTURE(Driver::ButtonName(w.b));
+        Driver d(k);
+        const auto m = Press(d, w.b, 1);
+        REQUIRE(m);
+        CHECK(m->verb == w.verb);
+        CHECK(m->variant == w.variant);
+        CHECK(d.AskedButton() == w.b);
+        REQUIRE(m->place);  // (at the lock-on target, else ahead: every ability as today)
+        d.Answer(true, 1);
+        CHECK(d.Playing());
+        CHECK(Run(d, LinkPad(0.0f), 2, d.CountFor(w.b), w.verb).empty());  // plays its count whole
+    }
+    // The Like Like has only Y: X, ZR, A, R and L ask nothing (never another button's move), the stand-still want
+    // is asked as without a press.
+    for (const auto b : {Driver::Button::attack2, Driver::Button::special, Driver::Button::jump, Driver::Button::evade,
+                         Driver::Button::pose}) {
+        CAPTURE(Driver::ButtonName(b));
+        Driver d(Row("CoopForm_LikeLike"));
+        const auto m = Press(d, b, 1);
+        CHECK((!m || (m->verb == verb::kWait && !d.AskedButton())));
+    }
+    // Same verb, another variation: the game's own variation of it (Dinolfos Y plain, X Fast), no start-over.
+    Driver d(Row("CoopForm_Dinolfos"));
+    auto m = Press(d, Driver::Button::attack, 1);
+    REQUIRE(m);
+    CHECK(m->verb == verb::kBasicAttack);
+    CHECK(m->variant.empty());
+    d.Answer(true, 1);
+    m = Press(d, Driver::Button::attack2, 1 + d.CountFor(Driver::Button::attack));
+    REQUIRE(m);
+    CHECK(m->verb == verb::kBasicAttack);
+    CHECK(m->variant == "Fast");
+    CHECK_FALSE(m->start_over);
+}
+
+TEST_CASE("enemy forms actions P1: R by the stick: back step, back flip, side steps, step jump") {
+    CHECK(DirFor(0.0f, 0.0f) == Dir::none);
+    CHECK(DirFor(0.3f, 0.3f) == Dir::none);  // (under kDirMin)
+    CHECK(DirFor(0.0f, 1.0f) == Dir::forward);
+    CHECK(DirFor(0.1f, -0.9f) == Dir::back);
+    CHECK(DirFor(-0.8f, 0.5f) == Dir::left);
+    CHECK(DirFor(0.9f, -0.2f) == Dir::right);
+    CHECK(DirFor(0.6f, 0.6f) == Dir::forward);  // (a tie: forward / back)
+    CHECK(DirFor(std::nanf(""), 1.0f) == Dir::none);
+    struct Want {
+        const char* actor;
+        Dir dir;
+        std::int32_t verb;  // 0: nothing
+        std::string_view variant;
+    };
+    for (const Want w : {Want{"CoopForm_Wolfos", Dir::none, 9, ""}, Want{"CoopForm_Wolfos", Dir::back, 10, ""},
+                         Want{"CoopForm_Wolfos", Dir::forward, 31, ""}, Want{"CoopForm_Wolfos", Dir::left, 0, ""},
+                         Want{"CoopForm_Stalfos", Dir::back, 9, ""},  // (no back flip: the back step)
+                         Want{"CoopForm_Stalfos", Dir::left, 8, "Left"}, Want{"CoopForm_Stalfos", Dir::right, 8, "Right"},
+                         Want{"CoopForm_Stalfos", Dir::forward, 0, ""}, Want{"CoopForm_Dinolfos", Dir::forward, 31, ""},
+                         Want{"CoopForm_MiddleBoss_Lizalfos", Dir::none, 0, ""},
+                         Want{"CoopForm_MiddleBoss_Lizalfos", Dir::forward, 31, ""}}) {
+        CAPTURE(w.actor);
+        CAPTURE(DirName(w.dir));
+        Driver d(Row(w.actor));
+        const auto m = Press(d, Driver::Button::evade, 1, w.dir);
+        if (w.verb == 0) {
+            CHECK((!m || !d.AskedButton()));  // (left / right / forward never fall to another hop)
+        } else {
+            REQUIRE(m);
+            CHECK(m->verb == w.verb);
+            CHECK(m->variant == w.variant);
+        }
+    }
+    // The direction at the press is kept with a press made while a move plays.
+    Driver d(Row("CoopForm_Stalfos"));
+    REQUIRE(Press(d, Driver::Button::attack, 1));
+    d.Answer(true, 1);
+    const std::uint64_t end = 1 + d.CountFor(Driver::Button::attack);
+    Pad p = LinkPad(0.0f);
+    p.evade = true;
+    p.dir = Dir::right;
+    CHECK_FALSE(d.Step(p, end - 5, Slot{112, false}));
+    const auto m = d.Step(LinkPad(0.0f), end, Slot{112, false});
+    REQUIRE(m);
+    CHECK(m->verb == 8);
+    CHECK(m->variant == "Right");
+}
+
+TEST_CASE("enemy forms actions P1: a NEEDS TARGET special is never asked before phase 3") {
+    static_assert(!Driver::kTargetSlotLive);
+    for (const char* actor : {"CoopForm_Wolfos", "CoopForm_Wolfos_White", "CoopForm_MiddleBoss_Lizalfos",
+                              "CoopForm_MiddleBoss_BigOcto"}) {
+        CAPTURE(actor);
+        const Kind& k = Row(actor);
+        CHECK(k.special.needs_target);
+        Driver d(k);
+        Pad p = LinkPad(0.0f);
+        p.special = true;
+        p.lock_at = std::array<float, 3>{0, 0, 5};  // (a target too: still not before P3)
+        const auto m = d.Step(p, 1, Slot{verb::kWait, false});
+        CHECK((!m || !d.AskedButton()));
+        CHECK_FALSE(d.AskOf(Driver::Button::special, Dir::none));
+    }
+    // Only the three T2 c (2) specials are marked.
+    int marked = 0;
+    for (const Kind& k : kKinds) {
+        for (const Ask* a : {&k.attack, &k.attack2, &k.special, &k.jump, &k.evade, &k.evade_back, &k.evade_left,
+                             &k.evade_right, &k.evade_fwd}) {
+            marked += a->needs_target ? 1 : 0;
+        }
+    }
+    CHECK(marked == 4);  // (Wolfos, White Wolfos ToBehind; Lizalfos Bend; Big Octo Warp)
+}
+
+TEST_CASE("enemy forms actions P1: L cycles the poses, a Sit-type pose is left first by its stand-up") {
+    // The Lizalfos: five plain poses, one per tap, wrapping.
+    {
+        const Kind& k = Row("CoopForm_MiddleBoss_Lizalfos");
+        REQUIRE(k.PoseCount() == 5);
+        Driver d(k);
+        std::uint64_t f = 1;
+        for (std::size_t i = 0; i < 6; ++i) {
+            const auto m = Press(d, Driver::Button::pose, f);
+            REQUIRE(m);
+            CHECK(m->verb == k.poses[i % 5].ask.verb);
+            d.Answer(true, f);
+            f += d.CountFor(Driver::Button::pose);
+            CHECK_FALSE(d.Posed());
+            Run(d, LinkPad(0.0f), f, f + 2);  // (its end: Wait asked)
+            f += 3;
+        }
+    }
+    // The Iron Knuckle: Sit holds; at rest nothing is asked (it stays sitting); X first asks StandUp, then X's swing at
+    // its end, whatever its age.
+    const Kind& k = Row("CoopForm_IronKnuckle_Black");
+    Driver d(k);
+    auto m = Press(d, Driver::Button::pose, 1);
+    REQUIRE(m);
+    CHECK(m->verb == 189);
+    d.Answer(true, 1);
+    CHECK(d.Posed());
+    const std::uint64_t n = d.CountFor(Driver::Button::pose);
+    CHECK(Run(d, LinkPad(0.0f), 2, 1 + n + 60, 189).empty());  // (its count ended: still nothing asked, it sits)
+    std::uint64_t f = 2 + n + 60;
+    m = Press(d, Driver::Button::attack2, f);
+    REQUIRE(m);
+    CHECK(m->verb == 85);  // StandUp first
+    d.Answer(true, f);
+    CHECK_FALSE(d.Posed());
+    CHECK(Run(d, LinkPad(0.0f), f + 1, f + n - 1, 85).empty());
+    m = d.Step(LinkPad(0.0f), f + n, Slot{85, false});
+    REQUIRE(m);
+    CHECK(m->verb == 113);  // then X's LargeAttack (kept 108 frames: older than kPressKeepFrames, still asked)
+    // L again while posed: only the stand-up (the next L asks the next pose).
+    Driver e(k);
+    REQUIRE(Press(e, Driver::Button::pose, 1));
+    e.Answer(true, 1);
+    m = Press(e, Driver::Button::pose, 1 + n + 5);
+    REQUIRE(m);
+    CHECK(m->verb == 85);
+    e.Answer(true, 1 + n + 5);
+    m = e.Step(LinkPad(0.0f), 1 + 2 * n + 5, Slot{85, false});
+    REQUIRE(m);
+    CHECK(m->verb == verb::kWait);  // (no press kept: the stand-up only)
+    // The stick while posed: the stand-up first, then the walk.
+    Driver g(k);
+    REQUIRE(Press(g, Driver::Button::pose, 1));
+    g.Answer(true, 1);
+    const auto asks = Run(g, LinkPad(5.0f), 1 + n, 1 + n + 10, 189);
+    REQUIRE_FALSE(asks.empty());
+    CHECK(asks[0].verb == 85);
+    // A hit takes it out of the pose.
+    Driver h(k);
+    REQUIRE(Press(h, Driver::Button::pose, 1));
+    h.Answer(true, 1);
+    Pad hit = LinkPad(0.0f);
+    hit.hit = true;
+    REQUIRE(h.Step(hit, 5, Slot{189, false})->verb == verb::kInterruptSmallHit);
+    CHECK_FALSE(h.Posed());
+}
+
+TEST_CASE("enemy forms actions P1: a refused row command leaves its button empty for this form") {
+    Driver d(Row("CoopForm_Stalfos"));
+    auto m = Press(d, Driver::Button::attack2, 1);
+    REQUIRE(m);
+    REQUIRE(m->verb == 180);
+    d.Refused();
+    CHECK_FALSE(d.AskOf(Driver::Button::attack2, Dir::none));
+    m = Press(d, Driver::Button::attack2, 2);
+    CHECK((!m || !d.AskedButton()));
+    REQUIRE(Press(d, Driver::Button::attack, 3));  // (the other buttons still work)
+    // NoSlot (kActionNoSlot, momentary) leaves the button live and the pose list where it was (review-0140-g).
+    Driver n(Row("CoopForm_Stalfos"));
+    REQUIRE(Press(n, Driver::Button::attack2, 1)->verb == 180);
+    n.Refused(false);
+    CHECK(n.AskOf(Driver::Button::attack2, Dir::none));
+    m = Press(n, Driver::Button::attack2, 2);
+    REQUIRE(m);
+    CHECK(m->verb == 180);
+    Driver q(Row("CoopForm_ReDead"));
+    REQUIRE(Press(q, Driver::Button::pose, 1)->verb == 12);
+    q.Refused(false);
+    CHECK(q.PoseIndex() == 0);
+    CHECK(Press(q, Driver::Button::pose, 2)->verb == 12);
+    // A refused pose moves the list on.
+    Driver e(Row("CoopForm_ReDead"));
+    REQUIRE(Press(e, Driver::Button::pose, 1)->verb == 12);
+    e.Refused();
+    CHECK(e.PoseIndex() == 1);
+    CHECK(Press(e, Driver::Button::pose, 2)->verb == 189);
+}
+
+TEST_CASE("enemy forms actions P1: a sunk burrower reads only A") {
+    Driver d(Row("CoopForm_BabyDodongo"));
+    auto m = Press(d, Driver::Button::jump, 1);
+    REQUIRE(m);
+    CHECK(m->verb == 93);
+    d.Answer(true, 1);
+    CHECK(d.Sunk());
+    const std::uint64_t n = d.CountFor(Driver::Button::jump);
+    Run(d, LinkPad(0.0f), 2, 1 + n, 93);
+    for (const auto b : {Driver::Button::attack, Driver::Button::attack2, Driver::Button::special,
+                         Driver::Button::evade, Driver::Button::pose}) {
+        CHECK_FALSE(Press(d, b, 2 + n));
+    }
+    m = Press(d, Driver::Button::jump, 3 + n);
+    REQUIRE(m);
+    CHECK(m->verb == verb::kAppear);
+}
+
+TEST_CASE("enemy forms actions P1: a variation is asked by plug: has-plug 1 and the name in the block") {
+    // Every row's variation has a slot; the table holds each once.
+    for (const Kind& k : kKinds) {
+        for (const Ask* a : {&k.attack, &k.attack2, &k.special, &k.evade_left, &k.evade_right}) {
+            if (!a->variant.empty()) {
+                CHECK(VariantIndex(a->variant));
+            }
+        }
+    }
+    CHECK(kVariants.count == 8);  // Chance, Left, Right, ToBehind, Fast, Appear, Paralysis, Bend
+    CHECK_FALSE(VariantIndex(""));
+    CHECK_FALSE(VariantIndex("Ice"));
+    const auto pool = CoopEnemyFormsGame::VariantPoolBytes();
+    const std::uint64_t block = 0x8000'1000;
+    const auto plug = CoopEnemyFormsGame::VariantPlug(block, "Paralysis");
+    REQUIRE(plug);
+    const std::size_t at = *plug - block - CoopEnemyFormsGame::kVariantPoolAt;
+    CHECK(std::string(reinterpret_cast<const char*>(pool.data() + at)) == "Paralysis");
+    CHECK(*plug + CoopBossNative::addr::kVariantSlotSize <= block + CoopEnemyFormsGame::kRequestBlockSize);
+    CHECK_FALSE(CoopEnemyFormsGame::VariantPlug(block, ""));
+    CHECK_FALSE(CoopEnemyFormsGame::VariantPlug(0, "Paralysis"));
+    CoopBossNative::Request r{};
+    CoopEnemyFormsGame::PutPlug(r, plug);
+    std::uint64_t got = 0;
+    std::memcpy(&got, r.data() + CoopBossNative::addr::kReqPlug, sizeof got);
+    CHECK(got == *plug);
+    CHECK(r[CoopBossNative::addr::kReqHasPlug] == 1);
+    CoopEnemyFormsGame::PutPlug(r, std::nullopt);  // (the plain command)
+    std::memcpy(&got, r.data() + CoopBossNative::addr::kReqPlug, sizeof got);
+    CHECK(got == 0);
+    CHECK(r[CoopBossNative::addr::kReqHasPlug] == 0);
+    // The ReDead's scream from ZR is that variation.
+    Driver d(Row("CoopForm_ReDead"));
+    const auto m = Press(d, Driver::Button::special, 1);
+    REQUIRE(m);
+    CHECK(m->verb == verb::kWalk);
+    CHECK(m->variant == "Paralysis");
 }

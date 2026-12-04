@@ -40,7 +40,7 @@ namespace CoopFormCopiesGame {
 // coop_enemy_forms_game.cpp, present thread, each frame: our form now (on: its Session's epoch and enemy kind).
 void SetOurs(bool on, std::uint64_t epoch, std::string_view kind);
 // coop_enemy_forms_game.cpp, calc thread: a move our form's game took (the request action verb answered taken).
-void OurMoveTaken(const coop::protocol::BossAction& action);
+void OurMoveTaken(const coop::protocol::BossAction& action, std::string_view variant = {});
 
 // Network thread (coop_hook.cpp's event loop).
 void OnEvent(const coop::net::Event& event);

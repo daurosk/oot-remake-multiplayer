@@ -3798,8 +3798,9 @@ Error decode_body(Reader& r, PlayerForm& m) {
   return check_player_form(m);
 }
 
-// FORM_MOVES: u8 player, u32 epoch (not 0), u32 seq, u8 count (0 to kMaxBossChanges), then per move u32 seq and the
-// action as component 20 writes it (write_boss_action). Seqs rising, none 0, none above seq; floats finite.
+// FORM_MOVES: u8 player, u32 epoch (not 0), u32 seq, u8 count (0 to kMaxBossChanges), then per move u32 seq, the
+// action as component 20 writes it (write_boss_action) and its variation (string, empty: the plain command;
+// design-form-actions-all P2). Seqs rising, none 0, none above seq; floats finite; names ValidVariantName.
 Error check_form_moves(const FormMoves& m) {
   if (!valid_player_or_self(m.player_number) || m.epoch == 0) return Error::bad_value;
   if (m.recent.size() > kMaxBossChanges) return Error::bad_value;
@@ -3811,6 +3812,7 @@ Error check_form_moves(const FormMoves& m) {
       if (p && !all_finite(*p)) return Error::bad_value;
     }
     if (move.action.extra && !all_finite(*move.action.extra)) return Error::bad_value;
+    if (!ValidVariantName(move.variant)) return Error::bad_value;
   }
   return Error::none;
 }
@@ -3824,6 +3826,7 @@ Error encode_body(const FormMoves& m, Writer& w) {
   for (const FormMove& move : m.recent) {
     w.u32(move.seq);
     write_boss_action(move.action, w);
+    w.str(move.variant);
   }
   return Error::none;
 }
@@ -3840,6 +3843,7 @@ Error decode_body(Reader& r, FormMoves& m) {
   for (FormMove& move : m.recent) {
     COOP_READ(r.u32(move.seq));
     COOP_TRY(read_boss_action(r, move.action));
+    COOP_TRY(r.str(move.variant, kMaxBossVariantChars));
   }
   return check_form_moves(m);
 }

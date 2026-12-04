@@ -50,7 +50,9 @@ namespace proto = coop::protocol;
 constexpr std::uint64_t kActorComponents = bn::addr::kActorComponents;      // 0x270
 constexpr std::uint64_t kActorName = 0x260;  // the actor's name pointer (as coop_ride.cpp Name reads a horse's)
 constexpr std::uint64_t kActorPosition = CoopPuppet::addr::kActorPosition;  // 0x31c
-constexpr std::uint64_t kBlockSize = bn::addr::kRequestSize;
+// design-form-actions-all P2: the request, then the variation names (CoopEnemyFormsGame::kRequestBlockSize: the same
+// layout as our own form's block, the names written once and never moved).
+constexpr std::uint64_t kBlockSize = CoopEnemyFormsGame::kRequestBlockSize;
 // The copy's bodies and the game's layer-mask setter (fc::Body has the citations).
 constexpr std::uint64_t kLayerMaskSetter = 0x15b3a0;  // (body, u64 mask)
 constexpr std::uint64_t kComponentPhysics = 0x50;     // [actor+0x270]+0x50
@@ -287,7 +289,7 @@ public:
     std::optional<CoopPuppet::Call> Next(CoopPuppet::Guest& guest, bool after_call, std::uint64_t result,
                                          std::uint64_t /*now_ms*/) {
         if (after_call) {
-            Answer(result);
+            Answer(guest, result);
         } else {
             NewFrame(guest);
         }
@@ -421,13 +423,20 @@ private:
         float gap_sum_m = 0, gap_max_m = 0;
     };
 
-    void Answer(std::uint64_t result) {
+    void Answer(CoopPuppet::Guest& guest, std::uint64_t result) {
         const Pending was = std::exchange(pending_, Pending::none);
         switch (was) {
         case Pending::malloc:
             block_ = result;
             if (block_ == 0) {
                 Say("no memory for the request block from the game: asked again next frame");
+            } else {
+                // design-form-actions-all P2: the variation names, once (CoopEnemyFormsGame::VariantPlug).
+                const CoopEnemyFormsGame::VariantPool pool = CoopEnemyFormsGame::VariantPoolBytes();
+                names_ok_ = guest.Write(block_ + CoopEnemyFormsGame::kVariantPoolAt, pool.data(), pool.size());
+                if (!names_ok_) {
+                    Say("could not write the variation names into the copies' request block: variation moves skipped");
+                }
             }
             break;
         case Pending::move: {
@@ -469,6 +478,7 @@ private:
             // A new game (or none): nothing we had is there any more.
             main_seen_ = main_;
             block_ = 0;
+            names_ok_ = false;
             states_.clear();
         }
         malloc_tried_ = false;
@@ -680,21 +690,46 @@ private:
             std::int32_t slot = -1;
             guest.Read(bn::addr::ActionVerbAt(st.bsa, 0), &slot, sizeof slot);
             Say("form copy: player " + std::to_string(st.player) + " verb " + std::to_string(move.action.verb) +
-                " seq " + std::to_string(move.seq) + " asked (slot was " + std::to_string(slot) + ")");
+                (move.variant.empty() ? std::string() : ":" + move.variant) + " seq " + std::to_string(move.seq) +
+                " asked (slot was " + std::to_string(slot) + ")");
         }
         if (fresh) {
             ++st.asks_noted;  // (a per-frame repeat is not logged as an ask)
         }
+        // design-form-actions-all P2 step 2: the sent variation as the request's plug (Ask). A name we have no slot
+        // for (not a row of ours: an older / newer build) is never asked as the plain command: the move is passed over.
+        if (!move.variant.empty() && !PlugFor(move.variant)) {
+            st.done = move.seq;
+            if (st.refusals++ < 3) {
+                Say("player " + std::to_string(st.player) + "'s copy: no slot for variation '" + move.variant +
+                    "' (verb " + std::to_string(move.action.verb) + "): passed over");
+            }
+            return std::nullopt;
+        }
         proto::BossAction action = move.action;
         action.changed = ask->changed;
-        return Ask(guest, key, st, action, move.seq);
+        return Ask(guest, key, st, action, move.seq, move.variant);
+    }
+
+    // design-form-actions-all P2: the address of variation `name` in our request block (none: no slot, names unwritten).
+    std::optional<std::uint64_t> PlugFor(std::string_view name) const {
+        return names_ok_ ? CoopEnemyFormsGame::VariantPlug(block_, name) : std::nullopt;
     }
 
     // One ask of the request action verb on the copy, with no AI node (Copies::kCopyNode); `seq` the move's (st.done
-    // after the answer).
+    // after the answer). `variant` (design-form-actions-all P2): its variation, asked as the request's plug, as our own
+    // form asks it (P1 step 3); the same path for a plain copy and a Foe copy (design P2 step 4).
     std::optional<CoopPuppet::Call> Ask(CoopPuppet::Guest& guest, std::uint64_t key, const State& st,
-                                        const proto::BossAction& action, std::uint32_t seq) {
-        const bn::Request r = bn::RequestFromAction(action, fc::Copies::kCopyNode);
+                                        const proto::BossAction& action, std::uint32_t seq,
+                                        std::string_view variant = {}) {
+        bn::Request r = bn::RequestFromAction(action, fc::Copies::kCopyNode);
+        if (!variant.empty()) {
+            const auto plug = PlugFor(variant);
+            if (!plug) {
+                return std::nullopt;  // (Move checked it: never the plain command instead)
+            }
+            CoopEnemyFormsGame::PutPlug(r, plug);
+        }
         if (!guest.Write(block_, r.data(), r.size())) {
             return std::nullopt;
         }
@@ -798,6 +833,7 @@ private:
     std::uint64_t main_ = 0;
     std::uint64_t main_seen_ = 0;
     std::uint64_t block_ = 0;
+    bool names_ok_ = false;  // the variation names are in block_
     bool malloc_tried_ = false;
     std::map<std::uint64_t, State> states_;
 };
@@ -869,15 +905,17 @@ void SetOurs(bool on, std::uint64_t epoch, std::string_view kind) {
     s.ours_kind = std::string(kind);
 }
 
-void OurMoveTaken(const coop::protocol::BossAction& action) {
+void OurMoveTaken(const coop::protocol::BossAction& action, std::string_view variant) {
     Shared& s = TheShared();
     std::lock_guard lock(s.mutex);
     if (s.ours_on) {
-        s.sender.Taken(s.ours_epoch, action);
+        s.sender.Taken(s.ours_epoch, action, variant);
         // design-forms-control-452 P4: each move the others' copies get (first 12 a form, then every 50th).
         const std::uint32_t seq = s.sender.Seq();
         if (seq <= 12 || seq % 50 == 0) {
-            Say("form copy: our verb " + std::to_string(action.verb) + " seq " + std::to_string(seq) + " sent");
+            Say("form copy: our verb " + std::to_string(action.verb) +
+                (variant.empty() ? std::string() : ":" + std::string(variant)) + " seq " + std::to_string(seq) +
+                " sent");
         }
     }
 }

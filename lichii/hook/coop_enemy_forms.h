@@ -183,10 +183,65 @@ bool StickArmed(const ArmWorld& w);
 // One frame of what the Driver needs (design-form-move P1: the enemy walks itself, Link is carried on it). The
 // player's stick steers the body through the kind's own Walk / Run (Link gets no left stick while a form is on); the
 // buttons ask its abilities.
+// design-form-actions-all P1: the stick's direction at an R press (Driver picks the kind's hop by it).
+enum class Dir : std::uint8_t { none, back, left, right, forward };
+// The direction of the left stick (`x`, `y`: -1..1, y up = forward on the screen, as the game's pad gives it; the
+// stick is already the camera's frame): none under kDirMin, else the larger axis wins (a tie: forward / back).
+inline constexpr float kDirMin = 0.5f;
+Dir DirFor(float x, float y);
+std::string_view DirName(Dir d);
+
+// The variation names the rows ask (design fact F3: the request's plug), each once, in a fixed order: the caller
+// writes them once into its request block (after the 0x60 request bytes, kVariantSlotSize each, never moved: the
+// game may keep a plug pointer, coop_boss_native.h kVariantSlots) and points a variant ask at its slot.
+inline constexpr std::size_t kMaxVariants = 16;
+struct VariantTable {
+    std::array<std::string_view, kMaxVariants> names{};
+    std::size_t count = 0;
+};
+inline constexpr VariantTable kVariants = [] {
+    VariantTable t;
+    auto add = [&t](const Ask& a) {
+        if (a.variant.empty()) {
+            return;
+        }
+        for (std::size_t i = 0; i < t.count; ++i) {
+            if (t.names[i] == a.variant) {
+                return;
+            }
+        }
+        t.names[t.count++] = a.variant;  // (more than kMaxVariants: a compile error, out of the array)
+    };
+    for (const Kind& k : kKinds) {
+        for (const Ask* a : {&k.attack, &k.attack2, &k.special, &k.jump, &k.evade, &k.evade_back, &k.evade_left,
+                             &k.evade_right, &k.evade_fwd}) {
+            add(*a);
+        }
+        for (const Pose& p : k.poses) {
+            add(p.ask);
+            add(p.leave);
+        }
+    }
+    return t;
+}();
+// The slot of `name` in kVariants (none: not a row's variation, never asked).
+constexpr std::optional<std::size_t> VariantIndex(std::string_view name) {
+    for (std::size_t i = 0; i < kVariants.count; ++i) {
+        if (kVariants.names[i] == name) {
+            return i;
+        }
+    }
+    return std::nullopt;
+}
+
 struct Pad {
-    bool attack = false;  // B or Y, this frame's press
-    bool sink = false;    // A, this frame's press
-    bool second = false;  // R, this frame's press
+    bool attack = false;   // B or Y, this frame's press
+    bool attack2 = false;  // X, this frame's press (design-form-actions-all P1)
+    bool special = false;  // ZR, this frame's press
+    bool sink = false;     // A, this frame's press
+    bool evade = false;    // R, this frame's press
+    bool pose = false;     // L, this frame's press
+    Dir dir = Dir::none;   // the left stick's direction at this frame's R press (DirFor)
     // design-form-move P1 (2): the PLAYER's left stick length this pad read, 0..1 (hypot of stick[0..1] / kStickMax,
     // taken in OnPad before Link is given stick 0; 0 while the swap strip has the stick). It picks Walk / Run / Wait
     // (Driver::WantFor).
@@ -220,6 +275,8 @@ struct Pad {
 // One move for the form's main action slot.
 struct Move {
     std::int32_t verb = verb::kWait;
+    // design-form-actions-all P1: the command's variation (the request's plug, F3); empty: the plain command.
+    std::string_view variant{};
     // The place the move goes to or faces (the request's first place); none for Wait.
     std::optional<std::array<float, 3>> place;
     bool start_over = false;  // CoopBossNative::addr::kReqStartOver: a repeated press of the same move
@@ -247,11 +304,18 @@ struct Slot {
 //   (Pad::no_input).
 // - Hop kinds (Kind::hop, C3): the stick asks `walk` as an ability (once, place kLeadM along the stick), ended by
 //   the runner; the stick still held then asks the next hop. M3 does not apply while a hop plays.
-// - Abilities: a press asks the kind's verb (start_over when it repeats), at the lock-on target or kAbilityAheadM
-//   ahead of Link's facing; no locomotion asked meanwhile. The runner (AnimEnd) ends it from the form's own
-//   animation, never before kAnimMinFrames; only when the animation is unread the kind's *_frames end it (the caller
-//   logs "form anim: UNREAD"). The frame it ends the stick's want is asked. One press made while a move plays is kept
-//   for its end when at most kPressKeepFrames old.
+// - Abilities (design-form-actions-all P1): a press asks the row's Ask of its button (Y/B attack, X attack2, ZR
+//   special, A jump or the hide pair, R the hop of the stick's direction, L the next pose), its verb and variation
+//   (start_over when the same verb and variation repeats), at the lock-on target or kAbilityAheadM ahead of Link's
+//   facing; an empty Ask does nothing (no other button's move put there); a needs_target Ask is never asked while
+//   kTargetSlotLive is false; an Ask the game refused is never asked again for this form (kActionNoSlot excepted).
+//   No locomotion asked meanwhile. The runner (AnimEnd) ends it from the form's own animation, never before
+//   kAnimMinFrames; only when the animation is unread the kind's count (CountFor) ends it (the caller logs "form anim:
+//   UNREAD"). The frame it ends the stick's want is asked. One press made while a move plays is kept for its end when
+//   at most kPressKeepFrames old.
+// - Poses: each L tap asks the next pose of the row (wrapping); a taken pose with a `leave` holds the body posed:
+//   nothing is asked while the stick rests, and the next L, any other button or a stick want first asks the leave;
+//   the other button's move is asked at the leave's end (whatever its age), the locomotion likewise.
 class Driver {
 public:
     // The kind's verb map (coop_enemy_forms_kinds.h); the default is row 0, P1's Stalchild.
@@ -277,6 +341,8 @@ public:
     static constexpr std::uint64_t kAnimNoteFrames = 3;
     static constexpr std::uint64_t kAnimHeldCalls = 3;
     static constexpr std::uint64_t kAnimMinFrames = 12;
+    // design-form-actions-all P3 turns this on (the Target slot written): a needs_target Ask is asked only then.
+    static constexpr bool kTargetSlotLive = false;
     // A press made while a move plays is asked when it ends, if it is at most this old.
     static constexpr std::uint64_t kPressKeepFrames = 20;
     // The made form's Appear plays this many frames (a CHOICE: 1200 ms, the a_ms the Appear kinds had, at 60 a second).
@@ -294,8 +360,13 @@ public:
     void Answer(bool taken, std::uint64_t frame);
     // Any other answer (design-forms-native-463 review: the game's refusal): the move is dropped, nothing asked again
     // for it; a refused locomotion verb counts as asked (Wait is not asked again every frame).
-    void Refused();
+    // `lasting` false (review-0140-g on design-form-actions-all P1): the answer is a momentary one (kActionNoSlot: the
+    // slot has no record this frame; a missing command answers taken, coop_boss_native.h kActionTaken's note): the ask
+    // is dropped but its button stays live (not remembered as refused, the pose list not moved on).
+    void Refused(bool lasting = true);
     bool Sunk() const { return sunk_; }
+    bool Posed() const { return posed_.has_value(); }
+    std::size_t PoseIndex() const { return pose_; }
     bool Playing() const { return playing_.has_value(); }
     // The move the last Step gave was a locomotion ask (Walk / Run / Wait).
     bool AskedLocomotion() const { return asked_ && asked_frames_ == 0; }
@@ -312,6 +383,7 @@ public:
     enum class EndBy : std::uint8_t { command, frame_held, frame_back, count, hit };
     struct Ended {
         std::int32_t verb = 0;
+        std::string_view variant{};
         std::uint64_t frames = 0;
         bool seen = false;  // its verb was seen in the slot while it played
         EndBy by = EndBy::count;
@@ -320,10 +392,22 @@ public:
     };
     std::optional<Ended> TakeEnded() { return std::exchange(ended_, std::nullopt); }
 
+public:
+    // The buttons (design-form-actions-all 4.3: a slot is a role, the same on every kind).
+    enum class Button : std::uint8_t { attack, attack2, special, jump, evade, pose };
+    static std::string_view ButtonName(Button b);
+    // The row's Ask of button `b` (R: by `dir`; L: the current pose; A on a hide kind: none, the hide pair is A's);
+    // none: empty, needs a target (before P3) or refused by the game for this form.
+    std::optional<Ask> AskOf(Button b, Dir dir) const;
+    // The frames a move of button `b` plays (Kind counts, a 0 count: attack_frames; at least 1).
+    std::uint64_t CountFor(Button b) const;
+    // The button of the last asked ability (for the caller's "form move: slot S" line); none: not a button's.
+    std::optional<Button> AskedButton() const { return asked_button_; }
+
 private:
-    enum class Button : std::uint8_t { attack, sink, second };
-    std::optional<Move> Ability(std::int32_t verb, std::uint64_t frames, const Pad& pad);
-    std::optional<Move> PressFor(Button b, const Pad& pad);
+    std::optional<Move> Ability(const Ask& a, std::uint64_t frames, const Pad& pad);
+    std::optional<Move> PressFor(Button b, Dir dir, const Pad& pad);
+    bool Refuses(const Ask& a) const;
     std::optional<Move> Locomotion(std::int32_t want, std::optional<std::array<float, 3>> place);
     std::optional<Move> Rest(const std::optional<Slot>& slot);
     std::array<float, 3> Ahead(const Pad& pad, float m) const;
@@ -334,13 +418,21 @@ private:
     std::uint64_t asked_frames_ = 0;     // ... an ability's frames (0: a locomotion ask)
     std::optional<Move> retry_;          // busy ability: asked again
     std::uint64_t retry_frames_ = 0;
-    std::int32_t last_ability_ = 0;      // the last taken ability (a repeat starts over)
+    std::int32_t last_ability_ = 0;      // the last taken ability (a repeat starts over) ...
+    std::string_view last_variant_{};    // ... and its variation
+    std::optional<Button> asked_button_;  // the button of the ability asked (none: locomotion, Appear, a hit)
+    std::optional<Ask> asked_leave_;     // the asked move is a pose with this leave
+    bool asked_pose_ = false;            // the asked move is L's pose (the index moves on once answered)
+    std::optional<Ask> posed_;           // a taken pose holds the body: its leave
+    std::vector<std::pair<std::int32_t, std::string_view>> refused_;  // asks the game refused (this form)
+    std::size_t pose_ = 0;               // the next pose L asks
     std::int32_t loco_ = 0;              // the last taken (or refused) locomotion verb (0: none since an ability)
     std::int32_t want_ = verb::kWait;    // the held want
     std::int32_t raw_ = verb::kWait;     // the want of the last frames, not held long enough yet
     std::uint64_t raw_from_ = 0;
     struct Play {
         std::int32_t verb = 0;
+        std::string_view variant{};
         std::uint64_t from = 0;    // the frame it was taken
         std::uint64_t frames = 0;  // the kind's count (the end only when the animation is unread)
         bool seen = false;
@@ -359,8 +451,10 @@ private:
     struct Kept {
         Button button = Button::attack;
         std::uint64_t frame = 0;
+        Dir dir = Dir::none;
     };
-    std::optional<Kept> kept_;  // the newest press made while a move played
+    std::optional<Kept> kept_;   // the newest press made while a move played
+    std::optional<Kept> after_;  // a press that asked a pose's leave first: asked at the leave's end
     bool sunk_ = false;
     bool appear_due_ = false;   // Start: Appear asked next
     bool hit_refused_ = false;  // design-forms-pvp-hit P2: HitRefused

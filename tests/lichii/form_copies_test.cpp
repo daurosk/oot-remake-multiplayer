@@ -1,6 +1,7 @@
 // Tests for enemy forms in co-op, the pure part (lichii/hook/coop_form_copies.cpp, row 342 P3).
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -9,9 +10,11 @@
 #include <ostream>
 #include <set>
 #include <string>
+#include <variant>
 #include <vector>
 
 #include "coop/protocol/codec.hpp"
+#include "coop_enemy_forms_game.h"
 #include "coop_form_copies.h"
 
 using namespace CoopFormCopies;
@@ -276,12 +279,12 @@ TEST_CASE("form copies: the copy asks each move once, in order, fresh or behind 
     CHECK(next.moves[0].seq == 17);
 
     // A late, older FORM_MOVES (unreliable) changes nothing; another epoch's moves are not this copy's.
-    proto::FormMoves old{2, 1, 2, {proto::FormMove{2, Act(1)}}};
+    proto::FormMoves old{2, 1, 2, {proto::FormMove{2, Act(1), ""}}};
     c.Moves(old);
     CHECK(c.After(2, 1, 17).moves.empty());
     CHECK(c.After(2, 2, 0).moves.empty());
     // Moves of a new epoch that came before its PLAYER_FORM are kept for it.
-    proto::FormMoves early{2, 2, 1, {proto::FormMove{1, Act(4)}}};
+    proto::FormMoves early{2, 2, 1, {proto::FormMove{1, Act(4), ""}}};
     c.Moves(early);
     CHECK(c.After(2, 2, 0).moves.size() == 1);
     CHECK(c.After(2, 1, 17).moves.empty());
@@ -791,4 +794,86 @@ TEST_CASE("form damage D3: the Foe hit line names player, kind, body, quarters a
     h.on_form = true;
     h.life_after.reset();
     CHECK(fc::FoeHitLine(h, "") == "form foe: P3's form hit our form: 2 quarters, strength 0x10, life not read");
+}
+
+TEST_CASE("form copies actions P2: a move's variation goes on the wire and the copy asks verb and name once") {
+    // design-form-actions-all P2: the sender keeps each taken move's variation (the request's plug name).
+    Sender s;
+    Sender::Ours ours{true, 3, "Enemy_ReDead", "HyruleField"};
+    s.Taken(3, Act(1));
+    s.Taken(3, Act(1), "Paralysis");  // the ReDead's scream (ZR)
+    s.Taken(3, Act(8), "Left");
+    auto out = s.Tick(ours, false, 0);
+    REQUIRE(out.moves);
+    REQUIRE(out.moves->recent.size() == 3);
+    CHECK(out.moves->recent[0].variant.empty());
+    CHECK(out.moves->recent[1].variant == "Paralysis");
+    CHECK(out.moves->recent[2].variant == "Left");
+    const auto bytes = proto::encode(proto::Message{*out.moves});
+    REQUIRE(bytes.has_value());
+    proto::Message back;
+    REQUIRE(proto::decode(*bytes, back) == proto::Error::none);
+    CHECK(std::get<proto::FormMoves>(back) == *out.moves);
+
+    // On the other game: the scream is a move that plays, never a skipped walk; asked once with its name.
+    Copies c;
+    c.Form(On(2, 3, "HyruleField", "Enemy_ReDead"), 0);
+    c.Moves(Relayed(*out.moves, 2));
+    const auto next = c.After(2, 3, 1);  // (a copy that asked seq 1, the walk: a fresh one starts from the newest)
+    const auto first = Copies::AskNow(true, next.moves, 1);
+    REQUIRE(first);
+    CHECK(first->move.seq == 2);
+    std::uint32_t done = first->move.seq;
+    std::vector<proto::FormMove> asked{first->move};
+    while (const auto a = Copies::AskNow(true, next.moves, done)) {
+        asked.push_back(a->move);
+        done = a->move.seq;
+    }
+    std::vector<std::string> names;
+    for (const auto& m : asked) {
+        names.push_back(std::to_string(m.action.verb) + ":" + m.variant);
+    }
+    CHECK(std::find(names.begin(), names.end(), "1:Paralysis") != names.end());
+    CHECK(std::count(names.begin(), names.end(), "1:Paralysis") == 1);
+    CHECK(names.back() == "8:Left");
+    // A plain walk followed by the scream: the walk is skipped (late locomotion), the scream asked.
+    proto::FormMove walk{5, Act(1), ""};
+    proto::FormMove scream{6, Act(1), "Paralysis"};
+    const auto pick = Copies::ToAsk({walk, scream}, 4);
+    REQUIRE(pick);
+    CHECK(pick->seq == 6);
+    CHECK(pick->variant == "Paralysis");
+    // The scream then a walk: the scream plays first (in order), not passed over as a walk.
+    const auto first2 = Copies::ToAsk({proto::FormMove{5, Act(1), "Paralysis"}, proto::FormMove{6, Act(1), ""}}, 4);
+    REQUIRE(first2);
+    CHECK(first2->seq == 5);
+}
+
+// design-form-actions-all P2 step 4: a Foe copy (A3m, PvP on) is asked through the same path as a plain copy: the same
+// move with its variation, and the request (CoopEnemyFormsGame::PutPlug / VariantPlug, coop_form_copies_game.cpp Ask)
+// carries the plug (has-plug 1, the name's slot).
+TEST_CASE("form copies actions P2: a Foe copy given Walk:Paralysis is asked it with the plug") {
+    const std::set<std::string> pack{"CoopFormCopy_ReDead", "CoopFormFoe_ReDead"};
+    Copies c;
+    c.Form(On(2, 1, "HyruleField", "Enemy_ReDead"), 0);
+    const auto wants = c.Plan(kField, pack, 0, nullptr, {2});
+    REQUIRE(wants.size() == 1);
+    CHECK(wants[0].actor == "CoopFormFoe_ReDead");
+    c.Live(2, 1, true);
+    proto::FormMoves m{2, 1, 2, {proto::FormMove{1, Act(1), ""}, proto::FormMove{2, Act(1), "Paralysis"}}};
+    c.Moves(m);
+    const auto next = c.After(2, 1, 1);
+    const auto ask = Copies::AskNow(true, next.moves, 1);
+    REQUIRE(ask);
+    CHECK(ask->move.action.verb == 1);
+    CHECK(ask->move.variant == "Paralysis");
+    const std::uint64_t block = 0x9000'0000;
+    CoopBossNative::Request r{};
+    CoopEnemyFormsGame::PutPlug(r, CoopEnemyFormsGame::VariantPlug(block, ask->move.variant));
+    CHECK(r[CoopBossNative::addr::kReqHasPlug] == 1);
+    std::uint64_t plug = 0;
+    std::memcpy(&plug, r.data() + CoopBossNative::addr::kReqPlug, sizeof plug);
+    CHECK(plug == block + CoopEnemyFormsGame::kVariantPoolAt +
+                      *CoopEnemyForms::VariantIndex("Paralysis") * CoopBossNative::addr::kVariantSlotSize);
+    CHECK(wants[0].foe);
 }

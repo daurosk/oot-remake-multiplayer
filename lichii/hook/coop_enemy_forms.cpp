@@ -102,8 +102,119 @@ StickButton::Out StickButton::Step(bool held, std::uint64_t now_ms, bool armed, 
 }
 
 // design-form-move P1 (3), gate KA1: row 0's Run is gone (R1: Stalchild run = 0), so the clause pinning it went.
-static_assert(kKinds[0].attack == verb::kBasicAttack && kKinds[0].a_verb == verb::kDisappear &&
-              kKinds[0].a_back == verb::kAppear && kKinds[0].walk == verb::kWalk);
+static_assert(kKinds[0].attack == Ask{.verb = verb::kBasicAttack} && kKinds[0].sink == verb::kDisappear &&
+              kKinds[0].rise == verb::kAppear && kKinds[0].walk == verb::kWalk);
+
+Dir DirFor(float x, float y) {
+    if (!std::isfinite(x) || !std::isfinite(y) || std::hypot(x, y) < kDirMin) {
+        return Dir::none;
+    }
+    if (std::fabs(y) >= std::fabs(x)) {
+        return y > 0 ? Dir::forward : Dir::back;
+    }
+    return x > 0 ? Dir::right : Dir::left;
+}
+
+std::string_view DirName(Dir d) {
+    switch (d) {
+    case Dir::none:
+        return "none";
+    case Dir::back:
+        return "back";
+    case Dir::left:
+        return "left";
+    case Dir::right:
+        return "right";
+    case Dir::forward:
+        return "forward";
+    }
+    return "?";
+}
+
+std::string_view Driver::ButtonName(Button b) {
+    switch (b) {
+    case Button::attack:
+        return "Y/B";
+    case Button::attack2:
+        return "X";
+    case Button::special:
+        return "ZR";
+    case Button::jump:
+        return "A";
+    case Button::evade:
+        return "R";
+    case Button::pose:
+        return "L";
+    }
+    return "?";
+}
+
+bool Driver::Refuses(const Ask& a) const {
+    for (const auto& [v, name] : refused_) {
+        if (v == a.verb && name == a.variant) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::optional<Ask> Driver::AskOf(Button b, Dir dir) const {
+    const Kind& k = *kind_;
+    Ask a{};
+    switch (b) {
+    case Button::attack:
+        a = k.attack;
+        break;
+    case Button::attack2:
+        a = k.attack2;
+        break;
+    case Button::special:
+        a = k.special;
+        break;
+    case Button::jump:
+        a = k.Hides() ? Ask{} : k.jump;
+        break;
+    case Button::evade:
+        switch (dir) {
+        case Dir::none:
+            a = k.evade;
+            break;
+        case Dir::back:
+            a = k.evade_back.Empty() ? k.evade : k.evade_back;  // (only back falls to the back step)
+            break;
+        case Dir::left:
+            a = k.evade_left;
+            break;
+        case Dir::right:
+            a = k.evade_right;
+            break;
+        case Dir::forward:
+            a = k.evade_fwd;
+            break;
+        }
+        break;
+    case Button::pose:
+        if (pose_ < k.PoseCount()) {
+            a = k.poses[pose_].ask;
+        }
+        break;
+    }
+    if (a.Empty() || (a.needs_target && !kTargetSlotLive) || Refuses(a)) {
+        return std::nullopt;
+    }
+    return a;
+}
+
+std::uint64_t Driver::CountFor(Button b) const {
+    const Kind& k = *kind_;
+    std::uint64_t n = k.attack_frames;
+    if (b == Button::jump) {
+        n = k.a_frames;
+    } else if (b == Button::evade || b == Button::pose) {
+        n = k.r_frames;
+    }
+    return std::max<std::uint64_t>(n != 0 ? n : k.attack_frames, 1);
+}
 
 std::int32_t Driver::WantFor(float stick, std::int32_t now) const {
     const Kind& k = *kind_;
@@ -182,10 +293,11 @@ std::optional<std::array<float, 3>> Driver::Lead(const Pad& pad) {
     return std::array<float, 3>{b[0] + kLeadM * std::sin(y), b[1], b[2] + kLeadM * std::cos(y)};
 }
 
-std::optional<Move> Driver::Ability(std::int32_t v, std::uint64_t frames, const Pad& pad) {
+std::optional<Move> Driver::Ability(const Ask& a, std::uint64_t frames, const Pad& pad) {
     Move m;
-    m.verb = v;
-    m.start_over = last_ability_ == v;
+    m.verb = a.verb;
+    m.variant = a.variant;
+    m.start_over = last_ability_ == a.verb && last_variant_ == a.variant;
     if (kind_->places) {
         // At Link's lock-on target (ZL), as the enemy's own AI puts its foe there, else just ahead of his facing.
         m.place = pad.lock_at ? *pad.lock_at : Ahead(pad, kAbilityAheadM);
@@ -195,36 +307,34 @@ std::optional<Move> Driver::Ability(std::int32_t v, std::uint64_t frames, const 
     return asked_;
 }
 
-std::optional<Move> Driver::PressFor(Button b, const Pad& pad) {
+std::optional<Move> Driver::PressFor(Button b, Dir dir, const Pad& pad) {
     const Kind& k = *kind_;
-    switch (b) {
-    case Button::attack:
-        if (k.attack != 0 && !sunk_) {
-            return Ability(k.attack, k.attack_frames, pad);
-        }
-        break;
-    case Button::sink:
-        if (k.a_verb == 0) {
-            break;
-        }
-        if (k.a_press == APress::hide) {
-            Move m;
-            m.verb = sunk_ ? k.a_back : k.a_verb;
-            asked_ = m;
-            asked_frames_ = std::max<std::uint64_t>(k.a_frames, 1);
-            return asked_;
-        }
-        if (!sunk_) {
-            return Ability(k.a_verb, k.a_frames, pad);
-        }
-        break;
-    case Button::second:
-        if (k.r_verb != 0 && !sunk_) {
-            return Ability(k.r_verb, k.r_frames, pad);
-        }
-        break;
+    if (b == Button::jump && k.Hides()) {
+        // The hide pair (A): sink, and sunk, rise; with no place (as P1's Stalchild).
+        Move m;
+        m.verb = sunk_ ? k.rise : k.sink;
+        asked_ = m;
+        asked_frames_ = CountFor(Button::jump);
+        asked_button_ = b;
+        return asked_;
     }
-    return std::nullopt;
+    if (sunk_) {
+        return std::nullopt;
+    }
+    const auto a = AskOf(b, dir);
+    if (!a) {
+        return std::nullopt;
+    }
+    auto m = Ability(*a, CountFor(b), pad);
+    asked_button_ = b;
+    if (b == Button::pose) {
+        asked_pose_ = true;
+        const Ask& leave = k.poses[pose_].leave;
+        if (!leave.Empty()) {
+            asked_leave_ = leave;
+        }
+    }
+    return m;
 }
 
 std::optional<Move> Driver::Locomotion(std::int32_t want, std::optional<std::array<float, 3>> place) {
@@ -234,6 +344,7 @@ std::optional<Move> Driver::Locomotion(std::int32_t want, std::optional<std::arr
     m.changed = false;  // (fact 2: a repeat only stores the place; another verb starts by itself, fact 4)
     asked_ = m;
     asked_frames_ = 0;
+    asked_button_.reset();
     return asked_;
 }
 
@@ -253,6 +364,11 @@ std::optional<Move> Driver::Rest(const std::optional<Slot>& slot) {
 
 std::optional<Move> Driver::Step(const Pad& pad, std::uint64_t frame, std::optional<Slot> slot) {
     step_frame_ = frame;
+    if (!retry_) {
+        asked_pose_ = false;
+        asked_leave_.reset();
+        asked_button_.reset();
+    }
     if (retry_) {
         asked_ = std::exchange(retry_, std::nullopt);
         asked_frames_ = retry_frames_;
@@ -275,17 +391,20 @@ std::optional<Move> Driver::Step(const Pad& pad, std::uint64_t frame, std::optio
         m.verb = k.appear;
         asked_ = m;
         asked_frames_ = kAppearFrames;
+        posed_.reset();
         return asked_;
     }
     // design-forms-pvp-hit P2: a PvP hit on our form: its small-hit reaction cuts what plays (as a hit enemy's does),
     // with no place, for kHitFrames; not under the ground (sunk) and never again once the game refused it.
     if (pad.hit && !sunk_ && !hit_refused_) {
         if (playing_) {
-            ended_ = Ended{playing_->verb, frame - playing_->from, playing_->seen, EndBy::hit, playing_->command,
-                           !playing_->read};
+            ended_ = Ended{playing_->verb, playing_->variant, frame - playing_->from, playing_->seen, EndBy::hit,
+                           playing_->command, !playing_->read};
             playing_.reset();
         }
         kept_.reset();
+        after_.reset();
+        posed_.reset();  // (the reaction takes the body out of its pose, as the game's own)
         loco_ = 0;  // (the locomotion want is asked again after it)
         Move m;
         m.verb = verb::kInterruptSmallHit;
@@ -294,16 +413,26 @@ std::optional<Move> Driver::Step(const Pad& pad, std::uint64_t frame, std::optio
         asked_frames_ = kHitFrames;
         return asked_;
     }
-    // This frame's press (A first for a sinking kind: sunk, only A brings it up).
+    // This frame's press (A first for a sinking kind: sunk, only A brings it up); a button whose Ask is empty on
+    // this kind is no press (it never hides another's).
     std::optional<Button> press;
-    if (k.a_press == APress::hide && k.a_verb != 0 && pad.sink) {
-        press = Button::sink;
-    } else if (pad.attack && k.attack != 0 && !sunk_) {
-        press = Button::attack;
-    } else if (pad.sink && k.a_verb != 0 && k.a_press == APress::move && !sunk_) {
-        press = Button::sink;
-    } else if (pad.second && k.r_verb != 0 && !sunk_) {
-        press = Button::second;
+    const Dir dir = pad.evade ? pad.dir : Dir::none;
+    if (k.Hides() && pad.sink) {
+        press = Button::jump;
+    } else if (!sunk_) {
+        const std::array<std::pair<bool, Button>, 6> order{{{pad.attack, Button::attack},
+                                                            {pad.attack2, Button::attack2},
+                                                            {pad.special, Button::special},
+                                                            {pad.sink, Button::jump},
+                                                            {pad.evade, Button::evade},
+                                                            {pad.pose, Button::pose}}};
+        for (const auto& [pressed, b] : order) {
+            // (posed: L asks the leave even when the pose list has no next pose to ask)
+            if (pressed && (AskOf(b, dir) || (b == Button::pose && posed_))) {
+                press = b;
+                break;
+            }
+        }
     }
     // An ability (or a hop) plays to its animation's end (design-form-move P1 (5)): nothing asked meanwhile, no Wait
     // either (M3 does not apply while one plays); a press is kept for its end.
@@ -316,27 +445,47 @@ std::optional<Move> Driver::Step(const Pad& pad, std::uint64_t frame, std::optio
         const auto by = AnimEnd(now, pad, frames);
         if (!by) {
             if (press) {
-                kept_ = Kept{*press, frame};
+                kept_ = Kept{*press, frame, dir};
             }
             return std::nullopt;
         }
-        ended_ = Ended{now.verb, frames, now.seen, *by, now.command, !now.read};
+        ended_ = Ended{now.verb, now.variant, frames, now.seen, *by, now.command, !now.read};
         playing_.reset();
         loco_ = 0;  // (the want is asked again now, whatever was asked before the ability)
     }
     // A move the game plays on the form (a hit, Fall, Land) plays whole: nothing asked (no Wait either) until it leaves.
     if (slot && slot->world) {
         if (press) {
-            kept_ = Kept{*press, frame};
+            kept_ = Kept{*press, frame, dir};
         }
         return std::nullopt;
     }
-    if (!press && kept_ && frame - kept_->frame <= kPressKeepFrames) {
+    Dir press_dir = dir;
+    if (!press && after_) {
+        press = after_->button;  // (the press that asked a pose's leave: its move now, whatever its age)
+        press_dir = after_->dir;
+    } else if (!press && kept_ && frame - kept_->frame <= kPressKeepFrames) {
         press = kept_->button;
+        press_dir = kept_->dir;
     }
+    after_.reset();
     kept_.reset();
+    if (posed_ && !sunk_) {
+        // Posed (a Sit-type pose): L, any other button or a stick want first asks the pose's leave, the body never
+        // snapping out of it; the other button's move follows at the leave's end. At rest: nothing asked, it sits.
+        if (press || want_ != verb::kWait) {
+            const Ask leave = *posed_;
+            if (press && *press != Button::pose) {
+                after_ = Kept{*press, frame, press_dir};
+            }
+            auto m = Ability(leave, CountFor(Button::pose), pad);
+            asked_button_ = Button::pose;
+            return m;
+        }
+        return std::nullopt;
+    }
     if (press) {
-        if (auto m = PressFor(*press, pad)) {
+        if (auto m = PressFor(*press, press_dir, pad)) {
             return m;
         }
     }
@@ -381,11 +530,24 @@ void Driver::Answer(bool taken, std::uint64_t frame) {
         wait_refused_ = false;
     } else {
         last_ability_ = v;
-        if (k.a_press == APress::hide && k.a_verb != 0 && (v == k.a_verb || v == k.a_back)) {
-            sunk_ = v == k.a_verb;
+        last_variant_ = asked_->variant;
+        if (k.Hides() && asked_button_ == Button::jump && (v == k.sink || v == k.rise)) {
+            sunk_ = v == k.sink;
+        } else if (k.Hides() && v == k.rise && !asked_button_) {
+            sunk_ = false;  // (the made form's Appear: it is above ground)
+        }
+        if (posed_ && asked_button_ == Button::pose && asked_->verb == posed_->verb &&
+            asked_->variant == posed_->variant) {
+            posed_.reset();  // (its leave was taken: standing again)
+        } else if (asked_pose_) {
+            pose_ = k.PoseCount() != 0 ? (pose_ + 1) % k.PoseCount() : 0;
+            if (asked_leave_) {
+                posed_ = asked_leave_;
+            }
         }
         Play play;
         play.verb = v;
+        play.variant = asked_->variant;
         play.from = frame;
         play.frames = asked_frames_;
         play.hit = v == verb::kInterruptSmallHit;  // (kHitFrames by its count)
@@ -394,9 +556,21 @@ void Driver::Answer(bool taken, std::uint64_t frame) {
     asked_.reset();
 }
 
-void Driver::Refused() {
+void Driver::Refused(bool lasting) {
     if (asked_ && asked_frames_ != 0 && asked_->verb == verb::kInterruptSmallHit) {
         hit_refused_ = true;  // design-forms-pvp-hit P2: the kind's action root lacks it
+    }
+    if (lasting && asked_ && asked_frames_ != 0 && asked_button_ &&
+        !(asked_button_ == Button::jump && kind_->Hides())) {
+        // design-form-actions-all P1: a row's command the game refused: that button stays empty for this form (no
+        // other move put there); a pose's leave refused: the pose is left by the next stick or button as any move.
+        refused_.emplace_back(asked_->verb, asked_->variant);
+        if (posed_ && asked_->verb == posed_->verb && asked_->variant == posed_->variant) {
+            posed_.reset();
+        }
+        if (asked_pose_ && kind_->PoseCount() != 0) {
+            pose_ = (pose_ + 1) % kind_->PoseCount();
+        }
     }
     if (asked_ && asked_frames_ == 0) {
         loco_ = asked_->verb;  // (a refused Wait is not asked again every frame)

@@ -481,6 +481,10 @@ private:
             loco_frames_ = 0;
             loco_noted_ = 0;
             anim_noted_ = 0;
+            rest_cmds_.assign({std::string("Wait")});  // design-forms-0433 F1 (2): seeded with Wait
+            move_cmds_.clear();
+            drift_.Reset();
+            drift_noted_ = 0;
             key_ = key;
             kind_ = &ef::kKinds[std::min(s.form_kind.load(std::memory_order_acquire), ef::kKinds.size() - 1)];
             driver_ = ef::Driver(*kind_);
@@ -704,9 +708,14 @@ private:
 
     // design-form-damage D1 step 4: the heart gauge shows the form's pair while a form is on (CoopLifeGauge::FormGauge,
     // written by the life gauge caller on this same game thread); the game's refresh is asked once when it ends.
+    // design-forms-0433 F2 (row 475): OFF tonight. The game's own refresh writes Link's hearts back about every second
+    // frame, so a form with fewer hearts than Link restarted the heart refill (its jingle) without end. Off: no pair,
+    // the HUD shows Link's own hearts while formed; the form's life, its hits and its death are unchanged (none uses
+    // the gauge). Back on once the per-frame caller of the refresh takes the form's pair (design-form-damage).
+    static constexpr bool kFormGaugeWrites = false;
     void PublishGauge(std::uint64_t now_ms) {
         std::optional<CoopLifeGauge::FormPair> pair;
-        if (key_ != 0 && form_ != 0 && life_.Life() && life_.Max() > 0) {
+        if (kFormGaugeWrites && key_ != 0 && form_ != 0 && life_.Life() && life_.Max() > 0) {
             pair = CoopLifeGauge::FormPair{*life_.Life(), life_.Max()};
         }
         if (CoopLifeGauge::TheFormGauge().Set(pair)) {
@@ -850,12 +859,10 @@ private:
 
     static const char* EndName(ef::Driver::EndBy by) {
         switch (by) {
-        case ef::Driver::EndBy::command:
-            return "command";
-        case ef::Driver::EndBy::frame_held:
-            return "frame held";
-        case ef::Driver::EndBy::frame_back:
-            return "frame held (went back)";
+        case ef::Driver::EndBy::rest:
+            return "rest clip";
+        case ef::Driver::EndBy::result:
+            return "result word";
         case ef::Driver::EndBy::count:
             return "count";
         case ef::Driver::EndBy::hit:
@@ -980,10 +987,32 @@ private:
         p.stick_yaw = ef::MoveYaw(CoopFormCamera::LatestViewYaw(),
                                   camera ? std::optional<std::array<float, 16>>(camera->clip_from_world) : std::nullopt,
                                   sx, sy);
+        // design-form-move P1 (5): the form's own animation (its AS controller's slot-0 command and frame).
+        // design-forms-0433 F1 (2): read every frame; while no move plays and the slot holds the kind's own locomotion
+        // (Wait / walk / run, no world verb) its command is one of the form's rest clips; a command seen inside a move
+        // as a non-rest one is never taken as rest (a cut move's clip still showing after its end is not learned).
+        const auto command = form_ != 0 ? CoopPuppet::Director::PlayingCommand(guest, form_) : std::nullopt;
+        const auto is_rest = [this](const std::string& c) {
+            return std::find(rest_cmds_.begin(), rest_cmds_.end(), c) != rest_cmds_.end();
+        };
         if (driver_.Playing()) {
-            // design-form-move P1 (5): the form's own animation (its AS controller's slot-0 command and frame).
-            p.anim_command = CoopPuppet::Director::PlayingCommand(guest, form_);
+            p.anim_command = command;
             p.anim_frame = CoopPuppet::Director::PlayingFrame(guest, form_);
+            p.anim_rest = command && is_rest(*command);
+            if (command && !p.anim_rest &&
+                std::find(move_cmds_.begin(), move_cmds_.end(), *command) == move_cmds_.end() && move_cmds_.size() < 32) {
+                move_cmds_.push_back(*command);
+            }
+            p.result_done = result_word_ && (*result_word_ == 2 || *result_word_ == 3);  // F1 (4)
+        } else if (command && slot_ && !slot_->world &&
+                   (slot_->verb == ef::verb::kWait || slot_->verb == kind_->walk ||
+                    (kind_->run != 0 && slot_->verb == kind_->run)) &&
+                   !is_rest(*command) &&
+                   std::find(move_cmds_.begin(), move_cmds_.end(), *command) == move_cmds_.end() &&
+                   rest_cmds_.size() < 16) {
+            rest_cmds_.push_back(*command);
+            Say("form anim: rest clip " + *command + " (kind " + std::string(kind_->actor) + ", slot verb " +
+                std::to_string(slot_->verb) + ")");
         }
         p.hit = s.hit.exchange(false, std::memory_order_acq_rel);  // design-forms-pvp-hit P2
         if (p.hit && driver_.HitRefused() && hit_refused_noted_++ == 0) {
@@ -1021,8 +1050,9 @@ private:
             } else if (anim_noted_ < 24) {
                 ++anim_noted_;
                 Say("form anim: verb " + VerbText(ended->verb, ended->variant) + " command " +
-                    ended->command.value_or(std::string("unread")) + ", " + std::to_string(ended->frames) +
-                    " frames, ended by " + EndName(ended->by) + (ended->seen ? "" : ", never seen in the slot") +
+                    ended->command.value_or(std::string("none (rest clips only)")) + ", " +
+                    std::to_string(ended->frames) + " frames, ended by " + EndName(ended->by) + ", slot frame " +
+                    (ended->frame ? Fixed(*ended->frame) : std::string("unread")) + (ended->seen ? "" : ", never seen in the slot") +
                     "; result " + ResultWord(guest, bsa_) + word + "; next " +
                     (move ? std::to_string(move->verb) : std::string("none")));
             }
@@ -1116,6 +1146,16 @@ private:
                 " at body speed 0 for " + std::to_string(ef::Stall::kFrames) + " frames with the stick held (result " +
                 ResultWord(guest, bsa_) + ")");
         }
+        // design-forms-0433 F4 (row 476, log only): stick under the dead zone, no move playing, body over kDriftSpeed
+        // for kDriftFrames: "form loco: DRIFT", at most 8 a form.
+        if (drift_.Step(!held && !driver_.Playing() && !(slot_ && slot_->world), body_speed_) && drift_noted_ < 8) {
+            ++drift_noted_;
+            Say("form loco: DRIFT kind " + std::string(k.actor) + ": stick " + Fixed(p.stick) +
+                (p.no_input ? " (no input)" : "") + ", slot verb " +
+                (slot_ ? std::to_string(slot_->verb) : std::string("unread")) + ", clip " +
+                CoopPuppet::Director::PlayingCommand(guest, form_).value_or(std::string("unread")) + ", body speed " +
+                Fixed(body_speed_) + " m/s for " + std::to_string(Drift::kFrames) + " frames");
+        }
         if (!held) {
             return;
         }
@@ -1184,6 +1224,33 @@ private:
     std::uint64_t loco_frames_ = 0;       // frames this form with the stick held ("form loco" every 300th)
     int loco_noted_ = 0;  // "form loco" lines this form
     int anim_noted_ = 0;  // "form anim" lines this form
+    // design-forms-0433 F1 (2): the form's rest clips (slot-0 commands seen while no move plays; seeded "Wait") and
+    // the commands seen inside a move as non-rest ones (never learned as rest).
+    std::vector<std::string> rest_cmds_{std::string("Wait")};
+    std::vector<std::string> move_cmds_;
+    // design-forms-0433 F4: the body moving with no stick and no move (log only).
+    struct Drift {
+        static constexpr float kSpeed = 0.3f;         // m/s
+        static constexpr std::uint64_t kFrames = 10;  // in a row
+        std::uint64_t run = 0;
+        bool said = false;  // once per drift (again after it stops)
+        void Reset() { run = 0, said = false; }
+        // True the frame a drift has lasted kFrames.
+        bool Step(bool still, float speed) {
+            if (!still || !(speed > kSpeed)) {
+                Reset();
+                return false;
+            }
+            ++run;
+            if (run >= kFrames && !said) {
+                said = true;
+                return true;
+            }
+            return false;
+        }
+    };
+    Drift drift_;
+    int drift_noted_ = 0;
     int hit_noted_ = 0;          // design-forms-pvp-hit P2: the reaction lines
     int hit_refused_noted_ = 0;
     std::optional<std::array<float, 3>> lock_at_;  // Link's lock-on target's place this frame (P3)

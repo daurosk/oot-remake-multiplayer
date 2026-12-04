@@ -183,11 +183,22 @@ TEST_CASE("enemy forms: a form starts only from plain play, as a child, with the
     t.lifting = true;
     t.link_life.reset();
     CHECK(CanStart(t) == NoStart::dead);
+    // design-form-grab phase 1 (n4): a held Link (riding a grab, not a horse) cannot swap; dead and carried still win
+    t = s;
+    t.held_riding = true;
+    CHECK(CanStart(t) == NoStart::held);
+    t.lifting = true;
+    CHECK(CanStart(t) == NoStart::held);
+    t.carried = true;
+    CHECK(CanStart(t) == NoStart::carried);
+    t.link_life = 0;
+    CHECK(CanStart(t) == NoStart::dead);
     for (NoStart n : {NoStart::none, NoStart::switch_off, NoStart::not_in_pack, NoStart::not_killed, NoStart::event,
                       NoStart::menu, NoStart::in_air, NoStart::adult, NoStart::dead, NoStart::carrying,
-                      NoStart::carried}) {
+                      NoStart::carried, NoStart::held}) {
         CHECK(NoStartName(n) != "?");
     }
+    CHECK(NoStartName(NoStart::held) == "held by an enemy (riding its grab)");
     CHECK(NoStartName(NoStart::carrying) == "holding something");
     CHECK(NoStartName(NoStart::carried) == "being carried");
 }

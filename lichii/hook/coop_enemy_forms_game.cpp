@@ -1176,6 +1176,8 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, boo
     // carry-form: no form while another player carries (or threw) our Link, or while our Link holds something.
     in.start.carried = CoopLiftPlayerGame::OurInputOff() || CoopLiftPlayerGame::Carried();
     in.start.lifting = s.link_lifts.load(std::memory_order_acquire);
+    // design-form-grab phase 1 (4.4, n4): no form while the game holds our Link (riding a grab, not a horse).
+    in.start.held_riding = CoopFormCopiesGame::OurLinkHeldRiding();
     in.scene = scene;
     in.link_known = s.link_known.load(std::memory_order_acquire);
     {

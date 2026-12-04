@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -27,10 +28,12 @@
 #include "coop_enemy_forms_unlock.h"
 #include "coop_fairy.h"
 #include "coop_form_copies.h"
+#include "coop_form_grab.h"
 #include "coop_link_sound.h"
 #include "coop_lift_player.h"
 #include "coop_objects.h"
 #include "coop_puppet.h"
+#include "coop_ride.h"
 #include "coop_pvp_native_game.h"
 #include "coop_spawn.h"
 #include "coop_svc.h"
@@ -39,10 +42,12 @@ namespace CoopFormCopiesGame {
 namespace {
 
 namespace fc = CoopFormCopies;
+namespace cg = CoopFormGrab;
 namespace bn = CoopBossNative;
 namespace proto = coop::protocol;
 
 constexpr std::uint64_t kActorComponents = bn::addr::kActorComponents;      // 0x270
+constexpr std::uint64_t kActorName = 0x260;  // the actor's name pointer (as coop_ride.cpp Name reads a horse's)
 constexpr std::uint64_t kActorPosition = CoopPuppet::addr::kActorPosition;  // 0x31c
 constexpr std::uint64_t kBlockSize = bn::addr::kRequestSize;
 // The copy's bodies and the game's layer-mask setter (fc::Body has the citations).
@@ -227,6 +232,8 @@ struct Shared {
     std::uint64_t ridden_key = 0;  // the copy our Rider rides (0: none of ours)
     bool rider_any = false;        // it rides something
     bool rider_idle = true;        // its state is idle
+    // design-form-grab phase 1 (n4), any thread: our Link's Rider rides something that is not a horse.
+    std::atomic<bool> held_riding{false};
 
     // The wraps' side (any game thread): each live copy's BSA.
     std::mutex bsa_mutex;
@@ -286,14 +293,20 @@ public:
                 // A3m 1c: under our riding Link it takes ONE Wait (its grab module's own exit = the game's own
                 // release, NC3) and nothing else: no place, no move, until the held delete runs.
                 if (!st.wait_done) {
-                    st.wait_done = true;
                     proto::BossAction wait;
                     wait.verb = CoopEnemyForms::verb::kWait;
-                    Say("foe copy P" + std::to_string(st.player) + ": asked Wait once (held under our Link)");
                     if (auto call = Ask(guest, key, st, wait, st.done)) {
+                        // (a3m n1: "once" = one ask that went out: a failed block write is tried again next frame)
+                        st.wait_done = true;
+                        Say("foe copy P" + std::to_string(st.player) + ": asked Wait once (held under our Link)");
                         return call;
                     }
                 }
+                continue;
+            }
+            if (cg::StepFor(st.grabbed).place == false) {
+                // design-form-grab phase 1: it holds our Link (the game's own grab): not placed, not asked; its own
+                // grab module bites and lets go (MaxRestraintFrame / the mash). Its moves wait (Copies::HoldBack).
                 continue;
             }
             if (!st.snap_done && st.target_known) {
@@ -337,6 +350,7 @@ private:
         bool foe = false;        // A3m: the Foe copy (its sensors are not cleared)
         bool held = false;       // A3m 1c: its delete is held under our riding Link
         bool wait_done = false;  // its one Wait of this hold asked
+        bool grabbed = false;    // design-form-grab phase 1: it holds our Link now (CoopFormGrab::Held): no place, no ask
         bool said_layers = false;
         // This frame's:
         bool snap_done = false;
@@ -476,6 +490,29 @@ private:
             next.emplace(t.key, std::move(st));
         }
         states_ = std::move(next);
+        // design-form-grab phase 1 (G11): held = our Rider rides a live Foe copy; any other ride but a horse's still
+        // keeps the form starter off (n4).
+        cg::RiderRead read;
+        read.rides_any = rider_any;
+        if (const auto it = states_.find(ridden_key); ridden_key != 0 && it != states_.end() && it->second.foe) {
+            read.foe_player = it->second.player;
+        }
+        if (rider_any && ridden != 0 && ridden_key == 0) {
+            std::uint64_t name_at = 0;
+            std::array<char, 64> name{};
+            if (guest.Read(ridden + kActorName, &name_at, sizeof name_at) && name_at != 0 &&
+                guest.Read(name_at, name.data(), name.size() - 1)) {
+                read.ridden_is_horse = CoopRide::IsHorse(std::string_view(name.data(), strnlen(name.data(), name.size())));
+            }
+        }
+        const auto holder = cg::Held(read);
+        for (auto& [key, st] : states_) {
+            st.grabbed = holder && key == ridden_key;
+        }
+        s.held_riding.store(cg::HeldRiding(read), std::memory_order_release);
+        if (const auto line = grab_watch_.Step(holder)) {
+            Say(*line);
+        }
         {
             std::lock_guard lock(s.bsa_mutex);
             std::set<std::uint64_t> bsas;
@@ -505,6 +542,14 @@ private:
         s.ridden_key = ridden_key;
         s.rider_any = rider_any;
         s.rider_idle = rider_idle;
+        // design-form-grab phase 1 step 2: the holder's moves are kept, not asked, until the game's own release.
+        if (grab_held_ && grab_held_ != holder) {
+            s.copies.HoldBack(*grab_held_, false);  // (also when its copy is gone: never left held)
+        }
+        if (holder) {
+            s.copies.HoldBack(*holder, true);
+        }
+        grab_held_ = holder;
     }
 
     std::optional<CoopPuppet::Call> Move(CoopPuppet::Guest& guest, std::uint64_t key, State& st) {
@@ -557,6 +602,8 @@ private:
     }
 
     Pending pending_ = Pending::none;
+    cg::Watch grab_watch_;                    // design-form-grab phase 1: the held / let go log
+    std::optional<std::uint8_t> grab_held_;   // the player whose moves are held back now
     std::uint64_t pending_key_ = 0;
     std::uint32_t pending_seq_ = 0;
     std::int32_t pending_verb_ = 0;
@@ -614,6 +661,7 @@ void Stop(Shared& s, FrameSide& f) {
     f.shown_copies.clear();
     f.shown_targets.clear();
     f.holds.clear();
+    s.held_riding.store(false, std::memory_order_release);  // (design-form-grab: not read while stopped)
     f.foe_said.clear();
     std::lock_guard lock(s.mutex);
     s.copies.Clear();
@@ -764,9 +812,14 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, coo
             const auto said = f.foe_said.find(w.player);
             if (said == f.foe_said.end() || said->second != w.foe) {
                 f.foe_said[w.player] = w.foe;
+                // (fable-gate-0140c-3 note 1: PvP on with no Foe in the pack for this kind, Enemy_LikeLike, is said
+                // as such, not as "PvP off")
                 Say(w.foe ? "foe copy P" + std::to_string(w.player) + ": PvP on, " + w.actor +
                                 " (its swing hits our Link as the enemy's)"
-                          : "foe copy P" + std::to_string(w.player) + ": PvP off, plain copies (" + w.actor + ")");
+                    : pvp.contains(w.player)
+                        ? "foe copy P" + std::to_string(w.player) + ": PvP on, no foe copy for this kind (" + w.actor +
+                              ": plain copy, its swing never hits our Link)"
+                        : "foe copy P" + std::to_string(w.player) + ": PvP off, plain copies (" + w.actor + ")");
             }
         }
         if (!wants.empty()) {
@@ -907,6 +960,10 @@ std::set<std::uint8_t> HideLinkOf() {
     Shared& s = TheShared();
     std::lock_guard lock(s.mutex);
     return s.copies.HideLinkOf();
+}
+
+bool OurLinkHeldRiding() noexcept {
+    return TheShared().held_riding.load(std::memory_order_acquire);
 }
 
 std::optional<std::uint8_t> FoeCopyOf(std::uint64_t actor) noexcept {

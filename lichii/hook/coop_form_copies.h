@@ -181,6 +181,12 @@ public:
     // A3m step 1c: `player`'s new copy waits for their held Foe copy's delete (HoldDelete): its make time starts
     // again each frame of the hold, so a hold is never taken for a copy the game failed to make.
     void Delay(std::uint8_t player, std::uint64_t now_ms);
+    // design-form-grab phase 1 step 2: while `player`'s Foe copy holds our Link (the game's own grab: our Rider rides
+    // it, CoopFormGrab::Held), their incoming moves are kept (the newest only, as always) and not asked, and the copy
+    // is not placed (the game side reads Held(player)). After the hold its first ask is the newest move only (restart):
+    // nothing it missed while holding is replayed.
+    void HoldBack(std::uint8_t player, bool on);
+    bool Held(std::uint8_t player) const;
     // The players whose Link copy is hidden now: their form's copy is wanted and live.
     std::set<std::uint8_t> HideLinkOf() const;
     // design-forms-native-463 P1 (c, review A1): the enemy kind (PLAYER_FORM's `kind`, "Enemy_Wolfos") `player` is in
@@ -220,6 +226,9 @@ private:
         std::uint64_t wanted_ms = 0;  // since when (this epoch, this scene, this actor)
         std::uint32_t given_up = 0;   // the epoch given up (0 none)
         bool live = false;
+        bool held = false;            // HoldBack on: no ask, no place
+        std::uint32_t held_newest = 0;  // the newest move's seq when the hold ended (After restarts below it)
+        std::uint32_t held_epoch = 0;
     };
     std::map<std::uint8_t, Player> players_;
 };

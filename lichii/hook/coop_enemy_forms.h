@@ -475,9 +475,13 @@ struct StartWorld {
     // copy) / another player carries or threw our Link (CoopLiftPlayerGame::OurInputOff or Carried).
     bool lifting = false;
     bool carried = false;
+    // design-form-grab phase 1 (4.4 "a held Link cannot swap", n4): our Link's Rider rides something that is not a
+    // horse (a Foe copy's grab, a real ReDead / Like Like, Morpha's tentacle): the game holds him, a swap would leave
+    // the Rider on a seat with no Link (CoopFormCopiesGame::OurLinkHeldRiding).
+    bool held_riding = false;
 };
 enum class NoStart : std::uint8_t {
-    none, switch_off, not_in_pack, not_killed, event, menu, in_air, adult, dead, carrying, carried
+    none, switch_off, not_in_pack, not_killed, event, menu, in_air, adult, dead, carrying, carried, held
 };
 NoStart CanStart(const StartWorld& w);
 std::string_view NoStartName(NoStart n);

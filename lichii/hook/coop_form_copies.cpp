@@ -193,6 +193,24 @@ void Copies::Moves(const proto::FormMoves& m) {
     p.moves = m;
 }
 
+void Copies::HoldBack(std::uint8_t player, bool on) {
+    const auto it = players_.find(player);
+    if (it == players_.end() || it->second.held == on) {
+        return;
+    }
+    Player& p = it->second;
+    p.held = on;
+    if (!on && p.moves) {
+        p.held_newest = p.moves->recent.empty() ? 0 : p.moves->recent.back().seq;
+        p.held_epoch = p.moves->epoch;
+    }
+}
+
+bool Copies::Held(std::uint8_t player) const {
+    const auto it = players_.find(player);
+    return it != players_.end() && it->second.held;
+}
+
 void Copies::Forget(std::uint8_t player) {
     players_.erase(player);
 }
@@ -277,11 +295,15 @@ Copies::Next Copies::After(std::uint8_t player, std::uint32_t epoch, std::uint32
     if (it == players_.end() || !it->second.moves || it->second.moves->epoch != epoch) {
         return next;
     }
+    if (it->second.held) {
+        return next;  // design-form-grab phase 1: held back (kept, not asked)
+    }
     const proto::FormMoves& m = *it->second.moves;
     if (m.recent.empty() || m.recent.back().seq <= done) {
         return next;
     }
-    if (done == 0 || m.recent.front().seq > done + 1) {
+    const bool after_hold = it->second.held_epoch == epoch && done < it->second.held_newest;
+    if (done == 0 || after_hold || m.recent.front().seq > done + 1) {
         // A fresh copy, or it missed more than the message holds: the state now, the newest move only.
         next.restart = true;
         next.moves.push_back(m.recent.back());

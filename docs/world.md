@@ -90,6 +90,8 @@ The grass of the fields is drawn by `game::foliage::Module`; a cut is no actor a
 
 When the last player leaves a scene the server forgets its breaks, as the game restores everything on a reload.
 
+Randomizer gold twins are never part of this (row 484): before, a twin broken in one game was deleted on sight in every game that came back while anyone stayed in the scene, so its left-behind item never showed again.
+
 **`WORLD_MOVE` and `WORLD_PLACE`.** The game whose own Link is within 15 m of a placed movable or breakable that left its rest place (5 cm for blocks, 15 cm for pots and rocks) is its mover: it sends `WORLD_MOVE` (place and rotation, at most 20 a second, unreliable) while it moves and `WORLD_PLACE` (reliable) when it has been still 0.4 s. The others put their copy where the mover's was 100 ms ago, every frame, through the same setter the enemy copies use, then hold it at the rest place for 0.5 s and let it be; for 1.5 s after that their own copy settling is not taken as a move. One mover at a time: a game does not start sending while another's moves come in, and when two start together the lower player number keeps it. The server keeps each object's last rest place per scene (at most 256) for a player who enters later. The enemy sharing no longer places these objects (`WorldSync::Places`).
 
 ### Table: what breaks or moves, and how it is shared
@@ -99,6 +101,7 @@ When the last player leaves a scene the server forgets its breaks, as the game r
 | Field grass | none (foliage) | sword, spin, AI cut | `GRASS_CUT`, server list per scene | unit tests; not in a game |
 | Grass tufts | `Obj_Plant_Grass_*`, `Land_kokiri_Plant_A_02_DropFixed_03`, 3 more | sword | life + `WORLD_BREAK`, deleted 0.4 s later | unit tests; life 0 alone failed in a game |
 | Pots | `Obj_Pot_*`, `*SkullPot_*`, `*ArcheryPot_*` | sword, thrown | life, `WORLD_BREAK`; carried: `WORLD_MOVE` | unit tests; not in a game |
+| Randomizer gold twins | OOTRR's `<pot, crate, beehive, lift rock, grass>_Gold` (`IsGoldTwin`, 13 kinds) | broken (their check's pickup appears) | **not shared** (row 484): each game's own, never broken, deleted or moved by another game; their check is taken once by the seed's flag + pick key (row 471), so an item left behind is there again when you come back, as in OOTRR. A `WORLD_BREAK` of one from an older game is ignored. Log once a scene: `world: N gold twins here: each game's own` | unit tests only |
 | Crates | `Obj_BrokenBox_*` | sword (life 5) | life, `WORLD_BREAK` | life path seen in a game (3 runs) |
 | Liftable rocks | `Obj_LiftRock_*` | lifted, thrown | gone-near-Link, `WORLD_BREAK`; carried: `WORLD_MOVE` | thrown break seen in a game; carry not |
 | Bomb and hammer rocks, cracked walls and floors | `*BrokenRock_*`, `*CrackWall_*`, `*CrackFloor_*` | bomb, hammer | life, `WORLD_BREAK` | unit tests only |

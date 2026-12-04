@@ -67,7 +67,28 @@ std::uint32_t SmallKeyFlag(std::string_view scene) {
     return count ? coop::protocol::flag_hash(*count) : 0;
 }
 
+namespace {
+// The breakable test without the twin rule (IsGoldTwin needs it on the base name).
+bool IsBreakableName(std::string_view name);
+}  // namespace
+
+bool IsGoldTwin(std::string_view name) {
+    constexpr std::string_view kSuffix = "_Gold";  // OOTRR twin.rs SUFFIX
+    if (!name.ends_with(kSuffix) || name.size() == kSuffix.size()) {
+        return false;
+    }
+    return IsBreakableName(name.substr(0, name.size() - kSuffix.size()));
+}
+
 bool IsBreakable(std::string_view name) {
+    // Row 484: a gold twin is each game's own (IsGoldTwin), so every user of
+    // this test (WorldSync's walk, IsWorldObject, the objects sync's IsShared)
+    // leaves it alone; else the server's break memory deleted it on re-entry.
+    return !IsGoldTwin(name) && IsBreakableName(name);
+}
+
+namespace {
+bool IsBreakableName(std::string_view name) {
     if (IsLock(name)) {
         return true;
     }
@@ -91,6 +112,7 @@ bool IsBreakable(std::string_view name) {
     }
     return false;
 }
+}  // namespace
 
 bool IsMovable(std::string_view name) {
     if (!name.starts_with("Obj_") || name.find("BasePosAnchor") != std::string_view::npos) {
@@ -373,6 +395,9 @@ std::string GiveBack(coop::host::FlagStore& game, std::string_view count) {
 }
 
 bool IsGrassActor(std::string_view name) {
+    if (IsGoldTwin(name)) {
+        return false;  // Obj_Plant_Grass_A_01_Gold: each game's own (row 484)
+    }
     if (name.starts_with("Obj_Plant_Grass_")) {
         return true;
     }
@@ -1556,6 +1581,7 @@ void WorldSync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t 
         scene_since_ = now_us;
         objects_.clear();
         broken_.clear();
+        twins_said_ = false;
         remote_.clear();
         gone_.clear();
         went_.clear();
@@ -1626,6 +1652,15 @@ void WorldSync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t 
     for (const CoopObjects::Seen& s : seen) {
         if (IsBlockAnchor(s.name)) {
             anchors_.push_back({s.address, s.position});
+        }
+    }
+    if (!twins_said_) {
+        const auto twins = std::count_if(seen.begin(), seen.end(),
+                                         [](const CoopObjects::Seen& s) { return IsGoldTwin(s.name); });
+        if (twins > 0) {
+            twins_said_ = true;
+            out.notes.push_back("world: " + std::to_string(twins) +
+                                " gold twins here: each game's own (their checks go by the seed's flag)");
         }
     }
     std::set<std::uint64_t> now_seen;

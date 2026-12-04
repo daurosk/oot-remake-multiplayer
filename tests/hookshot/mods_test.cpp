@@ -860,3 +860,38 @@ TEST_CASE("mods: in co-op the host's value of a shared setting is shown locked a
     third.Start();
     CHECK(third.Value("rando", "seed") == "HOST2");
 }
+
+TEST_CASE("mods: a pinned mod's row is always on (the randomizer's control mod, row 470)") {
+    TempMods t("coop-mods-pin-test");
+    t.Json("ctl", R"({"id": "ctl", "settings": [{"key": "on", "type": "toggle", "shared": true}]})");
+    {
+        Loader loader(t.root, {nullptr, 1, nullptr, nullptr});
+        loader.Start();
+        REQUIRE(loader.SetOn("ctl", false));  // the player switched its row off in an older kit
+        CHECK(loader.SharedValues().empty());  // (what made the host send no randomizer values)
+    }
+    Loader loader(t.root, {nullptr, 2, nullptr, nullptr});
+    loader.Start();
+    CHECK(loader.Current().IsOff("ctl"));
+    CHECK(loader.PinOn("ctl"));         // its row was off: switched on
+    CHECK_FALSE(loader.PinOn("ctl"));   // (said once: on now)
+    CHECK_FALSE(loader.Current().IsOff("ctl"));
+    const auto rows = loader.Rows();
+    REQUIRE(rows.size() == 1);
+    CHECK(rows[0].on);
+    CHECK_FALSE(rows[0].can_switch);
+    CHECK(rows[0].note == "Always on: use its own On setting.");
+    CHECK(loader.SharedValues() == std::vector<SharedValue>{{"ctl", "on", "0"}});
+    std::string problem;
+    CHECK_FALSE(loader.SetOn("ctl", false, &problem));
+    CHECK(problem == "Always on: use its own On setting.");
+    CHECK(loader.SetOn("ctl", true));
+    CHECK_FALSE(loader.Current().IsOff("ctl"));
+    REQUIRE(loader.Settings("ctl").size() == 1);  // its own On setting still set as before
+    CHECK(loader.Set("ctl", "on", "1"));
+
+    Loader again(t.root, {nullptr, 3, nullptr, nullptr});  // saved: the next start reads it on
+    again.Start();
+    CHECK_FALSE(again.Current().IsOff("ctl"));
+    CHECK_FALSE(again.PinOn("ctl"));  // nothing to save, nothing to say
+}

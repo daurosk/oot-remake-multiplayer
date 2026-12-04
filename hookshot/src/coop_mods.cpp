@@ -44,6 +44,8 @@ std::vector<const Mod*> InOrder(const std::vector<Mod>& mods, const State& state
     return out;
 }
 
+constexpr const char* kPinnedNote = "Always on: use its own On setting.";
+
 std::string RestartKey(const Mod& m, const Setting& s) {
     return m.manifest.id + "\n" + s.key;
 }
@@ -203,6 +205,32 @@ const Mod* Loader::Find(std::string_view name) const {
     return nullptr;
 }
 
+bool Loader::Pinned(std::string_view name) const {
+    return std::any_of(pinned_.begin(), pinned_.end(), [&](const std::string& n) { return NameSame(n, name); });
+}
+
+bool Loader::PinOn(std::string_view name) {
+    std::string problem;
+    bool was_off = false;
+    {
+        const std::lock_guard lock(mutex_);
+        if (!Pinned(name)) {
+            pinned_.emplace_back(name);
+        }
+        const auto at = std::find_if(state_.off.begin(), state_.off.end(),
+                                     [&](const std::string& n) { return NameSame(n, name); });
+        if (at != state_.off.end()) {
+            state_.off.erase(at);
+            was_off = true;
+            SaveLocked(&problem);
+        }
+    }
+    if (!problem.empty()) {
+        Say(problem);
+    }
+    return was_off;
+}
+
 bool Loader::SaveLocked(std::string* problem) {
     return Save(root_, state_, mods_, problem);
 }
@@ -225,7 +253,8 @@ std::vector<Row> Loader::Rows() const {
         r.has_code = !m->code.empty();
         r.settings = m->manifest.settings.size();
         const bool reachable = m->listable && !m->folder_off;
-        r.can_switch = reachable && (exe_reads_list_ || !GameSees(*m));
+        const bool pinned = Pinned(m->name);
+        r.can_switch = reachable && !pinned && (exe_reads_list_ || !GameSees(*m));
         r.can_move = reachable && exe_reads_list_;
         const int held = Held(*m);
         if (!m->problem.empty()) {
@@ -252,6 +281,8 @@ std::vector<Row> Loader::Rows() const {
             r.note = "This hookshot.exe was built before the mod loader: build the game again to switch or move mods.";
         } else if (BuiltState(*m) == HOS_COOP_MODS_BUILT_NAMED) {
             r.note = "Its code patches are for another version of the game: they change nothing.";
+        } else if (pinned) {
+            r.note = kPinnedNote;
         }
         rows.push_back(std::move(r));
     }
@@ -275,6 +306,9 @@ bool Loader::SetOn(std::string_view name, bool on, std::string* problem) {
     }
     if (!exe_reads_list_ && GameSees(*m)) {
         return fail("This hookshot.exe was built before the mod loader: build the game again to switch mods.");
+    }
+    if (!on && Pinned(m->name)) {
+        return fail(kPinnedNote);
     }
     const auto at = std::find_if(state_.off.begin(), state_.off.end(),
                                  [&](const std::string& n) { return NameSame(n, m->name); });

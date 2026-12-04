@@ -304,7 +304,8 @@ Plan Decide(const Want& want, const std::vector<Built>& built, const std::vector
                     const bool was_on = std::any_of(want.restore.begin(), want.restore.end(), same);
                     if (!was_on) plan.remember_on.push_back(row->name);
                 }
-                plan.why = "the host plays the seed " + want.keep + ", the same as yours: it stays on";
+                plan.why = (want.run_same ? "the host's game plays the seed " : "the host plays the seed ") +
+                           want.keep + ", the same as yours: it stays on";
                 if (!plan.off.empty()) plan.why += " (your other seeds are switched off for its world)";
             } else if (want.guest) {
                 plan.remember = plan.off;
@@ -1590,6 +1591,12 @@ void Rando::Start() {
             if (WriteText(folder / CoopMods::kManifestFile, ManifestText(offered))) loader_.Refresh();
         }
     }
+    // Row 470: the control mod's row is always on, its own On setting is the switch (a row off made the host send no
+    // randomizer values, so its guests were told it plays without one). Before the first MOD_SETTINGS (StartSharing).
+    if (loader_.PinOn(kFolder) && hooks_.log) {
+        hooks_.log("randomizer: its row in the Mods tab was off: switched on (the Randomizer's own On setting is the "
+                   "switch)");
+    }
     {
         // Whether this run of the game plays a seed: one of ours was indexed at its start.
         bool on_now = false;
@@ -1607,6 +1614,13 @@ void Rando::Start() {
         }
         // The seed this run plays, built beside other size tables than now: no pack actor until it is checked.
         hand_playing_ = HandPlaying(Scan(loader_.Root()), loader_.Rows());
+        run_seed_.clear();
+        for (const CoopMods::Row& r : loader_.Rows()) {
+            if (IsSeedFolder(r.name) && r.on_now) {
+                run_seed_ = r.name;  // the first row wins: the seed this run plays
+                break;
+            }
+        }
         {
             // Row 237 (coop_story.h GiftShuffled): what the seed places at the story gifts' spots.
             std::lock_guard lock(mutex_);
@@ -1932,6 +1946,15 @@ Want Rando::Wanted(bool* seed_locked) const {
             }
         }
     }
+    // Row 470: the server admits a guest only when its run plays the host's run's seeds (join_check), so the seed this
+    // run plays is the host's, whatever the host's values say: kept on, nothing built or switched for them. A host's
+    // hand_seed naming a folder is answered as before (its hash decides `keep`).
+    if (want.guest && !run_seed_.empty() && want.host_hand.empty()) {
+        want.keep = run_seed_;
+        want.on = false;
+        want.run_same = true;
+        return want;
+    }
     // A guest plays the host's world: a host whose randomizer is off or missing sends no switch, so ours is off too
     // (our own value is kept for a game alone).
     if (want.on && loader_.HostValuesSet()) {
@@ -2124,22 +2147,25 @@ void Rando::Check() {
         if (!tell_.empty() && (!seed_locked || !loader_.HostValuesSet() || want.seed != tell_seed_)) tell_.clear();
     }
     bool due = false;
+    bool want_on = want.on;
     {
         // Said once per change of the switch, in the tab until the restart and in the chat.
         const std::lock_guard lock(mutex_);
+        if (want.run_same) want_on = on_now_;
         // Back as this run started (a guest restarted on the host's seed, then joined): nothing to restart for.
-        if (want.on != on_said_) {
-            on_said_ = want.on;
+        // Row 470: a guest whose run plays the host's seed (run_same) keeps the switch as the game started.
+        if (want_on != on_said_) {
+            on_said_ = want_on;
             restart_.clear();  // a restart line said before is about the other switch
-            if (want.on != on_now_) {
-                lines_.push_back(SwitchLine(want.on));
+            if (want_on != on_now_) {
+                lines_.push_back(SwitchLine(want_on));
                 if (hooks_.log) hooks_.log("randomizer: " + lines_.back());
             }
         }
-        due = want.on != on_now_ || !restart_.empty();
+        due = want_on != on_now_ || !restart_.empty();
     }
     RestartForHost(due);   // (row 281)
-    loader_.NoteChanged(std::string(kFolder) + "/switch", want.on == on_now_ ? std::string() : SwitchLine(want.on));
+    loader_.NoteChanged(std::string(kFolder) + "/switch", want_on == on_now_ ? std::string() : SwitchLine(want_on));
     {
         // A settings string that is not one (#48): said once per value; the preset is used meanwhile.
         std::string bad;

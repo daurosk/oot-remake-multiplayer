@@ -75,7 +75,7 @@ Offer Plan(const proto::JoinWorld& world, const std::vector<proto::ModEntry>& mi
     const bool from_tab = on && !o.folder.empty() && Lower(o.folder) == Lower(seed.id);
 
     // A seed folder put in by hand on the host's PC (built outside the Mods tab): nothing here can build it.
-    if (!from_tab && (hand_named || !on)) {
+    if (!from_tab && hand_named) {
         o.action = Action::kNone;
         o.title = host + " plays a seed made outside the game";
         o.lines = {Named(host, "is playing a hand-made seed."), "Ask the host for its seed folder, put it",
@@ -83,7 +83,17 @@ Offer Plan(const proto::JoinWorld& world, const std::vector<proto::ModEntry>& mi
         return o;
     }
 
-    // The same folder with other files: built by another OOTRR (another kit), or a copy that changed.
+    // Row 470: the host's game plays a seed, its randomizer is switched off (turned off since its start, or an older kit
+    // whose Mods tab row was off): it sends no seed to build. The host turns it on or restarts.
+    if (!from_tab && !on) {
+        o.action = Action::kNone;
+        o.title = host + "'s randomizer is switched off";
+        o.lines = {"The host's game still plays a seed,", "but its Randomizer is off.",
+                   "Ask the host to turn it on or restart,", "then join again.", ""};
+        return o;
+    }
+
+        // The same folder with other files: built by another OOTRR (another kit), or a copy that changed.
     if (world.mismatch == proto::WorldMismatch::other_files) {
         o.action = Action::kNone;
         o.title = "Your copy of seed " + word + " is not the host's";

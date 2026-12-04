@@ -170,8 +170,9 @@ struct Loco {
 inline constexpr float kGapFrameS = 1.0f / 30.0f;
 inline constexpr float kGapNativeMaxMps = 10.0f;
 float GapBoundM(float native_mps = kGapNativeMaxMps);
-// The received verb is repeated every frame: the kind's walk or run, and not a hop kind.
-bool RepeatsEachFrame(std::int32_t verb, const Loco& kind);
+// The received verb is repeated every frame: the kind's walk or run, and not a hop kind; never a variation of it
+// (review-0140-j: the ReDead / Gibdo scream Walk:Paralysis is one ability, asked once).
+bool RepeatsEachFrame(std::int32_t verb, const Loco& kind, std::string_view variant = {});
 // `m` metres ahead of `at` along the facing of `rows` (its forward's flat yaw atan2(rows[2], rows[8]), as the form's
 // caller reads Link's facing); rows unusable or with no flat forward: `at`.
 Place LeadPlace(const Place& at, const std::optional<Rows>& rows, float m);

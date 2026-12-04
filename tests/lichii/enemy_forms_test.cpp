@@ -2060,3 +2060,20 @@ TEST_CASE("enemy forms actions P1: a variation is asked by plug: has-plug 1 and 
     CHECK(m->verb == verb::kWalk);
     CHECK(m->variant == "Paralysis");
 }
+
+// review-0140-j: the ReDead / Gibdo scream (ZR) is Walk:Paralysis, the same verb as their walk: the copies hear the
+// plain Walk after it (SentVerb keys on verb and variation), and the scream itself is told every press.
+TEST_CASE("form actions P2: a ReDead scream then its walk, the walk is told to the copies") {
+    const Kind& k = Row("CoopForm_ReDead");
+    REQUIRE(k.walk == verb::kWalk);
+    REQUIRE(k.special.verb == verb::kWalk);
+    REQUIRE(k.special.variant == "Paralysis");
+    SentVerb sent;
+    CHECK(sent.Take(verb::kWalk, true));                 // walking
+    CHECK_FALSE(sent.Take(verb::kWalk, true));           // (a per-frame repeat)
+    CHECK(sent.Take(verb::kWalk, false, "Paralysis"));   // ZR: the scream (an ability)
+    CHECK(sent.Take(verb::kWalk, true));                 // the walk again: a change, told
+    CHECK_FALSE(sent.Take(verb::kWalk, true));
+    CHECK(sent.Take(verb::kWalk, false, "Paralysis"));   // a second scream: a new move
+    CHECK(sent.Take(verb::kWalk, false, "Paralysis"));
+}

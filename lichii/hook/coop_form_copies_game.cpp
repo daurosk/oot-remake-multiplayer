@@ -670,8 +670,9 @@ private:
         const bool fresh = ask.has_value();
         if (fresh) {
             // design-form-move round 5 P2 (2): a locomotion verb is asked again every frame until the next verb.
-            st.repeat = fc::RepeatsEachFrame(ask->move.action.verb, st.loco) ? ask->move
-                                                                              : std::optional<proto::FormMove>{};
+            st.repeat = fc::RepeatsEachFrame(ask->move.action.verb, st.loco, ask->move.variant)
+                            ? ask->move
+                            : std::optional<proto::FormMove>{};
         } else if (st.repeat) {
             std::optional<std::int32_t> slot;
             if (std::int32_t v = 0; guest.Read(bn::addr::ActionVerbAt(st.bsa, 0), &v, sizeof v)) {

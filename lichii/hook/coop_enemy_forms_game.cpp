@@ -270,7 +270,7 @@ public:
                     // button stays live, review-0140-g)
                     driver_.Refused(result != bn::addr::kActionNoSlot);
                 }
-                if (taken && sent_.Take(asked_.verb, asked_loco_)) {
+                if (taken && sent_.Take(asked_.verb, asked_loco_, asked_variant_)) {
                     // row 342 P3: the others' copies ask it too; design-form-move P1 (4): a locomotion verb only when
                     // it changed (never a per-frame repeat); design-form-actions-all P2: with its variation.
                     CoopFormCopiesGame::OurMoveTaken(asked_, asked_variant_);

@@ -540,7 +540,7 @@ class NativePvpTwinTest(unittest.TestCase):
                                  "Components": {"ImpactIntensityParam": "?GameParameter/I/Player.bgyml",
                                                 "NaviAttentionParam": "?" + navi_path}})
         self.assertEqual(files[navi_path], build.pvp_navi_param("CoopNative_Adult_Pvp")[1])
-        self.assertEqual(sorted(byml.loads(files[navi_path])), ["CenterPosOffset", "CenterPosRadiusOffset"])
+        self.assertEqual(sorted(byml.loads(files[navi_path])), ["AtArrivedDistance", "CenterPosOffset"])  # (U5)
         self.assertEqual((files[GPT], files[GPT_BASE]), (m[GPT], m[GPT_BASE]))   # the player's, byte for byte
         self.assertIn("GameParameterTableRef", report["components"])
         _, plain_files, plain, _ = make()

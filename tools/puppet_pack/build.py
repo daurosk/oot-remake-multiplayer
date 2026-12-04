@@ -1566,16 +1566,20 @@ def pvp_position_calculator(members, player_components, actor, age):
 # NaviAttentionParam whose CenterPosOffset lifts the centre she circles (romfs: Enemy_Stalchild (0, 0.7, 0), Enemy_Skulltula
 # (0, 1.5, 0) + CenterPosRadiusOffset -0.4); the player's table names none (Player_Child -> Player), so on a PvP copy
 # she circled its NaviPos itself: 0.54 m out beside the face, 0.96 m up (owner host log, 'navi state: ours ... target P2').
-# Each PvP copy (plain `_Pvp` and native twin; nothing else) gets its own param: centre 0.6 m over NaviPos and Skulltula's
-# "sit on the point" radius. Only these two keys: no HintEventName, no IsMoveAsEnemy, no $parent (class defaults).
-# Both values are tuning constants (the owner's eye); NaviPos (the lock-on cursor's base, PVP_NAVI_Y) is not touched.
+# Each PvP copy (plain `_Pvp` and native twin; nothing else) gets its own param: centre 0.6 m over NaviPos and a small
+# arrive distance. U5 (design-row481 + review-0140-m 06:50 12-04): the 0.54 m ring is the class default AtArrivedDistance
+# 0.5, which the target update uses for attention type 3 only (our player lock; c_026.cpp 22052-22077, every other type
+# gets 0); 0.175 is the smallest value the game itself runs on a type-3 target (Scrub_Deku/Mad/Business). The -0.4
+# CenterPosRadiusOffset of phase 2 is dropped (it explained nothing measured). Only these two keys: no HintEventName, no
+# IsMoveAsEnemy, no $parent (class defaults). Both values are tuning constants (the owner's eye; 0.0 is the next try);
+# NaviPos (the lock-on cursor's base, PVP_NAVI_Y) is not touched.
 PVP_NAVI_CENTER_Y = 0.6
-PVP_NAVI_RADIUS_OFFSET = -0.4
+PVP_NAVI_ARRIVE = 0.175
 NAVI_PARAM_DIR, NAVI_PARAM_SUFFIX = "GameParameter/NaviAttentionParam/", ".game__navi__NaviAttentionParam.bgyml"
 GAME_PARAM_TABLE_REF = "GameParameterTableRef"
 GAME_PARAM_TABLE_DIR = "GameParameter/GameParameterTable/"
 GAME_PARAM_TABLE_SUFFIX = ".engine__actor__GameParameterTable.bgyml"
-# Sizes: the param in the room of Skulltula's (the game's file with the same two keys, plus a hint name); the plain
+# Sizes: the param in the room of Skulltula's (the game's file with two offset keys plus a hint name: longer); the plain
 # copy's first table in the room of the player's table chain (chain_entry), the twin's cut table as its other own files.
 PVP_NAVI_SIZE_FROM = f"{NAVI_PARAM_DIR}Enemy_Skulltula{NAVI_PARAM_SUFFIX}"
 
@@ -1583,7 +1587,7 @@ PVP_NAVI_SIZE_FROM = f"{NAVI_PARAM_DIR}Enemy_Skulltula{NAVI_PARAM_SUFFIX}"
 def pvp_navi_param(actor):
     """(member path, bytes) of PvP copy `actor`'s own NaviAttentionParam (row 481 phase 2)."""
     doc = {"CenterPosOffset": [{"X": 0.0, "Y": PVP_NAVI_CENTER_Y, "Z": 0.0}],
-           "CenterPosRadiusOffset": PVP_NAVI_RADIUS_OFFSET}
+           "AtArrivedDistance": PVP_NAVI_ARRIVE}
     return f"{NAVI_PARAM_DIR}{actor}{NAVI_PARAM_SUFFIX}", byml.dumps(doc)
 
 

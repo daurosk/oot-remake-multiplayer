@@ -1476,6 +1476,19 @@ TEST_CASE("enemy forms actions P1: a refused row command leaves its button empty
     m = Press(d, Driver::Button::attack2, 2);
     CHECK((!m || !d.AskedButton()));
     REQUIRE(Press(d, Driver::Button::attack, 3));  // (the other buttons still work)
+    // NoSlot (kActionNoSlot, momentary) leaves the button live and the pose list where it was (review-0140-g).
+    Driver n(Row("CoopForm_Stalfos"));
+    REQUIRE(Press(n, Driver::Button::attack2, 1)->verb == 180);
+    n.Refused(false);
+    CHECK(n.AskOf(Driver::Button::attack2, Dir::none));
+    m = Press(n, Driver::Button::attack2, 2);
+    REQUIRE(m);
+    CHECK(m->verb == 180);
+    Driver q(Row("CoopForm_ReDead"));
+    REQUIRE(Press(q, Driver::Button::pose, 1)->verb == 12);
+    q.Refused(false);
+    CHECK(q.PoseIndex() == 0);
+    CHECK(Press(q, Driver::Button::pose, 2)->verb == 12);
     // A refused pose moves the list on.
     Driver e(Row("CoopForm_ReDead"));
     REQUIRE(Press(e, Driver::Button::pose, 1)->verb == 12);

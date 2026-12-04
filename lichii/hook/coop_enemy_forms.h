@@ -338,7 +338,10 @@ public:
     // The game refused the last asked move outright (any answer but taken or busy): dropped. A refused ability is
     // never asked again by itself; a refused locomotion verb counts as asked (asked again only by the re-ask rule),
     // so a kind whose action root lacks a verb never asks it every frame (review-0140-d).
-    void Refused();
+    // `lasting` false (review-0140-g on design-form-actions-all P1): the answer is a momentary one (kActionNoSlot: the
+    // slot has no record this frame; a missing command answers taken, coop_boss_native.h kActionTaken's note): the ask
+    // is dropped but its button stays live (not remembered as refused, the pose list not moved on).
+    void Refused(bool lasting = true);
     bool Sunk() const { return sunk_; }
     bool Posed() const { return posed_.has_value(); }
     std::size_t PoseIndex() const { return pose_; }

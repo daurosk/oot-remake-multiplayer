@@ -231,7 +231,9 @@ public:
                 if (taken || result == bn::addr::kActionSlotBusy) {
                     driver_.Answer(taken, frame_no_);  // (busy: asked again next frame)
                 } else {
-                    driver_.Refused();  // (any other answer: dropped, the pad goes on; review-0140-d)
+                    // (any other answer: dropped, the pad goes on; review-0140-d. kActionNoSlot is momentary: the
+                    // button stays live, review-0140-g)
+                    driver_.Refused(result != bn::addr::kActionNoSlot);
                 }
                 if (taken) {
                     CoopFormCopiesGame::OurMoveTaken(asked_);  // row 342 P3: the others' copies ask it too
@@ -242,7 +244,9 @@ public:
                     Say("form move: slot " + std::string(ef::Driver::ButtonName(*asked_slot_)) + " verb " +
                         VerbText(asked_verb_, asked_variant_) + " " +
                         (taken ? std::string("asked and taken")
-                               : "refused " + std::to_string(result) + " (that button stays empty for this form)"));
+                               : "refused " + std::to_string(result) +
+                                     (result == bn::addr::kActionNoSlot ? " (no slot record now: the button stays live)"
+                                                                        : " (that button stays empty for this form)")));
                 }
                 if (asked_slot_ && result != bn::addr::kActionSlotBusy) {
                     ++asks_noted_;

@@ -471,11 +471,12 @@ void Driver::Answer(bool taken, std::uint64_t frame) {
     asked_.reset();
 }
 
-void Driver::Refused() {
+void Driver::Refused(bool lasting) {
     if (asked_ && asked_frames_ != 0 && asked_->verb == verb::kInterruptSmallHit) {
         hit_refused_ = true;  // design-forms-pvp-hit P2: the kind's action root lacks it
     }
-    if (asked_ && asked_frames_ != 0 && asked_button_ && !(asked_button_ == Button::jump && kind_->Hides())) {
+    if (lasting && asked_ && asked_frames_ != 0 && asked_button_ &&
+        !(asked_button_ == Button::jump && kind_->Hides())) {
         // design-form-actions-all P1: a row's command the game refused: that button stays empty for this form (no
         // other move put there); a pose's leave refused: the pose is left by the next stick or button as any move.
         refused_.emplace_back(asked_->verb, asked_->variant);

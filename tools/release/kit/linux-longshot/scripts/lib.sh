@@ -70,6 +70,40 @@ fetch() {
 
 sha256_of() { sha256sum "$1" | cut -d' ' -f1; }
 
+# Randomizer seeds and the size tables they are built beside (build.sh's seed step, start.sh's merge).
+rando_tables() {   # the size tables of the mods the game loads besides the seeds
+    local t rel
+    while IFS= read -r t; do
+        rel=${t#"$GAME/mods/"}
+        [[ $rel =~ ^(randomizer-[^/]*|oot-remake-randomizer)/ || /$rel =~ /[-_] ]] || printf '%s\n' "$t"
+    done < <(find "$GAME/mods" -mindepth 4 -maxdepth 7 -path '*/romfs/System/Resource/*.rsizetable.zs' -type f 2>/dev/null)
+}
+# What a seed is built beside, by content (data/game/mods/randomizer-*/coop-seed-tables.txt, written by build.sh; the
+# Windows kit's Get-KitSeedTablesText): a seed with it is built again only when one of those tables changed (player
+# report 210: a pack put back with an older date, or a table written again with the same entries). One without it: the
+# date rule.
+seed_tables_text() {
+    local t
+    while IFS= read -r t; do
+        [[ -n $t ]] && printf '%s %s\n' "${t#"$GAME/mods/"}" "$(sha256_of "$t")"
+    done < <(rando_tables) | LC_ALL=C sort
+}
+# Row 474: coop-seed-kept.txt in a seed folder build.sh KEPT as it is (it could not build it again here, e.g. a host's
+# tab seed copied by hand; merge_tables.py merges such a seed like a hand-put mod). build.sh writes it empty;
+# fill_kept_seed_notes, right after start.sh's size-table merge, writes the tables it is now kept beside into every
+# empty one, so the next start does not try it again until one of them changes (kit-paths.ps1
+# Complete-KitSeedKeptNotes). Without Python no merge runs and the note stays empty: that seed stays kept and is never
+# tried again (accepted, design-fix-474 review note), never removed. A filled note is only written again by a new keep.
+fill_kept_seed_notes() {
+    local d tables='' have=''
+    for d in "$GAME"/mods/randomizer-*/; do
+        [[ -f ${d}coop-seed-kept.txt && ! -s ${d}coop-seed-kept.txt ]] || continue
+        [[ -n $have ]] || { tables=$(seed_tables_text); have=1; }
+        printf '%s\n' "$tables" >"${d}coop-seed-kept.txt" || true
+    done
+    return 0
+}
+
 # fetch_verified OUT SHA256 URL...: OUT from the first URL (Longshot's own, then the co-op mirror) whose file has
 # that SHA-256 (kit-mirror, 0.11.1: players' downloads from git.magicbean.dev fail now and then). Each URL gets 3
 # tries, waiting KIT_FETCH_WAIT (2) seconds and then twice as long; a file that differs is deleted, never used.

@@ -247,6 +247,34 @@ class MergeTablesTest(unittest.TestCase):
         self.assertTrue(os.path.isfile(self.path("randomizer-NAX1", mt.MARK)))
         self.assertIn("randomizer-NAX1", self.lines[0])
 
+    def test_a_seed_the_kit_kept_is_merged_like_a_hand_put_one(self):
+        # Row 474: a host's tab seed copied by hand onto another PC (coop-rando.txt, but no seed file here) is kept by
+        # the kit with coop-seed-kept.txt: not built beside these tables, so it is merged when it wins and its entries
+        # are taken when the pack wins, never left alone as one of ours.
+        self.put_table(PACK, {1: 100, 3: 9})
+        kept = self.put_table("randomizer-N8B", {1: 120, 2: 5})
+        own = read(kept)
+        self.mark_ours("randomizer-N8B")
+        open(self.path("randomizer-N8B", mt.KEPT_MARK), "w").close()
+        self.assertFalse(mt.is_ours("randomizer-N8B", self.path("randomizer-N8B")))
+        self.assertEqual(self.run_merge(), 0)
+        self.assertEqual(self.table("randomizer-N8B").by_crc, {1: 120, 2: 5, 3: 9})
+        self.assertEqual(read(self.path("randomizer-N8B", mt.KEEP_DIR, NAME)), own)
+        self.assertIn("randomizer-N8B", self.lines[0])
+        # Under a winning pack: its entries go into the pack's table (an "ours" seed's would not).
+        self.put_table("randomizer-N8B", {4: 4})
+        self.put_table(PACK, {1: 100})
+        with open(os.path.join(self.mods, mt.LIST_FILE), "w", encoding="utf-8", newline="\n") as f:
+            f.write(f"coop-mods 1\non {PACK}\non randomizer-N8B\n")
+        shutil.rmtree(self.path("randomizer-N8B", mt.KEEP_DIR))
+        os.remove(self.path("randomizer-N8B", mt.MARK))
+        self.assertEqual([n for n, _ in mt.load_order(self.mods)], ["randomizer-N8B", PACK])
+        self.assertEqual(self.run_merge(), 0)
+        self.assertEqual(self.table(PACK).by_crc, {1: 100, 4: 4})
+        # Without the note it is ours again.
+        os.remove(self.path("randomizer-N8B", mt.KEPT_MARK))
+        self.assertTrue(mt.is_ours("randomizer-N8B", self.path("randomizer-N8B")))
+
     def test_a_hand_put_seed_under_a_winning_pack_is_merged_into_it(self):
         self.put_table(PACK, {1: 100})
         self.put_table("randomizer-NAX1", {4: 4})

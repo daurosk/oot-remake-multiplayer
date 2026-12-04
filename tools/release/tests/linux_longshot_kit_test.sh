@@ -769,10 +769,17 @@ echo EF >"$D/game/mods/randomizer-EF/coop-seed.txt" && echo default >"$D/game/mo
 echo IJ >"$D/game/mods/randomizer-IJ/coop-seed.txt"
 echo '{}' >"$D/game/mods/oot-remake-randomizer/randomizer-EF.ootrr"
 echo chests >"$D/game/mods/oot-remake-randomizer/randomizer-EF.spoiler.txt"
+# (row 474: a tab seed copied from another PC, coop-rando.txt but no seed file here: kept untouched and marked)
+mkdir -p "$D/game/mods/randomizer-CP-full_open-1234" && echo CP >"$D/game/mods/randomizer-CP-full_open-1234/coop-seed.txt"
+echo full_open >"$D/game/mods/randomizer-CP-full_open-1234/coop-rando.txt" && echo 'cp chests' >"$D/game/mods/randomizer-CP-full_open-1234/spoiler.txt"
 printf 'release=v0.6.0\nurl=https://example.invalid/ootrr\nlinux=OOTRR-test-linux.tar.gz\nlinux_sha256=%s\n' "$o_sha" >"$kit/data/longshot/OOTRR.txt"
 OOT_COOP_OFFLINE=1 bash "$kit/scripts/build.sh" </dev/null >"$tmp/build-o6.txt" 2>&1; export CODE=$?
 check 'build: another OOTRR release removes the built seeds (the game makes them again), keeps the rest' \
     bash -c '[ $CODE -eq 0 ] && grep -q "seed randomizer-EF removed for OOTRR v0.6.0" "$1" && [ ! -e "$2/game/mods/randomizer-EF" ] && [ ! -e "$2/game/mods/oot-remake-randomizer/randomizer-EF.ootrr" ] && [ ! -e "$2/game/mods/oot-remake-randomizer/randomizer-EF.spoiler.txt" ] && [ -d "$2/game/mods/randomizer-half" ] && [ -d "$2/game/mods/hd/romfs" ] && [ -f "$2/game/mods/randomizer-IJ/coop-seed.txt" ]' _ "$tmp/build-o6.txt" "$D"
+check 'build (row 474): another OOTRR release keeps a copied seed without its seed file here, untouched, marked, said' \
+    bash -c 'c=$2/game/mods/randomizer-CP-full_open-1234; grep -q "seed randomizer-CP-full_open-1234 kept (made with OOTRR v0.5.0, and this PC has no seed file to make it again with v0.6.0).*type its seed CP in Mods > Randomizer" "$1" &&
+        ! grep -q "randomizer-CP.*removed" "$1" && [ "$(cat "$c/spoiler.txt")" = "cp chests" ] && [ "$(cat "$c/coop-rando.txt")" = full_open ] && [ -f "$c/coop-seed-kept.txt" ] && [ ! -s "$c/coop-seed-kept.txt" ]' _ "$tmp/build-o6.txt" "$D"
+rm -rf "$D/game/mods/randomizer-CP-full_open-1234"
 rm -rf "$D/game/mods/randomizer-IJ"
 mkdir -p "$D/game/mods/randomizer-GH" && echo GH >"$D/game/mods/randomizer-GH/coop-seed.txt"
 OOT_COOP_OFFLINE=1 bash "$kit/scripts/build.sh" </dev/null >"$tmp/build-o7.txt" 2>&1
@@ -809,6 +816,15 @@ mkdir -p "$G/tools/ootrr" "$G/romfs/System" "$G/mods/oot-remake-randomizer" "$G/
     "$G/mods/_off/$R" "$G/mods/contents/0400486024DEC000/coop-puppet/$R"
 cat >"$G/tools/ootrr/ootrr" <<'EOF'
 #!/bin/sh
+# generate <settings> <word> <seed file> --spoiler <spoiler>: "settings" = the one asked (or FAKE_GEN_SETTINGS), the
+# spoiler FAKE_GEN_SPOILER (else chests); FAKE_GEN_FAIL=1: exit 1. Each call's args into gen-args.txt beside the seed file.
+if [ "$1" = generate ]; then
+    echo "$*" >>"$(dirname "$(dirname "$4")")/gen-args.txt"
+    [ "${FAKE_GEN_FAIL:-}" = 1 ] && exit 1
+    printf '{"format": "ootrr-seed", "settings": "%s", "placements": {}}' "${FAKE_GEN_SETTINGS:-$2}" >"$4"
+    echo "${FAKE_GEN_SPOILER:-chests}" >"$6"
+    exit 0
+fi
 # build <seed file> <romfs> <load dir> <name> --host hookshot: the tables beside it, then the seed as OOTRR writes it
 ls "$4"/*/romfs/System/Resource/ | grep rsizetable >"$4/../staged.txt"
 cat "$4"/*/romfs/System/Resource/*.rsizetable.zs >>"$4/../staged.txt"
@@ -830,13 +846,63 @@ check 'build: a seed older than the puppet pack is built again beside the pack'"
         grep -qx pack "$2/mods/oot-remake-randomizer/staged.txt" && ! grep -q off "$2/mods/oot-remake-randomizer/staged.txt" &&
         [ -f "$2/mods/randomizer-AB/coop-rando.txt" ] &&
         [ "$(cat "$2/mods/randomizer-AB/spoiler.txt")" = chests ] && [ "$(cat "$2/mods/randomizer-AB/settings.txt")" = OOTRR1-XZLA ] && [ ! -e "$2/mods/oot-remake-randomizer/_seed-build" ]' _ "$tmp/build-r1.txt" "$G"
-check 'build: a seed older than the pack that cannot be built again (no seed file kept) is removed, said once' \
-    bash -c 'grep -q "seed randomizer-CD removed" "$1" && [ ! -e "$2/mods/randomizer-CD" ]' _ "$tmp/build-r1.txt" "$G"
+check 'build (row 474): a seed older than the pack that cannot be built again (no seed file, no settings string) is kept, marked, said once' \
+    bash -c '[ "$(grep -c "seed randomizer-CD kept as it is (it could not be built again here for the new puppet pack: no settings string in it). To play it alone: Mods > Randomizer on, type its seed CD with the same Settings" "$1")" = 1 ] &&
+        ! grep -q "randomizer-CD removed" "$1" && [ "$(cat "$2/mods/randomizer-CD/romfs/System/Resource/T.rsizetable.zs")" = old ] && [ -f "$2/mods/randomizer-CD/coop-seed-kept.txt" ] && [ ! -s "$2/mods/randomizer-CD/coop-seed-kept.txt" ] &&
+        [ ! -e "$2/mods/oot-remake-randomizer/gen-args.txt" ]' _ "$tmp/build-r1.txt" "$G"
 check 'build: a hand-put seed older than the pack stays as it is' \
     bash -c '[ "$(cat "$2/mods/randomizer-KL/romfs/System/Resource/T.rsizetable.zs")" = hand ] && ! grep -q "randomizer-KL" "$1"' _ "$tmp/build-r1.txt" "$G"
 rm -rf "$G/mods/randomizer-KL"
 bash "$kit/scripts/build.sh" </dev/null >"$tmp/build-r2.txt" 2>&1
-check 'build: the next start leaves the rebuilt seed alone' bash -c '! grep -q "randomizer: seed" "$1"' _ "$tmp/build-r2.txt"
+check 'build: the next start leaves the rebuilt seed (and a kept one with an empty note) alone' bash -c '! grep -q "randomizer: seed" "$1"' _ "$tmp/build-r2.txt"
+# (row 474) start.sh's merge fills the empty kept note (lib.sh fill_kept_seed_notes); filled, the seed stays alone
+KIT=$kit bash -c '. "$KIT/scripts/lib.sh"; fill_kept_seed_notes'
+check 'build (row 474): the merge fills an empty kept note with the tables it is kept beside' \
+    grep -q '^contents/0400486024DEC000/coop-puppet/romfs/System/Resource/T.rsizetable.zs [0-9a-f]\{64\}$' "$G/mods/randomizer-CD/coop-seed-kept.txt"
+echo 'tables of another PC' >"$G/mods/randomizer-CD/coop-seed-tables.txt"
+bash "$kit/scripts/build.sh" </dev/null >"$tmp/build-r2b.txt" 2>&1
+check 'build (row 474): a filled kept note equal to the tables -> not tried again (it wins over a copied coop-seed-tables.txt)' bash -c '! grep -q "randomizer: seed" "$1"' _ "$tmp/build-r2b.txt"
+rm -rf "$G/mods/randomizer-CD"
+# Row 474: a host's tab seed copied by hand (coop-rando.txt, settings.txt, spoiler.txt, no seed file here): made from
+# its settings string + word into the stage, used only when proven the same world, else kept byte-identical.
+N=randomizer-N8B-full_open-e0f7
+put_copy() {
+    rm -rf "${G:?}/mods/$N" "$G/mods/oot-remake-randomizer/$N.ootrr" "$G/mods/oot-remake-randomizer/$N.spoiler.txt" "$G/mods/oot-remake-randomizer/gen-args.txt"
+    mkdir -p "$G/mods/$N/$R" && echo old >"$G/mods/$N/$R/T.rsizetable.zs" && echo N8BDPA24 >"$G/mods/$N/coop-seed.txt"
+    echo full_open >"$G/mods/$N/coop-rando.txt" && echo chests >"$G/mods/$N/spoiler.txt" && echo OOTRR1-FULLOPEN >"$G/mods/$N/settings.txt"
+    echo "tables of the host's PC" >"$G/mods/$N/coop-seed-tables.txt"
+    touch -d '1 hour ago' "$G/mods/$N/$R/T.rsizetable.zs"
+}
+copy_state() { (cd "$G/mods/$N" && find . -type f ! -name coop-seed-kept.txt -exec sha256sum {} + | LC_ALL=C sort); }
+put_copy
+bash "$kit/scripts/build.sh" </dev/null >"$tmp/build-c1.txt" 2>&1; export CODE=$?
+check 'build (row 474): a copied seed without its seed file is made from settings.txt + word, proven, built' \
+    bash -c 'c=$2/mods/$3; k=$2/mods/oot-remake-randomizer; [ $CODE -eq 0 ] && grep -q "seed $3 built again" "$1" && [ "$(cat "$c/romfs/System/Resource/T.rsizetable.zs")" = new ] &&
+        [ "$(cat "$k/gen-args.txt")" = "generate OOTRR1-FULLOPEN N8BDPA24 $k/_seed-build/$3.ootrr --spoiler $k/_seed-build/$3.spoiler.txt" ] &&
+        [ -f "$k/$3.ootrr" ] && [ "$(cat "$k/$3.spoiler.txt")" = chests ] && [ "$(cat "$c/spoiler.txt")" = chests ] && [ "$(cat "$c/settings.txt")" = OOTRR1-FULLOPEN ] &&
+        [ "$(cat "$c/coop-rando.txt")" = full_open ] && [ ! -e "$c/coop-seed-kept.txt" ] && [ ! -e "$k/_seed-old" ] && [ ! -e "$k/_seed-build" ] &&
+        grep -q "^contents/0400486024DEC000/coop-puppet/romfs/System/Resource/T.rsizetable.zs [0-9a-f]\{64\}$" "$c/coop-seed-tables.txt"' _ "$tmp/build-c1.txt" "$G" "$N"
+bash "$kit/scripts/build.sh" </dev/null >"$tmp/build-c1b.txt" 2>&1
+check 'build (row 474): the next start leaves the seed built from the copy alone' bash -c '! grep -q "randomizer: seed" "$1"' _ "$tmp/build-c1b.txt"
+kept_case() {  # kept_case "what" "why" [VAR=value] [-nosettings|-nospoiler]
+    local what=$1 why=$2 before; shift 2
+    put_copy
+    for a in "$@"; do case $a in -nosettings) rm -f "$G/mods/$N/settings.txt" ;; -nospoiler) rm -f "$G/mods/$N/spoiler.txt" ;; esac; done
+    before=$(copy_state)
+    env "${@/#-*/X474=}" bash "$kit/scripts/build.sh" </dev/null >"$tmp/build-k.txt" 2>&1
+    export BEFORE=$before AFTER=$(copy_state)
+    check "build (row 474): $what -> kept byte-identical, marked, no seed file left" \
+        bash -c '[ "$BEFORE" = "$AFTER" ] && [ -f "$2/mods/$3/coop-seed-kept.txt" ] && [ ! -s "$2/mods/$3/coop-seed-kept.txt" ] &&
+            [ "$(grep -c "seed $3 kept as it is (it could not be built again here for the new puppet pack: $4). To play it alone: Mods > Randomizer on, type its seed N8BDPA24 with the same Settings" "$1")" = 1 ] &&
+            ! grep -q removed "$1" && [ ! -e "$2/mods/oot-remake-randomizer/$3.ootrr" ]' _ "$tmp/build-k.txt" "$G" "$N" "$why"
+}
+kept_case 'the generate gives another spoiler log' 'not the same seed here' FAKE_GEN_SPOILER=other
+kept_case 'the generate gives another settings string' 'not the same seed here' FAKE_GEN_SETTINGS=OOTRR1-OTHER
+kept_case 'the generate fails' 'OOTRR could not make it' FAKE_GEN_FAIL=1
+kept_case 'no settings.txt' 'no settings string in it' -nosettings
+check 'build (row 474): no settings string -> no generate by name' bash -c '[ ! -e "$1/mods/oot-remake-randomizer/gen-args.txt" ]' _ "$G"
+kept_case 'no spoiler.txt' 'no spoiler log in it' -nospoiler
+rm -rf "${G:?}/mods/$N"
 # (player report 210: by content, not by date) the seed keeps what it was built beside; the pack's table written again
 # with the same bytes (newer date) builds nothing, the table changed with an older date (a pack put back) builds it again.
 check 'build: a seed built again keeps its tables by content (coop-seed-tables.txt)' \

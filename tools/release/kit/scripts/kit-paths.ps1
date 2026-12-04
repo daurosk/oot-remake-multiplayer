@@ -2896,15 +2896,23 @@ function Get-KitOtherSizeTables([string]$ModsDir) {
 # "Seeds made with older versions will not build"). So every built seed (mods\randomizer-*\coop-seed.txt) and its
 # seed file go: the game makes each one again with the new OOTRR at its next start (about a minute), so every player
 # of the same kit plays the same world. Only seeds the game built (coop-rando.txt): a seed folder put in by hand (built
-# with another OOTRR, or made on OOTRR's page, and copied to every player) is the player's, kept as it is. Run while the
-# game is closed (the module step). The lines to show.
-function Remove-KitRandoSeeds([string]$ExeDir, [string]$Release) {
+# with another OOTRR, or made on OOTRR's page, and copied to every player) is the player's, kept as it is. Row 474: and
+# only seeds this PC can make again, its seed file in the control folder (<control>\<seed folder>.ootrr, which every
+# build of the game writes): a tab-built seed copied from another PC has none, so it is kept untouched, marked
+# (coop-seed-kept.txt, Get-KitStaleRandoSeeds) and said, never removed with a "makes it again" line that is false here.
+# Run while the game is closed (the module step). The lines to show.
+function Remove-KitRandoSeeds([string]$ExeDir, [string]$Release, [string]$Was = '') {
     $lines = @()
     $mods = Join-Path $ExeDir 'mods'
     $control = Join-Path $mods 'oot-remake-randomizer'
     foreach ($d in @(Get-ChildItem -LiteralPath $mods -Directory -Filter 'randomizer-*' -ErrorAction SilentlyContinue)) {
         if (-not (Test-Path -LiteralPath (Join-Path $d.FullName 'coop-seed.txt'))) { continue }
         if (-not (Test-Path -LiteralPath (Join-Path $d.FullName 'coop-rando.txt'))) { continue }   # (put in by hand)
+        if (-not (Test-Path -LiteralPath (Join-Path $control "$($d.Name).ootrr"))) {
+            Set-KitSeedKeptMark $d.FullName
+            $lines += "randomizer: seed $($d.Name) kept (made with OOTRR $(if ($Was) { $Was } else { 'of before' }), and this PC has no seed file to make it again with $Release): it may not match the other players' any more; ask the host for the seed made with the new OOTRR, or type its seed $(Get-KitSeedWord $d.FullName) in Mods > Randomizer."
+            continue
+        }
         Remove-Item -LiteralPath $d.FullName -Recurse -Force -ErrorAction SilentlyContinue
         Remove-Item -LiteralPath (Join-Path $control "$($d.Name).ootrr") -Force -ErrorAction SilentlyContinue
         Remove-Item -LiteralPath (Join-Path $control "$($d.Name).spoiler.txt") -Force -ErrorAction SilentlyContinue
@@ -2922,6 +2930,11 @@ function Remove-KitRandoSeeds([string]$ExeDir, [string]$Release) {
 # (Get-KitSeedTablesText): it is stale only when one of those tables changed (player report 210: a size table merged
 # again with the same entries, or a pack put back with an older date, made every start after a mod change a module
 # step). A seed without that file (the game built it) keeps the date rule.
+# Row 474: a seed the kit KEPT (coop-seed-kept.txt, Update-KitRandoSeeds / Remove-KitRandoSeeds: it could not be built
+# again here, e.g. a host's tab seed copied by hand) is tried again only when the tables it was kept beside change: an
+# empty note (kept this start, filled after the size-table merge by Complete-KitSeedKeptNotes) is not stale, a filled
+# one is stale only when it differs from Get-KitSeedTablesText. That note wins over coop-seed-tables.txt (a copy may
+# carry the other PC's).
 function Get-KitStaleRandoSeeds([string]$ExeDir) {
     $mods = Join-Path $ExeDir 'mods'
     $others = @(Get-KitOtherSizeTables $mods)
@@ -2932,6 +2945,14 @@ function Get-KitStaleRandoSeeds([string]$ExeDir) {
     foreach ($d in @(Get-ChildItem -LiteralPath $mods -Directory -Filter 'randomizer-*' -ErrorAction SilentlyContinue)) {
         if (-not (Test-Path -LiteralPath (Join-Path $d.FullName 'coop-seed.txt'))) { continue }
         if (-not (Test-Path -LiteralPath (Join-Path $d.FullName 'coop-rando.txt'))) { continue }   # (put in by hand)
+        $kept = Join-Path $d.FullName $script:KitSeedKeptFile
+        if (Test-Path -LiteralPath $kept) {
+            $note = [System.IO.File]::ReadAllText($kept)
+            if ($note.Length -eq 0) { continue }   # (kept this start: not stale until the merge fills the note)
+            if ($null -eq $tables) { $tables = Get-KitSeedTablesText $mods }
+            if ($note -cne $tables) { $stale += $d.Name }
+            continue
+        }
         $was = Join-Path $d.FullName 'coop-seed-tables.txt'
         if (Test-Path -LiteralPath $was) {
             if ($null -eq $tables) { $tables = Get-KitSeedTablesText $mods }
@@ -2957,10 +2978,61 @@ function Get-KitSeedTablesText([string]$ModsDir) {
     return (($rows -join "`n") + "`n")
 }
 
+# Row 474: the note in a seed folder the kit kept as it is (it could not build it again here). merge_tables.py reads it
+# too (is_ours false: a kept seed is merged like a mod put in by hand). Written EMPTY where it is kept; filled with
+# Get-KitSeedTablesText after the size-table merge (Complete-KitSeedKeptNotes), so it holds the tables as merged.
+$script:KitSeedKeptFile = 'coop-seed-kept.txt'
+
+function Set-KitSeedKeptMark([string]$SeedDir) {
+    try { [System.IO.File]::WriteAllText((Join-Path $SeedDir $script:KitSeedKeptFile), '') } catch { }
+}
+
+# The seed's word (its coop-seed.txt line), for the lines the player reads.
+function Get-KitSeedWord([string]$SeedDir) {
+    $w = @(Get-Content -LiteralPath (Join-Path $SeedDir 'coop-seed.txt') -TotalCount 1 -ErrorAction SilentlyContinue)
+    if ($w -and $w[0].Trim()) { return $w[0].Trim() }
+    return (Split-Path -Leaf $SeedDir)
+}
+
+# After a size-table merge that ran: every EMPTY kept note gets the tables it is now kept beside, so the next start
+# does not try it again until one of them changes. With original_game on (no merge) or no Python the note stays empty:
+# that seed stays kept and is never tried again (accepted, design-fix-474 review note), never removed.
+function Complete-KitSeedKeptNotes([string]$ModsDir) {
+    $tables = $null
+    foreach ($d in @(Get-ChildItem -LiteralPath $ModsDir -Directory -Filter 'randomizer-*' -ErrorAction SilentlyContinue)) {
+        $kept = Join-Path $d.FullName $script:KitSeedKeptFile
+        if (-not (Test-Path -LiteralPath $kept) -or (Get-Item -LiteralPath $kept).Length -ne 0) { continue }
+        if ($null -eq $tables) { $tables = Get-KitSeedTablesText $ModsDir }
+        try { [System.IO.File]::WriteAllText($kept, $tables) } catch { }
+    }
+}
+
+# The top-level "settings" value of an OOTRR seed file (coop_rando.cpp SeedSettings), or ''.
+function Get-KitSeedFileSettings([string]$SeedFile) {
+    try { $text = [System.IO.File]::ReadAllText($SeedFile) } catch { return '' }
+    $m = [regex]::Match($text, '"settings"\s*:\s*"([^"]*)"')
+    if ($m.Success) { return $m.Groups[1].Value }
+    return ''
+}
+
+# The seed's OOTRR1- string, the first line of its settings.txt when that is one (coop_rando.cpp IsSettingsString), or ''.
+function Get-KitSeedSettingsString([string]$SeedDir) {
+    $l = @(Get-Content -LiteralPath (Join-Path $SeedDir 'settings.txt') -TotalCount 1 -ErrorAction SilentlyContinue)
+    if (-not $l) { return '' }
+    $s = $l[0].Trim()
+    if ($s.Length -gt 5 -and $s.Length -le 30000 -and $s -cmatch '^OOTRR[A-Za-z0-9_-]+$') { return $s }
+    return ''
+}
+
 # Builds the stale seeds again with the kit's OOTRR (a few seconds each), beside every other mod's size table, from
-# the seed file the game kept (mods\oot-remake-randomizer\<seed folder>.ootrr): host and guest seeds alike. A seed
-# that cannot be built again is removed (the game builds it at its next start and asks for a restart), never left to
-# abort the game. The lines to show.
+# the seed file the game kept (mods\oot-remake-randomizer\<seed folder>.ootrr): host and guest seeds alike.
+# Row 474 (a host's tab seed copied by hand onto another PC was removed at every start with a false "the game builds it"
+# line): coop-rando.txt alone does not mean this PC can build it again. Without the seed file here, it is made first
+# from the seed's own settings.txt OOTRR1- string and seed word (coop_rando GenerateArgs) into the stage, and used only
+# when it is PROVEN the same world: its "settings" value equals settings.txt's line AND its spoiler log is
+# byte-identical to the folder's spoiler.txt. The old folder is swapped out safely (renamed aside, put back on any
+# failure). A seed that cannot be built again here is KEPT untouched, never removed: marked (Set-KitSeedKeptMark;
+# merge_tables.py then merges it like a hand-put mod, so it cannot abort the game) and said. The lines to show.
 function Update-KitRandoSeeds([string]$ExeDir, [string]$Ootrr = '') {
     $lines = @()
     $mods = Join-Path $ExeDir 'mods'
@@ -2972,37 +3044,88 @@ function Update-KitRandoSeeds([string]$ExeDir, [string]$Ootrr = '') {
         $seedDir = Join-Path $mods $name
         $seedFile = Join-Path $control "$name.ootrr"
         $stage = Join-Path $control '_seed-build'
+        $old = Join-Path $control '_seed-old'
+        $hadFile = Test-Path -LiteralPath $seedFile
         $ok = $false
-        if ((Test-Path -LiteralPath $ootrr) -and $romfs -and (Test-Path -LiteralPath $seedFile)) {
+        $why = ''
+        if (-not (Test-Path -LiteralPath $ootrr)) { $why = 'no OOTRR here' }
+        elseif (-not $romfs) { $why = 'no game files here' }
+        else {
           try {
             if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
-            $n = 0
-            foreach ($t in @(Get-KitOtherSizeTables $mods)) {
-                $to = Join-Path $stage "$n\romfs\System\Resource"
-                New-Item -ItemType Directory -Force -Path $to | Out-Null
-                Copy-Item -LiteralPath $t.FullName -Destination (Join-Path $to $t.Name)
-                $n++
-            }
+            New-Item -ItemType Directory -Force -Path $stage | Out-Null
             $ErrorActionPreference = 'Continue'
-            & $ootrr build $seedFile $romfs $stage $name --host hookshot *> (Join-Path $control 'last-build.txt')
-            $code = $LASTEXITCODE
-            $ErrorActionPreference = 'Stop'
-            $built = Join-Path $stage $name
-            if ($code -eq 0 -and (Test-Path -LiteralPath (Join-Path $built 'coop-seed.txt'))) {
-                # The game's own files in the seed, which OOTRR's build does not write: the preset, and the spoiler
-                # log and settings string the players share (the same seed file, so the same seed).
-                foreach ($keep in @('coop-rando.txt', 'spoiler.txt', 'settings.txt')) {
-                    $from = Join-Path $seedDir $keep
-                    if (Test-Path -LiteralPath $from) { Copy-Item -LiteralPath $from -Destination (Join-Path $built $keep) }
+            if (-not $hadFile) {
+                # (the same world first: generated into the stage, never into the control folder)
+                $settings = Get-KitSeedSettingsString $seedDir
+                $spoiler = Join-Path $seedDir 'spoiler.txt'
+                if (-not $settings) { $why = 'no settings string in it' }
+                elseif (-not (Test-Path -LiteralPath $spoiler)) { $why = 'no spoiler log in it' }
+                else {
+                    $genFile = Join-Path $stage "$name.ootrr"
+                    $genSpoiler = Join-Path $stage "$name.spoiler.txt"
+                    & $ootrr generate $settings (Get-KitSeedWord $seedDir) $genFile --spoiler $genSpoiler *> (Join-Path $control 'last-build.txt')
+                    $code = $LASTEXITCODE
+                    if ($code -ne 0 -or -not (Test-Path -LiteralPath $genFile) -or -not (Test-Path -LiteralPath $genSpoiler)) { $why = 'OOTRR could not make it' }
+                    elseif ((Get-KitSeedFileSettings $genFile) -cne $settings -or
+                            (Get-FileHash -LiteralPath $genSpoiler -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $spoiler -Algorithm SHA256).Hash) {
+                        $why = 'not the same seed here'
+                    } else {
+                        New-Item -ItemType Directory -Force -Path $control | Out-Null
+                        Move-Item -LiteralPath $genFile -Destination $seedFile -Force
+                        Move-Item -LiteralPath $genSpoiler -Destination (Join-Path $control "$name.spoiler.txt") -Force
+                    }
                 }
-                Remove-Item -LiteralPath $seedDir -Recurse -Force
-                Move-Item -LiteralPath $built -Destination $seedDir
-                # (what it was built beside, by content: Get-KitStaleRandoSeeds compares it at the next start)
-                [System.IO.File]::WriteAllText((Join-Path $seedDir 'coop-seed-tables.txt'), (Get-KitSeedTablesText $mods))
-                $ok = $true
+            }
+            if (-not $why) {
+                $n = 0
+                foreach ($t in @(Get-KitOtherSizeTables $mods)) {
+                    $to = Join-Path $stage "$n\romfs\System\Resource"
+                    New-Item -ItemType Directory -Force -Path $to | Out-Null
+                    Copy-Item -LiteralPath $t.FullName -Destination (Join-Path $to $t.Name)
+                    $n++
+                }
+                & $ootrr build $seedFile $romfs $stage $name --host hookshot *> (Join-Path $control 'last-build.txt')
+                $code = $LASTEXITCODE
+                $built = Join-Path $stage $name
+                if ($code -eq 0 -and (Test-Path -LiteralPath (Join-Path $built 'coop-seed.txt'))) {
+                    $ErrorActionPreference = 'Stop'
+                    # The game's own files in the seed, which OOTRR's build does not write: the preset, and the spoiler
+                    # log and settings string the players share. A seed made here just now takes them from that
+                    # generate (proven the same as the folder's); one with its seed file already here keeps its own.
+                    $keeps = if ($hadFile) { @('coop-rando.txt', 'spoiler.txt', 'settings.txt') } else { @('coop-rando.txt') }
+                    foreach ($keep in $keeps) {
+                        $from = Join-Path $seedDir $keep
+                        if (Test-Path -LiteralPath $from) { Copy-Item -LiteralPath $from -Destination (Join-Path $built $keep) }
+                    }
+                    if (-not $hadFile) {
+                        Copy-Item -LiteralPath (Join-Path $control "$name.spoiler.txt") -Destination (Join-Path $built 'spoiler.txt')
+                        [System.IO.File]::WriteAllText((Join-Path $built 'settings.txt'), (Get-KitSeedFileSettings $seedFile) + "`n")
+                    }
+                    # (what it was built beside, by content: Get-KitStaleRandoSeeds compares it at the next start)
+                    [System.IO.File]::WriteAllText((Join-Path $built 'coop-seed-tables.txt'), (Get-KitSeedTablesText $mods))
+                    # Swapped safely (row 474 case C: the old folder was removed before the move, a failed move lost
+                    # both): the old one aside, the new one in, the old one gone; any failure puts the old one back.
+                    # Directory.Move is one rename (all or nothing): Windows PowerShell's Move-Item moves a folder
+                    # file by file and leaves it split when one file is held.
+                    if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force }
+                    [System.IO.Directory]::Move($seedDir, $old)
+                    $in = $false
+                    try { [System.IO.Directory]::Move($built, $seedDir); $in = $true } catch { $in = Move-KitFolder $built $seedDir }
+                    if ($in) {
+                        Remove-Item -LiteralPath $old -Recurse -Force -ErrorAction SilentlyContinue
+                        $ok = $true
+                    } else {
+                        if (Test-Path -LiteralPath $seedDir) { Remove-Item -LiteralPath $seedDir -Recurse -Force -ErrorAction SilentlyContinue }
+                        [System.IO.Directory]::Move($old, $seedDir)
+                        $why = 'it could not be put in place'
+                    }
+                } else { $why = 'OOTRR could not build it' }
             }
           } catch {
-            $ok = $false   # (a copy or move that failed: removed below, as when it cannot be built)
+            $why = 'it could not be put in place'
+            # (the old folder back if it was moved aside and nothing took its place)
+            if (-not (Test-Path -LiteralPath $seedDir) -and (Test-Path -LiteralPath $old)) { try { [System.IO.Directory]::Move($old, $seedDir) } catch { } }
           } finally {
             $ErrorActionPreference = 'Stop'
             if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
@@ -3010,8 +3133,10 @@ function Update-KitRandoSeeds([string]$ExeDir, [string]$Ootrr = '') {
         }
         if ($ok) { $lines += "randomizer: seed $name built again for the new puppet pack" }
         else {
-            if (Test-Path -LiteralPath $seedDir) { Remove-Item -LiteralPath $seedDir -Recurse -Force }
-            $lines += "randomizer: seed $name removed (could not build it again for the new puppet pack): the game builds it at its next start"
+            if (-not $why) { $why = 'it could not be built' }
+            Set-KitSeedKeptMark $seedDir
+            $w = Get-KitSeedWord $seedDir
+            $lines += "randomizer: seed $name kept as it is (it could not be built again here for the new puppet pack: $why). To play it alone: Mods > Randomizer on, type its seed $w with the same Settings. With others: the host turns Mods > Randomizer on with this seed and everyone joins."
         }
     }
     return $lines
@@ -3571,6 +3696,9 @@ function Invoke-KitSizeTableMerge([string]$Kit, [string]$ExeDir, [string]$Python
         $out = @(& $python @pyArgs 2>&1 | ForEach-Object { "$_" })
         # Python died before main() (an import error, a Traceback) without saying either of its own lines: unchecked.
         if ($LASTEXITCODE -ne 0 -and -not ($out | Where-Object { $_ -match '^\s*(Size tables|Menus):' })) { $failed = $true }
+        # (row 474: the seeds kept this start get the tables as merged now; see Complete-KitSeedKeptNotes for when a
+        # note stays empty)
+        if (-not $failed) { Complete-KitSeedKeptNotes $mods }
     } catch { $out = @("Size tables: not merged ($($_.Exception.Message))."); $failed = $true }
     $ErrorActionPreference = $before
     if ($failed) {

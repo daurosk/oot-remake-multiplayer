@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <utility>
 
@@ -34,6 +35,13 @@ std::atomic<bool> g_world_runs{false};     // WorldRuns
 std::atomic<MenuKind> g_runs_kind{MenuKind::kNone};   // the menu kind Follow last saw (OurInputOff)
 std::atomic<bool> g_menu_up{false};        // OnScreen's menu_up last time (state `menu_up`, for the test)
 std::atomic<std::uint64_t> g_last_us{0};   // the last OnScreen (steady clock): WorldRuns only while it is Fresh
+// Row 462 (design-fix-462b): OnScreen's turn. Patch 0030 calls hos_coop_game_screen for every menu screen's update, on
+// several of the game's worker threads at once; every plain global below is read and written only by the thread that
+// has the turn. Taken with try_to_lock (a second caller skips, never waits: our game calls inside a turn take the
+// game's own locks); a call nested on the same thread skips before the mutex is touched.
+std::mutex g_turn_mutex;
+thread_local bool t_in_turn = false;
+std::atomic<bool> g_skip_said{false};      // the skip's line, once a process
 bool g_let_go = false;                     // a menu hold let go since the menu last came up (the game's thread)
 bool g_was_up = false;
 std::uint64_t g_last_menu_us = 0;          // the last update with a menu kind in front (PostGamePause's tail, InTail)
@@ -386,7 +394,31 @@ bool TestRelease(const std::string& index) {
     return true;
 }
 
-void OnScreen(void* ctx, MenuKind menu) noexcept {
+void OnScreen(void* ctx, MenuKind (*kind_now)()) noexcept {
+    if (t_in_turn) return;   // (nested on this thread, from one of our game calls: the turn is already ours)
+    std::unique_lock turn(g_turn_mutex, std::try_to_lock);
+    if (!turn.owns_lock()) {
+        if (!g_skip_said.exchange(true)) {
+            try {
+                Log("coop: pause world: a screen update came on another thread at the same time: skipped (one at a "
+                    "time; said once)");
+            } catch (...) {
+            }
+        }
+        return;
+    }
+    struct InTurn {
+        InTurn() { t_in_turn = true; }
+        ~InTurn() { t_in_turn = false; }
+        InTurn(const InTurn&) = delete;
+        InTurn& operator=(const InTurn&) = delete;
+    } in_turn;
+    MenuKind menu = MenuKind::kNone;
+    try {
+        menu = kind_now != nullptr ? kind_now() : MenuKind::kNone;   // (asked inside the turn: applied in read order)
+    } catch (...) {
+        menu = MenuKind::kNone;
+    }
     const bool menu_up = menu != MenuKind::kNone;
     try {
         if (g_release.load(std::memory_order_relaxed) >= 0) {

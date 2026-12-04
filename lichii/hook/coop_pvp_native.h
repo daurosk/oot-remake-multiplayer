@@ -164,8 +164,8 @@ inline std::optional<proto::PvpSource> StrikeSource(const RecordFrom& r, std::ui
 // - 1 s now. It is the rewind bound of Valve's Source engine lag compensation (sv_maxunlag, default 1.0 s,
 //   "Source Multiplayer Networking", developer.valvesoftware.com), the long-standing bound that a shooter's
 //   view is honoured up to and no further. Ours: both games at 400 ms ping is 400 + 100 + 400 = 900 ms, plus
-//   100 ms for jitter and a frame on each side. Heroes of Time trusts the attacker with no time bound at all
-//   (reports/hot-pvp-study.md, gap 9); we keep one so a strike held back by a stalled game or a replay from
+//   100 ms for jitter and a frame on each side. We keep a time bound so a strike held back by a stalled game
+//   or a replay from
 //   seconds ago is still refused (a bound against abuse, not a lag tax). The rings below keep places for
 //   longer than this, so a strike near the bound still finds where both players were.
 inline constexpr std::uint64_t kStrikeLateUs = 1'000'000;
@@ -598,9 +598,8 @@ inline std::optional<proto::PvpOutcome> Refusal(const proto::PvpStrike& s, const
         }
         case proto::PvpSource::other:
             // Din's Fire: the attacker cast one (CastWatch). Its dome's size is not read from the game, so no
-            // reach is guessed: the hit place on our body and the attacker's place above are the checks (as
-            // Heroes of Time, which checks no reach). Without a cast: the body's own reach, as a sword without a
-            // Range (older games never send `other`).
+            // reach is guessed: the hit place on our body and the attacker's place above are the checks.
+            // Without a cast: the body's own reach, as a sword without a Range (older games never send `other`).
             if (v.attacker_cast) break;
             [[fallthrough]];
         case proto::PvpSource::sword:

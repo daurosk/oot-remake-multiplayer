@@ -281,7 +281,7 @@ inline HeldBy HeldOf(const GameHeld& g, std::uint32_t copy_id) {
     return g.id == copy_id && copy_id != held::kNoId ? HeldBy::this_copy : HeldBy::other;
 }
 
-// lift-hot-model (Heroes of Time: a replica leaves a puppet's hands only by the game's own drop, its door D3b): the
+// lift-hot-model (a replica leaves a puppet's hands only by the game's own drop): the
 // game lets go of a copy only by its own drop, never by our moving the copy out of its hands (rc17n-q: placed again,
 // parked or deleted while our Link's Lifter still held it; the game's Lifter kept a link to a copy that was gone or
 // elsewhere). main+0x2e50d00 (Lifter*, bool drop), dump/main.plain: in state 2 (the pick-up) with its held link alive
@@ -764,7 +764,7 @@ inline bool NearestCopy(const Vec3& drawn, const std::vector<Vec3>& others, cons
     return true;
 }
 
-// lift-hot-model (Heroes of Time numbers each claim on a carried thing): a message names the same lift as ours, or one
+// lift-hot-model (each claim on a carried thing is numbered): a message names the same lift as ours, or one
 // of them is not numbered (0: a game before the number; it matches any, as before).
 inline bool SameLift(std::uint16_t message, std::uint16_t ours) { return message == 0 || ours == 0 || message == ours; }
 

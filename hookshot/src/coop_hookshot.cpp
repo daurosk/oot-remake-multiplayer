@@ -4937,7 +4937,8 @@ COOP_HOOKSHOT_EXPORT void hos_coop_game_screen(void* ctx, uint64_t screen) noexc
     CoopExportGuard::Guard(site, [&] {
         if (g_on) {
             CoopPauseTab::OnScreen(ctx, screen);
-            {
+            // Row 462: the kind is worked out inside CoopPauseWorld::OnScreen's turn (one thread at a time).
+            CoopPauseWorld::OnScreen(ctx, +[]() -> CoopPauseWorld::MenuKind {
                 // (row 299: the host's "World runs in menus" lets the menu's holds go; a test's `menu hold release N`)
                 // The quick-switch item menu counts as a menu in front too, as PLAYER_STATUS's in_menu does
                 // (coop_hook.cpp): should it take one of the menu's holds, our Link's input is held off under it and
@@ -4951,11 +4952,11 @@ COOP_HOOKSHOT_EXPORT void hos_coop_game_screen(void* ctx, uint64_t screen) noexc
                 const bool ocarina = menu_state && menu_state->screens_known &&
                                      CoopPauseWorld::OcarinaOpen(menu_state->screens.data(), menu_state->screen_count);
                 const bool menu = (menu_state && menu_state->menu_open) || CoopPauseTab::GameMenuUp();
-                CoopPauseWorld::OnScreen(ctx, quick     ? CoopPauseWorld::MenuKind::kQuick
-                                              : ocarina ? CoopPauseWorld::MenuKind::kOcarina
-                                              : menu    ? CoopPauseWorld::MenuKind::kMenu
-                                                        : CoopPauseWorld::MenuKind::kNone);
-            }
+                return quick     ? CoopPauseWorld::MenuKind::kQuick
+                       : ocarina ? CoopPauseWorld::MenuKind::kOcarina
+                       : menu    ? CoopPauseWorld::MenuKind::kMenu
+                                 : CoopPauseWorld::MenuKind::kNone;
+            });
             try {
                 // (not while our Multiplayer page is in front: the screen behind it is not the player's, and a mod's
                 // choose_focused would press the game's button under our page)

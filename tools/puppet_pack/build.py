@@ -1529,7 +1529,7 @@ def attention_paths(actor):
 # Spine_2 + 0.75, LockOnCameraLookPos Root + 1.0); the player's own (Player_<Age> -> Player -> BattleTargetBase) names
 # none, so on a `_Pvp` copy the lock-on cursor, Navi and the lock-on camera's look point sat at its feet. Each `_Pvp`
 # copy gets its own calculator: the player's, plus Navi and the next-attention cursor over Skl_Root (a bone the
-# player's own calculator names, so every Character Select skeleton has it) at Heroes of Time's player-tuned heights
+# player's own calculator names, so every Character Select skeleton has it) at player-tuned heights
 # (1.5 / 2.25 were too high), and the lock-on camera (and bow lock-on) looking at the player's own AttackPos (Root +
 # 0.8 child / 1.2 adult: the chest point the game itself aims at on Link).
 PVP_POS_BONE = "Skl_Root"

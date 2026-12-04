@@ -936,7 +936,7 @@ TEST_CASE("pvp native: gap 11: a zero-life kind (a nut's, the boomerang's stun) 
     REQUIRE(d);
     CHECK(d->result.outcome == proto::PvpOutcome::taken);
     CHECK(d->take == 0);
-    CHECK(d->replay);  // the impact plays, nothing falls (Heroes of Time's floor too)
+    CHECK(d->replay);  // the impact plays, nothing falls
 }
 
 TEST_CASE("pvp native: gap 7: a _Pvp copy's Life step takes the hit, never the death, and heals back") {

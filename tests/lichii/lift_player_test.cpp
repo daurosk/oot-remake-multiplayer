@@ -1023,7 +1023,7 @@ TEST_CASE("lift player: round 8, every skip of a copy our Link's lift is on is s
     }
 }
 
-// lift-hot-model: Heroes of Time's carried-thing model, our player lift. Each lift has a number; a stale answer or
+// lift-hot-model: the carried-thing model of our player lift. Each lift has a number; a stale answer or
 // place of an older lift never ends the next one; the game lets go of a held copy by its own drop.
 TEST_CASE("lift-hot-model: a late 'freed' of the last lift does not end the next one") {
     Lifter lifter = Lifting();

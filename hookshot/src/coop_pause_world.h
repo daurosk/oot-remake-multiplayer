@@ -256,8 +256,10 @@ std::string StateJson();
 bool TestRelease(const std::string& index);
 // Every menu screen's update (hos_coop_game_screen), the game's thread: a pending test release, and, while the host's
 // "World runs in menus" is in force, the menu's own holds let go, then the picture (BackdropPlan) follows WorldRuns.
-// `menu`: which game menu is in front (row 199's test, and the quick-switch item menu), kNone when none.
-void OnScreen(void* ctx, MenuKind menu) noexcept;
+// `kind_now`: which game menu is in front (row 199's test, and the quick-switch item menu), kNone when none; asked
+// inside the turn. Row 462: one turn at a time (the calls come on several of the game's threads at once): a call while
+// another thread has the turn, or nested in one on the same thread, skips (the next screen update is the retry).
+void OnScreen(void* ctx, MenuKind (*kind_now)()) noexcept;
 // A game menu is in front and the world runs under it (this menu's hold let go, nothing else holds the world): our
 // Link's input is held off (the input-off wrap) and PLAYER_STATUS sends neither in_menu nor paused. Any thread.
 bool WorldRuns() noexcept;

@@ -3880,7 +3880,7 @@ std::uint64_t g_list_left_ms = 0;    // (the mouse's Left off the list: the last
 std::uint64_t g_page_since_ms = 0;
 int g_mouse_steps_logged = 0;        // (trace: the mouse's steps logged so far)
 MouseHold g_mouse_hold;   // (Longshot's mouse has the game's cursor: none of our steps move it then, report 296)
-int g_slow_logged = 0;               // (trace: slow updates of ours logged so far)
+std::atomic<int> g_slow_logged{0};   // (trace: slow updates of ours logged so far; row 462: the strip's and the pages' threads)
 RowSkip g_row_skip;          // (the game's cursor kept off hidden buttons on the Multiplayer page)
 int g_skip_logged = 0;       // (its steps logged the first times)
 std::uint64_t g_row_buttons_gen = 0;
@@ -4664,6 +4664,9 @@ void OnScreen(void* ctx, std::uint64_t screen) noexcept {
         std::string why;
         bool was = false, now_shown = false;
         bool early_live = false;   // our page back at the strip's update: its rows' words set there too
+        // (row 462: the pages' screen, layout and opening as read under g_mutex where early_live is set; the pages'
+        // own update writes them under it on another thread, so the live rows below use these copies)
+        std::uint64_t early_gen = 0, early_screen = 0, early_layout = 0;
         int focused = -1;
         int minus_words = -1, minus_tab = -1, minus_decide = -1;   // (the - menu's page: after the lock)
         int minus_shown_tab = -1, minus_row = -1;   // (the - menu's tab of ours and its rows' cursor: the second A's wait)
@@ -4712,6 +4715,7 @@ void OnScreen(void* ctx, std::uint64_t screen) noexcept {
                     CoopNativeUi::ScreenLive(g_pages_screen) &&
                     Read<std::uint64_t>(g_pages_screen + kScreenLayout) == g_pages_layout) {
                     early_live = d.page_shown;
+                    early_gen = g_pages_gen, early_screen = g_pages_screen, early_layout = g_pages_layout;
                     Facts pages;
                     pages.kind = Kind::kPages, pages.screen = g_pages_screen, pages.layout = g_pages_layout;
                     Page::Do page_only;
@@ -4769,8 +4773,8 @@ void OnScreen(void* ctx, std::uint64_t screen) noexcept {
                 CoopRoomList::Look(CoopRoomList::Viewer::kFindAGame, false, NowMs(), {});
             }
         }
-        if (early_live && calls && LiveDue(g_pages_gen) && CoopNativeUi::ScreenLive(g_pages_screen)) {
-            LiveRows(ctx, g_pages_layout, g_pages_gen, ViewNow(ViewShown()));   // (another screen's layout: live only)
+        if (early_live && calls && LiveDue(early_gen) && CoopNativeUi::ScreenLive(early_screen)) {
+            LiveRows(ctx, early_layout, early_gen, ViewNow(ViewShown()));   // (another screen's layout: live only)
         }
         // (the + page not shown: the wait stays only on the - menu's tab of ours, its cursor on that row; row 365)
         if (!now_shown && !KeepConfirmMinus(minus_shown_tab, minus_row, minus_in_list, g_confirm_row.load(),
@@ -4779,8 +4783,8 @@ void OnScreen(void* ctx, std::uint64_t screen) noexcept {
         }
         // (trace) A tester saw the screen stop for a moment as the Multiplayer page opened: an update of ours that
         // took long is logged, with the part under our lock (the page's calls) and the rest (the rows' words).
-        if (const std::uint64_t took = NowMs() - update_t0; took >= 25 && g_slow_logged < 20) {
-            ++g_slow_logged;
+        if (const std::uint64_t took = NowMs() - update_t0; took >= 25 && g_slow_logged.load() < 20) {
+            g_slow_logged.fetch_add(1);
             LOG_INFO(Core, "coop: pause tab: an update ({}) took {} ms: {} ms the page's calls, {} ms the rows' words",
                      f.kind == Kind::kPages ? "pages" : f.kind == Kind::kStrip ? "tab strip" : "other", took, locked_ms,
                      took - locked_ms);

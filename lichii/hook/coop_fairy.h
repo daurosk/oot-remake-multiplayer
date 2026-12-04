@@ -207,6 +207,16 @@ public:
     // place the game has player n's copy while our Link holds it (nothing: not held); her fairy is put beside THAT.
     using HeldPlace = std::function<std::optional<Vec3>(std::uint8_t number)>;
     void SetHeldPlace(HeldPlace held_place) { held_place_ = std::move(held_place); }
+    // Row 482 (owner 0140b: a held player's Navi very choppy): `held(n)` true while player n is carried by anyone
+    // (the lift's carried mask, a third player's carry included, or our Link's hold). While held, and for
+    // kAfterHeldMs after, her place is neither their game's (NAVI_SAMPLE: their Navi chases a Link moved in network
+    // steps) nor over a player (NAVI_STATE: their game auto-targets the carrier and flips) but Goal, our own shoulder
+    // offset, beside the copy as shown (the held place when our Link holds it), eased at follow_rate. A held place
+    // lost for a moment is kept kHeldKeepMs while still held, so she never drops to the far planner place.
+    using Held = std::function<bool(std::uint8_t number)>;
+    void SetHeld(Held held) { held_ = std::move(held); }
+    static constexpr std::uint64_t kHeldKeepMs = 500;
+    static constexpr std::uint64_t kAfterHeldMs = 500;
 
     const Settings& settings() const { return settings_; }
 
@@ -238,6 +248,10 @@ private:
     CoopRooms::Tracker rooms_;
     Log log_;
     HeldPlace held_place_;  // carry-fable (SetHeldPlace)
+    Held held_;             // row 482 (SetHeld)
+    std::map<std::uint8_t, Track> held_kept_;        // row 482, per player: the last held place and its time
+    std::map<std::uint8_t, std::uint64_t> held_until_;  // row 482, per player: Goal + easing until (after a hold)
+    std::map<std::uint8_t, bool> held_logged_;       // row 482, per player: placed as held, as last logged
     std::map<std::uint8_t, bool> room_parked_;  // per player: parked by the room rule (for the log)
     std::map<std::uint8_t, std::uint64_t> live_ms_;  // per player: her puppet's last live frame while wanted shown
     std::set<std::uint8_t> called_logged_;      // per player: this call's log line written

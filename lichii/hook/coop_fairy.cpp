@@ -247,6 +247,8 @@ CoopPuppet::Input Follower::Follow(const CoopPuppet::Input& puppets, std::uint64
         rooms_.Clear();
         room_parked_.clear();
         live_ms_.clear();
+        held_kept_.clear();
+        held_until_.clear();
     }
     // Rooms, if this scene is a dungeon the table knows (issue 145). Every
     // player is tracked each frame, so no kept room goes stale.
@@ -272,13 +274,46 @@ CoopPuppet::Input Follower::Follow(const CoopPuppet::Input& puppets, std::uint64
         // planner's target: her fairy goes beside the copy as the game has it (SetHeldPlace).
         CoopPuppet::Target in_hands;
         const CoopPuppet::Target* shown = &planned;
-        if (held_place_) {
-            if (const auto at = held_place_(planned.number)) {
-                in_hands = planned;
-                in_hands.position = *at;
-                shown = &in_hands;
+        // Row 482: carried by anyone (SetHeld), or in our Link's hands (a held place).
+        bool held = held_ && held_(planned.number);
+        std::optional<Vec3> held_at = held_place_ ? held_place_(planned.number) : std::nullopt;
+        if (held_at) {
+            held = true;
+            held_kept_[planned.number] = Track{*held_at, now_ms};
+        } else if (const auto kept_at = held_kept_.find(planned.number); kept_at != held_kept_.end()) {
+            // Row 482 F3: the held place lost for a moment (GamePlaces drops a copy older than 250 ms) while still
+            // held: the last one, up to kHeldKeepMs, never the far planner place for a frame.
+            if (held && now_ms >= kept_at->second.ms && now_ms - kept_at->second.ms <= kHeldKeepMs) {
+                held_at = kept_at->second.at;
+            } else {
+                held_kept_.erase(kept_at);
             }
         }
+        if (held_at) {
+            in_hands = planned;
+            in_hands.position = *held_at;
+            shown = &in_hands;
+        }
+        // Row 482 F4: after a hold (let go, thrown) she stays on Goal + easing kAfterHeldMs, while their Navi catches
+        // up with their Link in their game.
+        if (held) {
+            held_until_[planned.number] = now_ms + kAfterHeldMs;
+        } else if (const auto until = held_until_.find(planned.number); until != held_until_.end()) {
+            if (now_ms < until->second) {
+                held = true;
+            } else {
+                held_until_.erase(until);
+            }
+        }
+        if (log_) {
+            const auto was = held_logged_.find(planned.number);
+            if ((was == held_logged_.end() && held) || (was != held_logged_.end() && was->second != held)) {
+                log_(held ? "P" + std::to_string(planned.number) +
+                                " is held: their Navi by the shoulder of the copy as shown here, eased"
+                          : "P" + std::to_string(planned.number) + " no longer held: their Navi placed as before");
+            }
+        }
+        held_logged_[planned.number] = held;
         const CoopPuppet::Target& p = *shown;
         const bool calling = Calling(p.number, now_ms);
         if (calling && log_ && called_logged_.insert(p.number).second) {
@@ -288,10 +323,10 @@ CoopPuppet::Input Follower::Follow(const CoopPuppet::Input& puppets, std::uint64
         }
         // Row 316: her player's game says where she is (a call still flies her up over their head).
         const auto navi = navis.find(p.number);
-        const bool sampled = navi != navis.end() && !calling;
+        const bool sampled = navi != navis.end() && !calling && !held;  // row 482: never while held
         // The log: her first sample, and each change after it. A player who never sent one (an older build or
         // server, or a load not over yet) is the shoulder place as before, said nothing about.
-        if (!calling) {
+        if (!calling && !held) {
             const auto was = sampled_logged_.find(p.number);
             const bool first = was == sampled_logged_.end();
             if ((first && sampled) || (!first && was->second != sampled)) {
@@ -307,7 +342,9 @@ CoopPuppet::Input Follower::Follow(const CoopPuppet::Input& puppets, std::uint64
         // here (their game measured her place from it), not beside her own player's puppet. A call comes first.
         std::optional<Vec3> over;
         const auto on = on_player.find(p.number);
-        if (on != on_player.end() && !calling) {
+        if (held) {
+            // Row 482: never over a player while held (their game auto-targets the carrier, on and off).
+        } else if (on != on_player.end() && !calling) {
             over = on->second.second;
             const std::pair<std::uint8_t, bool> now_over{on->second.first, over.has_value()};
             const auto was = over_logged_.find(p.number);
@@ -745,6 +782,11 @@ struct Glue {
             }
             return std::nullopt;
         });
+        // Row 482: carried by anyone: the lift's carried mask (CoopLiftPlayer::ShowLifts -> CoopPose::SetAsShown, a
+        // third player's carry included) or the copy our Link's lift holds (GameHolds). Both any thread.
+        follower->SetHeld([](std::uint8_t number) {
+            return number != 0 && (CoopPose::AsShown(number) || CoopPuppet::GameHolds() == number);
+        });
         // LICHII_COOP_FAIRY_WINGS=0: no wing beat (the fairies hang still).
         if (Env("LICHII_COOP_FAIRY_WINGS") != "0") {
             wings = std::make_unique<Wings>(
@@ -820,6 +862,7 @@ struct NaviShare {
     std::array<std::optional<std::int32_t>, CoopNaviState::kProps> state_index{};
     std::optional<CoopNaviState::State> logged_state;
     std::uint8_t logged_no_body = 0;  // phase 2: the locked player whose body had no shown place, as last logged
+    CoopNaviState::OwnLog own_log;    // design-row481 P2-1: the 'navi own:' line
     // OwnNaviAttention: 0x100 | type while in a session and read, 0 otherwise (written by the present thread).
     std::atomic<std::uint32_t> own_type{0};
 };
@@ -1045,9 +1088,11 @@ std::vector<CoopNaviState::Body> PlayerBodies(CoopPuppet::Guest& guest) {
     return bodies;
 }
 
-std::uint8_t NaviTargetNow(CoopPuppet::Guest& guest, std::uint64_t main_base) {
+namespace {
+// NaviTargetNow with the target id kept (design-row481 P2-1: the 'navi own:' line also covers an enemy lock).
+CoopNaviState::NaviLock NaviLockNow(CoopPuppet::Guest& guest, std::uint64_t main_base) {
     namespace pn = CoopPvpNative;
-    if (main_base == 0) return 0;
+    if (main_base == 0) return {};
     const auto bodies = PlayerBodies(guest);
     const auto read = [&guest](std::uint64_t a, void* out, std::size_t n) { return guest.Read(a, out, n); };
     const CoopNaviState::NaviLock t = CoopNaviState::NaviTarget(read, main_base, bodies);
@@ -1061,7 +1106,12 @@ std::uint8_t NaviTargetNow(CoopPuppet::Guest& guest, std::uint64_t main_base) {
     static CoopNaviState::TargetLog log;
     std::lock_guard lock(mutex);
     if (const auto line = log.Line(t, bodies.size(), cursor_id)) LOG_INFO(Core, "{}", *line);
-    return t.player;
+    return t;
+}
+}  // namespace
+
+std::uint8_t NaviTargetNow(CoopPuppet::Guest& guest, std::uint64_t main_base) {
+    return NaviLockNow(guest, main_base).player;
 }
 
 namespace {
@@ -1110,7 +1160,23 @@ void ShareNaviState(CoopPuppet::Guest& guest, NaviShare& s, coop::host::Session*
         }
     }
     CoopNaviState::State now = CoopNaviState::FromValues(values);
-    if (const std::uint8_t target = seen.present ? NaviTargetNow(guest, main_base) : 0; target != 0) {
+    const CoopNaviState::NaviLock lock = seen.present ? NaviLockNow(guest, main_base) : CoopNaviState::NaviLock{};
+    // design-row481 P2-1: where our own Navi sits against the game's own hover point (the manager's target place)
+    // and, on a player, against that body as shown here; once a second while she has a target.
+    if (lock.navi_id != CoopNaviState::kNoLock) {
+        std::optional<std::array<float, 3>> target_place;
+        if (const std::uint64_t manager = CoopNaviOverride::ManagerAt(
+                [&guest](std::uint64_t a, void* out, std::size_t n) { return guest.Read(a, out, n); }, main_base);
+            manager != 0) {
+            std::array<float, 3> v{};
+            if (guest.Read(manager + CoopNaviState::addr::kManagerTargetPlace, v.data(), sizeof v)) target_place = v;
+        }
+        const auto body = lock.player != 0 ? CoopPuppet::ShownBodyPlace(lock.player) : std::nullopt;
+        if (const auto line = s.own_log.Line(now_ms, lock, seen.position, target_place, body)) {
+            LOG_INFO(Core, "{}", *line);
+        }
+    }
+    if (const std::uint8_t target = lock.player; target != 0) {
         now = CoopNaviState::WithTarget(now, target, seen.position, CoopPuppet::ShownBodyPlace(target));
         if (now.target == 0 && s.logged_no_body != target) {
             s.logged_no_body = target;

@@ -2,6 +2,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <cstring>
 #include <optional>
 #include <ostream>
 #include <set>
@@ -10,6 +11,7 @@
 #include <vector>
 
 #include "coop/protocol/codec.hpp"
+#include "coop_enemy_forms_game.h"
 #include "coop_form_copies.h"
 
 using namespace CoopFormCopies;
@@ -546,4 +548,33 @@ TEST_CASE("form copies actions P2: a move's variation goes on the wire and the c
     const auto first2 = Copies::ToAsk({proto::FormMove{5, Act(1), "Paralysis"}, proto::FormMove{6, Act(1), ""}}, 4);
     REQUIRE(first2);
     CHECK(first2->seq == 5);
+}
+
+// design-form-actions-all P2 step 4: a Foe copy (A3m, PvP on) is asked through the same path as a plain copy: the same
+// move with its variation, and the request (CoopEnemyFormsGame::PutPlug / VariantPlug, coop_form_copies_game.cpp Ask)
+// carries the plug (has-plug 1, the name's slot).
+TEST_CASE("form copies actions P2: a Foe copy given Walk:Paralysis is asked it with the plug") {
+    const std::set<std::string> pack{"CoopFormCopy_ReDead", "CoopFormFoe_ReDead"};
+    Copies c;
+    c.Form(On(2, 1, "HyruleField", "Enemy_ReDead"), 0);
+    const auto wants = c.Plan(kField, pack, 0, nullptr, {2});
+    REQUIRE(wants.size() == 1);
+    CHECK(wants[0].actor == "CoopFormFoe_ReDead");
+    c.Live(2, 1, true);
+    proto::FormMoves m{2, 1, 2, {proto::FormMove{1, Act(1), ""}, proto::FormMove{2, Act(1), "Paralysis"}}};
+    c.Moves(m);
+    const auto next = c.After(2, 1, 1);
+    const auto ask = Copies::AskNow(true, next.moves, 1);
+    REQUIRE(ask);
+    CHECK(ask->move.action.verb == 1);
+    CHECK(ask->move.variant == "Paralysis");
+    const std::uint64_t block = 0x9000'0000;
+    CoopBossNative::Request r{};
+    CoopEnemyFormsGame::PutPlug(r, CoopEnemyFormsGame::VariantPlug(block, ask->move.variant));
+    CHECK(r[CoopBossNative::addr::kReqHasPlug] == 1);
+    std::uint64_t plug = 0;
+    std::memcpy(&plug, r.data() + CoopBossNative::addr::kReqPlug, sizeof plug);
+    CHECK(plug == block + CoopEnemyFormsGame::kVariantPoolAt +
+                      *CoopEnemyForms::VariantIndex("Paralysis") * CoopBossNative::addr::kVariantSlotSize);
+    CHECK(wants[0].foe);
 }

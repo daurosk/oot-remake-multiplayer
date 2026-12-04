@@ -49,6 +49,14 @@ ENEMY_RECEIPT = CCOL + "EnemyReceipt.phive__ContactCollectionSensorParam.bgyml" 
 CTL = "Phive/RigidBodyControllerSensorParam/"
 CTL_TGT = CTL + "Enemy_Stalchild_Tgt.phive__RigidBodyControllerSensorParam.bgyml"
 CTL_ATK = CTL + "Enemy_Stalchild_Atk.phive__RigidBodyControllerSensorParam.bgyml"
+# design-form-damage D2: the enemy's kill count and life as the romfs authors them (Enemy_Stalchild, read 12-04).
+GPT = "GameParameter/GameParameterTable/Enemy_Stalchild.engine__actor__GameParameterTable.bgyml"
+GPT_COMMON = "Work/GameParameter/GameParameterTable/Enemy_Common.engine__actor__GameParameterTable.gyml"  # (other pack)
+ECP = "GameParameter/EnemyCommonParam/Enemy_Stalchild.game__enemy__EnemyCommonParam.bgyml"
+LIFE = "Component/LifeParam/Enemy_Stalchild.game__component__LifeParam.bgyml"
+LIFE_DEFAULT = "Work/Component/LifeParam/Default.game__component__LifeParam.gyml"  # (other pack)
+LIFE_DMG = "Work/Life/DamageParameters/Enemy_Stalchild.game__life__DamageParameters.gyml"
+LIFE_LP = "Life/LifeParameters/Enemy_Stalchild.game__life__LifeParameters.bgyml"
 
 
 def w(path):
@@ -107,6 +115,7 @@ def enemy_members():
         BASE: byml.dumps({"Components": {
             "AffiliationRef": "?Component/AffiliationParam/EnemyCommon.game__component__AffiliationParam.bgyml",
             "SensorHitRef": "?" + SENSOR_HIT, "PhysicsRef": "?" + PHYS,
+            "GameParameterTableRef": "?" + GPT, "LifeRef": "?" + LIFE,
             "DropRef": "?Component/DropParam/Drop_LowLevelEnemy_00.game__component__DropParam.bgyml"}}),
         AP: byml.dumps({"$parent": "Work/Actor/EnemyBase.engine__actor__ActorParam.gyml", "Components": {
             "BSARef": "?" + BSA,
@@ -136,6 +145,11 @@ def enemy_members():
                          "RotateStartAngle": 90.0}),
         AI: b"AIB fake",
         "Component/ModelInfo/Enemy_Stalchild.engine__component__ModelInfo.bgyml": byml.dumps({"FmdbName": "x"}),
+        GPT: byml.dumps({"$parent": GPT_COMMON, "Components": {"EnemyCommonParam": "?" + ECP, "Other": "?x"}}),
+        ECP: byml.dumps({"DefeatedNumGameDataHash": byml.UInt(123), "DefeatedNumGameDataName":
+                         "?DefeatedEnemyNum.Enemy_Stalchild", "IsIncrementDefeatedNumOnDeath": True, "LookAngle": 60.0}),
+        LIFE: byml.dumps({"$parent": LIFE_DEFAULT, "DamageParameters": LIFE_DMG, "LifeParameters": w(LIFE_LP)}),
+        LIFE_LP: byml.dumps({"LifeGameDataSyncParam": "", "MaxLife": 2, "MaxLifeAlternateSettings": {}}),
         **attack_members(),
     }
 
@@ -699,7 +713,7 @@ class FormSizeTableTest(unittest.TestCase):
     every create dropped. Each must get at least the game's entry of the file it is made from."""
 
     # (the game's entries of the dump romfs: Enemy_Stalchild's BSAParam 6656, SchedulerParam 6984)
-    GAME = {AP: 6000, BASE: 5600, BSA: 6656, SCHED: 6984}
+    GAME = {AP: 6000, BASE: 5600, BSA: 6656, SCHED: 6984, GPT: 2400, ECP: 4100}
     GAME_ATTACK = {PHYS: 5000, CS: 34000, CS_BASE: 3000, ATK_0: 3100, ATK_1: 3200, ATK_BASE: 3300, SENSOR_HIT: 4400,
                    TGT_0: 3400, TGT_BASE: 3500}
 
@@ -730,7 +744,7 @@ class FormSizeTableTest(unittest.TestCase):
         self.assertIn("CoopForm_Stalchild", [f["actor"] for f in out])
         sources = enemy_forms.param_sources(m, "Enemy_Stalchild", "CoopForm_Stalchild", build.flatten_actor_param,
                                             build.ref_to_member)
-        self.assertEqual(sorted(sources.values()), sorted([BSA, SCHED]))
+        self.assertEqual(sorted(sources.values()), sorted([BSA, SCHED, GPT, ECP]))  # (+ D2 step 1: no kill)
         for path, src in sources.items():
             with self.subTest(path=path):
                 self.assertGreaterEqual(table.get(path), self.GAME[src])
@@ -949,12 +963,15 @@ class FormAttackTest(unittest.TestCase):
 
 class FoeTest(unittest.TestCase):
     """design-form-attack A3p: `CoopFormFoe_<X>`, the copy a victim's game shows while PvP is on: the enemy's own attack
-    (sensors, SensorHitRef, affiliation) with a Player-only collection, its targets NoHit."""
+    (sensors, SensorHitRef, affiliation) with a Player-only collection; design-form-damage D2: the enemy's own hurt sensors
+    and defence, its own life of 1000, no kill on its death."""
 
     FOE_AP = "Actor/CoopFormFoe_Stalchild.engine__actor__ActorParam.bgyml"
     FOE_PHYS = "Component/Physics/CoopFormFoe_Stalchild.engine__component__PhysicsParam.bgyml"
     FOE_CS = "Phive/ControllerSetParam/CoopFormFoe_Stalchild.phive__ControllerSetParam.bgyml"
-    FOE_TGT_0 = SENSOR + "CoopFormFoe_Stalchild_Enemy_Stalchild_Tgt_0.phive__RigidBodySensorParam.bgyml"
+    FOE_LIFE = "Component/LifeParam/CoopFormFoe_Stalchild.game__component__LifeParam.bgyml"
+    FOE_LP = "Life/LifeParameters/CoopFormFoe_Stalchild.game__life__LifeParameters.bgyml"
+    FOE_ATK_0 = SENSOR + "CoopFormFoe_Stalchild_Enemy_Stalchild_Atk_0.phive__RigidBodySensorParam.bgyml"
     FOE_ATK_COLL = CCOL + "CoopFormFoe_Stalchild_EnemyAttackReceipt.phive__ContactCollectionSensorParam.bgyml"
     FOE_ATK_1 = SENSOR + "CoopFormFoe_Stalchild_Enemy_Stalchild_Atk_1.phive__RigidBodySensorParam.bgyml"
 
@@ -984,8 +1001,8 @@ class FoeTest(unittest.TestCase):
         cs = byml.loads(foe[byml.loads(foe[self.FOE_PHYS])["ControllerSetPath"][5:-5] + ".bgyml"])
         self.assertEqual(byml.loads(foe[self.FOE_PHYS])["ControllerSetPath"], w(self.FOE_CS))
         self.assertEqual([(e["Name"], e["FilePath"]) for e in cs["RigidBodySensorNamePathAry"]],
-                         [("TgtBody", w(self.FOE_TGT_0)), ("Punch_R", w(ATK_0)), ("Punch_L", w(ATK_0)),
-                          ("Arm_00", w(self.FOE_ATK_1))])  # the enemy's own attack sensor file; Arm_00: 1a-2
+                         [("TgtBody", w(TGT_0)), ("Punch_R", w(ATK_0)), ("Punch_L", w(ATK_0)),
+                          ("Arm_00", w(self.FOE_ATK_1))])  # the enemy's own hurt + attack sensor files; Arm_00: 1a-2
         # 1a-2: Arm_00 (its parent's own mask EnemyAttackReceipt, as Enemy_ReDead's arms) -> only that key HitToPlayer
         self.assertEqual(byml.loads(foe[self.FOE_ATK_1]), {"LayerSensor": "EnemyAttack",
                                                            "EnableLayerHitMask": "HitToPlayer", "ShapeName": "Atk_AtkArm"})
@@ -996,9 +1013,7 @@ class FoeTest(unittest.TestCase):
                          [("Tgt", w(ENEMY_HIT_ALL)), ("Atk", w(self.FOE_ATK_COLL)), ("TgtArm", w(ENEMY_RECEIPT))])
         self.assertEqual(byml.loads(foe[self.FOE_ATK_COLL]),
                          {**byml.loads(m[ENEMY_ATK_RECEIPT]), "LayerHitMask": "HitToPlayer"})
-        self.assertEqual(byml.loads(foe[self.FOE_TGT_0]),
-                         {"LayerSensor": "NoHit", "EnableLayerHitMask": "EnemyReceipt", "ShapeName": "Tgt_Body"})
-        for k in (ATK_0, ATK_1, ATK_BASE, ENEMY_ATK_RECEIPT):
+        for k in (ATK_0, ATK_1, ATK_BASE, ENEMY_ATK_RECEIPT, TGT_0, TGT_BASE):
             self.assertEqual(foe[k], m[k], k)  # the enemy's own, byte-identical
         for own in enemy_forms.attack_sources(m, "Enemy_Stalchild", "CoopForm_Stalchild", build.flatten_actor_param,
                                               build.ref_to_member, shared_members()):
@@ -1006,6 +1021,66 @@ class FoeTest(unittest.TestCase):
         for own in enemy_forms.foe_sources(m, "Enemy_Stalchild", "CoopForm_Stalchild", build.flatten_actor_param,
                                            build.ref_to_member, shared_members()):
             self.assertIn(own, foe)
+
+    def test_d2_the_foe_takes_hits_with_the_enemys_defence_and_a_life_of_1000(self):
+        m, files, name, foe = self.foe()
+        comps = byml.loads(foe[self.FOE_AP])["Components"]
+        self.assertEqual(comps["LifeRef"], "?" + self.FOE_LIFE)
+        # the enemy's own LifeParam file ($parent and DamageParameters: its defence), only LifeParameters its own
+        self.assertEqual(byml.loads(foe[self.FOE_LIFE]), {**byml.loads(m[LIFE]), "LifeParameters": w(self.FOE_LP)})
+        self.assertEqual(byml.loads(foe[self.FOE_LP]), {**byml.loads(m[LIFE_LP]), "MaxLife": 1000})
+        self.assertEqual(foe[LIFE_LP], m[LIFE_LP])  # (the enemy's own file is never edited in place)
+        # hurt sensors on the enemy's layer: none NoHit, none the form's 3c Player authoring
+        cs = byml.loads(foe[self.FOE_CS])
+        tgt = [e for e in cs["RigidBodySensorNamePathAry"] if e["Name"] == "TgtBody"][0]
+        self.assertEqual(build.ref_to_member(tgt["FilePath"]), TGT_0)
+        self.assertEqual(enemy_forms._merged(TGT_0, build.ref_to_member, foe)["LayerSensor"], "Enemy")
+        # its target collections are the enemy's (EnemyHitAll, EnemyReceipt), not the Player's PlayerReceipt
+        self.assertEqual({e["Name"]: e["FilePath"] for e in cs["CColSensorNamePathAry"]}["TgtArm"], w(ENEMY_RECEIPT))
+        enemy_forms.check_defeat(foe, name, build.actor_param_path, build.ref_to_member)
+        self.assertNotIn(self.FOE_LIFE, files)  # (the form's life is the enemy's own: D1)
+        self.assertEqual(byml.loads(files["Actor/CoopForm_Stalchild.engine__actor__ActorParam.bgyml"])["Components"]
+                         ["LifeRef"], "?" + LIFE)
+
+    def test_d2_no_kill_on_the_death_of_a_form_its_copy_or_its_foe(self):
+        m, files, name, foe = self.foe()
+        own_gpt = "GameParameter/GameParameterTable/CoopForm_Stalchild.engine__actor__GameParameterTable.bgyml"
+        own_ecp = "GameParameter/EnemyCommonParam/CoopForm_Stalchild.game__enemy__EnemyCommonParam.bgyml"
+        form_comps = byml.loads(files["Actor/CoopForm_Stalchild.engine__actor__ActorParam.bgyml"])["Components"]
+        self.assertEqual(form_comps["GameParameterTableRef"], "?" + own_gpt)
+        # the enemy's table ($parent and its other params kept), only EnemyCommonParam its own
+        self.assertEqual(byml.loads(files[own_gpt]), {"$parent": GPT_COMMON, "Components": {
+            "EnemyCommonParam": "?" + own_ecp, "Other": "?x"}})
+        self.assertEqual(byml.loads(files[own_ecp]), {**byml.loads(m[ECP]), "IsIncrementDefeatedNumOnDeath": False})
+        self.assertEqual(files[ECP], m[ECP])  # (the enemy's own, unchanged: a real Stalchild still counts)
+        copy, copy_files = enemy_forms.make_copy_variant(files, "CoopForm_Stalchild", build.actor_param_path)
+        for actor, pack in (("CoopForm_Stalchild", files), (copy, copy_files), (name, foe)):
+            with self.subTest(actor=actor):
+                enemy_forms.check_defeat(pack, actor, build.actor_param_path, build.ref_to_member)
+        # an enemy whose table is not in its pack: the form is left out (it would count a kill)
+        m2 = enemy_members()
+        del m2[GPT]
+        with self.assertRaisesRegex(enemy_forms.FormError, "would count a kill"):
+            form(m2)
+
+    def test_d2_like_like_has_a_foe_that_swings_no_attack(self):
+        from unittest import mock
+        self.assertIn("NC4", enemy_forms.foe_attack_off("Enemy_LikeLike"))
+        self.assertIsNone(enemy_forms.foe_attack_off("Enemy_Stalfos"))
+        self.assertIn("Enemy_LikeLike", [k for k, *_ in enemy_forms.KINDS])
+        with mock.patch.object(enemy_forms, "FOE_ATTACK_OFF", (("Enemy_Stalchild", "test"),)):
+            m, files, name, foe = self.foe()
+            self.assertEqual(enemy_forms.check_foe(foe, name, build.actor_param_path, build.ref_to_member,
+                                                   shared_members(), attack_off=True), 0)
+        cs = byml.loads(foe[self.FOE_CS])
+        self.assertEqual([(e["Name"], e["FilePath"]) for e in cs["RigidBodySensorNamePathAry"]],
+                         [("TgtBody", w(TGT_0)), ("Punch_R", w(self.FOE_ATK_0)), ("Punch_L", w(self.FOE_ATK_0)),
+                          ("Arm_00", w(self.FOE_ATK_1))])
+        self.assertEqual(byml.loads(foe[self.FOE_ATK_0])["LayerSensor"], "NoHit")
+        self.assertEqual(byml.loads(foe[self.FOE_ATK_1])["LayerSensor"], "NoHit")
+        self.assertIn("LifeRef", byml.loads(foe[self.FOE_AP])["Components"])
+        with self.assertRaisesRegex(enemy_forms.FormError, "has no EnemyAttack"):
+            enemy_forms.check_foe(foe, name, build.actor_param_path, build.ref_to_member, shared_members())
 
     def test_the_form_and_the_plain_copy_do_not_change(self):
         m, files, _, _ = self.foe()
@@ -1038,7 +1113,11 @@ class FoeTest(unittest.TestCase):
         ok = enemy_forms.check_foe(foe, name, build.actor_param_path, build.ref_to_member, shared_members())
         self.assertEqual(ok, 3)
         cases = [(self.FOE_ATK_1, {"LayerSensor": "EnemyAttack", "EnableLayerHitMask": "EnemyAttackReceipt"}, "own mask"),
-                 (self.FOE_TGT_0, {"LayerSensor": "Enemy"}, "not NoHit"),
+                 (TGT_0, {"LayerSensor": "Player", "EnableSubLayerHitMask": "PlayerTgt"}, "authored as the Player"),
+                 (TGT_0, {"LayerSensor": "NoHit"}, "takes no hit"),
+                 (self.FOE_LP, {"MaxLife": 2}, "MaxLife is not 1000"),
+                 ("GameParameter/EnemyCommonParam/CoopForm_Stalchild.game__enemy__EnemyCommonParam.bgyml",
+                  {"IsIncrementDefeatedNumOnDeath": True}, "count a kill"),
                  (self.FOE_ATK_COLL, {"LayerHitMask": "EnemyAttackReceipt"}, "not HitToPlayer"),
                  (self.FOE_AP, {"Components": {**byml.loads(foe[self.FOE_AP])["Components"], "LiftableRef": "?x"}},
                   "LiftableRef")]
@@ -1049,13 +1128,7 @@ class FoeTest(unittest.TestCase):
                 with self.assertRaisesRegex(enemy_forms.FormError, why):
                     enemy_forms.check_foe(bad, name, build.actor_param_path, build.ref_to_member, shared_members())
 
-    def test_like_like_has_no_foe(self):
-        self.assertIn("NC4", enemy_forms.foe_refused("Enemy_LikeLike"))
-        self.assertIsNone(enemy_forms.foe_refused("Enemy_Stalfos"))
-        self.assertIn("Enemy_LikeLike", [k for k, *_ in enemy_forms.KINDS])
-        with self.assertRaisesRegex(enemy_forms.FormError, "no Foe"):
-            enemy_forms.make_foe_variant({}, "CoopForm_LikeLike", {}, "Enemy_LikeLike", build.flatten_actor_param,
-                                         build.ref_to_member, build.actor_param_path)
+    def test_foe_name(self):
         self.assertEqual(enemy_forms.foe_name("CoopForm_Stalfos"), "CoopFormFoe_Stalfos")
         with self.assertRaises(enemy_forms.FormError):
             enemy_forms.foe_name("Enemy_Stalfos")

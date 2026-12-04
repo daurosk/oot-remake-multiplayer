@@ -277,8 +277,60 @@ def param_sources(members, source, name, flatten, ref_to_member):
     sched_member = ref_to_member(byml.loads(members[bsa_member]).get("SchedulerParamPath"))
     if not sched_member or sched_member not in members:
         raise FormError(f"{source}'s BSAParam names no SchedulerParam in its pack")
-    return {f"{BSA_PARAM_DIR}{name}{BSA_PARAM_SUFFIX}": bsa_member,
-            f"{SCHEDULER_DIR}{name}{SCHEDULER_SUFFIX}": sched_member}
+    out = {f"{BSA_PARAM_DIR}{name}{BSA_PARAM_SUFFIX}": bsa_member,
+           f"{SCHEDULER_DIR}{name}{SCHEDULER_SUFFIX}": sched_member}
+    out.update({own: src for src, own in defeat_plan(members, source, name, flatten, ref_to_member).values()})
+    return out
+
+
+# design-form-damage phase D2 step 1 (owner: "a form's own death counts no kill"; D16): an enemy's death raises its
+# kill counter from its own EnemyCommonParam (`IsIncrementDefeatedNumOnDeath: true`, `DefeatedNumGameDataHash`;
+# defeat_counters.py: ActorParam `GameParameterTableRef` -> the table's Components `EnemyCommonParam`). The form has its
+# own table (the enemy's own file, its `$parent` kept, only EnemyCommonParam repointed) and its own EnemyCommonParam (the
+# enemy's own file with `IsIncrementDefeatedNumOnDeath: false`): every other enemy-common value stays the enemy's. Its
+# plain copy and its Foe carry the same two files (they are made from the form's). All 20 kinds' table and
+# EnemyCommonParam are in their own pack, with no `$parent` on the EnemyCommonParam (dump romfs, read 12-04).
+DEFEAT_KEY = "IsIncrementDefeatedNumOnDeath"
+GPT_DIR, GPT_SUFFIX = "GameParameter/GameParameterTable/", ".engine__actor__GameParameterTable.bgyml"
+ECP_DIR, ECP_SUFFIX = "GameParameter/EnemyCommonParam/", ".game__enemy__EnemyCommonParam.bgyml"
+
+
+def defeat_plan(members, source, name, flatten, ref_to_member):
+    """{"table": (enemy member, form's member), "common": (enemy member, form's member)} of enemy `source`'s
+    GameParameterTable and EnemyCommonParam. FormError when either is not in its pack (the form would count a kill)."""
+    table_src = ref_to_member(dict(flatten(members, source)).get("GameParameterTableRef"))
+    if not table_src or table_src not in members:
+        raise FormError(f"{source} has no GameParameterTable in its pack (its form would count a kill)")
+    common_src = ref_to_member((byml.loads(members[table_src]).get("Components") or {}).get("EnemyCommonParam"))
+    if not common_src or common_src not in members:
+        raise FormError(f"{source}'s GameParameterTable names no EnemyCommonParam of its own pack")
+    return {"table": (table_src, f"{GPT_DIR}{name}{GPT_SUFFIX}"),
+            "common": (common_src, f"{ECP_DIR}{name}{ECP_SUFFIX}")}
+
+
+def defeat_files(members, plan):
+    """({member: bytes} of the form's own GameParameterTable and EnemyCommonParam, its GameParameterTableRef)."""
+    table_src, table_own = plan["table"]
+    common_src, common_own = plan["common"]
+    table = dict(byml.loads(members[table_src]))
+    table["Components"] = dict(table.get("Components") or {}, EnemyCommonParam="?" + common_own)
+    common = dict(byml.loads(members[common_src]))
+    common[DEFEAT_KEY] = False
+    return {table_own: byml.dumps(table), common_own: byml.dumps(common)}, "?" + table_own
+
+
+def check_defeat(files, name, actor_param_path, ref_to_member):
+    """FormError unless actor `name`'s GameParameterTable names an EnemyCommonParam in `files` with
+    IsIncrementDefeatedNumOnDeath false (D2 step 1; the form's, its copy's and its Foe's)."""
+    comps = (byml.loads(files[actor_param_path(name)]) or {}).get("Components") or {}
+    table = ref_to_member(comps.get("GameParameterTableRef"))
+    if not table or table not in files:
+        raise FormError(f"{name}'s GameParameterTable is not in its pack ({table})")
+    common = ref_to_member((byml.loads(files[table]).get("Components") or {}).get("EnemyCommonParam"))
+    if not common or common not in files:
+        raise FormError(f"{name}'s EnemyCommonParam is not in its pack ({common})")
+    if byml.loads(files[common]).get(DEFEAT_KEY) is not False:
+        raise FormError(f"{name}'s death would count a kill ({DEFEAT_KEY} is not false)")
 
 
 # design-form-attack phase A1 (owner 12-04: "attacks dont do anything"): the form's attack sensors authored as the
@@ -605,8 +657,12 @@ def build_form(members, source, name, player_members, player_components, flatten
         members, attack_plan(members, source, name, flatten, ref_to_member, shared),
         {**from_player, **(shared or {})}, ref_to_member)
     files.update(attack)
+    defeat, comps["GameParameterTableRef"] = defeat_files(
+        members, defeat_plan(members, source, name, flatten, ref_to_member))
+    files.update(defeat)
     files[actor_param_path(name)] = byml.dumps({"Components": comps})
     check_form_attack(files, name, actor_param_path, ref_to_member, shared)
+    check_defeat(files, name, actor_param_path, ref_to_member)
     return files
 
 
@@ -936,16 +992,27 @@ MALS_SUFFIX = ".sarc.zs"
 #     Enemy_Gibdo _AtkCondition, _Arm_00-03, _Stomach: EnemyAttackReceipt) gets the Foe's own copy with only that key
 #     HitToPlayer (a subset: it can only narrow, layer Player stays);
 # (b) its AffiliationRef is the enemy's own;
-# (c) every target sensor `LayerSensor: NoHit` (a Foe takes no hit: that player's `_Pvp` body does);
-# (d) DropRef, ActorGameDataSetting, PerceptionReceiverRef stay dropped; AttentionSenderRef is the enemy's own (D3 step 1: the
-#     lock-on and Navi pick the body the player sees; the hook only uses it after A3m / D3).
+# (c) (design-form-damage D2 step 2, replaces A3p's "every target sensor NoHit") its hurt (target) sensors are the enemy's own
+#     files, untouched (LayerSensor Enemy, their own masks and collections: EnemyReceipt / HitAll): a sword, shot or bomb hits
+#     the enemy-sized body with the enemy's own pairing; the form's step-3c Player authoring never reaches the Foe (those
+#     files are the form's own, not in the Foe's pack). Its LifeRef is its own LifeParam: the enemy's own file (its `$parent`
+#     and DamageParameters kept: the enemy's defence) whose LifeParameters is its own copy with `MaxLife: 1000` (N4: the
+#     hitter's count on the Foe is never clamped by a small enemy life; the form's real life is on the form's game, D1);
+# (d) DropRef, ActorGameDataSetting, PerceptionReceiverRef stay dropped; AttentionSenderRef is the enemy's own (lock-on and
+#     Navi pick the body the player sees); its GameParameterTable / EnemyCommonParam are the form's (D2 step 1: no kill).
 # Its PhysicsParam and ControllerSet are its own (named after it); the form's own A1 files are not in its pack.
-FOE_REFUSED = (
+# (D2 step 3, Split (3)) A kind whose Foe must not attack (Like Like, NC4: where its swallow keeps the shield / tunic is not
+# read; a Foe never dies on the victim's game, so taken gear would never drop back) still has a Foe, so every kind has one
+# hit body: each of its attack sensors is its own copy with `LayerSensor: NoHit`, its hurt sensors as (c).
+FOE_ATTACK_OFF = (
     ("Enemy_LikeLike", "NC4: where its swallow keeps the shield / tunic is not read; a Foe never dies on the victim's game, "
                        "so taken gear would never drop back"),
 )
 FOE_ATTACK_MASK = "HitToPlayer"
-FOE_TARGET_LAYER = "NoHit"
+FOE_ATTACK_OFF_LAYER = "NoHit"
+FOE_MAX_LIFE = 1000
+LIFE_PARAM_DIR, LIFE_PARAM_SUFFIX = "Component/LifeParam/", ".game__component__LifeParam.bgyml"
+LIFE_PARAMETERS_DIR, LIFE_PARAMETERS_SUFFIX = "Life/LifeParameters/", ".game__life__LifeParameters.bgyml"
 FOE_KEEP_COMPONENTS = ("SensorHitRef", "AffiliationRef", "AttentionSenderRef")  # the enemy's own
 # K2b (fable-gate-0140c-2): a Foe is never liftable either (as COPY_DROP_COMPONENTS' LiftableRef: no kind has one today).
 FOE_DROP_COMPONENTS = ("LiftableRef",)
@@ -959,17 +1026,25 @@ def foe_name(form_name):
     return "CoopFormFoe_" + form_name[len(prefix):]
 
 
-def foe_refused(source):
-    """The reason the enemy `source` has no Foe (FOE_REFUSED), else None."""
-    return dict(FOE_REFUSED).get(source)
+def foe_attack_off(source):
+    """The reason the Foe of enemy `source` swings no attack (FOE_ATTACK_OFF), else None."""
+    return dict(FOE_ATTACK_OFF).get(source)
 
 
 def foe_plan(members, source, form_name, flatten, ref_to_member, shared=None):
-    """The Foe's own files' names: {"physics", "controller": (enemy member, Foe member), "targets": {enemy sensor: Foe
-    sensor}, "collections": {enemy collection member: Foe collection member} (each EnemyAttackReceipt one an attack sensor
-    uses), "masks": {enemy attack sensor: Foe sensor} (1a-2)}, from A1's attack_plan of the enemy."""
+    """The Foe's own files' names: {"physics", "controller", "life", "life_parameters": (enemy member, Foe member),
+    "targets": {enemy hurt sensor: itself} (the enemy's own, D2), "collections": {enemy collection member: Foe collection
+    member} (each EnemyAttackReceipt one an attack sensor uses), "masks": {enemy attack sensor: Foe sensor} (1a-2; for a
+    FOE_ATTACK_OFF kind every attack sensor, made NoHit)}, from A1's attack_plan of the enemy. FormError when the enemy's
+    LifeParam or its LifeParameters is not in its pack."""
     name = foe_name(form_name)
     plan = attack_plan(members, source, name, flatten, ref_to_member, shared)
+    life_src = ref_to_member(dict(flatten(members, source)).get("LifeRef"))
+    if not life_src or life_src not in members:
+        raise FormError(f"{source} has no LifeParam in its pack")
+    lp_src = ref_to_member(_merged(life_src, ref_to_member, members).get("LifeParameters"))
+    if not lp_src or lp_src not in members:
+        raise FormError(f"{source}'s LifeParam names no LifeParameters in its pack")
     cs = _merged(plan["controller"][0], ref_to_member, members)
     collections = {}
     for e in cs.get("CColSensorNamePathAry") or []:
@@ -977,18 +1052,19 @@ def foe_plan(members, source, form_name, flatten, ref_to_member, shared=None):
         if e.get("Name") in plan["collections"] and src not in collections:
             stem = src.split("/")[-1].split(".")[0]
             collections[src] = f"Phive/ContactCollectionSensorParam/{name}_{stem}.phive__ContactCollectionSensorParam.bgyml"
+    off = foe_attack_off(source) is not None
     masks = {src: own for src, own in plan["sensors"].items()
-             if _merged(src, ref_to_member, members).get(FORM_SENSOR_OWN_MASK) not in (None, FOE_ATTACK_MASK)}
-    return {"name": name, "physics": plan["physics"], "controller": plan["controller"], "targets": plan["targets"],
-            "collections": collections, "attack_names": plan["collections"], "masks": masks}
+             if off or _merged(src, ref_to_member, members).get(FORM_SENSOR_OWN_MASK) not in (None, FOE_ATTACK_MASK)}
+    return {"name": name, "physics": plan["physics"], "controller": plan["controller"],
+            "targets": {src: src for src in plan["targets"]},
+            "life": (life_src, f"{LIFE_PARAM_DIR}{name}{LIFE_PARAM_SUFFIX}"),
+            "life_parameters": (lp_src, f"{LIFE_PARAMETERS_DIR}{name}{LIFE_PARAMETERS_SUFFIX}"),
+            "collections": collections, "attack_names": plan["collections"], "masks": masks, "attack_off": off}
 
 
 def make_foe_variant(files, form_name, members, source, flatten, ref_to_member, actor_param_path, shared=None):
     """(name, {member path: bytes}) of the Foe of form `form_name` (A3p, above) from the form's own pack `files`
-    (build_form's answer) and the enemy `source`'s pack `members`. FormError for a FOE_REFUSED enemy."""
-    reason = foe_refused(source)
-    if reason:
-        raise FormError(f"{source} has no Foe ({reason})")
+    (build_form's answer) and the enemy `source`'s pack `members` (a FOE_ATTACK_OFF enemy's swings no attack)."""
     shared = shared or {}
     form_ap = actor_param_path(form_name)
     if form_ap not in files:
@@ -1011,15 +1087,26 @@ def make_foe_variant(files, form_name, members, source, flatten, ref_to_member, 
         doc = _merged(src, ref_to_member, members, shared)
         doc["LayerHitMask"] = FOE_ATTACK_MASK
         out[own] = byml.dumps(doc)
-    for src, own in plan["targets"].items():
-        doc = _merged(src, ref_to_member, members)
-        doc["LayerSensor"] = FOE_TARGET_LAYER
-        out[own] = byml.dumps(doc)
     for src, own in plan["masks"].items():
         doc = _merged(src, ref_to_member, members)
-        doc[FORM_SENSOR_OWN_MASK] = FOE_ATTACK_MASK
+        if plan["attack_off"]:
+            doc["LayerSensor"] = FOE_ATTACK_OFF_LAYER
+        else:
+            doc[FORM_SENSOR_OWN_MASK] = FOE_ATTACK_MASK
         out[own] = byml.dumps(doc)
-    own_sensors = {**plan["targets"], **plan["masks"]}
+    for src in plan["targets"]:  # (D2: the enemy's own hurt sensor files; build_form keeps every enemy file)
+        if src not in out:
+            raise FormError(f"{name} lacks the enemy's hurt sensor {src}")
+    own_sensors = dict(plan["masks"])
+    life_src, life_own = plan["life"]
+    lp_src, lp_own = plan["life_parameters"]
+    life = dict(byml.loads(members[life_src]))  # the enemy's own file: its $parent and DamageParameters kept
+    life["LifeParameters"] = _work(lp_own)
+    out[life_own] = byml.dumps(life)
+    lp = _merged(lp_src, ref_to_member, members)
+    lp["MaxLife"] = FOE_MAX_LIFE
+    out[lp_own] = byml.dumps(lp)
+    comps["LifeRef"] = "?" + life_own
     # (the enemy's own attack sensor files are in the form's pack already: it keeps every enemy file but its AI)
     cs_src, _ = plan["controller"]
     cs_own = f"{CONTROLLER_SET_DIR}{name}{CONTROLLER_SET_SUFFIX}"
@@ -1040,32 +1127,45 @@ def make_foe_variant(files, form_name, members, source, flatten, ref_to_member, 
     out[phys_own] = byml.dumps(phys)
     comps["PhysicsRef"] = "?" + phys_own
     out[actor_param_path(name)] = byml.dumps({"Components": comps})
-    check_foe(out, name, actor_param_path, ref_to_member, shared)
+    check_foe(out, name, actor_param_path, ref_to_member, shared, attack_off=plan["attack_off"])
     return name, out
 
 
-def check_foe(files, name, actor_param_path, ref_to_member, shared=None):
-    """Raise FormError unless the Foe `files` has its own ControllerSet whose target sensors are all NoHit, whose attack
-    sensors are EnemyAttack with no own mask but HitToPlayer (1a-2), whose attack collections are not EnemyAttackReceipt,
-    and no LiftableRef (K2b). Returns its attack sensor bodies."""
+def check_foe(files, name, actor_param_path, ref_to_member, shared=None, attack_off=False):
+    """Raise FormError unless the Foe `files` has its own ControllerSet with hurt sensors on the enemy's layer (Enemy, D2;
+    none authored as the Player's: 3c) and whose attack sensors are EnemyAttack with no own mask but HitToPlayer (1a-2)
+    (`attack_off`: none on EnemyAttack, D2 step 3), whose attack collections are not EnemyAttackReceipt, its own
+    LifeParam with MaxLife FOE_MAX_LIFE, no kill on death (check_defeat) and no LiftableRef (K2b). Returns its attack
+    sensor bodies."""
     shared = shared or {}
     comps = (byml.loads(files[actor_param_path(name)]) or {}).get("Components") or {}
     if any(k in comps for k in FOE_DROP_COMPONENTS):
         raise FormError(f"{name} keeps {', '.join(k for k in FOE_DROP_COMPONENTS if k in comps)}")
+    life = ref_to_member(comps.get("LifeRef"))
+    if life != f"{LIFE_PARAM_DIR}{name}{LIFE_PARAM_SUFFIX}" or life not in files:
+        raise FormError(f"{name}'s LifeParam is not its own ({life})")
+    lp = ref_to_member(byml.loads(files[life]).get("LifeParameters"))
+    if lp not in files or byml.loads(files[lp]).get("MaxLife") != FOE_MAX_LIFE:
+        raise FormError(f"{name}'s MaxLife is not {FOE_MAX_LIFE}")
+    check_defeat(files, name, actor_param_path, ref_to_member)
     phys = ref_to_member(comps.get("PhysicsRef"))
     cs_path = ref_to_member(_merged(phys, ref_to_member, files).get("ControllerSetPath")) if phys in files else None
     if cs_path != f"{CONTROLLER_SET_DIR}{name}{CONTROLLER_SET_SUFFIX}" or cs_path not in files:
         raise FormError(f"{name}'s ControllerSet is not its own ({cs_path})")
     cs = _merged(cs_path, ref_to_member, files)
-    attack = 0
+    attack = hurt = 0
     for e in cs.get("RigidBodySensorNamePathAry") or []:
         path = ref_to_member(e.get("FilePath")) if isinstance(e, dict) else None
         if not path or path not in files:
             continue
         sensor = _merged(path, ref_to_member, files, shared)
+        if sensor.get("LayerSensor") == FORM_TARGET_LAYER:
+            raise FormError(f"{name}'s sensor {e.get('Name')} is authored as the Player's (the form's 3c reached the Foe)")
         if sensor.get("LayerSensor") == FORM_TARGET_FROM:
-            raise FormError(f"{name}'s target sensor {e.get('Name')} is not NoHit")
+            hurt += 1
         if sensor.get("LayerSensor") == FORM_ATTACK_FROM:
+            if attack_off:
+                raise FormError(f"{name}'s attack sensor {e.get('Name')} still swings ({FORM_ATTACK_FROM})")
             if sensor.get(FORM_SENSOR_OWN_MASK) not in (None, FOE_ATTACK_MASK):
                 raise FormError(f"{name}'s attack sensor {e.get('Name')} keeps its own mask "
                                 f"{sensor.get(FORM_SENSOR_OWN_MASK)}")
@@ -1075,7 +1175,9 @@ def check_foe(files, name, actor_param_path, ref_to_member, shared=None):
         if path and (path in files or path in shared):
             if _merged(path, ref_to_member, files, shared).get("LayerHitMask") == FORM_ATTACK_RECEIPT:
                 raise FormError(f"{name}'s attack collection {e.get('Name')} is not {FOE_ATTACK_MASK}")
-    if not attack:
+    if not hurt:
+        raise FormError(f"{name} has no {FORM_TARGET_FROM} hurt sensor (it takes no hit)")
+    if not attack and not attack_off:
         raise FormError(f"{name} has no {FORM_ATTACK_FROM} sensor")
     return attack
 
@@ -1088,8 +1190,10 @@ def foe_sources(members, source, form_name, flatten, ref_to_member, shared=None)
     chain = lambda src: [p for p, _ in _chain(src, ref_to_member, *packs)[0]]  # noqa: E731
     out = {f"{PHYSICS_DIR}{name}{PHYSICS_SUFFIX}": chain(plan["physics"][0]),
            f"{CONTROLLER_SET_DIR}{name}{CONTROLLER_SET_SUFFIX}": chain(plan["controller"][0])}
-    for src, own in list(plan["targets"].items()) + list(plan["collections"].items()) + list(plan["masks"].items()):
+    for src, own in list(plan["collections"].items()) + list(plan["masks"].items()):
         out[own] = chain(src)
+    out[plan["life"][1]] = [plan["life"][0]]  # (the enemy's own file, its $parent kept, not merged)
+    out[plan["life_parameters"][1]] = chain(plan["life_parameters"][0])
     return out
 
 

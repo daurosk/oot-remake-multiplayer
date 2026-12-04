@@ -101,7 +101,7 @@ StickButton::Out StickButton::Step(bool held, std::uint64_t now_ms, bool armed, 
     return out;
 }
 
-static_assert(kKinds[0].attack == Ask{verb::kBasicAttack} && kKinds[0].sink == verb::kDisappear &&
+static_assert(kKinds[0].attack == Ask{.verb = verb::kBasicAttack} && kKinds[0].sink == verb::kDisappear &&
               kKinds[0].rise == verb::kAppear && kKinds[0].walk == verb::kWalk && kKinds[0].run == verb::kRun);
 
 Dir DirFor(float x, float y) {

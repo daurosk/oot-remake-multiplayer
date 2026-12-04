@@ -413,7 +413,8 @@ private:
         std::uint32_t asks_noted = 0;
         // design-form-move round 5 P2:
         fc::Loco loco;                            // its player's kind (PLAYER_FORM)
-        std::optional<proto::FormMove> repeat;    // the locomotion move asked every frame (none: Wait / ability)
+        std::optional<proto::FormMove> repeat;    // the move asked every frame until the next (design-forms-487 R1 (6))
+        bool repeat_lead = false;                 // ... a walk / run: its place is the lead ahead (RepeatsEachFrame)
         std::int32_t verb_now = 0;                // the verb last asked (new or repeated)
         int anim_frames_said = 0;                 // "form copy anim" lines of its first frames
         int anim_said = 0;                        // ... in all
@@ -670,16 +671,18 @@ private:
         const bool fresh = ask.has_value();
         if (fresh) {
             // design-form-move round 5 P2 (2): a locomotion verb is asked again every frame until the next verb.
-            st.repeat = fc::RepeatsEachFrame(ask->move.action.verb, st.loco, ask->move.variant)
-                            ? ask->move
-                            : std::optional<proto::FormMove>{};
+            // design-forms-487 R1 (6): every verb (Wait and abilities too) is asked again each frame until the next one;
+            // only a walk / run gets the lead place.
+            st.repeat = ask->move.action.verb != 0 ? std::optional<proto::FormMove>(ask->move)
+                                                   : std::optional<proto::FormMove>{};
+            st.repeat_lead = fc::RepeatsEachFrame(ask->move.action.verb, st.loco, ask->move.variant);
         } else if (st.repeat) {
             std::optional<std::int32_t> slot;
             if (std::int32_t v = 0; guest.Read(bn::addr::ActionVerbAt(st.bsa, 0), &v, sizeof v)) {
                 slot = v;
             }
             ask = fc::Copies::RepeatNow(st.actor != 0, st.repeat, slot, st.target,
-                                        st.rows_want ? st.rows_want : st.rows_at);
+                                        st.rows_want ? st.rows_want : st.rows_at, st.repeat_lead);
         }
         NoteAnim(guest, st, ask ? ask->move.action.verb : st.verb_now);
         if (!ask) {
@@ -701,6 +704,7 @@ private:
         // for (not a row of ours: an older / newer build) is never asked as the plain command: the move is passed over.
         if (!move.variant.empty() && !PlugFor(move.variant)) {
             st.done = move.seq;
+            st.repeat.reset();  // (design-forms-487 R1 (6): a passed-over move is not repeated either)
             if (st.refusals++ < 3) {
                 Say("player " + std::to_string(st.player) + "'s copy: no slot for variation '" + move.variant +
                     "' (verb " + std::to_string(move.action.verb) + "): passed over");

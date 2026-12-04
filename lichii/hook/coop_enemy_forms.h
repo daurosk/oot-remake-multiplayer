@@ -266,6 +266,9 @@ struct Pad {
     bool anim_rest = false;
     // design-forms-0433 F1 (4): slot 0's record result word reads 2 or 3 (finished) this frame: the move ends too.
     bool result_done = false;
+    // design-forms-487 R1 / B2: slot 0's record result word this frame (none: unread); any value but 4 ("not read
+    // this update") shows the move is stepped.
+    std::optional<std::uint32_t> result_word;
     // design-forms-487 P1: the game's own "current command finished" answer for slot 0 this frame
     // (CoopPuppet::Director::PlayingFinished, main+0x815660's read); none: unread. A move ends when it read false
     // at least once since the ask and reads true now (from kAnimMinFrames).
@@ -355,10 +358,15 @@ public:
     // the upper bound. (The old "frame held 3 calls" / "frame went back" / "command changed" ends are gone: the slot-0
     // frame does not advance on form bodies, 46 of 46 moves of the 04:33 playtest were cut at 12 frames by it.)
     static constexpr std::uint64_t kAnimMinFrames = 12;
-    // design-forms-487 P1 (4) + review-0140-l B1: a move's upper bound is its kind's plain count (round 2's 2 x is
-    // gone). The game's finished flag (Pad::anim_done) ends it first: after a false read, true on
-    // kClipSettleFrames frames with no change of command (P1 step 8: a move's next clip comes within a frame or two).
+    // design-forms-487 P1 (4) + review-0140-l B1: a move's upper bound is its kind's plain count. The game's finished
+    // flag (Pad::anim_done) ends it first: after a false read, true on kClipSettleFrames frames with no change of
+    // command (P1 step 8: a move's next clip comes within a frame or two).
     static constexpr std::uint64_t kClipSettleFrames = 2;
+    // design-forms-487 R1 (4) + review-0140-l B2 (binding): a move SHOWN to be stepped (a clip change, a result word
+    // other than 4, or the flag true on this verb earlier in this form) whose flag still reads false (a clip still
+    // playing: the owner's 0717 log cut NoWeaponAttack / WeaponAttackBack with 'clip done no') is bound by this many
+    // times the count; any other move by the plain count, where the restart guard (R1 (5)) judges a re-asked one.
+    static constexpr std::uint64_t kHoldBoundTimes = 4;
     // P1 step 8: the commands a move's end line lists (at most).
     static constexpr std::size_t kClipsKept = 6;
     // P1 step 8: a change of slot 0's command while a move plays (for the caller's "clip A -> B" line).
@@ -399,6 +407,11 @@ public:
     bool Posed() const { return posed_.has_value(); }
     std::size_t PoseIndex() const { return pose_; }
     bool Playing() const { return playing_.has_value(); }
+    // design-forms-487 R1 (1): the last Step's move is the playing move asked again (carry-on: start_over off, changed
+    // 0); the caller sends nothing to the others for it and its answer is no new move.
+    bool AskedCarryOn() const { return carry_asked_; }
+    // R1 (5): verb (+ variation) is asked once only for the rest of this form (a carry-on did not step it).
+    bool CarryOff(std::int32_t verb, std::string_view variant) const;
     // The move the last Step gave was a locomotion ask (Walk / Run / Wait).
     bool AskedLocomotion() const { return asked_ && asked_frames_ == 0; }
     // The form was just made (design-forms-control-452 P4): the next Step asks the kind's Appear first (Kind::appear),
@@ -427,6 +440,10 @@ public:
         std::optional<bool> clip_done;
         std::optional<std::uint64_t> first_not_done;
         std::vector<std::string> clips;  // P1 step 8: slot 0's commands while it played, in turn (at most kClipsKept)
+        std::uint64_t asks = 0;      // R1 (7): its asks taken (the first and each carry-on)
+        bool carry_stuck = false;    // R1 (5): re-asked, yet ended by its bound with the flag never true and no clip
+                                     // change: asked once only for the rest of this form ("carry-on did not step")
+        bool carry_refused = false;  // R1 (1): a carry-on ask was answered other than taken (once a move)
     };
     std::optional<Ended> TakeEnded() { return std::exchange(ended_, std::nullopt); }
 
@@ -491,11 +508,20 @@ private:
         std::optional<std::string> clip_now;          // P1 step 8: slot 0's command last read
         std::vector<std::string> clips;               // ... each command in turn (at most kClipsKept)
         std::optional<ClipChange> change;             // ... this frame's change (moved to clip_change_ by Step)
+        bool done_seen = false;                       // the armed flag read true at least once (R1 (5))
+        bool stepped = false;  // B2: shown to be stepped (a clip change, a result word not 4, flag true on this verb before)
+        // design-forms-487 R1 (1): the move as first asked (re-asked each frame with start_over off, changed 0).
+        std::optional<Move> carry;
+        std::uint64_t asks = 0;
+        bool carry_refused = false;
     };
     // The end of the ability that plays, this frame (none: it plays on). Pure in `now` and the pad's animation read.
     static std::optional<EndBy> AnimEnd(Play& now, const Pad& pad, std::uint64_t frames);
     std::optional<Play> playing_;
     std::optional<Ended> ended_;
+    bool carry_asked_ = false;  // R1 (1): AskedCarryOn
+    std::vector<std::pair<std::int32_t, std::string_view>> carry_off_;  // R1 (5): asked once only (this form)
+    std::vector<std::pair<std::int32_t, std::string_view>> flag_true_;  // B2: verbs whose flag read true (this form)
     std::optional<ClipChange> clip_change_;
     struct Kept {
         Button button = Button::attack;

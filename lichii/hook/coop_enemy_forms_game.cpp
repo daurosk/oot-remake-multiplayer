@@ -271,7 +271,16 @@ public:
                     // button stays live, review-0140-g)
                     driver_.Refused(result != bn::addr::kActionNoSlot);
                 }
-                if (taken && sent_.Take(asked_.verb, asked_loco_, asked_variant_)) {
+                // design-forms-487 R1 (1): the first carry-on answer of each verb a form, logged; a carry-on is never
+                // sent to the others (their copy repeats the move itself, R1 (6)).
+                if (asked_carry_ && carry_noted_.size() < kCarryNotes &&
+                    std::find(carry_noted_.begin(), carry_noted_.end(), asked_verb_) == carry_noted_.end()) {
+                    carry_noted_.push_back(asked_verb_);
+                    Say("form move: verb " + VerbText(asked_verb_, asked_variant_) + " asked again (carry-on): answer " +
+                        std::to_string(result) + (taken ? " (taken)" : "") + ", result word " +
+                        ResultText(result_word_));
+                }
+                if (taken && !asked_carry_ && sent_.Take(asked_.verb, asked_loco_, asked_variant_)) {
                     // row 342 P3: the others' copies ask it too; design-form-move P1 (4): a locomotion verb only when
                     // it changed (never a per-frame repeat); design-form-actions-all P2: with its variation.
                     CoopFormCopiesGame::OurMoveTaken(asked_, asked_variant_);
@@ -492,6 +501,7 @@ private:
             drift_.Reset();
             drift_noted_ = 0;
             drift_ended_noted_ = 0;
+            carry_noted_.clear();
             drift_at_.clear();
             drift_off_.clear();
             prev_body_ms_.reset();
@@ -1031,6 +1041,7 @@ private:
             p.anim_frame = CoopPuppet::Director::PlayingFrame(guest, form_);
             p.anim_rest = rest_now;
             p.result_done = result_word_ && (*result_word_ == 2 || *result_word_ == 3);  // F1 (4)
+            p.result_word = result_word_;  // design-forms-487 B2: a word other than 4 shows the move is stepped
             // design-forms-487 P1 (2): the game's own "current command finished" (main+0x815660's read, slot 0).
             const auto fin = CoopPuppet::Director::PlayingFinished(guest, main, form_);
             p.anim_done = fin.finished;
@@ -1106,7 +1117,14 @@ private:
                 (ended->clip_done ? std::string(*ended->clip_done ? "yes" : "no") : std::string("unread")) +
                 (ended->first_not_done ? ", first not-done at frame " + std::to_string(*ended->first_not_done)
                                        : std::string(", never not-done")) +
-                "; clips: " + (clips.empty() ? std::string("none read") : clips);
+                "; clips: " + (clips.empty() ? std::string("none read") : clips) + "; asks " +
+                std::to_string(ended->asks) + (ended->carry_refused ? " (a carry-on was refused)" : "");
+            if (ended->carry_stuck) {
+                // design-forms-487 R1 (5) + B2: asked once only for the rest of this form.
+                Say("form anim: carry-on did not step verb " + VerbText(ended->verb, ended->variant) + " (kind " +
+                    std::string(kind_->actor) + "): " + std::to_string(ended->asks) +
+                    " asks, no clip change, flag never true, result word 4: asked once from now on");
+            }
             move_end_at_ = frame_no_;  // (F1 (2): no rest clip learned within kRestLearnFrames of a move's end)
             // An ability's end (design-form-move P1 (5), N2's check: its animation; else the kind's count, a row), with
             // the slot record's result word (design-form-actions-all F7 / N1: +0x78, 2 or 3 = finished, read each frame).
@@ -1200,6 +1218,7 @@ private:
         pending_ = Pending::move;
         asked_verb_ = a.verb;
         asked_loco_ = driver_.AskedLocomotion();
+        asked_carry_ = driver_.AskedCarryOn();
         asked_variant_ = move->variant;
         asked_slot_ = driver_.AskedButton();
         asked_ = a;
@@ -1287,6 +1306,9 @@ private:
     ef::Driver driver_;
     std::int32_t asked_verb_ = 0;
     bool asked_loco_ = false;           // ... it was a locomotion ask (SentVerb: told to the copies on change only)
+    bool asked_carry_ = false;          // ... it was a carry-on re-ask (design-forms-487 R1 (1): never sent)
+    static constexpr std::size_t kCarryNotes = 12;
+    std::vector<std::int32_t> carry_noted_;  // verbs whose first carry-on answer was logged (this form)
     std::string_view asked_variant_{};                  // (design-form-actions-all P1: its variation)
     std::optional<ef::Driver::Button> asked_slot_;      // ... the button that asked it (none: not a button's)
     std::uint64_t asks_noted_ = 0;
@@ -1325,7 +1347,7 @@ private:
     std::optional<std::uint64_t> move_end_at_;  // the frame the last move ended
     // design-forms-0433 F4: the body moving with no stick and no move (log only).
     struct Drift {
-        static constexpr float kSpeed = 0.3f;         // m/s
+        static constexpr float kSpeed = 0.15f;        // m/s (design-forms-487 R1 (7): was 0.3; real-time speeds now)
         static constexpr std::uint64_t kFrames = 10;  // in a row
         std::uint64_t run = 0;
         bool said = false;  // once per drift (again after it stops)

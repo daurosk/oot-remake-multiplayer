@@ -233,6 +233,13 @@ inline bool RefuseCreate(const std::string& actor, bool allow) {
     return !allow && actor.rfind("CoopPuppet_", 0) == 0;
 }
 
+// The actors whose create or update reads through null (coop_null_page.h): our Link puppets (CoopPuppet_) and
+// the enemy forms (CoopForm_, CoopFormCopy_, CoopFormFoe_: row 480). Not CoopNative_ (the game's own complete
+// Player). The null page is armed before the first of them is made.
+inline bool NeedsNullPage(const std::string& actor) {
+    return actor.rfind("CoopPuppet_", 0) == 0 || actor.rfind("CoopForm", 0) == 0;
+}
+
 // Refused because the null page could not be armed (coop_null_page.h Arm
 // false: the guest's first MB is not where it should be, or could not be
 // committed). A held bow or slingshot reads the wearer's Player component in
@@ -243,8 +250,11 @@ inline bool RefuseCreate(const std::string& actor, bool allow) {
 // faulting no Link puppet is safe, so none is made and other players show as
 // their Navi. HOS_COOP_NULL_READS=0 is the test switch that wants the faults
 // (as shipped): puppets are still made there.
+// Row 480 (reports/design-crash-480.md): a form of the Lizalfos family (CoopForm_ / CoopFormCopy_ / CoopFormFoe_
+// x Dinolfos, MiddleBoss_Lizalfos) reads through null too, in the game's AI build of its create: its action root
+// binds RotateEndAngle to the movement-control sequence the form pack strips. So forms are refused here alike.
 inline bool RefuseUnarmed(const std::string& actor, bool armed, const std::string& null_reads_env) {
-    return !armed && null_reads_env != "0" && actor.rfind("CoopPuppet_", 0) == 0;
+    return !armed && null_reads_env != "0" && NeedsNullPage(actor);
 }
 
 }  // namespace CoopHookshot

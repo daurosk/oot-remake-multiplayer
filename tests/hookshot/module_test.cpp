@@ -295,6 +295,22 @@ TEST_CASE("hookshot: no Link puppet where the null page could not be armed (play
     CHECK_FALSE(CoopHookshot::RefuseUnarmed("Weapon_Range_SlingShot", false, ""));
 }
 
+TEST_CASE("hookshot: the enemy forms arm the null page too (row 480)") {
+    using CoopHookshot::NeedsNullPage;
+    CHECK(NeedsNullPage("CoopPuppet_Child_Green"));
+    CHECK(NeedsNullPage("CoopForm_Dinolfos"));
+    CHECK(NeedsNullPage("CoopFormCopy_MiddleBoss_Lizalfos"));
+    CHECK(NeedsNullPage("CoopFormFoe_Dinolfos"));
+    // The game's own complete Player and the plain game actors: never.
+    CHECK_FALSE(NeedsNullPage("CoopNative_Child_Pvp"));
+    CHECK_FALSE(NeedsNullPage("Dm_Npc_Navi"));
+    // Not armable: the form is refused, unless HOS_COOP_NULL_READS=0 asks for the faults.
+    CHECK(CoopHookshot::RefuseUnarmed("CoopForm_Dinolfos", false, ""));
+    CHECK_FALSE(CoopHookshot::RefuseUnarmed("CoopForm_Dinolfos", false, "0"));
+    CHECK_FALSE(CoopHookshot::RefuseUnarmed("CoopForm_Dinolfos", true, ""));
+    CHECK_FALSE(CoopHookshot::RefuseUnarmed("CoopNative_Child_Pvp", false, ""));
+}
+
 TEST_CASE("hookshot: the module's null page covers the guest's first MB only (issue 150)") {
     using CoopNullPage::GuestOffset;
     CHECK(GuestOffset(0x1000000007d8ULL) == std::optional<std::uint64_t>(0x7d8));  // the perception crash's read

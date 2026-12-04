@@ -2885,8 +2885,10 @@ def fetch_from_game(romfs, game_reader, rels):
 
 
 def forms_game_files(game_reader):
-    """RomFS paths write_enemy_forms reads: each enemy_forms.FORMS enemy's pack and the newest AI.Global pack."""
+    """RomFS paths write_enemy_forms reads: each enemy_forms.FORMS enemy's pack, the packs of the forms' attack files
+    (Link's sword's collection, the SensorHitParams) and the newest AI.Global pack."""
     rels = [f"Pack/Actor/{source}.pack.zs" for source, _name in enemy_forms.FORMS]
+    rels += [enemy_forms.FORM_ATTACK_COLLECTION_PACK, enemy_forms.FORM_SENSOR_HIT_PACK]
     globals_ = sorted(game_reader.glob(f"Pack/{enemy_forms.AI_GLOBAL_GLOB}"),
                       key=lambda r: enemy_forms._product(r.split("/")[-1]) or 0)
     return rels + globals_[-1:]
@@ -2940,6 +2942,14 @@ def write_enemy_forms(romfs, out_romfs, dicts, table, ai_rows, new_ai, new_gai, 
     player_components = flatten_actor_param(player_members, "Player_Child")
     ai_global = enemy_forms.read_ai_global(os.path.join(romfs, "Pack"),
                                            lambda path: sarc.read(dicts.decompress(read(path))))
+    # design-form-attack A1: the files the forms' attack is made from that are in no enemy's pack (Link's sword's
+    # collection, the enemies' SensorHitParam in ResidentCommon); a pack missing here leaves every form out by name.
+    shared = {}
+    for rel_pack in (enemy_forms.FORM_ATTACK_COLLECTION_PACK, enemy_forms.FORM_SENSOR_HIT_PACK):
+        path = os.path.join(romfs, *rel_pack.split("/"))
+        if os.path.isfile(path):
+            for k, v in sarc.read(dicts.decompress(read(path))).items():
+                shared.setdefault(k, v)
     out = []
     for source, name in enemy_forms.FORMS:
         src = os.path.join(romfs, "Pack", "Actor", f"{source}.pack.zs")
@@ -2951,7 +2961,7 @@ def write_enemy_forms(romfs, out_romfs, dicts, table, ai_rows, new_ai, new_gai, 
             kept_ai = enemy_forms.check_form(members, source, name, ai_global, flatten_actor_param, ref_to_member)
             files = enemy_forms.build_form(members, source, name, player_members, player_components,
                                            flatten_actor_param, collect_members, ref_to_member, actor_param_path,
-                                           ai_global)
+                                           ai_global, shared)
         except (enemy_forms.FormError, BuildError, byml.BymlError) as e:
             log(f"{name}: left out: {e}")
             continue
@@ -2968,9 +2978,17 @@ def write_enemy_forms(romfs, out_romfs, dicts, table, ai_rows, new_ai, new_gai, 
         for path, src_member in enemy_forms.param_sources(members, source, name, flatten_actor_param,
                                                           ref_to_member).items():
             table.add_new(path, chain_entry(table, [src_member], files[path], members))
+        # design-form-attack A1: its own PhysicsParam, ControllerSet, attack sensors and SensorHitParam, each with
+        # the room of every game file merged into it.
+        for path, src_chain in enemy_forms.attack_sources(members, source, name, flatten_actor_param,
+                                                          ref_to_member, shared).items():
+            held = {p: (members.get(p) or shared.get(p)) for p in src_chain}
+            table.add_new(path, chain_entry(table, src_chain, files[path], held))
         out.append({"actor": name, "from": source, "pack": dst_rel, "pack_bytes": len(pack),
                     "members": sorted(files)})
-        log(f"{name}: from {source}, {len(files)} files, {len(pack)} bytes -> {dst_rel} ({kept_ai} AI files of its action layer kept)")
+        log(f"{name}: from {source}, {len(files)} files, {len(pack)} bytes -> {dst_rel} ({kept_ai} AI files of its action layer kept;"
+            f" {enemy_forms.check_form_attack(files, name, actor_param_path, ref_to_member, shared)} attack sensors on"
+            f" {enemy_forms.FORM_ATTACK_LAYER}, collection {enemy_forms.FORM_ATTACK_COLLECTION.split('/')[-1].split('.')[0]})")
         if enemy_forms.COPY_VARIANT:
             # Row 342 P3: the other games' copy of this form (enemy_forms.make_copy_variant: no hits given or taken).
             try:

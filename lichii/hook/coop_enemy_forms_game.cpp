@@ -172,6 +172,7 @@ struct Shared {
     std::array<float, 3> link_at{};     // (place_mutex)
     std::atomic<bool> form_live{false};
     std::atomic<std::uint64_t> form_bsa{0};  // the wrap's fast check (0 none)
+    std::atomic<std::uint64_t> form_life{0};  // design-form-attack A1 4b: the live form's Life component (0 none)
     std::atomic<bool> hit{false};  // design-forms-pvp-hit P2: AskReaction, taken by the caller's Move
 
 };
@@ -397,6 +398,14 @@ private:
         }
         s.form_bsa.store(bsa, std::memory_order_release);
         s.form_live.store(form != 0, std::memory_order_release);
+        {
+            std::uint64_t table = 0, life = 0;
+            if (form == 0 || !guest.Read(form + kActorComponents, &table, sizeof table) || table == 0 ||
+                !guest.Read(table + kComponentLife, &life, sizeof life)) {
+                life = 0;
+            }
+            s.form_life.store(life, std::memory_order_release);
+        }
         follow_.Begin(guest, main, link_, form);
         lock_at_.reset();
         if (form != 0) {
@@ -1070,6 +1079,10 @@ bool IsForm(std::uint64_t bsa) noexcept {
 
 bool OurFormOn() noexcept {
     return TheShared().form_live.load(std::memory_order_acquire);
+}
+
+std::uint64_t OurFormLife() noexcept {
+    return TheShared().form_life.load(std::memory_order_acquire);
 }
 
 void AskReaction() noexcept {

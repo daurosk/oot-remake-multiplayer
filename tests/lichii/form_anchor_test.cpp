@@ -367,3 +367,42 @@ TEST_CASE("form follow: a failed read is named once a spell") {
     CHECK(named("sensor bodies") == 1);
     CHECK(named("the form's entity bodies") == 1);
 }
+
+TEST_CASE("form follow: the form's sensor layers are logged once per form, as the game's layer setter reads them") {
+    // design-form-attack A1 step 4 (f_71008d53c0: pending bit 12 -> [[body+0x60]+0x90], else [[body+0x150]+8] & 0x3f)
+    Mem g;
+    Lay(g);
+    constexpr std::uint64_t kAtk = 0x1d000, kAtkPending = 0x1e000;
+    LayBodies(g, kForm, 0x40000, {kFormEntity, kFormEntityPending}, {kFormSensor, kAtk, kAtkPending});
+    g.Put<std::uint64_t>(kFormSensor + addr::kBodyLayerInfo, 0x30000);
+    g.Put<std::uint32_t>(0x30000 + addr::kBodyLayerInfoLayer, 0x1c2);  // Player (2), high bits not the layer
+    g.Put<std::uint64_t>(kAtk + addr::kBodyLayerInfo, 0x30100);
+    g.Put<std::uint32_t>(0x30100 + addr::kBodyLayerInfoLayer, addr::kLayerPlayerAttack);
+    g.Put<std::uint64_t>(kAtkPending + addr::kBodyLayerInfo, 0x30200);
+    g.Put<std::uint32_t>(0x30200 + addr::kBodyLayerInfoLayer, addr::kLayerEnemyAttack);  // (the old layer)
+    g.Put<std::uint64_t>(kAtkPending + addr::kBodyPendingB, 0x31000);
+    g.Put<std::uint64_t>(0x31000 + addr::kBodyPendingFlags, addr::kBodyPendingLayerBit);
+    g.Put<std::uint32_t>(0x31000 + addr::kBodyPendingLayer, addr::kLayerPlayerAttack);
+    std::vector<std::string> said;
+    Follow f([&](const std::string& s) { said.push_back(s); });
+    LinkAt(g, {1.0f, 2.0f, 3.0f}, kTurned);
+    Frame(g, f, kForm);
+    Frame(g, f, kForm);
+    const std::string want =
+        "follow: the form's sensor layers: 2 7 7 (2 attack sensors on PlayerAttack, 1 target sensors on Player)";
+    CHECK(std::count(said.begin(), said.end(), want) == 1);
+    CHECK(std::count_if(said.begin(), said.end(),
+                        [](const std::string& s) { return s.find("(its attack sensors hit)") != std::string::npos; }) == 0);
+    // another form: logged again for it
+    Frame(g, f, 0);
+    Frame(g, f, kForm);
+    CHECK(std::count(said.begin(), said.end(), want) == 2);
+}
+
+TEST_CASE("form follow: a sensor left on EnemyAttack or Enemy is named in the layers line") {
+    CHECK(SensorLayersLine({3, 8, 7, 2}) ==
+          "follow: the form's sensor layers: 3 8 7 2 (1 attack sensors on PlayerAttack, 1 target sensors on Player; "
+          "still on EnemyAttack 1, on Enemy 1: the pack's edit did not reach them)");
+    CHECK(SensorLayersLine({}) ==
+          "follow: the form's sensor layers: (0 attack sensors on PlayerAttack, 0 target sensors on Player)");
+}

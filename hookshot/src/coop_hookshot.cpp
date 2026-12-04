@@ -3168,6 +3168,51 @@ int World(std::uint32_t event, std::uint64_t a, std::uint64_t b) {
                 CoopObjects::NoteOurLinkStepHit(id, rec, *sum);
             }
         }
+        // design-form-attack A1 step 4b: the hits our own form's Life takes, read here where its step has them (the
+        // form's Life step is a Life step as any: TakeHits on the present thread only sees the life fall). A new record
+        // (its Fingerprint moved, not our replay): the attacker the game takes is logged; our own form's own swing
+        // (step 3c makes it impossible: PlayerAttack never pairs with Player) is refused with sum 0, as OnOurLinkStep
+        // refuses, so it never reaches Link's hearts (fable-gate F1's fence; its line seen = 3c failed).
+        if (taken_copy && a != 0 && a == CoopEnemyFormsGame::OurFormLife()) {
+            static std::atomic<std::uint64_t> form_last_life{0};
+            static std::atomic<std::uint64_t> form_last_print{CoopHitReplay::kNoPrint};
+            static std::atomic<std::uint32_t> form_hits_said{0};
+            static std::atomic<std::uint32_t> form_self_said{0};
+            const std::uint64_t id = CoopHitReplay::Fingerprint(*taken_copy);
+            const bool same_life = form_last_life.exchange(a, std::memory_order_relaxed) == a;
+            const std::uint64_t before = form_last_print.exchange(id, std::memory_order_relaxed);
+            CoopPvpNative::CopyRecord rec{};
+            if (same_life && before != id && replay_taken == CoopHitReplay::kNoId &&
+                CoopRuntime::Read(a + CoopHitReplay::kHitRecord, rec.data(), sizeof rec) &&
+                CoopPvpNative::RecordHasAttack(rec)) {
+                const std::uint64_t attacker = CoopHitReplay::ResolveLifeAttacker(a, CoopRuntimeRead);
+                std::uint64_t table = 0, bsa = 0;
+                const bool own = attacker != 0 &&
+                                 CoopRuntime::Read(attacker + CoopBossNative::addr::kActorComponents, &table,
+                                                   sizeof table) &&
+                                 table != 0 &&
+                                 CoopRuntime::Read(table + CoopBossNative::addr::kComponentBsa, &bsa, sizeof bsa) &&
+                                 CoopEnemyFormsGame::IsForm(bsa);
+                if (own) {
+                    *sum = 0;
+                    if (const auto n = ++form_self_said; n <= 8 || (n & (n - 1)) == 0) {
+                        LOG_WARNING(Core, "coop: form: own swing on itself dropped (3c: must never happen; {} so far)", n);
+                    }
+                } else if (const auto n = ++form_hits_said; n <= 64 || (n & (n - 1)) == 0) {
+                    std::uint8_t player = 0;
+                    for (std::uint8_t m = 1; attacker != 0 && m <= coop::protocol::kMaxPlayers; ++m) {
+                        if (CoopPuppet::TheDirector().LivePvpActor(m) == attacker) {
+                            player = m;
+                        }
+                    }
+                    if (player != 0) {
+                        LOG_INFO(Core, "coop: form: hit from P{}'s copy (sum {}; {} hits so far)", player, *sum, n);
+                    } else {
+                        LOG_INFO(Core, "coop: form: hit from actor {:#x} (sum {}; {} hits so far)", attacker, *sum, n);
+                    }
+                }
+            }
+        }
         // pvp-knockdown-2 (coop_pvp_native.h CopySteps): a _Pvp copy's hits, read here too, where its step has them.
         // The record holds an attack for this one frame (the next step takes the emptied slot) and the walk runs
         // every two, so the walk read half of the hits with no count, no kind and no strength. The count is the

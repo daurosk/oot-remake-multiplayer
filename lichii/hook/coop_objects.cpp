@@ -6272,6 +6272,17 @@ private:
         ReaderGuest guest(r);
         s.hit_ours = CoopProjectiles::HitIsOurs(attacker, our_link_, CoopProjectiles::TheOwnShots(), CoopEvery::NowUs(),
                                                 SlotZeroPiece(guest, our_link_));
+        // design-form-attack A1 step 4d (appendix D2, gate F2): a hit whose attacker is our form is our hit, as the
+        // sword's (kill credit, the copy's drop beside another player's blast, a zero-damage hit replayed).
+        if (!*s.hit_ours && IsOurForm(guest, attacker)) {
+            s.hit_ours = true;
+            const std::string kind(CoopEnemyFormsGame::ChosenKind());
+            if (form_hit_kinds_.insert(kind).second) {
+                const auto known = names_.find(a);
+                LOG_INFO(Core, "coop: actors: form hit on {:#x} '{}': ours (attacker our form, {})", a,
+                         known != names_.end() ? known->second.first : std::string("?"), kind);
+            }
+        }
         return *life;
     }
     // The incoming hit record its Life component holds (+0x240, 38 words), with the attacker pointer and the
@@ -8185,6 +8196,7 @@ private:
     std::size_t refused_logged_ = 0;
     std::uint8_t decider_logged_ = 0;
     std::unordered_map<u64, std::pair<std::string, u64>> names_;  // name, hash by actor
+    std::set<std::string> form_hit_kinds_;  // design-form-attack A1 4d: kinds whose first hit as ours was logged
     std::unordered_map<u64, ActorStamp> stamps_;  // what each cached name was read with (row 172)
     // Row 138(8): townspeople and animals (by actor, its placement hash) whose live logic has no area input.
     std::unordered_map<u64, u64> no_area_;

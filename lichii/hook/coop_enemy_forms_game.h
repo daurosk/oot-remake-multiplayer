@@ -141,6 +141,8 @@ bool IsForm(std::uint64_t bsa) noexcept;
 // design-forms-pvp-hit P1 (any thread): our own enemy form is live (the caller's form_live: made, found, on Link's
 // place). A PvP strike on us then goes through HurtOurLink (CoopPvpNative::ApplyPathB).
 bool OurFormOn() noexcept;
+// design-form-attack A1 step 4b (any thread, the Life-step hook): the live form's Life component, 0 while none.
+std::uint64_t OurFormLife() noexcept;
 // design-forms-pvp-hit P2 (any thread): a PvP strike was applied to our form (CoopPvpNative::PathBApply::form_hurt):
 // the body's small-hit reaction is asked at the caller's next move (ef::Pad::hit), streamed to the others' copies
 // by FORM_MOVES once taken. Nothing while no form is live.

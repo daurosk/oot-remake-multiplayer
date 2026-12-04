@@ -24,6 +24,12 @@ TEST_CASE("form grab: Held from the Rider's words") {
     horse.rides_any = true;
     horse.ridden_is_horse = true;  // Epona: no hold
     CHECK_FALSE(HeldRiding(horse));
+    // F1: the form starter's read (coop_enemy_forms_game.cpp, solo too): a real ReDead / Like Like / Morpha hold (no
+    // Foe copy, no session) refuses; a ridden actor whose name was not read counts as a hold (conservative)
+    RiderRead real;
+    real.rides_any = true;
+    CHECK(HeldRiding(real));
+    CHECK_FALSE(Held(real));
 }
 
 TEST_CASE("form grab: a held copy is neither placed nor asked") {

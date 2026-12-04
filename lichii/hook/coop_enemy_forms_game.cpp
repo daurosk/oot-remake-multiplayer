@@ -34,6 +34,7 @@
 #include "coop_form_anchor.h"
 #include "coop_form_camera.h"
 #include "coop_form_copies_game.h"
+#include "coop_form_grab.h"
 #include "coop_life_gauge.h"
 #include "coop_lift_player.h"
 #include "coop_lift_player_game.h"
@@ -41,6 +42,7 @@
 #include "coop_link_sound.h"
 #include "coop_objects.h"
 #include "coop_puppet.h"
+#include "coop_ride.h"
 #include "coop_pvp_stun_game.h"  // design-pvp-nut-stun phase 2: a stunned form gets no input
 #include "coop_spawn.h"
 #include "coop_svc.h"
@@ -56,6 +58,7 @@ constexpr std::uint64_t kActorComponents = bn::addr::kActorComponents;  // 0x270
 constexpr std::uint64_t kComponentLife = bn::addr::kComponentLife;      // 0x2b8
 constexpr std::uint64_t kLifeValue = 0x1c10;  // the Life component's value entry, the life at its +8 (coop_spawn.cpp)
 constexpr std::uint64_t kActorPosition = CoopPuppet::addr::kActorPosition;  // 0x31c
+constexpr std::uint64_t kActorNamePointer = 0x260;  // the actor's name pointer (as coop_ride.cpp Name reads a horse's)
 static_assert(CoopEnemyForms::BodyHide::kShownBit == CoopCharColours::kShownBit);
 constexpr std::uint64_t kBlockSize = bn::addr::kRequestSize;
 constexpr std::uint64_t kFindEveryFrames = 30;  // our Link found again on the actor list this often (or when he went)
@@ -176,6 +179,10 @@ struct Shared {
     // carry-form: our Link's own lift verbs say he picks up, holds or lets go of something (a pot, a rock, a cucco, a
     // player's copy; CoopLiftPlayer::LiftOfVerbs != none); false when not read.
     std::atomic<bool> link_lifts{false};
+    // design-form-grab phase 1 (4.4, n4; review-0140-e-2 F1): our Link's Rider rides something that is not a horse
+    // (a Foe copy's grab, a real ReDead / Like Like, Morpha's tentacle); false when not read. Read here: this caller
+    // runs solo too.
+    std::atomic<bool> link_held_riding{false};
     std::mutex place_mutex;
     std::array<float, 3> link_at{};     // (place_mutex)
     std::atomic<bool> form_live{false};
@@ -302,6 +309,7 @@ private:
             s.link_known.store(false, std::memory_order_release);
             PublishView(0);
             s.link_lifts.store(false, std::memory_order_release);
+            s.link_held_riding.store(false, std::memory_order_release);
             FormHides(false, ef::action::kNone);
             CoopLinkSound::SetFormBody(0, {});  // design-form-sound: no body kept past a walk
             return;
@@ -327,6 +335,7 @@ private:
             anchor_.Begin(guest, main, 0, 0, {});
             PublishView(0);
             s.link_lifts.store(false, std::memory_order_release);
+            s.link_held_riding.store(false, std::memory_order_release);
             FormHides(false, ef::action::kNone);
             CoopLinkSound::SetFormBody(0, {});  // design-form-sound: no body kept past a walk
             return;
@@ -379,6 +388,28 @@ private:
                                          sizeof sub_verb);
             s.link_lifts.store(read && CoopLiftPlayer::LiftOfVerbs(main_verb, sub_verb) != CoopLiftPlayer::OurLift::none,
                                std::memory_order_release);
+        }
+        // design-form-grab phase 1 (F1): our Link's Rider (G11, coop_lift_player.h seat::): the generation (-1:
+        // rides nothing) and the ridden actor's name (a horse is no hold; a failed name read counts as a hold).
+        {
+            namespace seat = CoopLiftPlayer::seat;
+            CoopFormGrab::RiderRead rider_read;
+            std::uint64_t table = 0, rider = 0, record = 0, ridden = 0, name_at = 0;
+            std::uint32_t generation = seat::kNoGeneration;
+            if (guest.Read(link_ + kActorComponents, &table, sizeof table) && table != 0 &&
+                guest.Read(table + seat::kComponentRider, &rider, sizeof rider) && rider != 0 &&
+                guest.Read(rider + seat::kRiderGeneration, &generation, sizeof generation)) {
+                rider_read.rides_any = generation != seat::kNoGeneration;
+                std::array<char, 64> name{};
+                if (rider_read.rides_any && guest.Read(rider + seat::kRiderRecord, &record, sizeof record) &&
+                    record != 0 && guest.Read(record + seat::kRecordActor, &ridden, sizeof ridden) && ridden != 0 &&
+                    guest.Read(ridden + kActorNamePointer, &name_at, sizeof name_at) && name_at != 0 &&
+                    guest.Read(name_at, name.data(), name.size() - 1)) {
+                    rider_read.ridden_is_horse =
+                        CoopRide::IsHorse(std::string_view(name.data(), strnlen(name.data(), name.size())));
+                }
+            }
+            s.link_held_riding.store(CoopFormGrab::HeldRiding(rider_read), std::memory_order_release);
         }
 
         // The form.
@@ -1177,7 +1208,7 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, boo
     in.start.carried = CoopLiftPlayerGame::OurInputOff() || CoopLiftPlayerGame::Carried();
     in.start.lifting = s.link_lifts.load(std::memory_order_acquire);
     // design-form-grab phase 1 (4.4, n4): no form while the game holds our Link (riding a grab, not a horse).
-    in.start.held_riding = CoopFormCopiesGame::OurLinkHeldRiding();
+    in.start.held_riding = s.link_held_riding.load(std::memory_order_acquire);
     in.scene = scene;
     in.link_known = s.link_known.load(std::memory_order_acquire);
     {

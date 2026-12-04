@@ -477,7 +477,7 @@ struct StartWorld {
     bool carried = false;
     // design-form-grab phase 1 (4.4 "a held Link cannot swap", n4): our Link's Rider rides something that is not a
     // horse (a Foe copy's grab, a real ReDead / Like Like, Morpha's tentacle): the game holds him, a swap would leave
-    // the Rider on a seat with no Link (CoopFormCopiesGame::OurLinkHeldRiding).
+    // the Rider on a seat with no Link (coop_enemy_forms_game.cpp reads the Rider, solo too: CoopFormGrab::HeldRiding).
     bool held_riding = false;
 };
 enum class NoStart : std::uint8_t {

@@ -52,9 +52,7 @@ std::set<std::uint8_t> HideLinkOf();
 // for any other actor. A hit on our Link by it is the game's own hit (the enemy's swing): NoteFoeHit logs it.
 std::optional<std::uint8_t> FoeCopyOf(std::uint64_t actor) noexcept;
 void NoteFoeHit(std::uint8_t player, std::int32_t sum);
-// design-form-grab phase 1 (n4), any thread: our Link's Rider rides something that is not a horse (a grab), as the
-// copy caller read it last frame (CoopFormGrab::HeldRiding). The form starter refuses then (NoStart::held).
-bool OurLinkHeldRiding() noexcept;
+
 
 // The wraps (any game thread).
 bool IsCopy(std::uint64_t bsa) noexcept;

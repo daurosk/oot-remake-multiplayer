@@ -261,8 +261,6 @@ struct Shared {
     std::uint64_t ridden_key = 0;  // the copy our Rider rides (0: none of ours)
     bool rider_any = false;        // it rides something
     bool rider_idle = true;        // its state is idle
-    // design-form-grab phase 1 (n4), any thread: our Link's Rider rides something that is not a horse.
-    std::atomic<bool> held_riding{false};
 
     // The wraps' side (any game thread): each live copy's BSA.
     std::mutex bsa_mutex;
@@ -576,8 +574,8 @@ private:
             }
         }
         states_ = std::move(next);
-        // design-form-grab phase 1 (G11): held = our Rider rides a live Foe copy; any other ride but a horse's still
-        // keeps the form starter off (n4).
+        // design-form-grab phase 1 (G11): held = our Rider rides a live Foe copy (the form starter's held_riding is
+        // read in coop_enemy_forms_game.cpp, which runs solo too: review-0140-e-2 F1).
         cg::RiderRead read;
         read.rides_any = rider_any;
         if (const auto it = states_.find(ridden_key); ridden_key != 0 && it != states_.end() && it->second.foe) {
@@ -595,7 +593,6 @@ private:
         for (auto& [key, st] : states_) {
             st.grabbed = holder && key == ridden_key;
         }
-        s.held_riding.store(cg::HeldRiding(read), std::memory_order_release);
         if (const auto line = grab_watch_.Step(holder)) {
             Say(*line);
         }
@@ -842,7 +839,6 @@ void Stop(Shared& s, FrameSide& f) {
     f.shown_copies.clear();
     f.shown_targets.clear();
     f.holds.clear();
-    s.held_riding.store(false, std::memory_order_release);  // (design-form-grab: not read while stopped)
     f.foe_said.clear();
     std::lock_guard lock(s.mutex);
     s.copies.Clear();
@@ -1146,10 +1142,6 @@ std::set<std::uint8_t> HideLinkOf() {
     Shared& s = TheShared();
     std::lock_guard lock(s.mutex);
     return s.copies.HideLinkOf();
-}
-
-bool OurLinkHeldRiding() noexcept {
-    return TheShared().held_riding.load(std::memory_order_acquire);
 }
 
 std::optional<std::uint8_t> FoeCopyOf(std::uint64_t actor) noexcept {

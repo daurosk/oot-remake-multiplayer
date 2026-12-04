@@ -369,6 +369,30 @@ TEST_CASE("not armed: the press as it comes, an open strip closes with no pick, 
     CHECK_FALSE(s.Step({}, 7100, false, 3, false, 0).pick);
 }
 
+TEST_CASE("row 483: the game gets the stick press only when the pad has it and the strip does not keep it") {
+    // (the hook used to feed a held L3 on every read with the banner up: Event.module HoldLSPush hid every text box)
+    CHECK_FALSE(CoopEnemyFormsUi::StickToGame(false, 0));
+    CHECK(CoopEnemyFormsUi::StickToGame(true, 0));
+    CHECK_FALSE(CoopEnemyFormsUi::StickToGame(true, pad::stick_l));
+    CHECK_FALSE(CoopEnemyFormsUi::StickToGame(false, pad::stick_l));
+    CHECK(CoopEnemyFormsUi::StickToGame(true, pad::down));
+    // An idle strip (nothing held), armed and unarmed, in a form or not: never a press for the game.
+    for (const bool armed : {true, false}) {
+        for (const bool in_form : {false, true}) {
+            Strip s;
+            for (std::uint64_t t = 0; t < 2 * Strip::kOpenMs; t += 16) {
+                const auto o = s.Step({}, t, armed, 3, in_form, in_form ? 1 : 0);
+                CHECK_FALSE(CoopEnemyFormsUi::StickToGame(false, o.eat_mask));
+                CHECK_FALSE(o.open);
+            }
+        }
+    }
+    // A real hold, unarmed (an event or a menu): the game's own press, as it comes.
+    Strip s;
+    const auto o = s.Step(Hold(), 0, false, 3, false, 0);
+    CHECK(CoopEnemyFormsUi::StickToGame(true, o.eat_mask));
+}
+
 TEST_CASE("R3: the right stick pressed in before the open makes the hold the game's (OOTRR's Spawn enemies chord)") {
     Strip s;
     s.Step(Hold(), 0, true, 3, false, 0);

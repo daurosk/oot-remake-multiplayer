@@ -193,6 +193,10 @@ inline constexpr std::uint64_t kEatenWhileOpen = a | b | stick_l | kDpad | stick
 inline constexpr std::uint64_t kKeptUntilLetGo = a | b | kDpad;
 }  // namespace pad
 
+// Row 483: the game gets the stick press only while it is really held and the strip does not keep it (a press the
+// pad did not have reads as Event.module HoldLSPush = hide the text box, so every talk hung with no text).
+constexpr bool StickToGame(bool held, std::uint64_t eat_mask) { return held && (eat_mask & pad::stick_l) == 0; }
+
 // Hold the left stick in to open, move with the right stick (or the D-pad / left stick), let go to take: the game's own
 // equipment swap (row 467, owner 12-04; its R item choice shows while R is held, ls32-src/host/oot_menu.c:436).
 // The button: design-ootrr-buttons 2.5 / 4.3 (owner 12-04 "holding the left stick down"). One Step per pad read.

@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <functional>
 #include <iterator>
 #include <optional>
@@ -111,6 +112,144 @@ inline Running ReadRunning(const ReadWord& read, std::uint64_t main) {
         }
     }
     return out;
+}
+
+// Row 483 (design-fix-483-3 section 5 item 2): the event's start gate, for the 30 s "still in its event"
+// line. Read only. main (build e0f3ccfaf50065ae):
+// - the first frame (0x3b3aa40) builds the cast at [event+0x230] and sets event +0x3b8 bit 1;
+// - the cast: s32 count at +0, +8 a pointer to the array of entry pointers, +0x10 u32 1 once every entry said
+//   ready (main+0xaaaa00: 0xaaae00-0xaaae34 calls entry vtable +0x28 for each);
+// - an entry: +8 a pointer to its actor name (C string; 0x4be950-0x4be98c compares it with actor+0x260),
+//   +0x3f8 u32 state (the engine test main+0x3b37910 says ready only at 3 or above 4: 0x3b37bd8-0x3b37bfc;
+//   4 = wait, no time limit), +0x410 u32 flags, +0x468 u32 the frame count the model wait gives up at 0x708.
+// Each entry is said while the cast is not ready (an engine-ready entry can still hold the cast in the later
+// tests of the entry's slot 5, main+0x2bda820), at most kGateMaxEntries; nothing is said per entry once ready.
+inline constexpr std::uint64_t kEventGateBits = 0x3b8;
+inline constexpr std::uint64_t kEventCast = 0x230;
+inline constexpr std::uint64_t kCastCount = 0x0;
+inline constexpr std::uint64_t kCastEntries = 0x8;
+inline constexpr std::uint64_t kCastReady = 0x10;
+inline constexpr std::uint64_t kEntryName = 0x8;
+inline constexpr std::uint64_t kEntryState = 0x3f8;
+inline constexpr std::uint64_t kEntryFlags = 0x410;
+inline constexpr std::uint64_t kEntryFrames = 0x468;
+inline constexpr std::size_t kGateMaxEntries = 16;
+inline constexpr std::size_t kGateMaxName = 48;
+inline constexpr std::int32_t kGateMaxCount = 256;  // above it (or below 0) the count is not believed
+
+// A plausible guest pointer: not small, 8-byte aligned.
+inline bool GatePointer(std::uint64_t p) {
+    return p >= 0x10000 && (p & 7) == 0;
+}
+
+// The printable C string at `at`, at most kGateMaxName long ("..." added when cut); nullopt when a word cannot
+// be read or a byte is not printable ASCII.
+inline std::optional<std::string> GateString(const ReadWord& read, std::uint64_t at) {
+    std::string out;
+    const std::uint64_t base = at & ~std::uint64_t{7};
+    for (std::uint64_t w = base; w < at + kGateMaxName + 8; w += 8) {
+        const auto word = read(w);
+        if (!word) {
+            return std::nullopt;
+        }
+        for (std::uint64_t b = 0; b < 8; ++b) {
+            if (w + b < at) {
+                continue;
+            }
+            const char c = static_cast<char>((*word >> (8 * b)) & 0xff);
+            if (c == '\0') {
+                return out;
+            }
+            if (c < 0x20 || c > 0x7e) {
+                return std::nullopt;
+            }
+            if (out.size() >= kGateMaxName) {
+                return out + "...";
+            }
+            out.push_back(c);
+        }
+    }
+    return out + "...";
+}
+
+// The low u32 of the 8-byte word at `at` (every offset above is 8-aligned), as text; "unreadable" if not.
+inline std::string GateU32(const ReadWord& read, std::uint64_t at, bool hex) {
+    const auto word = read(at);
+    if (!word) {
+        return "unreadable";
+    }
+    const auto v = static_cast<std::uint32_t>(*word);
+    if (!hex) {
+        return std::to_string(v);
+    }
+    char buf[16];
+    std::snprintf(buf, sizeof buf, "%#x", v);
+    return buf;
+}
+
+// The engine test's verdict on an entry state (0x3b37be0-0x3b37bfc): ready at 3 or above 4 (signed).
+inline bool GateEngineReady(std::uint32_t state) {
+    const auto s = static_cast<std::int32_t>(state);
+    return s == 3 || s > 4;
+}
+
+// One text for the log: "gate 0x.. cast 0x.. ready 0 (7 entries): wait Npc_X (state 4, flags 0x.., frames 12);
+// ok Player_Event (...)". Never throws on bad memory: an unreadable part is said as "unreadable".
+inline std::string EventGateText(const ReadWord& read, std::uint64_t event) {
+    if (!GatePointer(event)) {
+        return "no event";
+    }
+    std::string out = "gate " + GateU32(read, event + kEventGateBits, true);
+    const auto cast = read(event + kEventCast);
+    if (!cast) {
+        return out + " cast unreadable";
+    }
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%#llx", static_cast<unsigned long long>(*cast));
+    out += std::string(" cast ") + buf;
+    if (!GatePointer(*cast)) {
+        return out + " (not built)";
+    }
+    const auto ready_word = read(*cast + kCastReady);
+    out += " ready " + GateU32(read, *cast + kCastReady, false);
+    const auto count_word = read(*cast + kCastCount);
+    if (!count_word) {
+        return out + ", count unreadable";
+    }
+    const auto count = static_cast<std::int32_t>(static_cast<std::uint32_t>(*count_word));
+    if (count < 0 || count > kGateMaxCount) {
+        return out + ", count " + std::to_string(count) + " not believed";
+    }
+    out += " (" + std::to_string(count) + " entries)";
+    if (ready_word && static_cast<std::uint32_t>(*ready_word) == 1) {
+        return out;  // every entry said ready
+    }
+    const auto entries = read(*cast + kCastEntries);
+    if (!entries || !GatePointer(*entries)) {
+        return count == 0 ? out : out + ": entries unreadable";
+    }
+    std::string list;
+    const std::size_t shown = std::min<std::size_t>(static_cast<std::size_t>(count), kGateMaxEntries);
+    for (std::size_t i = 0; i < shown; ++i) {
+        list += list.empty() ? ": " : "; ";
+        const auto entry = read(*entries + 8 * i);
+        if (!entry || !GatePointer(*entry)) {
+            list += "entry " + std::to_string(i) + " unreadable";
+            continue;
+        }
+        const auto name_ptr = read(*entry + kEntryName);
+        const auto name = name_ptr && GatePointer(*name_ptr) ? GateString(read, *name_ptr) : std::nullopt;
+        const auto state = read(*entry + kEntryState);
+        list += state ? (GateEngineReady(static_cast<std::uint32_t>(*state)) ? "ok " : "wait ") : "? ";
+        list += name ? (name->empty() ? std::string("(no name)") : *name) : std::string("name unreadable");
+        list += " (state " + GateU32(read, *entry + kEntryState, false) + ", flags " +
+                GateU32(read, *entry + kEntryFlags, true) + ", frames " + GateU32(read, *entry + kEntryFrames, false) +
+                ")";
+    }
+    if (static_cast<std::size_t>(count) > shown) {
+        list += "; " + std::to_string(static_cast<std::size_t>(count) - shown) + " more";
+    }
+    return out + list;
 }
 
 // G1 (event ownership): the game's own membership test, read in main (build e0f3ccfaf50065ae).

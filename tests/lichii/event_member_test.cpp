@@ -312,3 +312,50 @@ TEST_CASE("event member: log fold remembers at most kMax kinds, past it every li
     CHECK(fold.Fold("A0", m));
     CHECK(fold.End() == 1);
 }
+
+TEST_CASE("event member: row 483 the event's start gate and its cast entries, for the 30 s line") {
+    using namespace CoopEventMember;
+    constexpr std::uint64_t kEvent = 0x80'0000, kCast = 0x81'0000, kEntries = 0x82'0000;
+    constexpr std::uint64_t kE0 = 0x83'0000, kE1 = 0x84'0000, kN0 = 0x85'0000, kN1 = 0x86'0000;
+    Memory m;
+    CHECK(EventGateText(m.Reader(), 0) == "no event");
+    CHECK(EventGateText(m.Reader(), kEvent) == "gate unreadable cast unreadable");
+    m.Put(kEvent + kEventGateBits, 0x2);
+    m.Put(kEvent + kEventCast, 0);
+    CHECK(EventGateText(m.Reader(), kEvent) == "gate 0x2 cast 0 (not built)");
+    m.Put(kEvent + kEventCast, kCast);
+    CHECK(EventGateText(m.Reader(), kEvent) == "gate 0x2 cast 0x810000 ready unreadable, count unreadable");
+    m.Put(kCast + kCastCount, 0xffffffffull);  // -1
+    m.Put(kCast + kCastReady, 0);
+    CHECK(EventGateText(m.Reader(), kEvent) == "gate 0x2 cast 0x810000 ready 0, count -1 not believed");
+    m.Put(kCast + kCastCount, 3);
+    CHECK(EventGateText(m.Reader(), kEvent) == "gate 0x2 cast 0x810000 ready 0 (3 entries): entries unreadable");
+    m.Put(kCast + kCastEntries, kEntries);
+    m.Put(kEntries, kE0);
+    m.Put(kEntries + 8, kE1);
+    m.Put(kEntries + 16, 0x3);  // a bad pointer
+    m.Put(kE0 + kEntryName, kN0);
+    m.PutText(kN0, "Npc_Hylia_065_Child");
+    m.Put(kE0 + kEntryState, 0xdead'0000'0000'0004ull);  // the low u32 only
+    m.Put(kE0 + kEntryFlags, 0x1);
+    m.Put(kE0 + kEntryFrames, 12);
+    m.Put(kE1 + kEntryName, kN1);
+    m.PutText(kN1, "Player_\x01");  // not printable
+    m.Put(kE1 + kEntryState, 5);
+    const std::string text = EventGateText(m.Reader(), kEvent);
+    CHECK(text == "gate 0x2 cast 0x810000 ready 0 (3 entries): wait Npc_Hylia_065_Child (state 4, flags 0x1, frames 12); "
+                  "ok name unreadable (state 5, flags unreadable, frames unreadable); entry 2 unreadable");
+    m.Put(kCast + kCastReady, 1);  // every entry ready: no entry list
+    CHECK(EventGateText(m.Reader(), kEvent) == "gate 0x2 cast 0x810000 ready 1 (3 entries)");
+    // the cap and a long name
+    m.Put(kCast + kCastReady, 0);
+    m.Put(kCast + kCastCount, 20);
+    m.PutText(kN0, std::string(60, 'A'));
+    const std::string capped = EventGateText(m.Reader(), kEvent);
+    CHECK(capped.find("wait " + std::string(kGateMaxName, 'A') + "... (state 4") != std::string::npos);
+    CHECK(capped.find("entry 15 unreadable; 4 more") != std::string::npos);
+    CHECK(GateEngineReady(3));
+    CHECK_FALSE(GateEngineReady(4));
+    CHECK(GateEngineReady(7));
+    CHECK_FALSE(GateEngineReady(0xffffffffu));  // -1
+}

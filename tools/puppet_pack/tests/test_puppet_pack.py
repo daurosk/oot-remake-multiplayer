@@ -1005,17 +1005,18 @@ class BuildPackTest(unittest.TestCase):
             build.pvp_position_calculator(members, {"ActorPositionCalculatorRef": "?" + PVP_CALC}, actor, "Teen")
         # Row 481 phase 2 (design-row481 P2-A, U4 N1): Navi rests over the copy's head. The plain `_Pvp` copy had no
         # GameParameterTable: its first, own one names only its own NaviAttentionParam (no $parent: every other
-        # GameParameter component stays the class default); the param holds exactly the centre lift and radius.
+        # GameParameter component stays the class default); the param holds exactly the centre lift and arrive distance (U5/U6).
         gpt_path, navi_path = pvp_navi_files(actor)
         self.assertEqual(comps["GameParameterTableRef"], "?" + gpt_path)
         self.assertEqual(byml.loads(out[gpt_path]), {"Category": "GameParameterTableDefault",
                                                      "Components": {"NaviAttentionParam": "?" + navi_path}})
         navi = byml.loads(out[navi_path])
-        self.assertEqual(sorted(navi), ["CenterPosOffset", "CenterPosRadiusOffset"])
+        self.assertEqual(sorted(navi), ["AtArrivedDistance", "CenterPosOffset"])   # U5: no radius offset
         f32 = lambda v: struct.unpack("<f", struct.pack("<f", v))[0]  # noqa: E731 (byml floats are float32)
         self.assertEqual(navi["CenterPosOffset"], [{"X": 0.0, "Y": f32(0.6), "Z": 0.0}])
-        self.assertEqual(navi["CenterPosRadiusOffset"], f32(-0.4))
-        self.assertEqual((build.PVP_NAVI_CENTER_Y, build.PVP_NAVI_RADIUS_OFFSET), (0.6, -0.4))
+        self.assertEqual(navi["AtArrivedDistance"], f32(0.175))   # U5: the class default 0.5 was the 0.54 m ring
+        self.assertIsInstance(navi["AtArrivedDistance"], float)
+        self.assertEqual((build.PVP_NAVI_CENTER_Y, build.PVP_NAVI_ARRIVE), (0.6, 0.175))
         self.assertNotIn(PVP_GPT, names)   # the player's own table is not in the copy (it never had one)
         # Row 367: the copy's own Life, nothing in it needs a Player part (the game's Player life helper read
         # [[actor + 0x270] + 0x358] on a puppet and crashed), the damage rates the player's, no save sync.

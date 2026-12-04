@@ -200,14 +200,23 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, boo
 
 bool IsForm(std::uint64_t bsa) noexcept;
 // design-forms-pvp-hit P1 (any thread): our own enemy form is live (the caller's form_live: made, found, on Link's
-// place). A PvP strike on us then goes through HurtOurLink (CoopPvpNative::ApplyPathB).
+// place). A PvP strike on us then goes to the form's own Life (CoopPvpNative::ApplyPathB, design-form-damage D1).
 bool OurFormOn() noexcept;
+// design-form-damage D1 (any thread): the live form's actor (0: none), and its own life and max as the caller last read
+// them (none: no live form, or not read yet). A PvP strike on our form is the game's hit on that actor
+// (CoopObjects::HurtOurForm); PLAYER_LIFE carries this pair while formed (coop_hud.cpp).
+std::uint64_t OurFormActor() noexcept;
+struct FormLifePair {
+    std::int32_t life = 0;
+    std::int32_t max = 0;
+};
+std::optional<FormLifePair> OurFormLifePair() noexcept;
 // design-form-attack A1 step 4b (any thread, the Life-step hook): the live form's Life component, 0 while none.
 std::uint64_t OurFormLife() noexcept;
 // carry-form (any thread): the frame's Session is on (s.on: from the form's start, also the up-to-4 s before its copy
 // is live and OurFormOn turns true). Our player is then never lifted (CoopLiftPlayer::Local::formed).
 bool OurFormStarted() noexcept;
-// design-forms-pvp-hit P2 (any thread): a PvP strike was applied to our form (CoopPvpNative::PathBApply::form_hurt):
+// design-forms-pvp-hit P2 (any thread): a PvP strike was applied to our form (CoopPvpNative::PathBApply::form_life):
 // the body's small-hit reaction is asked at the caller's next move (ef::Pad::hit), streamed to the others' copies
 // by FORM_MOVES once taken. Nothing while no form is live.
 void AskReaction() noexcept;

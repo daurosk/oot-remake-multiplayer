@@ -8717,6 +8717,23 @@ void ReplayOnCopy(std::uint64_t actor, std::int32_t amount, const std::array<flo
     TheMover().AddHit(hit);
 }
 
+void HurtOurForm(std::uint64_t form, std::int32_t amount, const std::array<float, 3>& at,
+                 const std::array<float, 3>& from, const std::array<std::uint32_t, kPvpKindWords>& kind) {
+    if (form == 0 || amount <= 0) {
+        return;
+    }
+    Mover::Hit hit;
+    hit.actor = form;
+    hit.attacker = 0;  // none (Hit::attacker): the attacker is another game's player
+    hit.amount = amount;
+    hit.at = at;
+    hit.from = from;
+    hit.exact = true;
+    hit.record = KindRecord(kind);
+    hit.strength = CoopPvpNative::KindStrength(kind);
+    TheMover().AddHit(hit);
+}
+
 void OnFrame(Core::System& system) {
     // Row 362: every frame, not only with the debug or cheat switch: Frame() also drives the Forest Temple basement's
     // turning floor (Pivot), which before ran only in debug runs, so in play no game's floor followed another's push.

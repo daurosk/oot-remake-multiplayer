@@ -1629,10 +1629,10 @@ TEST_CASE("pvp native: form attack A3m: a sword strike's reach is the weapon's")
     CHECK(StrikeReach(sc.view, proto::PvpSource::other) == doctest::Approx(SwordReach(std::nullopt)));
 }
 
-// design-forms-pvp-hit P1: a strike on a victim whose own enemy form is on goes through the form's damage door
-// (HurtOurLink) with path B's table amount; never the game's hit on our Link (HurtOurLinkNative), whose sensors carry
-// the no-hit bit under a form and would take nothing. Form off: as before.
-TEST_CASE("pvp native: forms pvp hit P1: our form on -> the strike hurts Link by the table amount, never natively") {
+// design-form-damage D1 step 2: a strike on a victim whose own enemy form is on goes to the FORM's Life (HurtOurForm)
+// with path B's amount; never the game's hit on our Link (HurtOurLinkNative), whose sensors carry the no-hit bit under
+// a form, and never Link's hearts. Form off: as before.
+TEST_CASE("pvp native: form damage D1: our form on -> the strike goes to the form's life, never Link's") {
     const Tables t = KokiriTables();
     Scene sc;
     SeqGate seq;
@@ -1640,7 +1640,7 @@ TEST_CASE("pvp native: forms pvp hit P1: our form on -> the strike hurts Link by
     auto d = DecidePathB(Strike(1), true, sc.view, PathBInput{12}, t, seq, mercy, kNow);
     REQUIRE(d);
     REQUIRE(d->take == 2);  // the Master Sword's slash from our tables
-    CHECK(ApplyPathB(*d, true) == PathBApply::form_hurt);
+    CHECK(ApplyPathB(*d, true) == PathBApply::form_life);
     CHECK(d->result.outcome == proto::PvpOutcome::taken);  // PVP_RESULT: taken with that amount
     CHECK(d->result.amount == 2);
     CHECK(ApplyPathB(*d, false) == PathBApply::link_native);  // form off: the game's own hit, as today
@@ -1654,6 +1654,40 @@ TEST_CASE("pvp native: forms pvp hit P1: our form on -> the strike hurts Link by
     PathBDecision settled;
     CHECK(ApplyPathB(settled, true) == PathBApply::none);
     CHECK(ApplyPathB(settled, false) == PathBApply::none);
+}
+
+TEST_CASE("pvp native: form damage D1: a strike on our form is judged against the form's life, held to its max") {
+    // The life a strike is judged against: the form's while our form is on and read; else our Link's.
+    CHECK(StrikeLife(48, true, 2) == std::optional<std::int32_t>(2));
+    CHECK(StrikeLife(48, false, 2) == std::optional<std::int32_t>(48));
+    CHECK(StrikeLife(48, true, std::nullopt) == std::optional<std::int32_t>(48));  // the form's life not read yet
+    CHECK_FALSE(StrikeLife(std::nullopt, false, 2));
+    // The amount given to the form: the strike's own, held to 0..MaxLife.
+    CHECK(FormTake(2, 18) == 2);
+    CHECK(FormTake(40, 18) == 18);
+    CHECK(FormTake(-3, 18) == 0);
+    CHECK(FormTake(4, 0) == 0);  // max not known: nothing
+    // A Stalchild form (life 2 of 2): the Master Sword's 2 takes all of it; the result's life is the form's (0).
+    const Tables t = KokiriTables();
+    Scene sc;
+    SeqGate seq;
+    Mercy mercy;
+    sc.view.local.life = StrikeLife(48, true, 2);
+    auto d = DecidePathB(Strike(1), true, sc.view, PathBInput{12}, t, seq, mercy, kNow);
+    REQUIRE(d);
+    CHECK(d->take == 2);
+    CHECK(d->result.life == 0);
+    CHECK(ApplyPathB(*d, true) == PathBApply::form_life);
+    // A Stalfos form (18): 2 off, 16 left; Link's 48 is no part of it.
+    sc.view.local.life = StrikeLife(48, true, 18);
+    d = DecidePathB(Strike(2), true, sc.view, PathBInput{12}, t, seq, mercy, kNow);
+    REQUIRE(d);
+    CHECK(d->take == 2);
+    CHECK(d->result.life == 16);
+    // A dead form (life 0, its death playing): no more is taken.
+    sc.view.local.life = StrikeLife(48, true, 0);
+    d = DecidePathB(Strike(3), true, sc.view, PathBInput{12}, t, seq, mercy, kNow);
+    if (d) CHECK(d->take == 0);
 }
 
 // design-pvp-nut-stun phase 1. The owner's owner-0140b play (P2 threw, P1 was hit): P 26357 is the nut flash's record

@@ -1247,21 +1247,32 @@ inline std::optional<PathBDecision> DecidePathB(const proto::PvpStrike& s, bool 
     return d;
 }
 
-// design-forms-pvp-hit P1: how the victim applies a path B decision. With our own enemy form on, our Link's sensors
-// carry the no-hit bit (coop_form_anchor.h), so the game's own hit (HurtOurLinkNative, which never writes the life)
-// would take nothing: the strike goes through the form's own damage door instead (CoopObjects::HurtOurLink, as a hit
-// on the form does), with the amount path B decided from our tables. A guarded strike (take 0) applies nothing then.
+// How the victim applies a path B decision. With our own enemy form on, our Link's sensors carry the no-hit bit
+// (coop_form_anchor.h) and the form's life is the enemy's own (design-form-damage D1): the strike is the game's hit on
+// the FORM's Life (CoopObjects::HurtOurForm, `FormTake` of it); Link's hearts are never touched by a strike on a form.
+// The decision is made with the form's life as our life (StrikeLife), so `take` and the result's life are the form's.
+// A guarded strike (take 0) applies nothing then.
 enum class PathBApply : std::uint8_t {
     none,         // nothing to replay (a settled, refused or dropped strike)
     link_native,  // the game's own hit on our Link (HurtOurLinkNative), as before
-    form_hurt,    // our form is on: HurtOurLink(take), never HurtOurLinkNative
+    form_life,    // our form is on: HurtOurForm(FormTake(take)), never our Link
     stun,         // design-pvp-nut-stun: a nut's stun (CoopPvpStunGame::Start); with our form on too (phase 2)
 };
 inline PathBApply ApplyPathB(const PathBDecision& d, bool our_form_on) {
     if (!d.replay) return PathBApply::none;
     if (d.stun) return PathBApply::stun;
-    if (our_form_on) return d.take > 0 ? PathBApply::form_hurt : PathBApply::none;
+    if (our_form_on) return d.take > 0 ? PathBApply::form_life : PathBApply::none;
     return PathBApply::link_native;
+}
+// design-form-damage D1 step 2: the life a strike is judged against: the form's own while our form is on and its life
+// is read, else our Link's.
+inline std::optional<std::int32_t> StrikeLife(std::optional<std::int32_t> link_life, bool our_form_on,
+                                              std::optional<std::int32_t> form_life) {
+    return our_form_on && form_life ? form_life : link_life;
+}
+// The amount given to the form's Life: the strike's own, held to 0..the form's MaxLife (max 0: not known, 0 given).
+inline std::int32_t FormTake(std::int32_t take, std::int32_t form_max) {
+    return std::clamp<std::int32_t>(take, 0, std::max<std::int32_t>(form_max, 0));
 }
 
 // --- Glue part 2: the pieces the hook's glue runs each frame ---

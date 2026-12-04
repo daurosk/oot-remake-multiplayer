@@ -2512,6 +2512,8 @@ private:
             CoopLifeGauge::Runner runner;
             std::int32_t max_before = -1;  // the heart gauge's max before the first start of this run
             int state_start = -1;          // the magic gauge's state byte after the last start (-1: no magic gauge)
+            bool form_find = false;        // design-form-damage D1: this frame's HUD lookup is FormGauge's own
+            int form_writes = 0;           // FormGauge writes logged this form (the first ones, then every 200th)
         };
         CoopSvc::AddCaller(CoopCallerOrders::kLifeGauge, [this, s = Step{}](CoopPuppet::Guest& guest, bool after_call,
                                                                               std::uint64_t result, std::uint64_t) mutable
@@ -2536,12 +2538,52 @@ private:
                 float v = -1.0f;
                 return magic != 0 && guest.Read(magic + lg::kMagicTimer, &v, sizeof v) ? v : -1.0f;
             };
+            // design-form-damage D1 (CoopLifeGauge::FormGauge): with a form on, the heart gauge found by this frame's
+            // HUD lookup shows the form's pair, written as the game's refresh writes it, only when it differs.
+            const auto form_words = [&](std::uint64_t hearts) {
+                const auto pair = CoopLifeGauge::TheFormGauge().Pair();
+                if (!pair) {
+                    s.form_writes = 0;
+                    return;
+                }
+                CoopLifeGauge::GaugeWords now;
+                if (hearts == 0 || !guest.Read(hearts + lg::kGaugeLife, &now.life, sizeof now.life) ||
+                    !guest.Read(hearts + lg::kGaugeMax, &now.max, sizeof now.max) ||
+                    !guest.Read(hearts + lg::kGaugeFlags, &now.flags, sizeof now.flags)) {
+                    return;
+                }
+                const auto w = CoopLifeGauge::FormWords(now, *pair);
+                if (!w) return;
+                guest.Write(hearts + lg::kGaugeFlags, &w->flags, sizeof w->flags);
+                guest.Write(hearts + lg::kGaugeLife, &w->life, sizeof w->life);
+                guest.Write(hearts + lg::kGaugeShownLife, &w->shown_life, sizeof w->shown_life);
+                guest.Write(hearts + lg::kGaugeMax, &w->max, sizeof w->max);
+                guest.Write(hearts + lg::kGaugeShownMax, &w->shown_max, sizeof w->shown_max);
+                if (s.form_writes < 8 || s.form_writes % 200 == 0) {
+                    LOG_INFO(Core, "coop: enemy form: form gauge: wrote life {} max {} (was {} of {}), flags 0x{:04x} -> "
+                                   "0x{:04x} (design-form-damage N7)", w->life, w->max, now.life, now.max, now.flags,
+                             w->flags);
+                }
+                ++s.form_writes;
+            };
             Call next = Call::kNone;
+            bool form_find_back = false;
             if (!after_call) {
                 const bool idle = r.Idle();
                 next = r.Frame(base_ != 0 && CoopLifeGauge::TheRefresher().Due(SteadyMs()),
                                base_ != 0 && CoopLifeGauge::TheRefresher().InPlay());
                 if (idle) s.max_before = -1;
+                s.form_find = false;
+                if (next == Call::kNone && base_ != 0 && CoopLifeGauge::TheRefresher().InPlay() &&
+                    CoopLifeGauge::TheFormGauge().Pair()) {
+                    s.form_find = true;  // the Runner has nothing this frame: FormGauge's own lookup
+                    next = Call::kFind;
+                }
+            } else if (std::exchange(s.form_find, false)) {
+                // FormGauge's own HUD lookup returned (the Runner asked nothing this frame).
+                form_find_back = true;
+                const std::uint64_t hud = result;
+                form_words(hud ? u64_at(hud + lg::kHudHearts) : 0);
             } else {
                 // The call asked last returned: the HUD lookup or a gauge call.
                 if (r.Asked() == Call::kFind) {
@@ -2549,13 +2591,20 @@ private:
                     const std::uint64_t hearts = hud ? u64_at(hud + lg::kHudHearts) : 0;
                     if (hearts != 0 && s.max_before < 0) s.max_before = s32_at(hearts + lg::kGaugeMax);
                     next = r.Found(hud, hearts, hud ? u64_at(hud + lg::kHudMagic) : 0);
+                    form_words(hearts);
                 } else {
                     next = r.Returned(result);
                 }
             }
+            if (form_find_back) return std::nullopt;
             std::uint64_t registry = 0;
-            if (next == Call::kFind && (registry = u64_at(u64_at(base_ + lg::kHudRegistry))) == 0)
+            if (next == Call::kFind && (registry = u64_at(u64_at(base_ + lg::kHudRegistry))) == 0) {
+                if (s.form_find) {
+                    s.form_find = false;  // no HUD registry now (a load): no lookup
+                    return std::nullopt;
+                }
                 next = r.Found(0, 0, 0);  // no HUD registry now (a load): as no HUD
+            }
             switch (r.TakeEvent()) {
             case Event::kStarted:
                 s.state_start = magic_state(r.Magic());

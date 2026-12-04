@@ -130,8 +130,36 @@ TEST_CASE("enemy forms: what sends the player back to Link") {
     w = World{};
     w.switch_on = false;
     CHECK(LeaveFor(w) == Leave::switch_off);
+    // design-form-damage D1: the form's own death: nothing of the player's ends it before its end; then form_dead.
+    w = World{};
+    w.form_died = true;
+    w.toggle = true;
+    w.do_action = action::kOpenDoor;
+    w.a_pressed = true;
+    CHECK(LeaveFor(w) == Leave::none);  // the death plays (no button, no door, no talk)
+    w.form_die_done = true;
+    CHECK(LeaveFor(w) == Leave::form_dead);
+    w = World{};
+    w.form_died = true;
+    w.form_live = false;  // the actor went after its death
+    CHECK(LeaveFor(w) == Leave::form_dead);
+    for (int k = 0; k < 3; ++k) {
+        w = World{};
+        w.form_died = true;
+        if (k == 0) w.void_out = true;
+        if (k == 1) w.scene_changed = true;
+        if (k == 2) w.event = true;
+        CHECK(LeaveFor(w) == Leave::form_dead);  // the death cannot finish there: still the form's death
+    }
+    w = World{};
+    w.form_died = true;
+    w.link_life = 0;
+    CHECK(LeaveFor(w) == Leave::link_dead);  // Link's own death first
+    w.link_life.reset();
+    w.switch_on = false;
+    CHECK(LeaveFor(w) == Leave::switch_off);
     for (Leave l : {Leave::none, Leave::button, Leave::link_dead, Leave::form_gone, Leave::do_action, Leave::event,
-                    Leave::scene, Leave::void_out, Leave::switch_off}) {
+                    Leave::scene, Leave::void_out, Leave::switch_off, Leave::form_dead}) {
         CHECK(LeaveName(l) != "?");
     }
 }
@@ -371,6 +399,25 @@ TEST_CASE("enemy forms: every missing part ends in plain Link") {
         }
     }
     {
+        Session s;  // design-form-damage D1: the form died; its death plays, then form_dead once
+        Session::In i = PlainIn();
+        i.toggle = true;
+        REQUIRE(s.Step(i, 0).want);
+        i.toggle = false;
+        i.form_live = i.node = true;
+        REQUIRE(s.Step(i, 10).want);
+        i.form_died = true;
+        i.toggle = true;  // a hold during the death: ignored
+        auto o = s.Step(i, 20);
+        CHECK(o.want);
+        CHECK(o.left == Leave::none);
+        i.toggle = false;
+        i.form_die_done = true;
+        CHECK(s.Step(i, 30).left == Leave::form_dead);
+        CHECK_FALSE(s.On());
+        CHECK(s.Step(i, 40).left == Leave::none);  // once (off: nothing more)
+    }
+    {
         Session s;  // refused: adult, no form in the pack, Link not read (a load)
         Session::In i = PlainIn();
         i.toggle = true;
@@ -541,30 +588,98 @@ TEST_CASE("enemy forms: before Link is read, the player reading's age and life d
     }
 }
 
-TEST_CASE("enemy forms: a hit on the form takes Link's hearts, the form's life is put back") {
-    Hearts h;
-    CHECK_FALSE(h.Step(std::nullopt).write_form);  // not read: nothing
-    auto o = h.Step(4);                             // the Stalchild's own life: raised first
-    REQUIRE(o.write_form);
-    CHECK(*o.write_form == Hearts::kFormLife);
-    CHECK(o.hurt_link == 0);
-    o = h.Step(255);  // the game kept 255 of it (its max): the base, no hurt
-    CHECK_FALSE(o.write_form);
-    CHECK(o.hurt_link == 0);
-    o = h.Step(255);
-    CHECK_FALSE(o.write_form);
-    CHECK(o.hurt_link == 0);
-    o = h.Step(251);  // a hit of 4 (one heart)
-    CHECK(o.hurt_link == 4);
-    REQUIRE(o.write_form);
-    CHECK(*o.write_form == 255);
-    o = h.Step(255);
-    CHECK(o.hurt_link == 0);
-    o = h.Step(-20);  // a hit past its life: all of it to Link, never more than the base
-    CHECK(o.hurt_link == 255);
-    h.Reset();
-    o = h.Step(4);
-    CHECK(o.write_form);
+TEST_CASE("enemy forms: form damage D1: the form's own life is read, never written, its death ends once") {
+    FormLife f;
+    auto o = f.Step(std::nullopt, std::nullopt, std::nullopt, true, 0);  // not read: nothing
+    CHECK_FALSE(o.life);
+    CHECK_FALSE(o.first);
+    o = f.Step(18, 18, verb::kWait, true, 10);  // a Stalfos: 18 of 18 (N8: the max word read)
+    CHECK(o.first);
+    CHECK_FALSE(o.max_from_life);
+    CHECK(*o.life == 18);
+    CHECK(o.max == 18);
+    CHECK_FALSE(o.lost);
+    o = f.Step(16, 18, verb::kInterruptSmallHit, true, 20);  // a hit of 2: the enemy's own reaction plays
+    CHECK(o.lost);
+    CHECK(o.lost_by == 2);
+    CHECK(o.before == 18);
+    CHECK(*o.life == 16);
+    CHECK_FALSE(f.Died());
+    o = f.Step(-4, 18, verb::kInterruptSmallHit, true, 30);  // past its life: 0, the death starts
+    CHECK(*o.life == 0);
+    CHECK(o.lost_by == 16);
+    CHECK(o.died_now);
+    CHECK(f.Died());
+    CHECK_FALSE(f.Done());
+    o = f.Step(0, 18, verb::kInterruptDie, true, 40);  // the game asks its Die
+    CHECK_FALSE(o.died_now);  // once
+    CHECK_FALSE(o.done_now);
+    o = f.Step(0, 18, verb::kInterruptDie, true, 500);
+    CHECK_FALSE(o.done_now);
+    o = f.Step(0, 18, verb::kWait, true, 900);  // the Die verb ended
+    CHECK(o.done_now);
+    CHECK(f.Done());
+    CHECK(std::string(o.done_by) == "its Die verb ended");
+    o = f.Step(0, 18, verb::kWait, true, 1000);
+    CHECK_FALSE(o.done_now);  // once
+
+    FormLife g;  // the actor goes at the end of its death
+    g.Step(2, 2, verb::kWait, true, 0);
+    CHECK(g.Step(0, 2, verb::kInterruptDie, true, 10).died_now);
+    o = g.Step(std::nullopt, std::nullopt, std::nullopt, false, 300);
+    CHECK(o.done_now);
+    CHECK(std::string(o.done_by) == "the actor went");
+
+    FormLife h;  // NC7 fallback: a death that never ends
+    h.Step(9, 9, verb::kWait, true, 0);
+    h.Step(0, 9, verb::kInterruptDie, true, 100);
+    CHECK_FALSE(h.Step(0, 9, verb::kInterruptDie, true, 100 + FormLife::kDieMostMs - 1).done_now);
+    CHECK(h.Step(0, 9, verb::kInterruptDie, true, 100 + FormLife::kDieMostMs).done_now);
+
+    FormLife m;  // N8: no max word: the first life read stands for it
+    o = m.Step(12, std::nullopt, verb::kWait, true, 0);
+    CHECK(o.max_from_life);
+    CHECK(o.max == 12);
+    FormLife z;  // a first read of 0 is no death (the life not set up yet)
+    z.Step(0, 4, verb::kWait, true, 0);
+    CHECK_FALSE(z.Died());
+    FormLife r;  // a heal (a refill) moves the life up, no loss
+    r.Step(4, 8, verb::kWait, true, 0);
+    o = r.Step(6, 8, verb::kWait, true, 10);
+    CHECK_FALSE(o.lost);
+    CHECK(*o.life == 6);
+    r.Reset();
+    CHECK(r.Step(4, 8, verb::kWait, true, 20).first);
+}
+
+TEST_CASE("enemy forms: form damage D1 (G1): a dying form is asked no move") {
+    FormLife f;
+    CHECK(FormMayMove(f));  // not read yet: the pad drives it
+    f.Step(4, 4, verb::kWait, true, 0);
+    CHECK(FormMayMove(f));
+    f.Step(2, 4, verb::kInterruptSmallHit, true, 10);
+    CHECK(FormMayMove(f));  // hurt, alive
+    f.Step(0, 4, verb::kInterruptSmallHit, true, 20);
+    CHECK_FALSE(FormMayMove(f));  // life 0: its death plays, nothing asked
+    f.Step(0, 4, verb::kWait, true, 30);  // (the Die verb not seen yet: still nothing asked)
+    CHECK_FALSE(FormMayMove(f));
+    f.Reset();
+    CHECK(FormMayMove(f));  // the next form
+}
+
+TEST_CASE("enemy forms: form damage D1: Link's lethal loss once, after he is shown again") {
+    LethalLoss l;
+    CHECK_FALSE(l.Due(true));  // nothing wanted
+    l.Dead();
+    CHECK_FALSE(l.Due(false));  // the form still drawn on him (his no-hit bit on)
+    CHECK_FALSE(l.Due(true));   // shown: Show's no-hit calls run this frame
+    CHECK(l.Due(true));         // then the loss, once
+    CHECK_FALSE(l.Due(true));
+    l.Dead();
+    CHECK_FALSE(l.Due(true));
+    CHECK_FALSE(l.Due(false));  // hidden again: counts again
+    CHECK_FALSE(l.Due(true));
+    CHECK(l.Due(true));
 }
 
 TEST_CASE("enemy forms: Link's body hidden by the game's model-visible bit, only our bits set again") {

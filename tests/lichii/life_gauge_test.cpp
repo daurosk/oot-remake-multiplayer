@@ -217,3 +217,52 @@ TEST_CASE("life gauge runner: a hearts step that never ends stops at the cap") {
     CHECK(r.TakeEvent() == Event::kCapped);
     CHECK(r.Idle());
 }
+
+// design-form-damage D1 step 4 (D15): while a form is on the heart gauge's own words carry the form's pair, written as
+// the game's refresh (f_71033bc100, its at-once path) writes them, only when they differ.
+TEST_CASE("life gauge: form damage D1: the form's pair written as the refresh writes it, only when it differs") {
+    using CoopLifeGauge::FormPair;
+    using CoopLifeGauge::FormWords;
+    using CoopLifeGauge::GaugeWords;
+    CHECK(CoopLifeGauge::addr::kGaugeShownLife == 1872);
+    CHECK(CoopLifeGauge::addr::kGaugeLife == 1876);
+    CHECK(CoopLifeGauge::addr::kGaugeShownMax == 1880);
+    CHECK(CoopLifeGauge::addr::kGaugeMax == 1884);
+    CHECK(CoopLifeGauge::addr::kGaugeFlags == 1920);
+    GaugeWords link;  // Link's 3 hearts on the gauge, flag bits 0x10 and 0x100 set
+    link.life = 12;
+    link.max = 12;
+    link.shown_life = 12.0f;
+    link.shown_max = 12.0f;
+    link.flags = 0x0110;
+    const auto w = FormWords(link, FormPair{2, 2});  // a Stalchild: half a heart
+    REQUIRE(w);
+    CHECK(w->life == 2);
+    CHECK(w->max == 2);
+    CHECK(w->shown_life == 2.0f);
+    CHECK(w->shown_max == 2.0f);
+    CHECK(w->flags == 0x0121);  // 0x30 cleared, 0x21 set, the rest kept
+    CHECK_FALSE(FormWords(*w, FormPair{2, 2}));  // already shown: nothing written
+    GaugeWords hit = *w;
+    CHECK(FormWords(hit, FormPair{1, 2}));  // the form lost life: written again
+    GaugeWords refreshed = *w;  // the game's own refresh ran (a heart pickup): Link's pair back
+    refreshed.life = 12;
+    refreshed.max = 12;
+    CHECK(FormWords(refreshed, FormPair{2, 2}));
+    GaugeWords max_only = *w;  // only the max differs
+    max_only.max = 12;
+    CHECK(FormWords(max_only, FormPair{2, 2}));
+}
+
+TEST_CASE("life gauge: form damage D1: the form's pair handed over, the refresh asked once at its end") {
+    CoopLifeGauge::FormGauge g;
+    CHECK_FALSE(g.Pair());
+    CHECK_FALSE(g.Set(std::nullopt));  // no form, none before: nothing to give back
+    CHECK_FALSE(g.Set(CoopLifeGauge::FormPair{18, 18}));
+    REQUIRE(g.Pair());
+    CHECK(g.Pair()->life == 18);
+    CHECK_FALSE(g.Set(CoopLifeGauge::FormPair{16, 18}));
+    CHECK(g.Set(std::nullopt));        // the form ended: the refresh once (Link's hearts back)
+    CHECK_FALSE(g.Set(std::nullopt));  // once
+    CHECK_FALSE(g.Pair());
+}

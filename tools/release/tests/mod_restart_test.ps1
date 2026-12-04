@@ -231,7 +231,7 @@ try {
     Remove-Item -LiteralPath (Join-Path $mods 'Other Mod') -Recurse -Force
     Check (@(Get-KitStaleRandoSeeds $exe) -contains 'randomizer-abc') 'seeds: a mod with a table taken out -> stale'
     $kp = [System.IO.File]::ReadAllText((Join-Path $scripts 'kit-paths.ps1'))
-    Check ($kp -match "WriteAllText\(\(Join-Path \`$seedDir 'coop-seed-tables.txt'\), \(Get-KitSeedTablesText \`$mods\)\)") 'seeds: a seed built again by the kit gets its content stamp'
+    Check ($kp -match "WriteAllText\(\(Join-Path \`$built 'coop-seed-tables.txt'\), \(Get-KitSeedTablesText \`$mods\)\)") 'seeds: a seed built again by the kit gets its content stamp'
 
     # --- Restart from the game's menu through Start Squadala (rows 472 + 473, design-restart-472 phase 1) ---------
     $env:OOT_COOP_RESTART_OF = '1234'

@@ -123,6 +123,13 @@ void NoteOurLinkStepHit(std::uint64_t print, const std::array<std::uint32_t, 0x9
 // flash, sparks and sound, nothing is taken. Any thread.
 void ReplayOnCopy(std::uint64_t actor, std::int32_t amount, const std::array<float, 3>& at,
                   const std::array<std::uint32_t, kPvpKindWords>& kind);
+// design-form-damage D1 step 2 (coop_pvp_native_game.cpp): a PvP strike on our enemy form `form` (its live actor,
+// CoopEnemyFormsGame::OurFormActor) is the game's own hit on the form's Life, as the enemy copies' hits are given
+// (Mover::Hit, D10): `amount` (the hitter's game applied the enemy's defence; the form takes it as it is, N6), at `at`
+// from `from`, with the strike's kind words and strength word; no attacker (another game's). Its reaction and death are
+// the enemy's own. Link's hearts are never touched. Any thread.
+void HurtOurForm(std::uint64_t form, std::int32_t amount, const std::array<float, 3>& at,
+                 const std::array<float, 3>& from, const std::array<std::uint32_t, kPvpKindWords>& kind);
 
 // Emulator thread, each frame (G1, coop/host/event_owner.hpp): whether an event
 // runs in our game (`in_event`: the actors it binds here act for it and their

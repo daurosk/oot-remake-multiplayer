@@ -439,6 +439,7 @@ enum class Leave : std::uint8_t {
     scene,        // a loading zone or any scene change
     void_out,     // Link's own void respawn
     switch_off,   // the host turned forms off, or the switch
+    form_dead,    // design-form-damage D1: the form's own life ran out and its death ended (Link down, as any killing hit)
 };
 std::string_view LeaveName(Leave l);
 struct World {
@@ -453,6 +454,12 @@ struct World {
     bool scene_changed = false;
     bool void_out = false;
     bool switch_on = true;
+    // design-form-damage D1 (FormLife): the form's own life reached 0 (`form_died`) and its death is over
+    // (`form_die_done`: the actor went, its Die verb ended, or FormLife::kDieMostMs passed). From the death on no
+    // button, A or form-gone ends it any other way: only switch off, Link's own death, or form_dead (a void, a scene
+    // change or an event mid-death end it as form_dead too: the death cannot finish there).
+    bool form_died = false;
+    bool form_die_done = false;
 };
 Leave LeaveFor(const World& w);
 
@@ -486,25 +493,77 @@ enum class NoStart : std::uint8_t {
 NoStart CanStart(const StartWorld& w);
 std::string_view NoStartName(NoStart n);
 
-// Owner (B #184): while in a form the player keeps Link's hearts. The form's own Life component takes the game's hits
-// (its hit reactions play); each frame what it lost is taken off Link's life instead (Life components count in the
-// same units, quarter hearts for Link) and the form's life is put back, so the form never dies of its own life:
-// Link at 0 ends the form (Leave::link_dead) and the game's own death (or down but not out) runs for Link. The form's
-// life is first raised to kFormLife, and the value the game keeps after that (a clamp to its max) is the base.
-class Hearts {
+// design-form-damage D1 (owner 12-03 06:09 "Their hp uses their native hp"; 12-04 02:18 "when you die as a form you
+// become link and get in the down but not out state"): the form's life is the enemy's own. Its Life component keeps the
+// enemy's MaxLife, DamageParameters and reactions; the game's hits take it and nothing is moved to Link or written back.
+// Each frame the caller reads the life and max ([life + 0x1c10] + 8, [life + 0x1c18] + 8: coop_objects.cpp kLifeValue /
+// kLifeMax, the same words read for our Link) and steps this. At life 0 the game's own death of that enemy plays
+// (kInterruptDie, asked by the game: coop_enemy_forms_game.h kInterruptVerbs); the death is over when the actor went,
+// when its Die verb (seen in the main action slot) ended, or kDieMostMs after the life reached 0 (design-form-attack
+// NC7's fallback: a death that never ends still ends the form). Then the form leaves with Leave::form_dead and Link
+// takes one lethal loss of his whole life (the caller: HurtOurLink with the walk, else the life word). Reads only.
+class FormLife {
 public:
-    static constexpr std::int32_t kFormLife = 1000;
+    static constexpr std::uint64_t kDieMostMs = 6000;
     struct Out {
-        std::optional<std::int32_t> write_form;  // the form's life to write now
-        std::int32_t hurt_link = 0;              // quarter hearts to take off Link now
+        std::optional<std::int32_t> life;  // this frame's (none: not read; the last read is kept in Life())
+        std::int32_t max = 0;              // the form's max (0: not known yet)
+        bool first = false;       // the first read of this form (its "form life:" line, N8's check)
+        bool max_from_life = false;  // the max word did not read (or read <= 0): the first life read stands for it (N8)
+        bool lost = false;        // the life went down this frame (by `lost_by`)
+        std::int32_t lost_by = 0;
+        std::int32_t before = 0;  // the life before this frame's loss
+        bool died_now = false;    // the life reached 0 this frame
+        bool done_now = false;    // the death ended this frame (by `done_by`)
+        const char* done_by = "";
     };
-    // One frame's read of the form's life (none: not read).
-    Out Step(std::optional<std::int32_t> form_life);
-    void Reset() { *this = Hearts{}; }
+    // `life`, `max`: this frame's words (none: not read). `verb`: the form's main action slot verb (none: not read).
+    // `present`: the form actor is still on the actor list.
+    Out Step(std::optional<std::int32_t> life, std::optional<std::int32_t> max, std::optional<std::int32_t> verb,
+             bool present, std::uint64_t now_ms);
+    bool Died() const { return died_; }
+    bool Done() const { return done_; }
+    std::optional<std::int32_t> Life() const { return life_; }
+    std::int32_t Max() const { return max_; }
+    void Reset() { *this = FormLife{}; }
 
 private:
-    bool raised_ = false;
-    std::optional<std::int32_t> base_;
+    std::optional<std::int32_t> life_;
+    std::int32_t max_ = 0;
+    bool died_ = false;
+    bool done_ = false;
+    bool die_seen_ = false;
+    std::uint64_t died_ms_ = 0;
+};
+
+// design-form-damage D1 step 3 (design-oncall-0140-2 G1): from the form's death on the caller asks it nothing (no walk,
+// run, attack, ability) and drops the presses, so no asked move replaces the game's Die and a life-0 form never walks.
+inline bool FormMayMove(const FormLife& life) { return !life.Died(); }
+
+// design-form-damage D1 step 3: when the dead form's Link takes his lethal loss. The form left with Leave::form_dead
+// (Dead); the loss waits until the Follow shows Link again (his no-hit bit off: coop_form_anchor.h Follow::Show) and
+// kShownFrames caller frames have passed (Show's no-hit calls ran), then Due gives true once.
+class LethalLoss {
+public:
+    static constexpr int kShownFrames = 2;
+    void Dead() { wanted_ = true, frames_ = 0; }
+    // One caller frame: `link_shown` = no form drawn on Link (Follow::Hidden false) and our Link known.
+    bool Due(bool link_shown) {
+        if (!wanted_) return false;
+        if (!link_shown) {
+            frames_ = 0;
+            return false;
+        }
+        if (++frames_ < kShownFrames) return false;
+        wanted_ = false;
+        return true;
+    }
+    bool Wanted() const { return wanted_; }
+    void Reset() { *this = LethalLoss{}; }
+
+private:
+    bool wanted_ = false;
+    int frames_ = 0;
 };
 
 // Link's body hidden while in a form, by the bit the game's own AI setter changes: ExecuteModelSetVisible's execute
@@ -529,7 +588,7 @@ private:
     std::uint32_t ours_ = 0;
 };
 
-// Link's own actor takes no hit while in a form (only the form's loss reaches his hearts, ef::Hearts), by the game's
+// Link's own actor takes no hit while in a form (the form's own Life takes the hits, FormLife), by the game's
 // own no-hit state of a body. main+0x158d40(body, flag) sets a body's no-hit flag (body+0x70 bit 11, under the body's
 // lock +0x38). Each actor keeps a map of its bodies, [[actor+0x270]+0x240] (CoopBossNative::addr kComponentNoHit: u64
 // keys +0x20, u32 values +0x28, s32 slots +0x34), whose value is a set of requester bits: OneshotChangeForceNoHitMode
@@ -573,6 +632,8 @@ public:
         bool node = false;              // a node of the form's own AI is known
         std::uint32_t do_action = action::kNone;
         bool a_pressed = false;         // A pressed since the last Step (World::a_pressed)
+        bool form_died = false;         // design-form-damage D1 (World::form_died / form_die_done, FormLife)
+        bool form_die_done = false;
     };
     struct Out {
         bool want = false;              // the form copy is wanted (keep it / make it)

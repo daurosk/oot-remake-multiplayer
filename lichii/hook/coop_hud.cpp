@@ -2,6 +2,7 @@
 // place names. See coop_hud.h and docs/overlay.md, "The look".
 
 #include "coop_hud.h"
+#include "coop_enemy_forms_game.h"  // design-form-damage D1: PLAYER_LIFE carries the form's own life while formed
 
 #include <algorithm>
 #include <array>
@@ -168,7 +169,12 @@ void Frame(coop::host::Session* session) {
         return static_cast<std::uint16_t>(
             std::clamp<std::int32_t>(v, 0, coop::protocol::kMaxLifeQuarters));
     };
-    const Life now{clamp(own->life), clamp(own->max)};
+    Life now{clamp(own->life), clamp(own->max)};
+    if (const auto form = CoopEnemyFormsGame::OurFormLifePair(); form && form->life > 0) {
+        // design-form-damage D1: formed, the others' HUD shows the form's own life and max; never 0 (a dead form's
+        // death plays with our Link's pair, then his lethal loss sends 0 as any death).
+        now = Life{clamp(form->life), clamp(form->max)};
+    }
     const std::uint64_t t = CoopEvery::NowUs();
     const bool resend = g_resend.load();
     const bool changed = !g_sent || *g_sent != now;

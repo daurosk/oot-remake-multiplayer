@@ -35,6 +35,7 @@
 #include "coop_form_camera.h"
 #include "coop_form_copies_game.h"
 #include "coop_form_grab.h"
+#include "coop_hit_replay.h"  // design-form-damage D1: who hit the form (ResolveLifeAttacker)
 #include "coop_life_gauge.h"
 #include "coop_lift_player.h"
 #include "coop_lift_player_game.h"
@@ -57,6 +58,7 @@ namespace bn = CoopBossNative;
 constexpr std::uint64_t kActorComponents = bn::addr::kActorComponents;  // 0x270
 constexpr std::uint64_t kComponentLife = bn::addr::kComponentLife;      // 0x2b8
 constexpr std::uint64_t kLifeValue = 0x1c10;  // the Life component's value entry, the life at its +8 (coop_spawn.cpp)
+constexpr std::uint64_t kLifeMax = 0x1c18;    // its max entry, the max at its +8 (coop_objects.cpp kLifeMax; D19)
 constexpr std::uint64_t kActorPosition = CoopPuppet::addr::kActorPosition;  // 0x31c
 constexpr std::uint64_t kActorNamePointer = 0x260;  // the actor's name pointer (as coop_ride.cpp Name reads a horse's)
 static_assert(CoopEnemyForms::BodyHide::kShownBit == CoopCharColours::kShownBit);
@@ -192,6 +194,15 @@ struct Shared {
     // design-form-move P1 (6): the caller to the view hook (ViewActors): the live form's actor and our Link's (0 none).
     std::atomic<std::uint64_t> view_form{0};
     std::atomic<std::uint64_t> view_link{0};
+    // design-form-damage D1 (the caller to the frame and the PvP glue): the live form's actor (0 none), its own life and
+    // max as the caller read them (-1 / 0: not read), its death (life 0 seen) and the death's end (ef::FormLife).
+    std::atomic<std::uint64_t> form_actor{0};
+    std::atomic<std::int32_t> form_life_now{-1};
+    std::atomic<std::int32_t> form_life_max{0};
+    std::atomic<bool> form_died{false};
+    std::atomic<bool> form_die_done{false};
+    // The frame to the caller: the form left with Leave::form_dead, Link's lethal loss is due (ef::LethalLoss).
+    std::atomic<bool> dead_loss{false};
 
 };
 
@@ -433,7 +444,13 @@ private:
             key_ = key;
             kind_ = &ef::kKinds[std::min(s.form_kind.load(std::memory_order_acquire), ef::kKinds.size() - 1)];
             driver_ = ef::Driver(*kind_);
-            hearts_.Reset();
+            life_.Reset();
+            dying_noted_ = false;
+            attackers_noted_.clear();
+            s.form_died.store(false, std::memory_order_release);
+            s.form_die_done.store(false, std::memory_order_release);
+            s.form_life_now.store(-1, std::memory_order_release);
+            s.form_life_max.store(0, std::memory_order_release);
             refusals_ = 0;
             taken_noted_ = 0;
             brain_noted_ = false;
@@ -473,6 +490,7 @@ private:
         }
         s.form_bsa.store(bsa, std::memory_order_release);
         s.form_live.store(form != 0, std::memory_order_release);
+        s.form_actor.store(form, std::memory_order_release);
         {
             std::uint64_t table = 0, life = 0;
             if (form == 0 || !guest.Read(form + kActorComponents, &table, sizeof table) || table == 0 ||
@@ -498,8 +516,18 @@ private:
         anchor_.Begin(guest, main, link_, form, form_at_, rows);
         PublishView(form);
         lock_at_.reset();
+        // design-form-damage D1: the form's own life (read only), its death, the heart gauge's pair, Link's lethal loss.
+        if (key_ != 0) {
+            ReadLife(guest, form, now_ms);
+        }
+        PublishGauge(now_ms);
+        if (s.dead_loss.exchange(false, std::memory_order_acq_rel)) {
+            lethal_.Dead();
+        }
+        if (lethal_.Due(link_ != 0 && key_ == 0 && !anchor_.Hidden())) {
+            GiveLethalLoss(guest, now_ms);
+        }
         if (form != 0) {
-            TakeHits(guest, form, now_ms);
             NoteBrain(guest);
             if (const auto id = anchor_.LockTarget()) {
                 lock_at_ = LockPlace(guest, main, *id);
@@ -556,40 +584,104 @@ private:
         Say(line);
     }
 
-    // A hit on the form takes Link's hearts (ef::Hearts). In a session the object walk's HurtOurLink gives it to Link
-    // as the game's own hit (down but not out's guard and PvP see it as any hit); solo the life word is written, as
-    // that path's own fallback does, and the HUD's hearts are refreshed (coop_life_gauge.h).
-    void TakeHits(CoopPuppet::Guest& guest, std::uint64_t form, std::uint64_t now_ms) {
-        std::uint64_t table = 0, life = 0, value = 0;
-        std::int32_t now = 0;
-        std::optional<std::int32_t> read;
-        if (guest.Read(form + kActorComponents, &table, sizeof table) && table != 0 &&
+    // design-form-damage D1 step 1 + 3 (ef::FormLife): the form's own life and max, read each frame through the Life
+    // component's value entries ([life + 0x1c10] + 8, [life + 0x1c18] + 8: D19), never written. Its loss is the game's
+    // own hit on the enemy (its reactions, its death); at 0 the death runs and FormLife says when it is over (the frame
+    // then leaves with Leave::form_dead). `form` 0: the actor went (FormLife: present false).
+    void ReadLife(CoopPuppet::Guest& guest, std::uint64_t form, std::uint64_t now_ms) {
+        Shared& s = TheShared();
+        std::uint64_t table = 0, life = 0, value = 0, max_value = 0;
+        std::int32_t now = 0, max = 0;
+        std::optional<std::int32_t> read, read_max;
+        if (form != 0 && guest.Read(form + kActorComponents, &table, sizeof table) && table != 0 &&
             guest.Read(table + kComponentLife, &life, sizeof life) && life != 0 &&
             guest.Read(life + kLifeValue, &value, sizeof value) && value != 0 &&
             guest.Read(value + 8, &now, sizeof now)) {
             read = now;
+            if (guest.Read(life + kLifeMax, &max_value, sizeof max_value) && max_value != 0 &&
+                guest.Read(max_value + 8, &max, sizeof max)) {
+                read_max = max;
+            }
         }
-        const auto out = hearts_.Step(read);
-        if (out.write_form) {
-            const std::int32_t v = *out.write_form;
-            guest.Write(value + 8, &v, sizeof v);
+        const std::optional<std::int32_t> verb = slot_ ? std::optional<std::int32_t>(slot_->verb) : std::nullopt;
+        const auto out = life_.Step(read, read_max, form != 0 ? verb : std::nullopt, form != 0, now_ms);
+        if (out.first) {
+            Say("form life: " + std::string(kind_->enemy) + " " + std::to_string(*out.life) + "/max " +
+                std::to_string(out.max) +
+                (out.max_from_life ? " (the max word not read: the first life read stands for it, N8)"
+                                   : read_max ? " (max word " + std::to_string(*read_max) + ", N8)" : std::string()));
         }
-        if (out.hurt_link <= 0) {
+        if (out.lost) {
+            // N5: who hit the form (the Life's incoming record's attacker, ResolveLifeAttacker), once per attacker.
+            const std::uint64_t attacker = CoopHitReplay::ResolveLifeAttacker(
+                life, [&guest](std::uint64_t a, void* o, std::size_t n) { return guest.Read(a, o, n); });
+            std::string name = attacker != 0 ? ActorName(guest, attacker) : std::string("not named");
+            if (attackers_noted_.size() < 16 && attackers_noted_.insert(name).second) {
+                Say("form took a hit from " + name + ": " + std::to_string(out.lost_by) + ", life " +
+                    std::to_string(out.before) + " -> " + std::to_string(*out.life));
+            }
+        }
+        if (out.died_now) {
+            Say("form died: life 0 (Die asked by the game: verb " + (verb ? std::to_string(*verb) : std::string("?")) +
+                " now)");
+        }
+        if (out.died_now) died_ms_ = now_ms;
+        if (out.done_now) {
+            Say(std::string("form died: its death is over after ") +
+                std::to_string(now_ms >= died_ms_ ? now_ms - died_ms_ : 0) + " ms (" + out.done_by + ")");
+        }
+        s.form_life_now.store(life_.Life().value_or(-1), std::memory_order_release);
+        s.form_life_max.store(life_.Max(), std::memory_order_release);
+        s.form_died.store(life_.Died(), std::memory_order_release);
+        s.form_die_done.store(life_.Done(), std::memory_order_release);
+    }
+
+    static std::string ActorName(CoopPuppet::Guest& guest, std::uint64_t actor) {
+        std::uint64_t at = 0;
+        char text[48] = {};
+        if (!guest.Read(actor + CoopPuppet::addr::kActorName, &at, sizeof at) || at == 0 ||
+            !guest.Read(at, text, sizeof text - 1)) {
+            return Hex(actor);
+        }
+        return std::string(text, strnlen(text, sizeof text - 1));
+    }
+
+    // design-form-damage D1 step 4: the heart gauge shows the form's pair while a form is on (CoopLifeGauge::FormGauge,
+    // written by the life gauge caller on this same game thread); the game's refresh is asked once when it ends.
+    void PublishGauge(std::uint64_t now_ms) {
+        std::optional<CoopLifeGauge::FormPair> pair;
+        if (key_ != 0 && form_ != 0 && life_.Life() && life_.Max() > 0) {
+            pair = CoopLifeGauge::FormPair{*life_.Life(), life_.Max()};
+        }
+        if (CoopLifeGauge::TheFormGauge().Set(pair)) {
+            CoopLifeGauge::TheRefresher().Want(now_ms);  // Link's hearts back on the gauge
+            Say("form gauge: the form ended: the game's refresh asked (Link's hearts back)");
+        }
+    }
+
+    // design-form-damage D1 step 3: the dead form's Link, shown again with his no-hit bit off, takes ONE lethal loss of
+    // his whole life: in a session the object walk's HurtOurLink gives it as the game's own hit (down but not out's
+    // guard downs him; alone the game's own death: a fairy saves him); with no walk (solo) his life word is written to
+    // 0 and the gauge refresh asked, as the old hearts path's second door did (D21): the game's own death follows that
+    // write as it did for a hit on the form before.
+    void GiveLethalLoss(CoopPuppet::Guest& guest, std::uint64_t now_ms) {
+        std::int32_t hearts = 0;
+        if (link_life_at_ == 0 || !guest.Read(link_life_at_, &hearts, sizeof hearts)) {
+            Say("form died: our Link's life not read: no lethal loss given");
+            return;
+        }
+        if (hearts <= 0) {
+            Say("form died: Link down (life already 0)");
             return;
         }
         if (CoopObjects::OurLinkActor()) {
-            CoopObjects::HurtOurLink(out.hurt_link, form_at_, form_at_);
-        } else if (link_life_at_ != 0) {
-            std::int32_t hearts = 0;
-            if (guest.Read(link_life_at_, &hearts, sizeof hearts)) {
-                const std::int32_t left = std::max(hearts - out.hurt_link, std::int32_t{0});
-                guest.Write(link_life_at_, &left, sizeof left);
-                CoopLifeGauge::TheRefresher().Want(now_ms);
-            }
-        }
-        if (hurt_noted_++ < 6) {
-            Say("the form took a hit: " + std::to_string(out.hurt_link) + " quarter hearts off our Link" +
-                (CoopObjects::OurLinkActor() ? " (as the game's hit)" : " (life written, solo)"));
+            CoopObjects::HurtOurLink(hearts, link_at_, link_at_);
+            Say("form died: Link down (life " + std::to_string(hearts) + " -> 0, by the game's hit: HurtOurLink)");
+        } else {
+            const std::int32_t zero = 0;
+            guest.Write(link_life_at_, &zero, sizeof zero);
+            CoopLifeGauge::TheRefresher().Want(now_ms);
+            Say("form died: Link down (life " + std::to_string(hearts) + " -> 0, by the life word: no walk, solo)");
         }
     }
 
@@ -719,6 +811,15 @@ private:
             sx = s.move_x;
             sy = s.move_y;
             strip_open = s.strip_open;
+        }
+        if (!ef::FormMayMove(life_)) {
+            // design-form-damage D1 (G1): the form is dying: nothing asked, the presses above and any PvP flinch dropped.
+            s.hit.store(false, std::memory_order_release);
+            if (!dying_noted_) {
+                dying_noted_ = true;
+                Say("form died: no move asked of it from now on (its own death plays)");
+            }
+            return std::nullopt;
         }
         // M3 (design-form-move P1 (3)): the strip, a menu over play, an event / cutscene: the stick is not ours. A
         // nut's stun holding our form (design-pvp-nut-stun phase 2, CoopPvpStunGame::FormHeld) is one more such state:
@@ -856,9 +957,12 @@ private:
     std::uint64_t form_ = 0;
     std::uint64_t bsa_ = 0;
     std::array<float, 3> form_at_{};
-    ef::Hearts hearts_;
+    ef::FormLife life_;    // design-form-damage D1: the form's own life (read only)
+    ef::LethalLoss lethal_;
+    bool dying_noted_ = false;  // G1's line, once a form
+    std::set<std::string> attackers_noted_;  // N5: "form took a hit from" once per attacker
+    std::uint64_t died_ms_ = 0;
     std::uint64_t link_life_at_ = 0;  // our Link's life word (this frame's read), 0 none
-    std::int32_t hurt_noted_ = 0;
     const ef::Kind* kind_ = &ef::kKinds[0];  // the current form's row (Shared::form_kind at its key)
     ef::Driver driver_;
     std::int32_t asked_verb_ = 0;
@@ -1219,6 +1323,8 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, boo
     in.node = in.form_live;  // (row 342 P-AI: no AI node is needed to ask a move, kNoNode)
     in.do_action = s.do_action.load(std::memory_order_acquire);
     in.a_pressed = s.a_leave.exchange(false, std::memory_order_acq_rel);
+    in.form_died = s.form_died.load(std::memory_order_acquire);
+    in.form_die_done = s.form_die_done.load(std::memory_order_acquire);
     std::size_t strip_kinds = 0;
     {
         // The strip: Link, then each kind of the pack this Link may be (child-only kinds need a child) that the
@@ -1286,6 +1392,9 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, boo
     if (out.left != ef::Leave::none) {
         Say("back to Link: " + std::string(ef::LeaveName(out.left)));
     }
+    if (out.left == ef::Leave::form_dead) {
+        s.dead_loss.store(true, std::memory_order_release);  // design-form-damage D1: the caller's lethal loss
+    }
     // Row 342 P3: our form for the others (coop_form_copies_game.h), on only once the form is live and driven.
     CoopFormCopiesGame::SetOurs(out.want && in.form_live && in.node, out.epoch, kind.enemy);
     if (!out.want) {
@@ -1322,6 +1431,19 @@ bool OurFormOn() noexcept {
 
 std::uint64_t OurFormLife() noexcept {
     return TheShared().form_life.load(std::memory_order_acquire);
+}
+
+std::uint64_t OurFormActor() noexcept {
+    return TheShared().form_actor.load(std::memory_order_acquire);
+}
+
+std::optional<FormLifePair> OurFormLifePair() noexcept {
+    const Shared& s = TheShared();
+    if (!s.form_live.load(std::memory_order_acquire)) return std::nullopt;
+    const std::int32_t life = s.form_life_now.load(std::memory_order_acquire);
+    const std::int32_t max = s.form_life_max.load(std::memory_order_acquire);
+    if (life < 0 || max <= 0) return std::nullopt;
+    return FormLifePair{life, max};
 }
 
 bool OurFormStarted() noexcept {

@@ -470,6 +470,7 @@ std::string_view LeaveName(Leave l) {
     case Leave::scene: return "a scene change";
     case Leave::void_out: return "a void out";
     case Leave::switch_off: return "forms turned off";
+    case Leave::form_dead: return "the form's own life ran out (Link down, as from any killing hit)";
     }
     return "?";
 }
@@ -481,6 +482,11 @@ Leave LeaveFor(const World& w) {
     }
     if (w.link_life && *w.link_life <= 0) {
         return Leave::link_dead;
+    }
+    if (w.form_died) {
+        // design-form-damage D1: the form's own death runs to its end; nothing of the player's ends it before.
+        const bool over = w.form_die_done || !w.form_live || w.void_out || w.scene_changed || w.event;
+        return over ? Leave::form_dead : Leave::none;
     }
     if (w.void_out) {
         return Leave::void_out;
@@ -558,27 +564,51 @@ std::string_view NoStartName(NoStart n) {
     return "?";
 }
 
-Hearts::Out Hearts::Step(std::optional<std::int32_t> form_life) {
+FormLife::Out FormLife::Step(std::optional<std::int32_t> life, std::optional<std::int32_t> max,
+                             std::optional<std::int32_t> verb, bool present, std::uint64_t now_ms) {
     Out out;
-    if (!form_life) {
-        return out;
-    }
-    if (!raised_) {
-        raised_ = true;
-        out.write_form = kFormLife;
-        return out;
-    }
-    if (!base_) {
-        if (*form_life > 0) {
-            base_ = *form_life;  // (what the game kept of kFormLife)
+    if (life) {
+        if (!life_) {
+            out.first = true;
+            if (max && *max > 0) {
+                max_ = *max;
+            } else {
+                max_ = std::max(*life, std::int32_t{0});  // N8: a form is made at full life
+                out.max_from_life = true;
+            }
+        } else if (max && *max > 0) {
+            max_ = *max;
         }
-        return out;
+        const std::int32_t now = std::max(*life, std::int32_t{0});
+        if (life_ && now < *life_) {
+            out.lost = true;
+            out.lost_by = *life_ - now;
+            out.before = *life_;
+        }
+        life_ = now;
+        out.life = now;
+        if (now == 0 && !died_ && !out.first) {
+            died_ = true;
+            died_ms_ = now_ms;
+            out.died_now = true;
+        }
     }
-    if (*form_life < *base_) {
-        out.hurt_link = *base_ - std::max(*form_life, std::int32_t{0});
-        out.write_form = *base_;
-    } else if (*form_life > *base_) {
-        base_ = *form_life;
+    out.max = max_;
+    if (died_ && !done_) {
+        if (verb && *verb == verb::kInterruptDie) {
+            die_seen_ = true;
+        }
+        if (!present) {
+            out.done_by = "the actor went";
+        } else if (die_seen_ && verb && *verb != verb::kInterruptDie) {
+            out.done_by = "its Die verb ended";
+        } else if (now_ms - died_ms_ >= kDieMostMs) {
+            out.done_by = "no end of its death within kDieMostMs (NC7 fallback)";
+        }
+        if (out.done_by[0] != 0) {
+            done_ = true;
+            out.done_now = true;
+        }
     }
     return out;
 }
@@ -612,6 +642,8 @@ Session::Out Session::Step(const In& in, std::uint64_t now_ms) {
     w.event = in.start.event;
     w.scene_changed = in.scene != scene_;
     w.switch_on = in.start.switch_on;
+    w.form_died = state_ == State::live && in.form_died;
+    w.form_die_done = in.form_die_done;
     Leave left = LeaveFor(w);
     if (left == Leave::none && state_ == State::making) {
         if (in.form_live && in.node) {

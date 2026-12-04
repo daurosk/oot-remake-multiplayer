@@ -15,7 +15,8 @@
 //
 // So after such a write this asks the game's own refresh once, a moment later (after the setter's queue and Link's
 // component write-back have landed), on the game's thread through the callers (CoopCallerOrders::kLifeGauge), in play
-// only. It writes nothing in the gauges itself. It logs the gauge's own max before and after (the proof's check).
+// only. It logs the gauge's own max before and after (the proof's check). The Runner writes nothing in the gauges
+// itself; only FormGauge below does, while an enemy form is on (design-form-damage D1).
 //
 // design-magic-flash (owner 12-04: "player 2 magic bar flashes rapidly after host spent magic"): the game's action is
 // two halves. The start half (main+0x28625d0) runs the two refreshes above; the magic one (main+0x33be680) takes
@@ -29,6 +30,7 @@
 
 #include <cstdint>
 #include <mutex>
+#include <optional>
 
 namespace CoopLifeGauge {
 
@@ -47,6 +49,8 @@ inline constexpr std::uint64_t kMagicTimer = 168;          // float on the magic
 inline constexpr std::uint64_t kGaugeLife = 1876;          // s32
 inline constexpr std::uint64_t kGaugeShownMax = 1880;      // float
 inline constexpr std::uint64_t kGaugeMax = 1884;           // s32
+inline constexpr std::uint64_t kGaugeShownLife = 1872;     // float
+inline constexpr std::uint64_t kGaugeFlags = 1920;         // u16
 }  // namespace addr
 
 // The flags whose change the gauges show: PlayerStatus.MaxLife, Life, MPMax, MP.
@@ -209,6 +213,63 @@ private:
     int step_frames_ = 0, hearts_frames_ = 0, magic_frames_ = 0;
     Event event_ = Event::kNone;
 };
+
+// design-form-damage D1 step 4 (D15): while an enemy form is on, the heart gauge shows the FORM's life and max. The
+// gauge keeps its own words and draws from them; the game's refresh (main+0x33bc100, dump c_296.cpp f_71033bc100) is
+// the only thing that takes Link's PlayerStatus Life / MaxLife in. Its at-once path (L_71033bc204) writes: flags +1920
+// = (flags & ~0x30) | 0x21, life +1876, shown life +1872 = (float)life, max +1884, shown max +1880 = (float)max. FormGauge
+// writes exactly those words with the form's pair, whenever the gauge's life or max differs from it (a form just
+// started, a hit, or the game's own refresh ran: a heart pickup, our row-238 refresher), on the game thread inside the
+// life gauge caller (coop_hook.cpp AddLifeGaugeCaller), after the frame's HUD lookup, never through a kept pointer.
+// PlayerStatus and Link's Life are never written. When the form ends the game's refresh is asked once (Link's back).
+struct FormPair {
+    std::int32_t life = 0;
+    std::int32_t max = 0;
+    bool operator==(const FormPair&) const = default;
+};
+struct GaugeWords {
+    std::int32_t life = 0;       // +1876
+    float shown_life = 0.0f;     // +1872
+    float shown_max = 0.0f;      // +1880
+    std::int32_t max = 0;        // +1884
+    std::uint16_t flags = 0;     // +1920
+};
+inline constexpr std::uint16_t kRefreshClears = 0x30, kRefreshSets = 0x21;  // f_71033bc100's flag writes
+// The words to write over `now` for the form's pair; none when the gauge already shows it.
+inline std::optional<GaugeWords> FormWords(const GaugeWords& now, FormPair form) {
+    if (now.life == form.life && now.max == form.max) return std::nullopt;
+    GaugeWords w;
+    w.life = form.life;
+    w.shown_life = static_cast<float>(form.life);
+    w.max = form.max;
+    w.shown_max = static_cast<float>(form.max);
+    w.flags = static_cast<std::uint16_t>((now.flags & ~kRefreshClears) | kRefreshSets);
+    return w;
+}
+// The forms caller sets the pair each frame (none: no form); the life gauge caller takes it. Any thread.
+class FormGauge {
+public:
+    // True when the form just ended: the caller asks the game's refresh once (TheRefresher().Want).
+    bool Set(std::optional<FormPair> pair) {
+        std::lock_guard lock(mutex_);
+        const bool ended = pair_.has_value() && !pair.has_value();
+        pair_ = pair;
+        return ended;
+    }
+    std::optional<FormPair> Pair() {
+        std::lock_guard lock(mutex_);
+        return pair_;
+    }
+
+private:
+    std::mutex mutex_;
+    std::optional<FormPair> pair_;
+};
+
+inline FormGauge& TheFormGauge() {
+    static FormGauge gauge;
+    return gauge;
+}
 
 inline Refresher& TheRefresher() {
     static Refresher refresher;

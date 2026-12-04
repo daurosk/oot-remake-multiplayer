@@ -1443,11 +1443,13 @@ class BuildPackTest(unittest.TestCase):
         # The same files and hash as launch_test.ps1 (Get-PuppetToolHash): both sides agree.
         d = tempfile.mkdtemp(prefix="puppet_pack_hash_")
         try:
-            for name, data in (("b_c.py", b"print(1)\n"), ("Zeta.py", b"x\r\n"), ("__init__.py", b""), ("a.pyc", b"no")):
+            # (v.json: the data files beside the modules, voice_table.json, are hashed too: row 489)
+            for name, data in (("b_c.py", b"print(1)\n"), ("Zeta.py", b"x\r\n"), ("__init__.py", b""), ("a.pyc", b"no"),
+                               ("v.json", b"{}\n"), ("n.txt", b"no")):
                 with open(os.path.join(d, name), "wb") as f:
                     f.write(data)
             os.mkdir(os.path.join(d, "tests"))
-            self.assertEqual(build.tool_hash(d), "b9d822a64cc6285dd1aa300d77f64ea0c86f775240885dad79ae4f2f7694f5e0")
+            self.assertEqual(build.tool_hash(d), "9c54e1f73bc80c39d222138a26ef6cb37eb8ec3a3a13d31b38456050d565c3bc")
         finally:
             shutil.rmtree(d, ignore_errors=True)
         self.assertEqual(len(build.tool_hash()), 64)  # the tool's own folder
@@ -4835,7 +4837,12 @@ class FullBuildTest(unittest.TestCase):
         self.assertEqual(set(m["sound_lists"]), {a["actor"] for a in m["actors"]})
         with open(mod_file, "rb") as f:
             sha = hashlib.sha256(f.read()).hexdigest()
-        self.assertEqual(m["characters"]["barslist"], {"file": rel_list, "sha256": sha, "voices": True})
+        # (row 489: voices_made says whether the voice step made them; without numpy it did not, by design)
+        self.assertEqual(m["characters"]["barslist"], {"file": rel_list, "sha256": sha, "voices": True,
+                                                       "voices_made": voices.np is not None,
+                                                       **({} if voices.np is not None else
+                                                          {"voices_why": "numpy is not installed",
+                                                           "voices_no_numpy": True})})
         table = rstb.Rstb.loads(d.decompress(build.read(os.path.join(
             mod, "romfs", "System/Resource/ResourceSizeTable.Product.999.Test.rsizetable.zs"))))
         self.assertGreaterEqual(table.get(rel_list[:-3]), len(byml.dumps({"BarslistTable": out})))
@@ -4993,10 +5000,32 @@ class FullBuildTest(unittest.TestCase):
             self.assertIn("they are silent", line[0])
             self.assertTrue(os.path.isfile(os.path.join(pack, "romfs", "Sound", "Resource", "Stream",
                                                         "V9zPlAdult_Wait_01.bwav")))
+            # row 489: coop_puppet.json says the voices were not made and why (the kit's pack hint reads it)
+            bars = m["characters"]["barslist"]
+            self.assertIs(bars["voices_made"], False)
+            self.assertIn(why, bars["voices_why"])
+            return m, said
 
         with mock.patch.object(voices, "np", None):
-            run("Saria", "numpy is not installed", "nonumpy")
-        run("Made_Up_New", "Made_Up_New (#7) is not in voice_table.json", "newrow")
+            m, said = run("Saria", "numpy is not installed", "nonumpy")
+        # no numpy is by design (C2-1): the old quiet line, no WARNING, and the pack hint keeps quiet about it
+        self.assertIs(m["characters"]["barslist"]["voices_no_numpy"], True)
+        self.assertFalse([x for x in said if x.startswith("WARNING:")], said)
+        m, said = run("Made_Up_New", "Made_Up_New (#7) is not in voice_table.json", "newrow")
+        self.assertIs(m["characters"]["barslist"]["voices_no_numpy"], False)
+        # row 489: every kit 0.12.0-0.13.1 shipped without voice_table.json. The pack is still made (silent archive),
+        # but the log says it with a WARNING line and the manifest names the file.
+        gone = os.path.join(self.dir, "no_such_folder", "voice_table.json")
+        # (only voices.build's read fails: the later Link lookup reads the real table, so run()'s Link checks hold)
+        with mock.patch.object(voices, "np", voices.np or object()), \
+                mock.patch.object(voices, "load_table", side_effect=[
+                    FileNotFoundError(2, "No such file or directory", gone), voices.load_table()]):
+            m, said = run("Malon", "voice_table.json", "notable")
+        warn = [x for x in said if x.startswith("WARNING:")]
+        self.assertEqual(len(warn), 1, said)
+        self.assertIn("will be silent", warn[0])
+        self.assertIn("voice_table.json", warn[0])
+        self.assertIs(m["characters"]["barslist"]["voices_no_numpy"], False)
         if voices.np is None:
             self.skipTest("numpy is not installed")
         with mock.patch.object(voices.vm, "check", side_effect=ValueError("Saria: keeps Link's voice")):

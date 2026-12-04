@@ -660,12 +660,17 @@ def character_voices(characters, romfs, dicts, log=print, game=None):
         # silent archive, never Link's clips. Link's own models keep the game's Player_<Age> list (no V list).
         from . import voices
         names = characters.get("names") or {}
-        made, why = None, None
+        made, why, no_numpy = None, None, False
         try:
             made = voices.build(voices.RomfsFiles(romfs, dicts, game_files), names, log=log)
-        except (ImportError, OSError, ValueError, KeyError, IndexError, struct.error) as e:
-            why = str(e)
+        except ImportError as e:   # no numpy: by design the pack is still made, characters silent (C2-1)
+            why, no_numpy = str(e), True
             log(f"characters: no voices made ({e})")
+        except (OSError, ValueError, KeyError, IndexError, struct.error) as e:
+            # row 489: every kit 0.12.0-0.13.1 lacked voice_table.json and this one quiet line hid it. The pack is
+            # still made (silent archive below), but loudly, and coop_puppet.json says why (the kit's pack hint).
+            why = str(e)
+            log(f"WARNING: characters: no voices made, Character Select's characters will be silent ({e})")
         files = dict(made["files"]) if made else {}
         if made:
             for v in VARIANTS:
@@ -711,7 +716,7 @@ def character_voices(characters, romfs, dicts, log=print, game=None):
                     v = "Child" if k.startswith("Player_Child_") else "Adult"
                     lists[k] = voices.list_entry(base[f"Player_{v}"], quiet["archives"][v])
                 log(f"characters: no voice for {', '.join(who)} ({reason}): they are silent")
-        return {**found, "doc": doc, "lists": set(lists), "made": made, "files": files}
+        return {**found, "doc": doc, "lists": set(lists), "made": made, "files": files, "why": why, "no_numpy": no_numpy}
     return None
 
 
@@ -1980,11 +1985,12 @@ def upsert_rows(rows, new_rows):
 
 
 def tool_hash(folder=None):
-    """One SHA-256 for the tool's own *.py files (this folder, not tests/), so the kit can tell a
-    pack made by another version of the tool (play.ps1, Get-PuppetPackHint, computes the same):
+    """One SHA-256 for the tool's own *.py and *.json files (this folder, not tests/; the *.json is
+    voice_table.json, row 489), so the kit can tell a pack made by another version of the tool or its
+    data (play.ps1, Get-PuppetPackHint, lanes.py and build.sh's pack_stamp take the same files):
     sha256 over "<name>:<sha256 of the file's bytes>\\n" for each file, names in ordinal order."""
     folder = folder or os.path.dirname(os.path.abspath(__file__))
-    names = sorted((n for n in os.listdir(folder) if n.lower().endswith(".py")
+    names = sorted((n for n in os.listdir(folder) if n.lower().endswith((".py", ".json"))
                     and os.path.isfile(os.path.join(folder, n))), key=lambda n: n.encode("utf-8"))
     text = "".join(f"{n}:{hashlib.sha256(read(os.path.join(folder, n))).hexdigest()}\n" for n in names)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
@@ -3930,7 +3936,13 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
                         # row 285: per variant, the mod's AnimationParams its puppets took (retargeted clips), as the
                         # log's "the Player_<v> puppets take ...'s <path> (retargeted clips)" lines; a test reads it
                         "animation_params": {v: sorted(p) for v, p in sorted(mod_anims.items()) if p},
-                        **({"barslist": {"file": voices["rel"], "sha256": voices["sha256"], "voices": bool(voiced)}}
+                        **({"barslist": {"file": voices["rel"], "sha256": voices["sha256"], "voices": bool(voiced),
+                                         # row 489: did the voice step make the characters' voices, and if not why
+                                         # (the kit's pack hint names it unless it is the by-design no-numpy case)
+                                         **({"voices_made": bool(voiced["made"]),
+                                             **({} if voiced["made"] else {"voices_why": voiced.get("why") or "",
+                                                                           "voices_no_numpy": bool(voiced.get("no_numpy"))})}
+                                            if voiced else {})}}
                            if voices else {})} if characters else None),
         "test_tunic": test_tunic,
         "sound": sound,

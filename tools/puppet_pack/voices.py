@@ -394,6 +394,8 @@ def build(files, characters, table=None, log=print):
             out_files[f"{RESOURCE}/{archive}.bars"] = bwav.bars_build(assets)
             for number in keys[key]:
                 lists[age][number] = archive + ".bars"
+            if (i + 1) % 10 == 0 and i + 1 < len(keys):   # row 489: a long step never looks hung
+                log(f"voices: {age}: {i + 1} of {len(keys)} voice archives made")
         log(f"voices: {age}: {len(keys)} voice archives, {len(link.names)} of Link's clips each")
     link_names = {a: set(links[a].names) for a in VARIANTS}
     vm.check(chars, built, creatures, clips, link_names)

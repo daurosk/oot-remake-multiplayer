@@ -6,6 +6,7 @@ deltas, ui_pack's words). Run by kit_pack_test.ps1 with python -I (no repo, no s
     python -I kit_pack_check.py <kit folder>
 
 Prints one line per problem; exits 1 when there is any."""
+import importlib
 import json
 import os
 import sys
@@ -75,6 +76,24 @@ def main(kit):
     except Exception as e:  # noqa: BLE001  (any failure to import is the finding)
         print(f"FAIL import puppet_pack.build from the kit: {type(e).__name__}: {e}")
         return 1
+    # Every module staged in the kit, not only what build.py imports at its top: build.py imports voices (and others)
+    # inside functions, so its voice_table.json was never looked at and every kit 0.12.0-0.13.1 shipped without it
+    # (row 489). A module that needs a package this Python lacks (numpy) is reported, not a FAIL: the kit's pack is
+    # made without numpy by design (C2-1).
+    for py in sorted(os.listdir(stage)):
+        if not py.endswith(".py") or py == "__init__.py":
+            continue
+        try:
+            importlib.import_module("puppet_pack." + py[:-3])
+        except ImportError as e:
+            if getattr(e, "name", None) and not str(e.name).startswith("puppet_pack"):
+                print(f"skip puppet_pack.{py[:-3]}: needs {e.name}, not in this Python")
+            else:
+                problems.append(f"import puppet_pack.{py[:-3]} from the kit: {type(e).__name__}: {e}")
+        except SystemExit:
+            print(f"skip puppet_pack.{py[:-3]}: exits on import")
+        except Exception as e:  # noqa: BLE001
+            problems.append(f"import puppet_pack.{py[:-3]} from the kit: {type(e).__name__}: {e}")
     inside = os.path.normcase(stage) + os.sep
     mods = {n: m for n, m in sys.modules.items() if n == "puppet_pack" or n.startswith("puppet_pack.")}
     for name, mod in sorted(mods.items()):
@@ -116,6 +135,18 @@ def main(kit):
                 problems.append(f"ui_pack.load_strings('{lang}') read no words from the kit's strings")
     except Exception as e:  # noqa: BLE001
         problems.append(f"reading the kit's pack data: {type(e).__name__}: {e}")
+    try:
+        # row 489: the voice table the kit's voices.py reads, really read (it needs no numpy), with a row for every Link
+        from puppet_pack import voice_map, voices
+        table = voices.load_table()
+        if not isinstance(table, dict) or not table:
+            problems.append("voices.load_table() read no characters from the kit's voice_table.json")
+        else:
+            gone = sorted(n for n in voice_map.LINK_VARIANTS if n not in table)
+            if gone:
+                problems.append(f"the kit's voice_table.json has no row for {', '.join(gone)}")
+    except Exception as e:  # noqa: BLE001
+        problems.append(f"reading the kit's voice table: {type(e).__name__}: {e}")
     for p in problems:
         print("FAIL " + p)
     if not problems:

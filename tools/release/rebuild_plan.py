@@ -7,7 +7,7 @@ Three things are built on a player's PC (and on a test lane) after an update, ea
 
   game    hookshot/patches/*.patch, hookshot/PIN, tools/release/kit/hookshot/TOOLS.txt
           (scripts/hookshot-build.ps1: the stamp is the pin and the SHA-256 of every patch file)
-  pack    the .py files directly in tools/puppet_pack
+  pack    the .py and .json files directly in tools/puppet_pack
           (scripts/kit-paths.ps1 Get-PuppetToolHash: any one of them changed = the whole pack again)
   module  hookshot_coop.dll + coop_server: never built on a player's PC (it is in the kit); a lane builds it per
           commit. Inputs (hookshot/CMakeLists.txt): hookshot/src, hookshot/compat, lichii/hook (its core.cmake
@@ -50,9 +50,9 @@ def plan(files):
     """The files of a diff, sorted into what each makes a PC build again."""
     game = sorted(f for f in files if f in GAME_FILES or (
         f.startswith(PATCH_DIR) and f.endswith(".patch") and "/" not in f[len(PATCH_DIR):]))
-    # (as Get-PuppetToolHash: only the .py files directly in the folder, not its tests or data folders)
+    # (as Get-PuppetToolHash: only the .py and .json files directly in the folder, not its tests or data folders)
     pack = sorted(f for f in files
-                  if f.startswith(PACK_DIR) and f.lower().endswith(".py") and "/" not in f[len(PACK_DIR):])
+                  if f.startswith(PACK_DIR) and f.lower().endswith((".py", ".json")) and "/" not in f[len(PACK_DIR):])
     # "CMakeLists.txt" alone is the top-level file only (a startswith would also take every folder's CMakeLists.txt)
     module = sorted(f for f in files if f in MODULE_INPUTS or f.startswith(tuple(m for m in MODULE_INPUTS if m.endswith("/"))))
     return {"game": game, "pack": pack, "module": module}

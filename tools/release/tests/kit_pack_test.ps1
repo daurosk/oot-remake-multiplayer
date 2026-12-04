@@ -65,6 +65,14 @@ try {
     Remove-Item -LiteralPath (Join-Path $k.Tool 'strings') -Recurse -Force
     Check ((@(Test-KitPackData $repo $k.Kit) -contains 'strings\en.txt')) 'no strings: the self-check names en.txt'
     Check ((Invoke-Check $k.Kit) -ne 0) 'no strings: the staged tool fails'
+
+    # 5. Every kit 0.12.0-0.13.1 (row 489): voices.py without voice_table.json, so Character Select made no voices.
+    #    Case 1 proves the copy; here the self-check names it and the staged tool fails (voices is imported lazily).
+    $k = New-Kit; $made += $k
+    Check (Test-Path -LiteralPath (Join-Path $k.Tool 'voice_table.json')) 'the kit has voice_table.json beside voices.py'
+    Remove-Item -LiteralPath (Join-Path $k.Tool 'voice_table.json') -Force
+    Check ((@(Test-KitPackData $repo $k.Kit) -contains 'voice_table.json')) 'no voice table: the self-check names voice_table.json'
+    Check ((Invoke-Check $k.Kit) -ne 0) 'no voice table: the staged tool fails'
 } finally {
     foreach ($k in $made) { Remove-Item -LiteralPath $k.Kit -Recurse -Force -ErrorAction SilentlyContinue }
 }

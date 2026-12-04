@@ -19,10 +19,14 @@ class PackRule(unittest.TestCase):
     def test_top_level_py_is_pack(self):
         self.assertEqual(plan(["tools/puppet_pack/x.py"])["pack"], ["tools/puppet_pack/x.py"])
 
+    def test_top_level_json_is_pack(self):
+        # row 489: Get-PuppetToolHash / build.py tool_hash also hash the *.json directly in the folder
+        self.assertEqual(plan(["tools/puppet_pack/voice_table.json"])["pack"], ["tools/puppet_pack/voice_table.json"])
+
     def test_subfolders_and_data_are_not_pack(self):
-        # Get-PuppetToolHash / build.py tool_hash: only the *.py files directly in the folder
+        # Get-PuppetToolHash / build.py tool_hash: only the *.py and *.json files directly in the folder
         found = plan(["tools/puppet_pack/tests/t.py", "tools/puppet_pack/charsel/make_data.py",
-                      "tools/puppet_pack/voice_table.json"])
+                      "tools/puppet_pack/charsel/data/manifest.json", "tools/puppet_pack/strings/en.txt"])
         self.assertEqual(found, {"game": [], "pack": [], "module": []})
 
 

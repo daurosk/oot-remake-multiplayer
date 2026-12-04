@@ -334,7 +334,7 @@ def pack_tool_hash(tree):
     folder = os.path.join(tree, "tools", "puppet_pack")
     if not os.path.isdir(folder):
         return ""
-    names = sorted((x for x in os.listdir(folder) if x.lower().endswith(".py") and os.path.isfile(os.path.join(folder, x))),
+    names = sorted((x for x in os.listdir(folder) if x.lower().endswith((".py", ".json")) and os.path.isfile(os.path.join(folder, x))),
                    key=lambda x: x.encode("utf-8"))
     text = ""
     for x in names:

@@ -227,6 +227,38 @@ function Update-KitNativeOnce([string]$Path) {
     } catch { return '' }
 }
 
+# Restart from the game's menu (rows 472 + 473, reports/design-restart-472.md; the game's host/hos_relaunch.c, patch
+# 0072): the game started "Start Squadala.bat" with the environment it was started with, so the variables the first
+# start set are there again. OOT_COOP_KIT_OPTION_KEYS names the coop-options.ini keys that start set as variables
+# (play.ps1 Set-KitOptionVariables): they are taken away before the options are read again, so a line taken out of
+# coop-options.ini since is gone, as at a double-click. A double-click has no such variable: nothing changes.
+function Clear-KitOptionVariables {
+    foreach ($name in "$env:OOT_COOP_KIT_OPTION_KEYS".Split(';')) {
+        $name = $name.Trim()
+        if ($name -match '^[A-Za-z_][A-Za-z0-9_]*$') { Remove-Item -Path "env:$name" -ErrorAction SilentlyContinue }
+    }
+    Remove-Item -Path 'env:OOT_COOP_KIT_OPTION_KEYS' -ErrorAction SilentlyContinue
+}
+function Save-KitOptionKeys([string[]]$Keys) {
+    $env:OOT_COOP_KIT_OPTION_KEYS = (@($Keys | Where-Object { $_ }) -join ';')
+}
+# The old game's process id the game's restart gave (OOT_COOP_RESTART_OF), taken out of the environment so the game
+# this start makes does not get it: 0 when not set (a double-click) or not a number.
+function Get-KitRestartOf {
+    $v = "$env:OOT_COOP_RESTART_OF".Trim()
+    Remove-Item -Path 'env:OOT_COOP_RESTART_OF' -ErrorAction SilentlyContinue
+    if ($v -match '^[0-9]{1,9}$') { return [int]$v }
+    return 0
+}
+# Waits until that process has ended (it saves and closes as this start begins): $true when gone, $false when it was
+# still there after $Seconds. 0 or a process that is not there: $true at once.
+function Wait-KitProcessGone([int]$Id, [int]$Seconds = 30) {
+    if ($Id -le 0) { return $true }
+    $p = $null
+    try { $p = [System.Diagnostics.Process]::GetProcessById($Id) } catch { return $true }
+    try { return [bool]$p.WaitForExit([Math]::Max(0, $Seconds) * 1000) } catch { return $true } finally { $p.Dispose() }
+}
+
 # Reads coop-options.ini: NAME=value lines for LICHII_COOP_* switches and the emulator's
 # own EDEN_NX2_* switches. Blank lines and lines starting with # or ; are skipped, and so
 # are auto_update and verify_signature (the updater reads them, the emulator does not). 'color = <colour>'

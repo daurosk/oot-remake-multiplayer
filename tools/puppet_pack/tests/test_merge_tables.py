@@ -1822,7 +1822,7 @@ class OneTimeKeysTest(unittest.TestCase):
 
     def listed(self):
         text = read(os.path.join(self.mods, mt.ONE_TIME_FILE)).decode("utf-8").split("\n")
-        self.assertEqual(text[0], "coop-one-time-keys 1")
+        self.assertEqual(text[0], "coop-one-time-keys 2")
         return (text[2], [int(l[7:], 16) for l in text if l.startswith("pickup ")],
                 [int(l[7:], 16) for l in text if l.startswith("holder ")])
 
@@ -1850,6 +1850,53 @@ class OneTimeKeysTest(unittest.TestCase):
         self.assertEqual(self.listed()[1:], ([0x10, 0x16, 0x17], []))
         mt.undo(self.mods, say=self.lines.append)
         self.assertFalse(os.path.exists(os.path.join(self.mods, mt.ONE_TIME_FILE)))
+
+    def twin_lines(self):
+        text = read(os.path.join(self.mods, mt.ONE_TIME_FILE)).decode("utf-8").split("\n")
+        return ([int(l[5:], 16) for l in text if l.startswith("twin ")],
+                [int(l[5:], 16) for l in text if l.startswith("flag ")])
+
+    def test_the_gold_twin_formulas_of_ootrr(self):
+        # Murmur3 x86 32 as OOTRR game/src/murmur.rs known_vectors; the flag name of h = 255 is
+        # "RandoBrk.00000000000000ff" (twin.rs:238). The pick hash itself was matched against a real OOTRR 0.9.0
+        # full_open seed (587 of its new saved-once rows; reports/fix-471.md), pinned here.
+        self.assertEqual(mt.autogen_flags.murmur3(b"test", 0), 0xBA6BD213)
+        self.assertEqual(mt.autogen_flags.murmur3(b"", 1), 0x514E28B7)
+        self.assertEqual(mt.twin_flag_hash(255), mt.autogen_flags.murmur3("RandoBrk.00000000000000ff", 0))
+        self.assertEqual(mt.twin_pick_hash(255), 0xB2D67103252C6C96)
+
+    def test_an_ootrr_090_seeds_gold_twins_give_once(self):
+        """Row 471: OOTRR 0.9.0 makes a shuffled pot a gold twin: its pickup on a new Hash saved once and the spot's
+        RandoBrk.* Bool, both only in the seed's list. The child (0x13) and adult (0x20) copies share the flag
+        named after the smallest Hash."""
+        actors = [{"Gyaml": g, "Hash": byml.UInt64(h)} for h, (g, _) in list(self.GAME.items())[:5]]
+        actors.append({"Gyaml": "Obj_Pot_A_02", "Hash": byml.UInt64(0x20)})
+        self.put(os.path.join(self.romfs, "Banc", "HyruleField", "HyruleField_Static.bcett.byml.zs"),
+                 {"Actors": actors})
+        p13, p20 = mt.twin_pick_hash(0x13), mt.twin_pick_hash(0x20)
+        served = self.rows(set())
+        served["Data"]["Bool64bitKey"] += [{"Hash": byml.UInt64(h), "ResetTypeValue": 24} for h in (p13, p20, 0x99)]
+        f13 = mt.twin_flag_hash(0x13)
+        served["Data"]["Bool"] += [{"Hash": byml.UInt(f13), "DefaultValue": False},
+                                   {"Hash": byml.UInt(mt.twin_flag_hash(0x99)), "DefaultValue": False}]
+        seed = os.path.join(self.mods, self.SEED, "romfs")
+        # An older kit's list of the same game and seed (head 1): written again with the twin lines.
+        raw = self.put(os.path.join(seed, "GameData", GD), served)
+        game_raw = read(os.path.join(self.romfs, "GameData", GD))
+        with open(os.path.join(self.mods, mt.ONE_TIME_FILE), "w", encoding="utf-8") as f:
+            f.write(f"coop-one-time-keys 1\ngame {mt.fnv64_bytes(game_raw)}\n"
+                    f"served {self.SEED}/romfs/GameData/{GD} {mt.fnv64_bytes(raw)}\n")
+        self.assertEqual(self.run_it(), 0)
+        self.assertNotIn("listed already", self.lines[0])
+        self.assertEqual(self.twin_lines(), (sorted([p13, p20]), [f13]))
+        self.assertEqual(self.listed()[1:], ([0x10, 0x16, 0x17], []))   # (no pick is a pickup or a holder)
+        self.assertIn("2 gold-twin pickups, 1 gold-twin flags", self.lines[0])
+        self.assertIn("1 new saved-once rows", self.lines[0])   # 0x99: neither a pick nor a placement
+        # The game's own list: no twin lines.
+        mt.undo(self.mods, say=self.lines.append)
+        os.remove(os.path.join(seed, "GameData", GD))
+        self.run_it()
+        self.assertEqual(self.twin_lines(), ([], []))
 
     def test_a_seed_that_is_off_is_not_served(self):
         self.put(os.path.join(self.mods, self.SEED, "romfs", "GameData", GD), self.rows({0x13}))

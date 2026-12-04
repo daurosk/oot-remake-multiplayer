@@ -270,7 +270,11 @@ struct Shared {
     std::map<std::uint64_t, std::uint8_t> foes;
     std::atomic<std::size_t> foe_count{0};
     std::atomic<std::uint32_t> foe_hits{0};
+    // design-form-damage D3 step 3: Foe hits the Life step saw, for the next TakeFoeHurts (foe_hit_mutex).
+    std::mutex foe_hit_mutex;
+    std::vector<fc::FoeHit> foe_hit_queue;
 };
+constexpr std::size_t kFoeHitsQueued = 32;
 
 Shared& TheShared() {
     static Shared s;
@@ -606,6 +610,12 @@ private:
             }
             s.bsas = std::move(bsas);
             s.bsa_count.store(s.bsas.size(), std::memory_order_release);
+            // design-form-damage D3 step 1: each player's live Foe is their hit body and lock-on target there.
+            std::array<std::uint64_t, proto::kMaxPlayers + 1> foe_of{};
+            for (const auto& [actor, player] : foes) {
+                if (player < foe_of.size()) foe_of[player] = actor;
+            }
+            CoopPuppet::TheDirector().SetFormFoes(foe_of);
             s.foes = std::move(foes);
             s.foe_count.store(s.foes.size(), std::memory_order_release);
         }
@@ -1119,6 +1129,10 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, coo
 
     if (!targets.empty()) {
         UseCaller();
+    } else {
+        // design-form-damage D3 step 1: no copy wanted, so no Foe is anyone's hit body (the caller that publishes the
+        // live ones may not run again).
+        CoopPuppet::TheDirector().SetFormFoes({});
     }
     std::erase_if(f.asked, [&](std::uint64_t key) {
         return std::none_of(targets.begin(), targets.end(), [&](const Shared::Target& t) { return t.key == key; });
@@ -1157,12 +1171,52 @@ std::optional<std::uint8_t> FoeCopyOf(std::uint64_t actor) noexcept {
     return it->second;
 }
 
-void NoteFoeHit(std::uint8_t player, std::int32_t sum) {
-    const std::uint32_t n = TheShared().foe_hits.fetch_add(1, std::memory_order_relaxed) + 1;
-    if (n <= 16 || (n & (n - 1)) == 0) {
-        Say("our Link was hit by P" + std::to_string(player) + "'s foe copy: " + std::to_string(sum) +
-            " quarter hearts (the game's own hit; " + std::to_string(n) + " so far)");
+bool NoteFoeStepHit(std::uint64_t attacker, std::int32_t sum, std::optional<std::int32_t> life_after,
+                    std::uint32_t strength, bool on_form) {
+    const auto foe = FoeCopyOf(attacker);
+    if (!foe) {
+        return false;
     }
+    if (sum <= 0) {
+        return true;  // (guarded, or its invincible frames: the game took nothing, no PVP_HURT)
+    }
+    Shared& s = TheShared();
+    std::lock_guard lock(s.foe_hit_mutex);
+    if (s.foe_hit_queue.size() < kFoeHitsQueued) {
+        fc::FoeHit h;
+        h.player = *foe;
+        h.amount = sum;
+        h.life_after = life_after;
+        h.strength = strength;
+        h.on_form = on_form;
+        s.foe_hit_queue.push_back(h);
+    }
+    return true;
+}
+
+std::vector<proto::PvpHurt> TakeFoeHurts() {
+    Shared& s = TheShared();
+    std::vector<fc::FoeHit> hits;
+    {
+        std::lock_guard lock(s.foe_hit_mutex);
+        hits.swap(s.foe_hit_queue);
+    }
+    std::vector<proto::PvpHurt> out;
+    for (const fc::FoeHit& h : hits) {
+        std::string kind;
+        {
+            std::lock_guard lock(s.mutex);
+            kind = s.copies.FormKindOf(h.player).value_or(std::string());
+        }
+        const std::uint32_t n = s.foe_hits.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (n <= 64 || (n & (n - 1)) == 0) {
+            Say(fc::FoeHitLine(h, kind) + " (the game's own hit; PVP_HURT; " + std::to_string(n) + " so far)");
+        }
+        if (const auto hurt = fc::HurtOf(h)) {
+            out.push_back(*hurt);
+        }
+    }
+    return out;
 }
 
 bool IsCopy(std::uint64_t bsa) noexcept {

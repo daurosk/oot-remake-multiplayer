@@ -744,3 +744,51 @@ TEST_CASE("form attack A3m: a ridden Foe copy's delete is held until the game's 
     }
     CHECK(longs == 1);
 }
+
+// design-form-damage D3 step 3: a formed player's Foe copy hit our Link (or our form) in our game: one PVP_HURT naming
+// them, the amount the game took, the life after; died at life 0; nothing for a hit that took nothing.
+TEST_CASE("form damage D3: a Foe hit is one PVP_HURT with that player as the attacker") {
+    namespace fc = CoopFormCopies;
+    fc::FoeHit h;
+    h.player = 2;
+    h.amount = 12;  // an Iron Knuckle's axe: BaseAttackPower 12 x1 (design-form-damage D1)
+    h.life_after = 0;
+    h.strength = 0x3020100u;
+    auto hurt = fc::HurtOf(h);
+    REQUIRE(hurt);
+    CHECK(hurt->attacker == 2);
+    CHECK(hurt->amount == 12);
+    CHECK(hurt->life == 0);
+    CHECK(hurt->flags == coop::protocol::pvp_hurt::died);
+    CHECK(hurt->player_number == coop::protocol::kPlayerSelf);
+    h.life_after = 10;
+    hurt = fc::HurtOf(h);
+    REQUIRE(hurt);
+    CHECK(hurt->life == 10);
+    CHECK(hurt->flags == 0);
+    h.amount = 0;  // guarded / invincible frames: the game took nothing
+    CHECK_FALSE(fc::HurtOf(h));
+    h.amount = 2;
+    h.player = 0;
+    CHECK_FALSE(fc::HurtOf(h));
+    h.player = coop::protocol::kMaxPlayers + 1;
+    CHECK_FALSE(fc::HurtOf(h));
+    h.player = 1;
+    h.amount = 500;  // held to the protocol's range
+    REQUIRE(fc::HurtOf(h));
+    CHECK(fc::HurtOf(h)->amount == coop::protocol::kMaxPvpLife);
+}
+
+TEST_CASE("form damage D3: the Foe hit line names player, kind, body, quarters and strength") {
+    namespace fc = CoopFormCopies;
+    fc::FoeHit h;
+    h.player = 3;
+    h.amount = 2;
+    h.life_after = 10;
+    h.strength = 0x10u;
+    CHECK(fc::FoeHitLine(h, "Enemy_Stalchild") ==
+          "form foe: P3's Enemy_Stalchild hit our Link: 2 quarters, strength 0x10, life 10");
+    h.on_form = true;
+    h.life_after.reset();
+    CHECK(fc::FoeHitLine(h, "") == "form foe: P3's form hit our form: 2 quarters, strength 0x10, life not read");
+}

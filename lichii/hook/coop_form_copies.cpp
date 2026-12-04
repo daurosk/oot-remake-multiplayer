@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <string>
 #include <utility>
 
 #include "coop_enemy_forms.h"
@@ -138,6 +140,26 @@ bool WriteSnap(const WriteFn& write, std::uint64_t actor, const SnapPlan& plan, 
 
 float YawDegrees(const Rows& rows) {
     return static_cast<float>(std::atan2(rows[2], rows[8]) * 180.0 / 3.14159265358979323846);
+}
+
+std::optional<proto::PvpHurt> HurtOf(const FoeHit& h) {
+    if (h.player == 0 || h.player > proto::kMaxPlayers || h.amount <= 0) {
+        return std::nullopt;
+    }
+    proto::PvpHurt hurt;
+    hurt.attacker = h.player;
+    hurt.amount = std::clamp<std::int32_t>(h.amount, 0, proto::kMaxPvpLife);
+    hurt.life = std::clamp<std::int32_t>(h.life_after.value_or(0), 0, proto::kMaxPvpLife);
+    hurt.flags = h.life_after && *h.life_after <= 0 ? proto::pvp_hurt::died : 0;
+    return hurt;
+}
+
+std::string FoeHitLine(const FoeHit& h, std::string_view kind) {
+    char strength[16];
+    std::snprintf(strength, sizeof strength, "%#x", h.strength);
+    return "form foe: P" + std::to_string(h.player) + "'s " + (kind.empty() ? std::string("form") : std::string(kind)) +
+           " hit our " + (h.on_form ? "form" : "Link") + ": " + std::to_string(h.amount) + " quarters, strength " +
+           strength + ", life " + (h.life_after ? std::to_string(*h.life_after) : std::string("not read"));
 }
 
 std::optional<std::uint32_t> CreditFor(const proto::KillCredit& m, std::uint8_t self,

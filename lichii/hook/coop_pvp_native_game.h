@@ -74,7 +74,8 @@ void SetNativeBodies(std::vector<CoopPvpNative::NativeBody> bodies, std::uint32_
 // The game thread, our Link's Life step (hookshot, patch 0007), once per NEW hit id: the record's attacker word and
 // attacker place, the frame's damage `sum` and our life before it. Returns the damage the game takes (the sum, or 0
 // when a copy's sword hit while its gate is closed) and queues a credit for Frame.
+// `strength`: the record's strength word (design-form-damage D3: the Foe hit line).
 std::int32_t OnOurLinkStep(std::uint64_t attacker, const CoopPvpNative::Vec3& from, std::int32_t sum,
-                           std::optional<std::int32_t> life_before);
+                           std::optional<std::int32_t> life_before, std::uint32_t strength = 0);
 
 } // namespace CoopPvpNativeGame

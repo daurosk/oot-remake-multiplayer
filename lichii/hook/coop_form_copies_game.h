@@ -22,6 +22,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "coop/protocol/messages.hpp"
 #include "coop_boss_native.h"
@@ -49,9 +50,15 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, coo
 // Present thread (coop_fairy.cpp Publish): the players whose Link copy is hidden (their form's copy is live).
 std::set<std::uint8_t> HideLinkOf();
 // design-form-attack A3m (NC1), any thread: the player whose live Foe copy (CoopFormFoe_<X>) `actor` is; nothing
-// for any other actor. A hit on our Link by it is the game's own hit (the enemy's swing): NoteFoeHit logs it.
+// for any other actor. A hit on our Link by it is the game's own hit (the enemy's swing).
 std::optional<std::uint8_t> FoeCopyOf(std::uint64_t actor) noexcept;
-void NoteFoeHit(std::uint8_t player, std::int32_t sum);
+// design-form-damage D3 step 3, the game's Life step (any game thread): a hit on our Link (`on_form` false) or on our
+// form whose attacker is a live Foe copy is queued for PVP_HURT; true when `attacker` is one (whatever the sum).
+bool NoteFoeStepHit(std::uint64_t attacker, std::int32_t sum, std::optional<std::int32_t> life_after,
+                    std::uint32_t strength, bool on_form);
+// The present thread (CoopPvpNativeGame's Frame): the PVP_HURTs of the Foe hits queued since the last call, each
+// logged ("form foe: ...", CoopFormCopies::FoeHitLine).
+std::vector<coop::protocol::PvpHurt> TakeFoeHurts();
 
 
 // The wraps (any game thread).

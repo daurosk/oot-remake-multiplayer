@@ -3186,7 +3186,8 @@ int World(std::uint32_t event, std::uint64_t a, std::uint64_t b) {
                     CoopRuntime::Read(value + 8, &life, sizeof life)) {
                     life_before = life;
                 }
-                *sum = CoopPvpNativeGame::OnOurLinkStep(attacker, from, *sum, life_before);
+                *sum = CoopPvpNativeGame::OnOurLinkStep(attacker, from, *sum, life_before,
+                                                        rec[CoopHitReplay::kRecStrength]);
                 CoopObjects::NoteOurLinkStepHit(id, rec, *sum);
             }
         }
@@ -3215,11 +3216,26 @@ int World(std::uint32_t event, std::uint64_t a, std::uint64_t b) {
                                  table != 0 &&
                                  CoopRuntime::Read(table + CoopBossNative::addr::kComponentBsa, &bsa, sizeof bsa) &&
                                  CoopEnemyFormsGame::IsForm(bsa);
+                // design-form-damage D3 step 3: our form's life after this step (the life word read as our Link's
+                // above, Life +0x1c10 -> +8; D19), for a Foe hit's PVP_HURT.
+                const auto form_life_after = [&]() -> std::optional<std::int32_t> {
+                    std::uint64_t value = 0;
+                    std::int32_t life = 0;
+                    if (CoopRuntime::Read(a + CoopDbno::kLifeValueEntry, &value, sizeof value) && value != 0 &&
+                        CoopRuntime::Read(value + 8, &life, sizeof life)) {
+                        return std::max(life - std::max(*sum, 0), 0);
+                    }
+                    return std::nullopt;
+                };
                 if (own) {
                     *sum = 0;
                     if (const auto n = ++form_self_said; n <= 8 || (n & (n - 1)) == 0) {
                         LOG_WARNING(Core, "coop: form: own swing on itself dropped (3c: must never happen; {} so far)", n);
                     }
+                } else if (CoopFormCopiesGame::FoeCopyOf(attacker)) {
+                    // A formed player's Foe copy hit our form: the game's own hit; PVP_HURT names them (logged there).
+                    CoopFormCopiesGame::NoteFoeStepHit(attacker, *sum, form_life_after(), rec[CoopHitReplay::kRecStrength],
+                                                       true);
                 } else if (const auto n = ++form_hits_said; n <= 64 || (n & (n - 1)) == 0) {
                     std::uint8_t player = 0;
                     for (std::uint8_t m = 1; attacker != 0 && m <= coop::protocol::kMaxPlayers; ++m) {

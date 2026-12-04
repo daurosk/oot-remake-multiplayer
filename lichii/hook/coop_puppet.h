@@ -521,17 +521,31 @@ struct Target {
     // swing, a roll, an item...): their real Player is kept, parked out of sight with no input, and the donor is
     // drawn as their puppet. Back to the real Player = show/hide only: the real Player is never deleted for it.
     bool native_parked = false;
-    // design-forms-pvp-hit P1: the player is shown as their enemy form's copy and this is their PvP hurt body (the
-    // body LivePvpActor names: their real Player twin, its _Pvp donor standing in, or their plain _Pvp puppet). It
-    // keeps `show` and is placed and posed as shown, so the others' weapons hit it by the game's own collision, but
-    // it is NOT DRAWN (Director::UnseenHide: the visible bits, gear and shadow NativeHide clears). Everywhere else it
-    // counts as hidden (TargetDrawn): no LiveMask bit, no seen actor, no Navi, no flame. Set by HideFormed only.
-    bool unseen = false;
 };
-// design-forms-pvp-hit C2: THE rule for "is this target drawn": an unseen hurt body counts as shown only for its
-// placement, pose, LivePvpActor and LivePvpAimActor (phase 2: the lock-on); every other reader goes through these.
-inline bool TargetDrawn(const Target& t) { return t.show != Show::hide && !t.unseen; }
-inline Show SeenShow(const Target& t) { return t.unseen ? Show::hide : t.show; }
+// THE rule for "is this target drawn" (design-form-damage D3 step 1 removed design-forms-pvp-hit P1's unseen hurt
+// body: a formed player's every body is hidden, their Foe is their hit body).
+inline bool TargetDrawn(const Target& t) { return t.show != Show::hide; }
+
+// design-form-damage D3 step 1: one player's PvP bodies at the end of a calc frame with their live Foe `foe` (0 none).
+// With a Foe: it is the shown hit body (LivePvpActor) and the lock-on target (LivePvpAimActor); the _Pvp body that held
+// the shown place goes to the parked ones (`parked`: CopyLives keeps holding its Life, the lock-on switches it off and
+// hands a lock on it to the Foe). Without one: nothing changes.
+namespace FoeBodies {
+struct Swap {
+    std::uint64_t parked = 0;  // the body moved out of the shown place (0 none)
+};
+inline Swap Apply(std::uint64_t foe, std::uint64_t& shown, std::uint64_t& parked_one, std::uint64_t& aim) {
+    Swap s;
+    if (foe == 0) return s;
+    if (shown != 0 && shown != foe) {
+        s.parked = shown;
+        if (parked_one == 0) parked_one = shown;
+    }
+    shown = foe;
+    aim = foe;
+    return s;
+}
+}  // namespace FoeBodies
 // Row 11 looks: the number of player n's parked look donor is kDonorBase + n (no player's: never a bit of a mask,
 // never a protocol number, never a local player's, coop_local_game.h).
 inline constexpr std::uint8_t kDonorBase = 0x40;
@@ -731,6 +745,12 @@ public:
     // _Pvp look donor while the twin is parked (a swing, a roll, the shield ...). Hits and replays go to this one.
     std::uint64_t LivePvpActor(std::uint8_t number) const {
         return number < live_pvp_actor_.size() ? live_pvp_actor_[number].load(std::memory_order_relaxed) : 0;
+    }
+    // design-form-damage D3 step 1, any thread (CoopFormCopiesGame, once a frame): each player's live Foe copy
+    // (CoopFormFoe_<X>, PvP on for them), 0 none. The next calc frame makes it their LivePvpActor and
+    // LivePvpAimActor (FoeBodies::Apply), so hits on it are read, replays and stuns go to it, and CopyLives holds it.
+    void SetFormFoes(const std::array<std::uint64_t, coop::protocol::kMaxPlayers + 1>& foes) {
+        for (std::size_t n = 0; n < foes.size(); ++n) form_foe_[n].store(foes[n], std::memory_order_relaxed);
     }
     // rc17 (native-pvp-0130): player `number`'s other live _Pvp body, parked (the hidden twin or the hidden donor),
     // 0 otherwise. Only the copies' Life hold (CopyLives) takes it, so the body shown at the next swap is already
@@ -979,11 +999,9 @@ private:
         CoopSnap::Smoother smooth;          // issue 194: where it is drawn, jumps eased
         CoopSnap::Meter meter;              // issue 194: its place read back, snaps logged
         bool meter_skip = false;            // the next read is still the parked spot
-        Show shown = Show::show;            // the last `show` acted on (poses: an unseen hurt body is shown)
-        // design-forms-pvp-hit C2: the last SeenShow acted on (the "P n show -> hide" line, meter_skip, throw_left:
-        // an unseen hurt body counts as hidden there).
+        Show shown = Show::show;            // the last `show` acted on
+        // the last show acted on for the "P n show -> hide" line, meter_skip, throw_left
         Show seen = Show::show;
-        bool unseen_said = false;           // design-forms-pvp-hit P1: the "hurt body not drawn" line (once an unseen)
         bool model_checked = false;         // a tunic puppet's model (kTunicModelCheckMs)
         bool native = false;                // a real Player_<Age> (coop_native_player.h): run by the game
         std::uint32_t native_far = 0;       // its frames in a row put back on its player's place (row 11)
@@ -1264,10 +1282,6 @@ private:
     // NativeUnhide sets back only the bits and pieces WE turned off (one the game had off stays so).
     void NativeHide(Slot& slot, Guest& guest);
     void NativeUnhide(Slot& slot, Guest& guest);
-    // design-forms-pvp-hit P1: an unseen hurt body (Target::unseen) not drawn by the same calls as NativeHide (the
-    // visible bits of actor+0x4ac, its gear pieces, its shadow), each frame it is unseen; given back by NativeUnhide.
-    // Logs once an unseen: "form copy: player N hurt body <actor> (<which>) not drawn (bits a -> b, G gear pieces)".
-    void UnseenHide(Slot& slot, Guest& guest, const char* which);
     enum class Pending {
         none, malloc, create, take, drop, remove, play, frame, sync, equip, unequip, hold, gravity,
         hold_check, move, sound, link_sound, link_effect, link_piece, link_navi, navi_red, stray, own_state, head_show, head_hair, flame, dress, as_var,
@@ -1494,6 +1508,7 @@ private:
     std::array<std::atomic<std::uint64_t>, coop::protocol::kMaxPlayers + 1> native_dressed_{};  // SetNativeDressed
     std::array<std::atomic<std::uint32_t>, coop::protocol::kMaxPlayers + 1> native_undressed_{};  // SetNativeUndressed
     std::array<std::atomic<std::uint64_t>, coop::protocol::kMaxPlayers + 1> live_pvp_actor_{};  // LivePvpActor()
+    std::array<std::atomic<std::uint64_t>, coop::protocol::kMaxPlayers + 1> form_foe_{};  // SetFormFoes (D3)
     std::array<std::atomic<std::uint64_t>, coop::protocol::kMaxPlayers + 1> live_pvp_parked_{};  // LivePvpParkedActor()
     std::array<std::atomic<std::uint64_t>, coop::protocol::kMaxPlayers + 1> live_pvp_aim_{};  // LivePvpAimActor()
     std::array<std::array<std::atomic<std::uint64_t>, kPvpParkedMax>, coop::protocol::kMaxPlayers + 1>
@@ -2025,13 +2040,10 @@ void StampDrawing(Input& input, std::uint64_t now_ms);
 // (NativeParked), its look donor stands in as a copy of this hidden target (hidden too), a fresh spare after a lift
 // and the parked _Pvp body follow the hidden target. Returns the players hidden. Called on the puppets' plan
 // (Publish) and on the fairies' (CoopFairy::Publish), so their Navi is hidden as before.
-// design-forms-pvp-hit P1 (C1): with `keep_hurt_body` (the puppets' plan), the player's own target when it is a _Pvp
-// body (IsPvpActor: their plain _Pvp puppet, or their real Player twin with its _Pvp donor) is NOT hidden or parked:
-// it keeps its show and gets Target::unseen (placed and posed, not drawn), so it stays their PvP hurt body; the
-// Director's donor of it copies `unseen` while it stands in (a swing, a roll, row 381 settling). The fairies' plan
-// passes false: every fairy target of a formed player hidden. No _Pvp body (PvP off, an old peer): all hidden.
+// design-form-damage D3 step 1: every target of a formed player is hidden (their real Player parked, its donor hidden),
+// in the puppets' plan and the fairies' alike; with PvP on their Foe is their hit body (Director::SetFormFoes).
 inline constexpr const char* kFormHiddenWhy = "their enemy form's copy is shown (design-forms-native-463)";
-std::set<std::uint8_t> HideFormed(Input& input, const std::set<std::uint8_t>& formed, bool keep_hurt_body);
+std::set<std::uint8_t> HideFormed(Input& input, const std::set<std::uint8_t>& formed);
 // CoopHook::OnFrame, before Publish: the players HideFormed hides in the puppets' plan (CoopFormCopiesGame::
 // HideLinkOf, which is empty with forms off or no session).
 void SetFormed(std::set<std::uint8_t> formed);

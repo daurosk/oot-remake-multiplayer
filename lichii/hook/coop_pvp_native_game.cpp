@@ -225,7 +225,7 @@ void SetNativeBodies(std::vector<CoopPvpNative::NativeBody> bodies, std::uint32_
 }
 
 std::int32_t OnOurLinkStep(std::uint64_t attacker, const CoopPvpNative::Vec3& from, std::int32_t sum,
-                           std::optional<std::int32_t> life_before) {
+                           std::optional<std::int32_t> life_before, std::uint32_t strength) {
     if (!On()) {
         return sum;
     }
@@ -236,10 +236,12 @@ std::int32_t OnOurLinkStep(std::uint64_t attacker, const CoopPvpNative::Vec3& fr
     }
     // design-form-attack A3m: a formed player's Foe copy hit our Link: the enemy's own swing, taken as the game counted
     // it (hearts, guard, flinch, grab). No copy body's gate or credit: it is no strike and no _Pvp body's hit.
-    if (const auto foe = CoopFormCopiesGame::FoeCopyOf(attacker)) {
-        if (sum > 0) {
-            CoopFormCopiesGame::NoteFoeHit(*foe, sum);
-        }
+    // design-form-damage D3 step 3: it goes out as PVP_HURT with that player as the attacker (Frame, TakeFoeHurts).
+    std::optional<std::int32_t> life_after;
+    if (life_before) {
+        life_after = std::max(*life_before - std::max(sum, 0), 0);
+    }
+    if (CoopFormCopiesGame::NoteFoeStepHit(attacker, sum, life_after, strength, false)) {
         return sum;
     }
     Glue& g = TheGlue();
@@ -618,6 +620,10 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
         if (h.life_after) {
             local.life = h.life_after;
         }
+    }
+    // design-form-damage D3 step 3: a formed player's Foe copy hit our Link (or our form) in our game: PVP_HURT.
+    for (const proto::PvpHurt& hurt : CoopFormCopiesGame::TakeFoeHurts()) {
+        send.emplace_back(hurt);
     }
     for (const auto& [n, c] : g.native_ledger.Expire(server_now_us)) {
         ++g.native_unsettled;

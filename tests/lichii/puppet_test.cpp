@@ -5457,95 +5457,10 @@ TEST_CASE("native PvP: LivePvpActor is the shown body, the _Pvp donor while the 
     CHECK(d.LivePvpActor(1) == twin);
     CHECK(d.LivePvpActor(CoopPuppet::kDonorBase + 1) == 0);   // (never a number of its own)
 }
-
-// design-forms-pvp-hit P1 (C1/C2): a player in an enemy form keeps their PvP hurt body at their place, NOT drawn: the
-// real Player twin while it is the body shown, its _Pvp donor on a swap frame (a swing). Either way LivePvpActor names
-// it (the others' weapons hit it), its visible bits are off, and it is no shown copy (no LiveMask bit: no Navi, tag).
-TEST_CASE("forms pvp hit P1: a formed native player's twin, then its _Pvp donor, is their hurt body, not drawn") {
-    NativeReset reset;
-    Game g;
-    g.guest.Map(kActor2, 0x400);
-    g.guest.Map(kRequest2, 0x30);
-    Director d;
-    Target t = At(1, 3, 0, 0, "CoopNative_Child_Pvp");
-    t.donor = "CoopPuppet_Child_Red_Pvp";
-    d.SetInput(Wants({t}));
-    std::vector<std::uint64_t> heaps;
-    int creates = 0;
-    std::uint64_t now = 100;
-    for (; now < 2000 && creates < 2; now += 33) {
-        for (const auto& c : FrameBlocks(d, g, now, heaps)) {
-            if (c.function != kBase + addr::kCreate) continue;
-            if (creates++ == 0) {
-                g.Spawn(c.x[3]);
-                g.guest.Set(kActor, kBase + addr::kActorVtable);
-                GiveComponents(g);
-            } else {
-                SpawnSecond(g, c.x[3]);
-            }
-        }
-    }
-    REQUIRE(creates == 2);
-    const auto actor_of = [&d](std::uint8_t number) {
-        for (const auto& s : d.Slots()) {
-            if (s.number == number) return s.actor;
-        }
-        return std::uint64_t{0};
-    };
-    for (int i = 0; i < 4; ++i, now += 33) FrameBlocks(d, g, now, heaps);
-    const std::uint64_t twin = actor_of(1), donor = actor_of(CoopPuppet::kDonorBase + 1);
-    REQUIRE(twin != 0);
-    REQUIRE(donor != 0);
-    REQUIRE(twin != donor);
-    const std::uint32_t kDrawn = 0x810000u;
-    g.guest.Set(twin + CoopCharColours::kActorFlags, kDrawn);
-    g.guest.Set(donor + CoopCharColours::kActorFlags, kDrawn);
-    const auto bits = [&g](std::uint64_t actor) {
-        return g.guest.Get<std::uint32_t>(actor + CoopCharColours::kActorFlags) & Director::kNativeHideBits;
-    };
-    const auto formed = [](const Target& x) {
-        auto in = Wants({x});
-        CoopPuppet::HideFormed(in, {1}, true);
-        return in;
-    };
-    d.SetNativeDressed(1, twin);
-    for (int i = 0; i < 3; ++i, now += 33) FrameBlocks(d, g, now, heaps);
-    REQUIRE(d.LivePvpActor(1) == twin);
-    REQUIRE((d.LiveMask() & (1u << 1)) != 0u);
-    REQUIRE(bits(twin) == Director::kNativeHideBits);
-
-    // Formed, the twin shown: it stays their hurt body, not drawn, no shown copy.
-    d.SetInput(formed(t));
-    for (int i = 0; i < 2; ++i, now += 33) FrameBlocks(d, g, now, heaps);
-    CHECK(d.LivePvpActor(1) == twin);  // RED before: parked (HideFormed's native_parked): the donor's park, no body
-    CHECK(bits(twin) == 0u);
-    CHECK((d.LiveMask() & (1u << 1)) == 0u);
-    CHECK(d.LiveSeenActor(1) == 0u);
-
-    // A swing on the swap frame: the twin parks, the _Pvp donor stands in: now it is the hurt body, not drawn.
-    Target swing = t;
-    swing.native_parked = true;
-    swing.anim = CoopPuppet::Anim{"SwordSwingA"};
-    d.SetInput(formed(swing));
-    FrameBlocks(d, g, now += 33, heaps);
-    CHECK(d.LivePvpActor(1) == donor);
-    CHECK(bits(donor) == 0u);
-    CHECK((d.LiveMask() & (1u << 1)) == 0u);
-    CHECK(d.LivePvpParkedActor(1) == twin);
-    CHECK(d.LivePvpAimActor(1) == donor);  // P2: the stand-in is the lock-on target (the twin only while shown)
-
-    // The form ends: the twin drawn again (after its settle), a shown copy again.
-    d.SetInput(Wants({t}));
-    for (int i = 0; i < 4; ++i, now += 33) FrameBlocks(d, g, now, heaps);
-    CHECK(d.LivePvpActor(1) == twin);
-    CHECK(bits(twin) == Director::kNativeHideBits);
-    CHECK((d.LiveMask() & (1u << 1)) != 0u);
-}
-
-// design-forms-pvp-hit P1 (C1/C2): a formed player whose copy is a plain _Pvp puppet (not native): that puppet is
-// their hurt body, placed and posed as shown (slot.shown), but seen as hidden (slot.seen), not drawn, no live bit;
-// P2: a lock-on target (LivePvpAimActor); the form ending draws it again.
-TEST_CASE("forms pvp hit P1: a formed player's plain _Pvp puppet stays their hurt body: not drawn, no live bit") {
+// design-form-damage D3 step 1: a formed player's Foe (CoopFormFoe_<X>, SetFormFoes) is their shown hit body and their
+// lock-on target; their hidden plain _Pvp puppet is no target and goes to the parked bodies (CopyLives keeps holding
+// it, the lock-on lets go of it). Design-forms-pvp-hit P1's unseen hurt body is gone: hidden as every other body.
+TEST_CASE("form damage D3: a formed player's Foe is their hit body and lock-on target, their _Pvp puppet parked") {
     NativeReset reset;
     Game g;
     Director d;
@@ -5577,26 +5492,54 @@ TEST_CASE("forms pvp hit P1: a formed player's plain _Pvp puppet stays their hur
     };
     REQUIRE(d.LivePvpActor(1) == kActor);
     REQUIRE(d.LivePvpAimActor(1) == kActor);
-    REQUIRE((d.LiveMask() & (1u << 1)) != 0u);
+    constexpr std::uint64_t kFoe = 0x7700001000ull;
+    std::array<std::uint64_t, coop::protocol::kMaxPlayers + 1> foes{};
+    foes[1] = kFoe;
 
     auto in = Wants({t});
-    CoopPuppet::HideFormed(in, {1}, true);
+    CoopPuppet::HideFormed(in, {1});
     d.SetInput(in);
+    d.SetFormFoes(foes);
     for (int i = 0; i < 2; ++i, now += 33) FrameBlocks(d, g, now, heaps);
-    CHECK(d.LivePvpActor(1) == kActor);       // RED before: hidden, parked under the floor, in the parked list
-    CHECK(d.LivePvpAimActor(1) == kActor);    // P2: ZL takes them (RED in P1: unseen = no target)
-    CHECK(bits() == 0u);                      // not drawn
-    CHECK((d.LiveMask() & (1u << 1)) == 0u);  // no shown copy (no Navi, name tag)
-    CHECK(d.LiveSeenActor(1) == 0u);
-    CHECK(slot().shown == CoopPuppet::Show::show);  // placed and posed as shown
-    CHECK(slot().seen == CoopPuppet::Show::hide);   // the line, meter_skip, throw_left: hidden
+    CHECK(d.LivePvpActor(1) == kFoe);         // hits read on it, replays and stuns go to it
+    CHECK(d.LivePvpAimActor(1) == kFoe);      // ZL takes the enemy body
+    const auto parked = d.LivePvpParkedActors(1);
+    CHECK(std::find(parked.begin(), parked.end(), kActor) != parked.end());  // held, no target
+    CHECK((d.LiveMask() & (1u << 1)) == 0u);  // no shown copy of their Link
+    CHECK(slot().seen == CoopPuppet::Show::hide);
 
+    // PvP off for them (no Foe): their puppet hidden, no target, no Foe named.
+    d.SetFormFoes({});
+    for (int i = 0; i < 2; ++i, now += 33) FrameBlocks(d, g, now, heaps);
+    CHECK(d.LivePvpActor(1) != kFoe);
+    CHECK(d.LivePvpAimActor(1) == 0u);
+
+    // The form ends: drawn again, their puppet the target again.
     d.SetInput(Wants({t}));
     for (int i = 0; i < 2; ++i, now += 33) FrameBlocks(d, g, now, heaps);
     CHECK(bits() == Director::kNativeHideBits);
     CHECK((d.LiveMask() & (1u << 1)) != 0u);
+    CHECK(d.LivePvpActor(1) == kActor);
     CHECK(d.LivePvpAimActor(1) == kActor);
     CHECK(slot().seen == CoopPuppet::Show::show);
+}
+
+TEST_CASE("form damage D3: FoeBodies::Apply swaps the shown body for the Foe only while there is one") {
+    std::uint64_t shown = 0x10, parked = 0, aim = 0x10;
+    CHECK(CoopPuppet::FoeBodies::Apply(0, shown, parked, aim).parked == 0u);
+    CHECK(shown == 0x10u);
+    CHECK(aim == 0x10u);
+    const auto swap = CoopPuppet::FoeBodies::Apply(0x99, shown, parked, aim);
+    CHECK(swap.parked == 0x10u);
+    CHECK(shown == 0x99u);
+    CHECK(aim == 0x99u);
+    CHECK(parked == 0x10u);
+    std::uint64_t parked_twin = 0x20;  // a parked twin keeps LivePvpParkedActor; the old body still goes in the list
+    shown = 0x10;
+    CHECK(CoopPuppet::FoeBodies::Apply(0x99, shown, parked_twin, aim).parked == 0x10u);
+    CHECK(parked_twin == 0x20u);
+    shown = 0x99;  // already the Foe: nothing parked
+    CHECK(CoopPuppet::FoeBodies::Apply(0x99, shown, parked, aim).parked == 0u);
 }
 
 // Row 433 (owner rc13, C4): targeting a player, the camera zoomed far out for a second. A lift's fresh spare (row 408,
@@ -6378,10 +6321,10 @@ TEST_CASE("form copies native P1: HideFormed hides every body of a formed player
     other.actor = "CoopPuppet_Child_Blue";
     input.targets = {real, pvp, other};
 
-    CHECK(HideFormed(input, {}, true).empty());
+    CHECK(HideFormed(input, {}).empty());
     CHECK(input.targets[0].show == Show::show);
 
-    const auto hidden = HideFormed(input, {1}, true);  // (no _Pvp body of theirs: all hidden, design-forms-pvp-hit)
+    const auto hidden = HideFormed(input, {1});  // (every body of theirs hidden)
     CHECK(hidden == std::set<std::uint8_t>{1});
     CHECK(input.targets[0].show == Show::hide);
     CHECK(input.targets[0].native_parked);  // the real Player parked: Director::NativeParked, its donor a hidden copy
@@ -6390,13 +6333,11 @@ TEST_CASE("form copies native P1: HideFormed hides every body of a formed player
     CHECK_FALSE(input.targets[1].native_parked);  // (no donor: nothing to park)
     CHECK(input.targets[2].show == Show::show);
     CHECK_FALSE(input.targets[2].native_parked);
-    for (const auto& t : input.targets) CHECK_FALSE(t.unseen);
 }
 
-// design-forms-pvp-hit P1 (C1): a formed player's own _Pvp body (their real Player twin with its _Pvp donor, or their
-// plain _Pvp puppet) is kept as their PvP hurt body: show kept, unseen, NOT parked; every other body hidden as before.
-// The fairies' plan (keep_hurt_body false) hides all; a player not formed is untouched.
-TEST_CASE("forms pvp hit P1: HideFormed keeps a formed player's _Pvp body unseen, the rest hidden") {
+// design-form-damage D3 step 1: every body of a formed player is hidden, _Pvp ones too (design-forms-pvp-hit P1's unseen
+// hurt body is gone: their Foe is their hit body); the same in the fairies' plan; a player not formed is untouched.
+TEST_CASE("form damage D3: HideFormed hides a formed player's _Pvp bodies too, the rest untouched") {
     using namespace CoopPuppet;
     Target twin;  // player 1's real Player twin (PvP on), with its _Pvp look donor
     twin.number = 1;
@@ -6414,44 +6355,14 @@ TEST_CASE("forms pvp hit P1: HideFormed keeps a formed player's _Pvp body unseen
     Input input;
     input.targets = {twin, spare, plain, other};
 
-    const auto hidden = HideFormed(input, {1, 2}, true);
+    const auto hidden = HideFormed(input, {1, 2});
     CHECK(hidden == std::set<std::uint8_t>{1, 2});
-    // The twin: shown, unseen, not parked (NativeShown can be true; its donor copies `unseen` when it stands in).
-    CHECK(input.targets[0].show == Show::show);
-    CHECK(input.targets[0].unseen);
-    CHECK_FALSE(input.targets[0].native_parked);
+    CHECK(input.targets[0].show == Show::hide);
+    CHECK(input.targets[0].native_parked);  // the twin parked (its donor a hidden copy)
     CHECK_FALSE(TargetDrawn(input.targets[0]));
-    CHECK(SeenShow(input.targets[0]) == Show::hide);
-    // Their other body: hidden, as P1.
     CHECK(input.targets[1].show == Show::hide);
-    CHECK_FALSE(input.targets[1].unseen);
-    // Player 2's plain _Pvp puppet: target n only, unseen.
-    CHECK(input.targets[2].show == Show::show);
-    CHECK(input.targets[2].unseen);
+    CHECK(input.targets[2].show == Show::hide);
     CHECK_FALSE(input.targets[2].native_parked);
-    // Player 3: untouched, drawn.
     CHECK(input.targets[3].show == Show::show);
-    CHECK_FALSE(input.targets[3].unseen);
     CHECK(TargetDrawn(input.targets[3]));
-
-    // The fairies' plan: every target of a formed player hidden, none unseen.
-    Input fairies;
-    fairies.targets = {twin, spare, plain, other};
-    CHECK(HideFormed(fairies, {1, 2}, false) == std::set<std::uint8_t>{1, 2});
-    for (int i = 0; i < 3; ++i) {
-        CHECK(fairies.targets[i].show == Show::hide);
-        CHECK_FALSE(fairies.targets[i].unseen);
-    }
-    CHECK(fairies.targets[0].native_parked);
-    CHECK(fairies.targets[3].show == Show::show);
-
-    // PvP off (plain copies, no _Pvp body): all hidden, as P1.
-    Target off = other;
-    off.number = 1;
-    off.actor = "CoopPuppet_Child_Red";
-    Input none;
-    none.targets = {off};
-    HideFormed(none, {1}, true);
-    CHECK(none.targets[0].show == Show::hide);
-    CHECK_FALSE(none.targets[0].unseen);
 }

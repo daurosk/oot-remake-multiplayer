@@ -181,6 +181,23 @@ Place LeadPlace(const Place& at, const std::optional<Rows>& rows, float m);
 std::optional<std::uint32_t> CreditFor(const proto::KillCredit& m, std::uint8_t self,
                                        const std::function<std::optional<std::uint32_t>(std::string_view)>& counter_of);
 
+// design-form-damage D3 step 3: a formed player's Foe copy hit our Link (`on_form` false) or our own form in our game:
+// the game's own hit, counted by our game from its copy of that enemy's AttackParam (no number of ours). The amount is
+// what the Life step took, `life_after` our Link's (or our form's) life after it, `strength` the record's strength word
+// (the reaction bytes, for the owner check against design-form-damage-appendix "Numbers").
+struct FoeHit {
+    std::uint8_t player = 0;  // the formed player whose Foe it is
+    std::int32_t amount = 0;
+    std::optional<std::int32_t> life_after;
+    std::uint32_t strength = 0;
+    bool on_form = false;
+};
+// The PVP_HURT it sends (attacker = that player; died at life 0: a form's last life downs our Link, D1): none for a
+// hit that took nothing or names no player.
+std::optional<proto::PvpHurt> HurtOf(const FoeHit& h);
+// "form foe: P2's Enemy_IronKnuckle hit our Link: 12 quarters, strength 0x..., life 4" (`kind` empty: not known).
+std::string FoeHitLine(const FoeHit& h, std::string_view kind);
+
 // The form's game: what to send.
 class Sender {
 public:

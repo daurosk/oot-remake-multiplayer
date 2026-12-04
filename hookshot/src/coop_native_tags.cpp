@@ -379,6 +379,45 @@ bool Balloons::Take(Game& game, std::size_t i, std::uint64_t part) {
     return true;
 }
 
+// Row 468: part `i` shows a name of ours: its text box points into our block (the box keeps the very pointer we gave
+// it, docs/game-ui.md f_80459680 at +0xf0; the block is never freed, so no balloon of the game's points there), at a
+// name that is not blank (row 449's Name(..., "") leaves no name of ours).
+bool Balloons::Ours(Game& game, std::size_t i, std::uint64_t part) {
+    if (block_ == 0 || part == 0) return false;
+    const std::uint64_t box = TextBox(game, i, part);
+    std::uint64_t text = 0;
+    std::uint8_t first = 0;
+    return box != 0 && ReadValue(game, box + addr::kTextBoxText, text) && text >= block_ && text < block_ + kBlockBytes &&
+           ReadValue(game, text, first) && first != 0;
+}
+
+// Row 468: on a screen find, what we hold is read back from the game: a part showing our name that is marked taken or
+// still open (opening, open, closing) is ours (taken_ when marked; part_of_ + used_, so it is named again when its tag
+// is planned, else closed and given back); every other part is not. `same`: the screen taken_ is of, in the same
+// play-UI generation (not found for a step): a part we marked there and still marked stays ours also when its box
+// cannot be read (as before row 468). True when any part was ours.
+bool Balloons::Reclaim(Game& game, std::uint64_t screen, bool same) {
+    bool any = false;
+    for (std::size_t i = 0; i < addr::kParts; ++i) {
+        const std::uint64_t had = same ? taken_[i] : 0;
+        taken_[i] = 0;
+        give_wait_[i] = 0;
+        if (i == 0) continue;   // (part 0 is the game's own, never planned)
+        const std::uint64_t record = screen + addr::kPartTable + i * addr::kPartStride;
+        std::uint64_t part = 0;
+        std::uint8_t taken = 0, state = 0;
+        if (!ReadValue(game, record, part) || part == 0 || !ReadValue(game, record + addr::kPartTaken, taken)) continue;
+        ReadValue(game, part + addr::kLayoutState, state);
+        if ((taken == 0 && state == 0) || !((had == part && taken != 0) || Ours(game, i, part))) continue;
+        if (taken != 0) taken_[i] = part;
+        part_of_[i] = part;
+        used_.push_back(part);
+        if (!HasAnims(game, part)) part_fade_[i].shown = PaneShown(game, PartRoot(game, part)) ? 1 : 0;
+        any = true;
+    }
+    return any;
+}
+
 bool Balloons::GiveBack(Game& game, std::size_t i) {
     if (taken_[i] == 0) return true;
     if (screen_ == 0 || screen_ != taken_screen_) return false;   // (its screen is not there now: kept, given back once it is)
@@ -464,27 +503,42 @@ bool Balloons::Step(Game& game, const std::vector<Spot>& far_to_near, float widt
     now_ms_ = game.NowMs();
     if (screen != screen_) {
         screen_ = screen;
-        used_.clear();  // a new screen (a load): the old parts went with the old one
+        // Row 468: the balloon screen and its part records live through a scene load (owner P2 log 4456-4985: the
+        // same screen found again, our mark still in its record). What we held is rebuilt from the records below
+        // (Reclaim), never just dropped: dropped, an open part with our name stayed open with nobody to close it.
+        used_.clear();
         named_on_ = {};
         rgb_on_ = {};
         box_on_ = {}, box_ = {}, box_text_ = {};
         // review-b212-2: the screen's root keeps its fade while no screen is found for a moment (a read, not
         // live) and the same screen comes back: a root forgotten mid-fade stayed lit at own alpha 0, so no balloon
         // (ours or the game's own) was ever seen again. The same screen = the same address in the same play-UI
-        // generation (CoopNativeUi::PlayUiGeneration): a load or the title frees every play screen, and one made
-        // again at the old address is a new screen whose root is not ours to fade or hide.
+        // generation (CoopNativeUi::PlayUiGeneration). The title frees every play screen, and one made again at the
+        // old address is a new screen whose root is not ours to fade or hide. A scene load does NOT always free the
+        // balloon screen (row 468): when Reclaim finds parts of ours on it, it is the same screen and its root is
+        // given back as we left it.
         const std::uint64_t gen = CoopNativeUi::PlayUiGeneration();
+        // (row 468: the root as we left it, given back below when this is the same screen after all)
+        const bool forced_before = root_forced_ && root_screen_ == screen;
+        const Fade fade_before = root_fade_;
+        bool root_reset = false;
         if (screen != 0 && (screen != root_screen_ || gen != root_gen_)) {
             root_forced_ = false;
             root_fade_ = {};
             root_screen_ = screen, root_gen_ = gen;
-        }
-        if (screen != 0 && (screen != taken_screen_ || gen != taken_gen_)) {
-            taken_ = {};   // row 430: another screen: the old one's records went with it
-            taken_screen_ = screen, taken_gen_ = gen;
+            root_reset = true;
         }
         part_fade_ = {};
         part_of_ = {};
+        if (screen != 0) {
+            // Row 430 / 468: the parts we hold, from the game's own records (a new screen, at an old address or not,
+            // holds none of ours).
+            const bool reclaimed = Reclaim(game, screen, screen == taken_screen_ && gen == taken_gen_);
+            taken_screen_ = screen, taken_gen_ = gen;
+            // review-0140-g note 1: a part of ours reclaimed = the same screen; a root we lit before the load is
+            // still ours to fade back hidden once our tags are gone.
+            if (reclaimed && root_reset && forced_before) root_forced_ = true, root_fade_ = fade_before;
+        }
         // Row 411: the boxes may still be drawn (the same screen found again a moment later, or the old one's last
         // frames): the slots they showed wait as just left, never written at once (was: every slot free, slot 0
         // written under a box still showing it).
@@ -580,8 +634,10 @@ void Balloons::HideAll(Game& game) {
 bool Balloons::Settled() const {
     if (root_forced_ || root_fade_.Fading()) return false;
     // Row 449: a part still to be given back once closed (on the screen it was marked on) keeps the steps coming.
+    // Row 468: so does one while no screen is found (a load): Reclaim runs on the first step the screen is back,
+    // also with nobody in view.
     for (const std::uint64_t t : taken_) {
-        if (t != 0 && screen_ != 0 && screen_ == taken_screen_) return false;
+        if (t != 0 && (screen_ == 0 || screen_ == taken_screen_)) return false;
     }
     for (const Fade& f : part_fade_) {
         if (f.Fading()) return false;

@@ -387,6 +387,7 @@ bool Icons::Step(CoopNativeTags::Game& game, const Frame& frame) {
     const auto inverse = clip_ != 0 && game.Read(clip_ + kPaneMatrix, m, sizeof m) ? Inverse(m) : std::nullopt;
     if (!inverse) {   // (the clip not placed this frame: the copies are not left at old spots)
         HideAll(game);
+        Sweep(game);   // (row 468: HideAll walks an empty shown_ after a Forget)
         return why_ = clip_ == 0 ? "no S_MapIcon_00" : "S_MapIcon_00 not placed", up_ = up_ && clip_ != 0;
     }
     if (!Ready(game, 0)) return up_ = false;   // (copy 0 missing: no pack; the rest are made with it)
@@ -477,8 +478,32 @@ bool Icons::Step(CoopNativeTags::Game& game, const Frame& frame) {
         }
     }
     shown_ = std::move(now);
+    Sweep(game);
     why_ = miss;
     return true;
+}
+
+// Row 468 (same family as the name tags' orphans): the map screen may live through a scene load, and Forget drops
+// which copies were shown with no game call. Once per screen find the panes are the truth: every copy not shown on
+// this step whose own pane is lit is faded out (row 379: hidden at the next step by FadeRest). On a new screen every
+// copy is already hidden, so nothing is touched.
+void Icons::Sweep(CoopNativeTags::Game& game) {
+    if (swept_ || layout_ == 0) return;
+    if (table_ == 0) {   // (as Ready: the copies' pane table)
+        const auto t = game.Call(game.MainBase() + kPaneTable, {layout_ + 0x40, 0, 0, 0, 0});
+        table_ = t ? *t : 0;
+    }
+    if (table_ == 0) return;   // (asked again next step)
+    for (std::size_t i = 0; i < kCopies; ++i) {
+        if (std::find(shown_.begin(), shown_.end(), i) != shown_.end()) continue;
+        Copy& c = copies_[i];
+        if (c.pane == 0) c.pane = Own(game, table_, CopyName(i).c_str());
+        std::uint32_t flags = 0;
+        if (c.pane != 0 && !c.fade.Fading() && ReadValue(game, c.pane + addr::kPaneFlags, flags) && (flags & 1u) != 0) {
+            CoopNativeTags::FadeShow(game, c.pane, c.fade, false);
+        }
+    }
+    swept_ = true;
 }
 
 std::optional<float> MatrixScale(const float m[12]) {
@@ -821,6 +846,11 @@ std::vector<std::string> Icons::Probe(CoopNativeTags::Game& game) {
 }
 
 void Icons::Forget() {
+    // Row 468: a copy that may still be lit (shown, or its pane known and not seen hidden) is looked at again once
+    // a screen is found (Sweep).
+    bool lit = !shown_.empty();
+    for (const Copy& c : copies_) lit = lit || (c.pane != 0 && c.fade.shown != 0);
+    if (lit) swept_ = false;
     screen_ = layout_ = clip_ = table_ = 0;
     copies_ = {};
     for (auto& t : texts_) t.Leave(steps_, now_ms_);   // (row 411: a label of the screen before may still be drawn)
@@ -851,6 +881,7 @@ void Icons::FadeRest(CoopNativeTags::Game& game) {
 }
 
 bool Icons::Settled() const {
+    if (!swept_) return false;   // row 468: a sweep still to run (the steps keep coming through a load)
     for (const Copy& c : copies_) {
         if (c.fade.Fading()) return false;
     }

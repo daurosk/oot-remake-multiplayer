@@ -250,6 +250,11 @@ private:
     // Row 449: true once the part is the game's again (or was never ours); false while it still closes (kept marked,
     // asked again next step).
     bool GiveBack(Game& game, std::size_t part_index);
+    // Row 468: the part shows a name of ours (its box points at a non-blank text in our block).
+    bool Ours(Game& game, std::size_t part_index, std::uint64_t part);
+    // Row 468: taken_, part_of_ and used_ rebuilt from the screen's records on a screen find; true when a part was ours.
+    // `same`: the screen taken_ is of, in the same play-UI generation (its marks kept as before).
+    bool Reclaim(Game& game, std::uint64_t screen, bool same);
 
     std::uint64_t screen_ = 0;
     std::uint64_t block_ = 0;
@@ -284,9 +289,11 @@ private:
     std::array<std::uint64_t, addr::kParts> box_on_{};      // ... of which part object
     std::array<std::uint64_t, addr::kParts> box_text_{};    // the box's text pointer after our last set (0 not known)
     std::array<std::uint64_t, addr::kParts> taken_{};       // the part object whose record we marked taken (0 none)
-    // The screen taken_ is of, and its CoopNativeUi::PlayUiGeneration (as root_screen_): the same screen not found for
-    // a step and found again still has our marks, so they are kept (forgotten there, the mark stayed in the game's
-    // record with no owner: the tag moved to another part and the game lost that one for good).
+    // The screen taken_ is of, and its CoopNativeUi::PlayUiGeneration (as root_screen_). Row 468 (foia, 0.13.1: ~14
+    // copies of one player's name tag): the balloon screen and its records live through a scene load (owner P2 log
+    // 4456-4985), so taken_ is never just dropped on a screen find: Reclaim reads it back from the records (dropped,
+    // the mark stayed in the game's record with no owner, the part stayed open with our name, and the tag moved to
+    // another part: one more copy each load).
     std::uint64_t taken_screen_ = 0, taken_gen_ = 0;
     // Row 449 (owner-0140: "Player 2 had the blue player 1 name tag over themselves the entire time"): a part given
     // back while still open or closing was taken by one of the game's own balloons at once (an NPC's speech bubble,

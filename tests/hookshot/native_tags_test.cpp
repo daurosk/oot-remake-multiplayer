@@ -38,6 +38,7 @@ struct FakeGame final : T::Game {
     std::uint64_t text_box = 0;    // row 430: kSetPaneText stores the ref's text pointer at text_box + kTextBoxText
     std::uint64_t ms = 0;          // Game::NowMs (row 411; 0: no clock)
     bool slow_close = false;       // row 449: kLayoutClose leaves the part closing (3), not closed
+    bool own_boxes = false;        // row 468: each part its own text pane (part + 0x2000) and box (part + 0x3000)
     std::uint64_t NowMs() override { return ms; }
     // Row 379: panes hidden while still lit (shown, own alpha not 0): the game draws such a pane, shown again, one
     // frame where and as its last calc left it.
@@ -61,8 +62,10 @@ struct FakeGame final : T::Game {
         calls.push_back({f, x});
         if (f == kBase + T::addr::kMalloc) return malloc_ok ? next_malloc : 0;
         if (f == kBase + T::addr::kPartRootPane) return x[0] - 0x40 + 0x1000;   // a part's root pane: part + 0x1000
-        if (f == kBase + T::addr::kPaneByName) return text_pane;
-        if (f == kBase + T::addr::kSetPaneText && text_box != 0) {
+        if (f == kBase + T::addr::kPaneByName) return own_boxes ? x[0] + 0x2000 : text_pane;
+        if (f == kBase + T::addr::kSetPaneText && own_boxes) {
+            Put<std::uint64_t>(x[0] + 0x3000 + T::addr::kTextBoxText, Get<std::uint64_t>(x[2]));
+        } else if (f == kBase + T::addr::kSetPaneText && text_box != 0) {
             Put<std::uint64_t>(text_box + T::addr::kTextBoxText, Get<std::uint64_t>(x[2]));
         }
         if (f == kBase + T::addr::kPaneShow) {   // as f_8022aea0: bit 0 of the pane's flags
@@ -984,4 +987,137 @@ TEST_CASE("text slots: row 411, Rotation never hands out the shown slot or one l
     r.Shows(0, 8, 410);
     CHECK(r.Free(9, 420) == std::optional<std::size_t>(1));   // (slot 1: left at step 3, 120 ms)
     CHECK(r.Free(9, 420) != std::optional<std::size_t>(2));   // (slot 2: left at 400 ms)
+}
+
+namespace {
+
+// Row 468: every part its own text pane and text box (as the game's: one T_Text_00 per part).
+void OwnBoxes(FakeGame& g) {
+    g.own_boxes = true;
+    for (std::size_t i = 0; i < T::addr::kParts; ++i) {
+        g.Put<std::uint32_t>(PartObj(i) + 0x2000 + T::addr::kPaneFlags, 2u << 22);
+        g.Put<std::uint64_t>(PartObj(i) + 0x2000 + 8, PartObj(i) + 0x2100);
+        g.Put<std::uint64_t>(PartObj(i) + 0x2100 + 8, PartObj(i) + 0x3000);
+    }
+}
+std::uint64_t Record(std::size_t i) { return kScreen + T::addr::kPartTable + i * T::addr::kPartStride; }
+std::size_t Marks(FakeGame& g) {
+    std::size_t n = 0;
+    for (std::size_t i = 0; i < T::addr::kParts; ++i) n += g.Get<std::uint8_t>(Record(i) + T::addr::kPartTaken) != 0;
+    return n;
+}
+std::vector<std::size_t> OpenParts(FakeGame& g) {
+    std::vector<std::size_t> out;
+    for (std::size_t i = 0; i < T::addr::kParts; ++i) {
+        const auto state = g.Get<std::uint8_t>(PartObj(i) + T::addr::kLayoutState);
+        if (state == 1 || state == 2) out.push_back(i);
+    }
+    return out;
+}
+std::string BoxName(FakeGame& g, std::size_t i) {
+    return g.Str(g.Get<std::uint64_t>(PartObj(i) + 0x3000 + T::addr::kTextBoxText));
+}
+// A scene load as the game runs it: the balloon screen not handed out while it loads, the play UI up again after
+// (a new CoopNativeUi::PlayUiGeneration), the SAME screen object with its records found again.
+void Load(FakeGame& g, T::Balloons& b, const std::vector<T::Spot>& during) {
+    CoopNativeUi::SetSceneLoading(true);
+    for (int frame = 0; frame < 30; ++frame) {   // (a load: half a second of frames at the least)
+        g.ms += 16;
+        b.Step(g, during, 1920.0f, 1080.0f);
+    }
+    CoopNativeUi::SetSceneLoading(false);
+    CoopNativeUi::SetRunningScreens(std::vector<std::uint64_t>{}, true);
+}
+
+}  // namespace
+
+TEST_CASE("native tags: row 468, a scene load with a tag up never leaves a second bubble") {
+    // foia (0.13.1): ~14 'Suus' bubbles for one player. Each load forgot the open, marked part; the tag went to the
+    // next part down and the old one stayed open with the name, owned by nobody.
+    FakeGame g;
+    SetUp(g);
+    OwnBoxes(g);
+    T::Balloons b;
+    g.ms = 1000;
+    REQUIRE(b.Step(g, {{"Suus", 960.0f, 540.0f, 1.0f, 0x3070FF, ""}}, 1920.0f, 1080.0f));
+    REQUIRE(OpenParts(g) == std::vector<std::size_t>{15});
+    REQUIRE(Marks(g) == 1);
+    for (int round = 0; round < 10; ++round) {
+        CAPTURE(round);
+        const std::vector<T::Spot> one = {{"Suus", 600.0f + 40.0f * round, 500.0f, 1.0f, 0x3070FF, ""}};
+        Load(g, b, one);
+        g.ms += 16;
+        REQUIRE(b.Step(g, one, 1920.0f, 1080.0f));
+        CHECK(b.shown() == 1);
+        CHECK(OpenParts(g) == std::vector<std::size_t>{15});
+        CHECK(Marks(g) == 1);
+        CHECK(g.Get<std::uint8_t>(Record(15) + T::addr::kPartTaken) == 1);
+        CHECK(BoxName(g, 15) == "Suus");
+        CHECK(b.moved_parts() == 0);
+    }
+}
+
+TEST_CASE("native tags: row 468, the tag gone after the load: closed, given back, the root we lit hidden") {
+    FakeGame g;
+    SetUp(g);
+    OwnBoxes(g);
+    T::Balloons b;
+    const std::uint64_t screen_root = kLayout + 0x1000;
+    const auto lit = [&](std::uint64_t p) { return (g.Get<std::uint32_t>(p + T::addr::kPaneFlags) & 1u) != 0; };
+    g.ms = 1000;
+    const std::vector<T::Spot> one = {{"Suus", 960.0f, 540.0f, 1.0f, 0x3070FF, ""}};
+    REQUIRE(b.Step(g, one, 1920.0f, 1080.0f));
+    REQUIRE(lit(screen_root));   // (hidden by the game: shown by us)
+    // A load starts with the tag up; after it nobody is in view.
+    Load(g, b, {});
+    CHECK_FALSE(b.Settled());   // (our mark waits for its screen: the steps keep coming through the load)
+    int steps = 0;
+    // (as coop_hookshot.cpp: stepped until nothing of ours is shown and Settled)
+    while (!(b.shown() == 0 && b.Settled()) && steps < 300) {
+        g.ms += 16;
+        b.Step(g, {}, 1920.0f, 1080.0f);
+        ++steps;
+    }
+    CHECK(steps < 300);
+    CHECK(OpenParts(g).empty());
+    CHECK(Marks(g) == 0);
+    CHECK_FALSE(lit(screen_root));   // review-0140-g note 1: the root we lit before the load given back hidden
+    CHECK(g.Get<float>(screen_root + T::addr::kPaneOwnAlpha) == 1.0f);
+    CHECK(g.hidden_lit == 0);
+}
+
+TEST_CASE("native tags: row 468, parts orphaned before are taken back at the next screen find") {
+    // A session already hit (0.13.1): parts left open, marked, with our name, that we no longer remember.
+    FakeGame g;
+    SetUp(g);
+    OwnBoxes(g);
+    T::Balloons b;
+    g.ms = 1000;
+    const std::vector<T::Spot> one = {{"Suus", 960.0f, 540.0f, 1.0f, 0x3070FF, ""}};
+    REQUIRE(b.Step(g, one, 1920.0f, 1080.0f));
+    const std::uint64_t block = g.next_malloc;
+    for (std::size_t i : {12u, 13u, 14u}) {
+        const std::uint64_t text = block + T::Balloons::NameSlot(i, 0) + 24;
+        g.Put<std::uint32_t>(text, 0x73755553);   // "Suus"
+        g.Put<std::uint8_t>(text + 4, 0);
+        g.Put<std::uint64_t>(PartObj(i) + 0x3000 + T::addr::kTextBoxText, text);
+        g.Put<std::uint8_t>(Record(i) + T::addr::kPartTaken, 1);
+        g.Put<std::uint8_t>(PartObj(i) + T::addr::kLayoutState, 2);
+    }
+    // One part of the game's own (marked, its own text, open) is left alone.
+    g.Put<std::uint64_t>(PartObj(11) + 0x3000 + T::addr::kTextBoxText, 0x7000000);
+    g.Put<std::uint8_t>(Record(11) + T::addr::kPartTaken, 1);
+    g.Put<std::uint8_t>(PartObj(11) + T::addr::kLayoutState, 2);
+    // The screen not found for a step, then found again.
+    g.Put<std::uint32_t>(kManager + T::addr::kUiCount, 0);
+    g.ms += 16;
+    b.Step(g, one, 1920.0f, 1080.0f);
+    g.Put<std::uint32_t>(kManager + T::addr::kUiCount, 2);
+    g.ms += 16;
+    REQUIRE(b.Step(g, one, 1920.0f, 1080.0f));
+    CHECK(OpenParts(g) == std::vector<std::size_t>{11, 15});
+    CHECK(Marks(g) == 2);
+    CHECK(g.Get<std::uint8_t>(Record(15) + T::addr::kPartTaken) == 1);
+    CHECK(g.Get<std::uint8_t>(Record(11) + T::addr::kPartTaken) == 1);
+    CHECK(b.moved_parts() == 0);
 }

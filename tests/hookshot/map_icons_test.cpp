@@ -862,3 +862,44 @@ TEST_CASE("map icons: row 383, a scale proof is per screen: a new screen without
     REQUIRE(icons.Step(g, f));
     CHECK(ScaleAt(g, icons.copy(0)) == doctest::Approx(0.6f));
 }
+
+TEST_CASE("map icons: row 468, a copy shown before a scene load and not planned after it is hidden") {
+    // The map screen and its panes may live through a load; Forget drops which copies were shown with no game call,
+    // so a copy shown before and not placed after kept its last state (its old place) on the map.
+    FakeGame g;
+    SetUp(g, M::kCopies);
+    M::Icons icons;
+    M::Frame f;
+    f.marks = {At(2, 2020, 980, "Saria"), At(3, 1000, 500, "Mido")};
+    REQUIRE(icons.Step(g, f));
+    const std::uint64_t c0 = icons.copy(0), c1 = icons.copy(1);
+    REQUIRE(g.shown[c0] == 1);
+    REQUIRE(g.shown[c1] == 1);
+    // The load (as coop_hookshot.cpp's MapIcons: Forget while it loads), the same screen and layout found after it.
+    CoopNativeUi::SetSceneLoading(true);
+    icons.Forget();
+    CHECK_FALSE(icons.Settled());   // (the steps keep coming, also with nobody on the map)
+    icons.Step(g, f);
+    CoopNativeUi::SetSceneLoading(false);
+    CoopNativeUi::SetRunningScreens(std::vector<std::uint64_t>{}, true);
+    f.marks.pop_back();
+    REQUIRE(icons.Step(g, f));
+    CHECK(icons.shown() == 1);
+    CHECK(OwnAlpha(g, c1) == 0.0f);   // (row 379: faded first)
+    REQUIRE(icons.Step(g, f));
+    CHECK(g.shown[c0] == 1);
+    CHECK(g.shown[c1] == 0);
+    CHECK(OwnAlpha(g, c1) == 1.0f);
+    CHECK(icons.Settled());
+    CHECK(g.hidden_lit == 0);
+    // Nobody on the map after another load: the copy left lit is hidden all the same.
+    CoopNativeUi::SetSceneLoading(true);
+    icons.Forget();
+    CoopNativeUi::SetSceneLoading(false);
+    CoopNativeUi::SetRunningScreens(std::vector<std::uint64_t>{}, true);
+    f.marks.clear();
+    for (int step = 0; step < 5 && !(icons.shown() == 0 && icons.Settled()); ++step) icons.Step(g, f);
+    CHECK(g.shown[c0] == 0);
+    CHECK(icons.Settled());
+    CHECK(g.hidden_lit == 0);
+}

@@ -285,6 +285,7 @@ private:
     bool TurnMark(CoopNativeTags::Game& game);    // copy 0's mark read + cleared once per screen; false: not yet
     void Show(CoopNativeTags::Game& game, std::uint64_t pane, bool shown);
     void FadeRest(CoopNativeTags::Game& game);   // row 379: copies faded on a step before, not shown since: hidden
+    void Sweep(CoopNativeTags::Game& game);      // row 468: once per screen find, copies lit and not shown faded out
     void Open(CoopNativeTags::Game& game, const Copy& c);   // its closed parts opened (outer first)
     // The draw check over the copies shown on the last step, `clip` the clip's global matrix read now.
     void CheckDrawn(CoopNativeTags::Game& game, const float clip[12]);
@@ -318,6 +319,9 @@ private:
     std::vector<std::string> names_;
     std::array<Copy, kCopies> copies_{};
     std::vector<std::size_t> shown_;
+    // Row 468: false after a Forget that may have dropped a lit copy, until Sweep ran on a found screen (true at the
+    // start: nothing shown yet, nothing to sweep).
+    bool swept_ = true;
     // Row 411: each copy's label: which name slot it shows and when each was left (kept over Forget: a label of the
     // screen before may still be drawn).
     std::array<CoopTextSlots::Rotation<kTextSlots>, kCopies> texts_{};

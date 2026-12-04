@@ -160,7 +160,7 @@ struct Shared {
     std::size_t open_on = 0;            // (pad_mutex)
     std::vector<bool> locked;           // (pad_mutex)
     // design-form-unlock-counts phase 4: a form-to-form switch is under way (from the pick in a form to the next
-    // form's first live frame): Link stays hidden (the Follow's keep_hidden), the camera stays the form camera and the
+    // form's first live frame): Link stays hidden (the Anchor's keep_hidden), the camera stays the form camera and the
     // others keep our last form's PLAYER_FORM, so nobody sees Link between two forms.
     std::atomic<bool> switching{false};
     std::optional<ui::Entry> pick;      // (pad_mutex) the strip's pick, taken by the frame

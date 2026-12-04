@@ -1714,7 +1714,9 @@ TEST_CASE("form move P1: no wall-clock speed, Link-drives code or form mask 0 is
     const std::string game = Source("coop_enemy_forms_game.cpp");
     for (const char* gone : {"steady_clock", "LinkTrail", "link_speed_", "TopFor", "TopAfter", "kBsaSlotStatus",
                              "NoteStatus", "form speed", "kAheadM", "StickForLink", "stick_zero", "walk_only",
-                             "Follow"}) {
+                             // (the removed Follow by its own names: the strip's ui::Follow, the cursor kept on a
+                             // moved entry, design-form-unlock-counts phase 3, is another thing)
+                             "CoopFormAnchor::Follow", "FirstFollow", "follow_"}) {
         CAPTURE(gone);
         CHECK(game.find(gone) == std::string::npos);
     }

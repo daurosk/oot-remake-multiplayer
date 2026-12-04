@@ -1452,7 +1452,7 @@ std::uint64_t OnPad(std::uint64_t buttons, std::int32_t stick[4], std::uint64_t 
         SayStrip(o);
         s.strip_open = o.open;
         s.strip_cursor = o.cursor;
-        to_game = (o.eat_mask & ui::pad::stick_l) == 0;
+        to_game = ui::StickToGame(held, o.eat_mask);  // (row 483: never a press the pad did not have)
         // (forms-strip-fix: the D-pad from the hold's first read while it may become the strip's, and what the strip
         // kept until it is let go, so Navi's talk (D-pad) / the ocarina (D-pad Left) never fire under it)
         buttons &= ~o.eat_mask;
@@ -1477,7 +1477,10 @@ std::uint64_t OnPad(std::uint64_t buttons, std::int32_t stick[4], std::uint64_t 
         buttons &= ~o.eat_mask;
         s.strip_open = false;
     }
-    buttons = to_game ? (buttons | pad::stick_l) : (buttons & ~pad::stick_l);
+    // Row 483: the hook only ever takes the stick press away, never adds one the pad did not have.
+    if (!to_game) {
+        buttons &= ~pad::stick_l;
+    }
     // design-form-move P1 (2): the player's stick, before Link is given stick 0 below (0 when the strip ate it).
     s.move_stick = ef::StickLength(stick[0], stick[1], pad::kStickMax);
     s.move_x = static_cast<float>(stick[0]) / pad::kStickMax;

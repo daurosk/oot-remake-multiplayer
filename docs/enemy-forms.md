@@ -13,8 +13,9 @@ and back into Link. The choice is a strip like the game's R item choice, opened 
 picture of each enemy. In co-op the others see the real enemy, moving and attacking exactly as on the owner's game.
 
 Owner's decisions (2026-11-29): normal enemies first, then mini-bosses, bosses last; while in a form you have Link's
-hearts; doors, ladders and crawlspaces turn you back into Link; hold D-pad Down (if the game leaves it free; the
-keyboard gets a matching key).
+hearts; doors, ladders and crawlspaces turn you back into Link. The forms button is the left stick held in (owner
+12-04; it was D-pad Down, which the Randomizer now uses to switch boots: design-ootrr-buttons); on the keyboard it is
+the left stick press key (Longshot's default: Ctrl).
 
 ## What the game gives us (read from the romfs and our merged code)
 
@@ -73,17 +74,19 @@ keyboard gets a matching key).
 - **What A would do** (the player work's do action, `kWorkDoAction`) is the attention ActionType enum, whose names
   follow in the same main: Talk 1, OpenDoor 4, OpenShutter 5, Crawl 14 (issue 337's proven value), OpenForEvent 20,
   TalkOnRide 29, Climb 30, Open 33. While Link is carried under the form, A pressed at any of these sends the player back to Link (the prompt alone does not: design-forms-control-452 P2).
-- **D-pad Down** is the hold (0.5 s) that turns into the form and back. The game's HUD has a bottom slot in its d-pad
-  guide (`Pa_GuideCross_00`, `N_Down_00`), so the button is the game's too. Without the swap strip (P1, no native
-  banner) every press reaches the game at once and only the rest of a hold that turned into the form is kept from it.
-  With the strip (a form unlocked, plain Link) a press is held back while it may still open the strip (under
-  `Strip::kOpenMs`, with the rest of the D-pad); let go before that, it is a tap and the game gets the whole press from
-  the let go, as long as it was held and at least `Strip::kTapMs` (give-revive-0130: it was a fixed 100 ms, which cut a
-  longer press short), after reads without it, so the game sees a new press. A hold of `kOpenMs` is the strip's. The
-  strip shows while D-pad Down stays held, as the game's own R item choice (row 467, owner 12-04: "like how it works
-  with equipment swap"): the right stick (the free thumb), the left stick or D-pad Left/Right move the cursor (held:
-  repeats after 400 ms, then every 150 ms); letting go takes the slot under the cursor (no move = no change); A also
-  takes, B closes. While it is open A, B, the D-pad and both sticks reach neither Link, the form nor the camera.
+- **Hold the left stick in** (0.5 s) to open the forms menu (design-ootrr-buttons, owner 12-04: "holding the left
+  stick down"). The D-pad stays the game's and the Randomizer's (D-pad Up held: next mask or Lens; D-pad Down held:
+  other boots): no D-pad button is ours unless the forms menu is open. The game itself reads the left stick press only
+  in events (hold it to hide the text box); there it is the game's as it comes. Armed (free play, a form to take or one
+  on), the press is kept from the game from its first read until let go. A tap does nothing. Holding the right stick in
+  too (the Randomizer's Spawn enemies chord) never opens the menu. On the keyboard: the key bound to the left stick
+  press (Longshot's default Ctrl; with Longshot's Sprint row on, the pad's stick press is Sprint and only that key
+  opens it). Without the swap strip (P1, no native banner) the same hold turns into the form and back.
+  The strip shows while the stick stays held in, as the game's own R item choice (row 467, owner 12-04: "like how it
+  works with equipment swap"): the right stick (the free thumb), the left stick or D-pad Left/Right move the cursor
+  (held: repeats after 400 ms, then every 150 ms); letting go takes the slot under the cursor (no move = no change as
+  plain Link). In a form the menu opens on Link: hold, then let go or A = back to Link. A also takes, B closes. While it
+  is open A, B, the D-pad and both sticks reach neither Link, the form nor the camera.
 - The pure part (switch, numbers, hold, pad-to-move, back-to-Link rules) is `lichii/hook/coop_enemy_forms.h`, tested
   in `tests/lichii/enemy_forms_test.cpp`. Forms are ON by default (`LICHII_COOP_ENEMY_FORMS=0`
   turns them off); a pack without the form actor keeps plain Link.
@@ -94,9 +97,9 @@ On by default: the kit's pack is made with `--enemy-forms` (kit-paths.ps1 `Get-K
 the emulator's puppet-pack.ps1); `LICHII_COOP_ENEMY_FORMS=0` turns the forms off in the module. Solo and in a session
 alike (nothing needs Host or Join).
 
-- **D-pad Down** (the pad hook, after down but not out): held 0.5 s turns into the Stalchild and back. Every press is
-  the game's at once, also the first 0.5 s of a hold; once the hold has turned the player, the rest of it is not handed
-  on (so Link, back, never gets a held D-pad Down). A menu, an event, adult Link: D-pad Down only the game's.
+- **The left stick held in** (the pad hook, after down but not out; without the strip): held 0.5 s turns into the
+  chosen kind and back. An armed press is kept from the game until let go. A menu, an event, adult Link: the press is
+  only the game's. The D-pad is never ours here.
 - **The form** is made by the copy director (`SetForms`, key bit 59) as the game's own actor of the pack's
   `CoopForm_Stalchild`, at Link's place; the director deletes it when the player is back to Link.
 - **Its moves**: its fight brain verb (`Enemy_Stalchild_LandBattle`) is set (again each second until a node is known)
@@ -156,7 +159,7 @@ crashed every form, rc17f/rc17j). The pack makes a kind only when the player's o
 - its LandBattle container has an AI with an `ExecuteBSAInvokeActionVerbWithArgs` node.
 
 A kind that fails is left out of the pack, so the hook never makes it. Row 0 (the Stalchild) is the kind made until a
-kind is chosen (`CoopEnemyFormsGame::ChooseKind`, for the swap strip). A chosen kind for both ages arms D-pad Down
+kind is chosen (`CoopEnemyFormsGame::ChooseKind`, for the swap strip). A chosen kind for both ages arms the forms button
 for adult Link too. The museum's framing radius per kind (`camera_radius_m`) sizes the form camera (row 458,
 `lichii/hook/coop_form_camera.h`): in the gameplay view hook (`hos_coop_view`, patch 0019) the game's own eye and target
 are stretched, target raised by h and eye pushed back by k along the game's own line (k = radius / 2 m, 1 to 2.6;
@@ -179,7 +182,7 @@ factors and the game's own distance). Leave rules are the same for every kind.
   0x800 when the death's param bool +0x99 is 1; 0x94ba80 then reads the param's +0x157 (IsIncrementDefeatedNumOnDeath)
   and +0xf0 (the hash) and adds 1 through main+0x1100a00. No step checks who killed the enemy, so a kill made while
   in a form counts as the player's with no help of ours.
-- Until a kind's counter is above 0: holding D-pad Down does nothing of ours (DownArmed false: the button is the
+- Until a kind's counter is above 0: holding the left stick in does nothing of ours (StickArmed false: the button is the
   game's as with forms off) and a start is refused (`not now: no enemy of this kind killed on this save yet`).
   Counters are read every 500 ms; the log says `unlocked kinds (killed on this save): ...` on each change.
 - A kill that lands in another game (an enemy that game owns, killed by our hit) raises that game's counter, not

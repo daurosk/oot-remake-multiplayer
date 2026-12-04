@@ -5186,8 +5186,8 @@ COOP_HOOKSHOT_EXPORT uint64_t hos_coop_pad(uint64_t buttons, int32_t stick[4]) n
                 for (int i = 0; i < 4; ++i) {
                     s[i] = pad.stick[i];
                 }
-                // Row 342: holding D-pad Down turns into the enemy form and back; while it is on the pad is the
-                // form's (coop_enemy_forms_game.h).
+                // Row 342: holding the left stick in opens the forms menu (design-ootrr-buttons); while a form is
+                // on the pad is the form's (coop_enemy_forms_game.h).
                 return CoopEnemyFormsGame::OnPad(pad.buttons, s, SteadyMs());
             });
         // (a test's view, LICHII_COOP_TEST_STATE: the last pad that came with buttons, and what the game got of it)

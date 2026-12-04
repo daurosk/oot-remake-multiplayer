@@ -134,14 +134,14 @@ void Say(const std::string& text) {
 // What the threads share.
 struct Shared {
     // The pad (input thread).
-    std::atomic<bool> toggle{false};    // DownButton's toggle, taken by the frame
+    std::atomic<bool> toggle{false};    // StickButton's toggle, taken by the frame
     std::atomic<bool> on{false};        // the frame's Session is on: the pad is kept from Link
-    std::atomic<bool> armed{false};     // the frame's DownArmed: D-pad Down is watched (else the game's as it comes)
+    std::atomic<bool> armed{false};     // the frame's StickArmed: the stick press is watched (else the game's as it comes)
     std::mutex pad_mutex;
-    ef::DownButton down;                // (pad_mutex) P1's hold toggle: only while the banner cannot show the strip
+    ef::StickButton stick;              // (pad_mutex) P1's hold toggle: only while the banner cannot show the strip
     // The swap strip (coop_enemy_forms_ui.h), while the game's banner can show it (`can_show`, from DrawScene).
     std::atomic<bool> can_show{false};
-    // The strip's own arming (review-a105-4 d): the frame's DownArmed without its "a form is on" pass through menus
+    // The strip's own arming (review-a105-4 d): the frame's StickArmed without its "a form is on" pass through menus
     // and events, so a hold in the pause menu or an event never opens the strip, in a form too.
     std::atomic<bool> strip_armed{false};
     ui::Strip strip;                    // (pad_mutex)
@@ -852,7 +852,7 @@ std::optional<ui::SwapView> StripView(StripWordFn word, std::string_view game_co
 void SayStrip(const ui::Strip::Out& o) {
     if (o.opened) {
         Say("swap menu: opened on slot " + std::to_string(o.cursor) +
-            " (while D-pad Down is held; right stick or D-pad Left/Right move it, let go takes, B closes)");
+            " (while the left stick is held in; right stick or D-pad Left/Right move it, let go takes, B closes)");
     }
     if (o.closed) {
         Say(std::string("swap menu: closed by ") + o.closed_by +
@@ -866,11 +866,14 @@ std::uint64_t OnPad(std::uint64_t buttons, std::int32_t stick[4], std::uint64_t 
     }
     Shared& s = TheShared();
     std::lock_guard lock(s.pad_mutex);
-    const bool held = (buttons & pad::down) != 0;
+    // design-ootrr-buttons: the forms button is the left stick press; no D-pad bit is ours unless the strip is open.
+    const bool held = (buttons & pad::stick_l) != 0;
     const bool armed = s.armed.load(std::memory_order_acquire);
-    bool down = held;
+    bool to_game = held;
     ui::StripPad p;
-    p.down = held;
+    p.opener = held;
+    p.stick_r = (buttons & pad::stick_r) != 0;
+    p.down = (buttons & ui::pad::down) != 0;
     p.left = (buttons & ui::pad::left) != 0;
     p.right = (buttons & ui::pad::right) != 0;
     p.up = (buttons & ui::pad::up) != 0;
@@ -887,7 +890,7 @@ std::uint64_t OnPad(std::uint64_t buttons, std::int32_t stick[4], std::uint64_t 
         SayStrip(o);
         s.strip_open = o.open;
         s.strip_cursor = o.cursor;
-        down = o.down_to_game;
+        to_game = (o.eat_mask & ui::pad::stick_l) == 0;
         // (forms-strip-fix: the D-pad from the hold's first read while it may become the strip's, and what the strip
         // kept until it is let go, so Navi's talk (D-pad) / the ocarina (D-pad Left) never fire under it)
         buttons &= ~o.eat_mask;
@@ -898,13 +901,13 @@ std::uint64_t OnPad(std::uint64_t buttons, std::int32_t stick[4], std::uint64_t 
         }
         // P1's toggle stays idle meanwhile, unarmed with the real button: a hold under way when the banner goes is
         // never counted as a new one (review-a105-4 b).
-        s.down.Step(held, now_ms, false);
+        s.stick.Step(held, now_ms, false);
     } else {
-        const auto d = s.down.Step(held, now_ms, armed);
+        const auto d = s.stick.Step(held, now_ms, armed, p.stick_r);
         if (d.toggle) {
             s.toggle.store(true, std::memory_order_release);
         }
-        down = d.down;
+        to_game = d.to_game;
         // The strip unarmed the same way: an open strip closes with no pick, and a hold under way when the banner
         // comes back does not open it (review-a105-4 b).
         const auto o = s.strip.Step(p, now_ms, false, s.entries.size(), s.in_form, s.current);
@@ -912,7 +915,7 @@ std::uint64_t OnPad(std::uint64_t buttons, std::int32_t stick[4], std::uint64_t 
         buttons &= ~o.eat_mask;
         s.strip_open = false;
     }
-    buttons = down ? (buttons | pad::down) : (buttons & ~pad::down);
+    buttons = to_game ? (buttons | pad::stick_l) : (buttons & ~pad::stick_l);
     if (!s.on.load(std::memory_order_acquire)) {
         s.attack = s.sink = s.second = false;
         s.attack_held = (buttons & (pad::b | pad::y)) != 0;
@@ -941,8 +944,8 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, boo
            std::optional<bool> adult, std::uint64_t now_ms) {
     if (!SwitchOnNow()) {
         static const bool said = [] {
-            Say(ef::kBuilt ? "off (LICHII_COOP_ENEMY_FORMS=0): D-pad Down stays the game's"
-                           : "not in this build (CoopEnemyForms::kBuilt): D-pad Down stays the game's");
+            Say(ef::kBuilt ? "off (LICHII_COOP_ENEMY_FORMS=0): the left stick press stays the game's"
+                           : "not in this build (CoopEnemyForms::kBuilt): the left stick press stays the game's");
             return true;
         }();
         (void)said;
@@ -960,8 +963,8 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, boo
             s.names = std::move(names);
         }
         Say(f.pack->empty() ? std::string("the puppet pack has no form actor (made before forms, or without "
-                                          "--enemy-forms): D-pad Down stays the game's")
-                            : "on: hold D-pad Down for the " + std::string(ChosenKind()) +
+                                          "--enemy-forms): the left stick press stays the game's")
+                            : "on: hold the left stick in for the " + std::string(ChosenKind()) +
                                   " (" + std::to_string(f.pack->size()) + " form(s) in the pack)");
     }
     ef::Session::In in;
@@ -989,7 +992,7 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, boo
         }
     }
     if (in.toggle && !f.caller) {
-        // The calc caller (and the copy director) only once a player holds D-pad Down: nobody else runs any of it.
+        // The calc caller (and the copy director) only once a player holds the forms button: nobody else runs any of it.
         f.caller = true;
         UseCaller();
     }
@@ -1076,7 +1079,7 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, boo
             a.killed = true;
             a.adult_ok = true;
         }
-        const bool armed = ef::DownArmed(a);
+        const bool armed = ef::StickArmed(a);
         s.armed.store(armed, std::memory_order_release);
         s.strip_armed.store(armed && !event && !menu, std::memory_order_release);
     }

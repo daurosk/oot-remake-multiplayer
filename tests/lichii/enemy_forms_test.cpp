@@ -79,7 +79,7 @@ TEST_CASE("enemy forms: the form actor only when the pack has it, else plain Lin
     CHECK(PackFormsIn(R"({"note": "CoopForm_Stalchild", "forms": []})").empty());
 }
 
-TEST_CASE("enemy forms: D-pad Down held half a second toggles once a hold") {
+TEST_CASE("enemy forms: the forms button held half a second toggles once a hold") {
     HoldToggle t;
     CHECK_FALSE(t.Step(true, 1000));
     CHECK_FALSE(t.Step(true, 1499));
@@ -188,40 +188,39 @@ TEST_CASE("enemy forms: a form starts only from plain play, as a child, with the
     CHECK(NoStartName(NoStart::carried) == "being carried");
 }
 
-TEST_CASE("enemy forms: D-pad Down: every press reaches the game at once, only a toggled hold's rest is held back") {
-    DownButton b;
-    // A short tap: the game's the same read it comes and while held, nothing after it is let go (never late).
+TEST_CASE("enemy forms: the forms button (left stick in): an armed press is kept from the game, a hold toggles once") {
+    StickButton b;
+    // A short tap: kept from the game while held (no game action reads it in free play), nothing after the let go.
     auto o = b.Step(true, 0);
-    CHECK(o.down);
+    CHECK_FALSE(o.to_game);
     CHECK_FALSE(o.toggle);
-    CHECK(b.Step(true, 100).down);
+    CHECK_FALSE(b.Step(true, 100).to_game);
     o = b.Step(false, 116);
-    CHECK_FALSE(o.down);
+    CHECK_FALSE(o.to_game);
     CHECK_FALSE(o.toggle);
-    CHECK_FALSE(b.Step(false, 132).down);
-    // A hold: the game's until it lasts kHoldMs, then one toggle and the rest of it kept (the form change).
+    // A hold: one toggle once it lasts kHoldMs, never the game's.
     int toggles = 0;
-    std::uint64_t last_down = 0;
     for (std::uint64_t t = 2000; t <= 3000; t += 16) {
         o = b.Step(true, t);
         toggles += o.toggle;
-        if (o.down) {
-            last_down = t;
-        }
+        CHECK_FALSE(o.to_game);
         if (o.toggle) {
-            CHECK_FALSE(o.down);
+            CHECK(t >= 2000 + HoldToggle::kHoldMs);
+            CHECK(t < 2000 + HoldToggle::kHoldMs + 16);
         }
     }
     CHECK(toggles == 1);
-    CHECK(last_down >= 2000 + HoldToggle::kHoldMs - 16);
-    CHECK(last_down < 2000 + HoldToggle::kHoldMs);
     for (std::uint64_t t = 3016; t <= 3200; t += 16) {
         o = b.Step(false, t);
-        CHECK_FALSE(o.down);
+        CHECK_FALSE(o.to_game);
         CHECK_FALSE(o.toggle);
     }
-    // The next press is the game's again at once.
-    CHECK(b.Step(true, 3300).down);
+    // The next hold toggles again.
+    toggles = 0;
+    for (std::uint64_t t = 4000; t <= 4600; t += 16) {
+        toggles += b.Step(true, t).toggle;
+    }
+    CHECK(toggles == 1);
 }
 
 TEST_CASE("enemy forms: the stick on the ground as the camera sees it (the bridge's MoveAxes axes)") {
@@ -380,92 +379,129 @@ TEST_CASE("enemy forms: every missing part ends in plain Link") {
     }
 }
 
-TEST_CASE("enemy forms: D-pad Down is the game's as it comes while unarmed (a menu's held scroll), held too") {
-    DownButton b;
+TEST_CASE("enemy forms: the stick press is the game's as it comes while unarmed (an event's held press), held too") {
+    StickButton b;
     for (std::uint64_t t = 0; t <= 2000; t += 16) {
         const auto o = b.Step(true, t, false);
-        CHECK(o.down);
+        CHECK(o.to_game);
         CHECK_FALSE(o.toggle);
     }
-    CHECK_FALSE(b.Step(false, 2016, false).down);
+    CHECK_FALSE(b.Step(false, 2016, false).to_game);
     // A hold that began unarmed stays the game's when armed meanwhile, no toggle, nothing at its release.
-    DownButton c;
-    CHECK(c.Step(true, 0, false).down);
+    StickButton c;
+    CHECK(c.Step(true, 0, false).to_game);
     int toggles = 0;
     for (std::uint64_t t = 16; t <= 1500; t += 16) {
         const auto o = c.Step(true, t, true);
-        CHECK(o.down);
+        CHECK(o.to_game);
         toggles += o.toggle;
     }
     CHECK(toggles == 0);
-    CHECK_FALSE(c.Step(false, 1516, true).down);
+    CHECK_FALSE(c.Step(false, 1516, true).to_game);
     // Then a hold that starts armed toggles as usual.
     for (std::uint64_t t = 2000; t <= 2600; t += 16) {
         toggles += c.Step(true, t, true).toggle;
     }
     CHECK(toggles == 1);
+    CHECK_FALSE(c.Step(false, 2616, true).to_game);
+    // B0: a hold begun armed stays kept from the game when arming ends under it (an event would hide its text box),
+    // and is never a toggle when armed again.
+    StickButton d;
+    CHECK_FALSE(d.Step(true, 0, true).to_game);
+    toggles = 0;
+    for (std::uint64_t t = 16; t <= 1000; t += 16) {
+        const auto o = d.Step(true, t, t < 200 || t > 600);
+        CHECK_FALSE(o.to_game);
+        toggles += o.toggle;
+    }
+    CHECK(toggles == 0);
+    CHECK_FALSE(d.Step(false, 1016, false).to_game);
+    CHECK(d.Step(true, 1100, false).to_game);  // (a new unarmed press: the game's)
 }
 
-TEST_CASE("enemy forms: D-pad Down is watched only while a form could start or is on") {
+TEST_CASE("enemy forms: R3 on the fallback: the right stick in before the toggle makes the hold the game's") {
+    StickButton b;
+    CHECK_FALSE(b.Step(true, 0, true).to_game);
+    int toggles = 0;
+    auto o = b.Step(true, 200, true, true);  // (both sticks in: OOTRR's Spawn enemies chord)
+    CHECK(o.to_game);
+    for (std::uint64_t t = 216; t <= 1500; t += 16) {
+        o = b.Step(true, t, true, t < 400);  // (the right stick let go, the left one still in)
+        CHECK(o.to_game);
+        toggles += o.toggle;
+    }
+    CHECK(toggles == 0);
+    CHECK_FALSE(b.Step(false, 1516, true).to_game);
+    // The next hold toggles; the right stick pressed after the toggle changes nothing.
+    for (std::uint64_t t = 2000; t <= 2600; t += 16) {
+        toggles += b.Step(true, t, true).toggle;
+    }
+    CHECK(toggles == 1);
+    o = b.Step(true, 2616, true, true);
+    CHECK_FALSE(o.to_game);
+    CHECK_FALSE(o.toggle);
+}
+
+TEST_CASE("enemy forms: the forms button is watched only while a form could start or is on") {
     ArmWorld w;
     w.form_in_pack = true;
     w.in_play = true;
-    CHECK(DownArmed(w));  // Link not read yet (before the first hold): armed
+    CHECK(StickArmed(w));  // Link not read yet (before the first hold): armed
     w.link_known = true;
     w.child = true;
     w.link_life = 12;
-    CHECK(DownArmed(w));
+    CHECK(StickArmed(w));
     ArmWorld t = w;
     t.child = false;
-    CHECK_FALSE(DownArmed(t));  // adult Link
+    CHECK_FALSE(StickArmed(t));  // adult Link
     t = w;
     t.link_life = 0;
-    CHECK_FALSE(DownArmed(t));
+    CHECK_FALSE(StickArmed(t));
     t = w;
     t.menu = true;
-    CHECK_FALSE(DownArmed(t));
+    CHECK_FALSE(StickArmed(t));
     t = w;
     t.event = true;
-    CHECK_FALSE(DownArmed(t));
+    CHECK_FALSE(StickArmed(t));
     t = w;
     t.form_in_pack = false;
-    CHECK_FALSE(DownArmed(t));
+    CHECK_FALSE(StickArmed(t));
     t = w;
     t.in_play = false;
-    CHECK_FALSE(DownArmed(t));
+    CHECK_FALSE(StickArmed(t));
     t = w;
-    t.killed = false;  // forms-gate-342: none of the kind killed on this save: D-pad Down stays the game's
-    CHECK_FALSE(DownArmed(t));
+    t.killed = false;  // forms-gate-342: none of the kind killed on this save: the stick press stays the game's
+    CHECK_FALSE(StickArmed(t));
     t.form_on = true;  // (a form already on is still watched: the hold back to Link)
-    CHECK(DownArmed(t));
+    CHECK(StickArmed(t));
     t = w;
     t.switch_on = false;
-    CHECK_FALSE(DownArmed(t));
+    CHECK_FALSE(StickArmed(t));
     t.form_on = true;  // a form on: always watched (the hold back to Link)
     t.menu = true;
-    CHECK(DownArmed(t));
+    CHECK(StickArmed(t));
 }
 
-TEST_CASE("enemy forms: before Link is read, the player reading's age and life decide (an adult's held Down stays his)") {
+TEST_CASE("enemy forms: before Link is read, the player reading's age and life decide (an adult's held press stays his)") {
     ArmWorld w;
     w.form_in_pack = true;
     w.in_play = true;
     w.reading_adult = true;
-    CHECK_FALSE(DownArmed(w));
+    CHECK_FALSE(StickArmed(w));
     w.reading_adult = false;
-    CHECK(DownArmed(w));
+    CHECK(StickArmed(w));
     w.reading_life = 0;
-    CHECK_FALSE(DownArmed(w));
+    CHECK_FALSE(StickArmed(w));
     w.reading_life = 12;
-    CHECK(DownArmed(w));
+    CHECK(StickArmed(w));
     w.reading_adult.reset();
     w.reading_life.reset();
-    CHECK(DownArmed(w));  // nothing read: armed, the first hold reads Link
+    CHECK(StickArmed(w));  // nothing read: armed, the first hold reads Link
     w.reading_adult = true;
-    DownButton b;
+    StickButton b;
     for (std::uint64_t t = 0; t <= 1500; t += 16) {
-        const auto o = b.Step(true, t, DownArmed(w));
-        CHECK(o.down);
+        const auto o = b.Step(true, t, StickArmed(w));
+        CHECK(o.to_game);
         CHECK_FALSE(o.toggle);
     }
 }
@@ -636,15 +672,15 @@ TEST_CASE("enemy forms kinds: adult Link may start a kind for any age, never the
     a.link_known = true;
     a.child = false;
     a.link_life = 12;
-    CHECK_FALSE(DownArmed(a));
+    CHECK_FALSE(StickArmed(a));
     a.adult_ok = true;
-    CHECK(DownArmed(a));
+    CHECK(StickArmed(a));
     a.link_known = false;
     a.reading_adult = true;
     a.reading_life = 12;
-    CHECK(DownArmed(a));
+    CHECK(StickArmed(a));
     a.adult_ok = false;
-    CHECK_FALSE(DownArmed(a));
+    CHECK_FALSE(StickArmed(a));
 }
 
 TEST_CASE("enemy forms kinds P4: each new kind maps only moves its own AI asks (coop_enemy_forms_kinds.h top)") {
@@ -828,9 +864,14 @@ TEST_CASE("enemy forms P2 native: in a form Link keeps both sticks, ZL and the p
     namespace gp = CoopEnemyFormsGame::pad;
     CHECK(gp::zl == (1ull << 8));  // hookshot/src/coop_pause_tab.h kPadZL
     const std::uint64_t all = gp::a | gp::b | gp::y | gp::r | gp::zl | gp::plus | gp::minus | gp::down |
-                              gp::stick_l_dirs | gp::stick_r_dirs;
+                              gp::stick_l | gp::stick_r | gp::stick_l_dirs | gp::stick_r_dirs;
     CHECK(gp::LinkInForm(all) == (gp::zl | gp::plus | gp::minus | gp::stick_l_dirs | gp::stick_r_dirs));
     CHECK(gp::LinkInForm(gp::a | gp::b | gp::r) == 0);
+    // design-ootrr-buttons: the forms button is the left stick press (Longshot B_LS = 4, B_RS = 5,
+    // ls32-src/host/nn_hid.c:51); in a form neither press nor the D-pad reaches Link (B0 Not proven 2, rule R2).
+    CHECK(gp::stick_l == (1ull << 4));
+    CHECK(gp::stick_r == (1ull << 5));
+    CHECK(gp::LinkInForm(gp::stick_l | gp::stick_r | gp::down) == 0);
 }
 
 TEST_CASE("enemy forms P4: leaving, the Session stops wanting the form in the same Step") {

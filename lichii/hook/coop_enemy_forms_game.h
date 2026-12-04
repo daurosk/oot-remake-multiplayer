@@ -2,7 +2,7 @@
 //
 // Enemy forms (row 342, docs/enemy-forms.md), the game's side. The rules are in coop_enemy_forms.h; this file hands
 // them the game, solo as in a session (nothing here needs Host or Join):
-// - the pad hook (the game's input thread) watches D-pad Down (DownButton) and, while a form is on, keeps B/Y, A, R
+// - the pad hook (the game's input thread) watches the left stick press (StickButton / the strip) and, while a form is on, keeps B/Y, A, R
 //   and the item buttons from Link (he keeps both sticks, ZL and the pause buttons: he moves by his own controller,
 //   design-forms-native-463 P2) and gives B/Y, A and R to the driver;
 // - the module frame (present thread) runs the Session: the form copy is asked from the copy director
@@ -83,7 +83,9 @@ inline constexpr std::uint64_t r = 1ull << 7;      // (hookshot/src/coop_pause_t
 inline constexpr std::uint64_t zl = 1ull << 8;
 inline constexpr std::uint64_t plus = 1ull << 10;
 inline constexpr std::uint64_t minus = 1ull << 11;
-inline constexpr std::uint64_t down = 1ull << 15;  // D-pad Down
+inline constexpr std::uint64_t down = 1ull << 15;  // D-pad Down (in a form: never Link's or OOTRR's, R2)
+inline constexpr std::uint64_t stick_l = 1ull << 4;  // the left stick pressed in: the forms button (ui::pad::stick_l)
+inline constexpr std::uint64_t stick_r = 1ull << 5;  // the right stick pressed in (ui::pad::stick_r)
 inline constexpr std::uint64_t stick_l_dirs = 0xFull << 16;
 inline constexpr std::uint64_t stick_r_dirs = 0xFull << 20;
 inline constexpr float kStickMax = 32767.0f;       // (the play-test bridge's MoveHold::Apply scale)
@@ -103,7 +105,7 @@ bool SwitchOn() noexcept;
 bool AllUnlocked() noexcept;
 
 // The swap strip (coop_enemy_forms_ui.h) on the game's banner. StripCanShow (present thread, every frame): the
-// game's banner works (CoopNativeUi up); while it does not, hold D-pad Down toggles the chosen kind as in P1 and no
+// game's banner works (CoopNativeUi up); while it does not, holding the left stick in toggles the chosen kind as in P1 and no
 // strip opens (never a strip nobody sees). StripLine: the open strip's banner line (none: closed), each slot's word
 // through `word` (the module's i18n, CoopI18n::Tr: a word with a row in the menu's language shows translated, English
 // otherwise; nullptr: English). A kind's slot shows the game's own name of it in `game_code` (the game's language,

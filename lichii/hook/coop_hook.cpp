@@ -2137,7 +2137,7 @@ public:
                 LOG_INFO(Core, "coop: enemy form: {}", line);
             }
         }
-        // Row 342: our enemy form (coop_enemy_forms_game.h), solo too: hold D-pad Down.
+        // Row 342: our enemy form (coop_enemy_forms_game.h), solo too: hold the left stick in.
         CoopEnemyFormsGame::Frame(view.game ? base_ : 0, view.scene,
                                   reading && reading->event_running.value_or(false),
                                   reading && reading->in_menu.value_or(false),

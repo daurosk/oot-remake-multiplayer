@@ -2,7 +2,7 @@
 //
 // Enemy forms (row 342, docs/enemy-forms.md): the player turns into an enemy kind (phase 1: the Stalchild) and
 // back into Link. This file is the pure part (no game memory): the switch, the game's verb and attention numbers the
-// form uses, the D-pad Down hold, the pad-to-move driver and the rules that turn the player back into Link. The
+// form uses, the forms button hold (the left stick held in), the pad-to-move driver and the rules that turn the player back into Link. The
 // glue (making the form actor through the copy director, asking its moves through the game's "request action
 // verb", carrying the hidden Link) uses it.
 //
@@ -33,7 +33,7 @@ namespace CoopEnemyForms {
 
 // THE ONE SWITCH (forms-off-0131, OWNER 2026-12-01 on rc cf2afc107: "Swapping to playable enemies is really broken
 // and shouldn't be included"): enemy forms are OUT of 0.13.0. While kBuilt is false nothing of them runs in any kit:
-// no D-pad Down hold or swap strip (the pad goes to the game as with forms off), no kill gate (no counter read, no
+// no forms button hold or swap strip (the pad goes to the game as with forms off), no kill gate (no counter read, no
 // unlock line, LICHII_COOP_FORMS_ALL ignored), no PLAYER_FORM/FORM_MOVES/KILL_CREDIT sent, and those messages from a
 // peer on an older build are dropped unread (coop_form_copies_game.cpp OnEvent). No env var or coop-options.ini line
 // turns it back on. The code is kept for the redo (owner row 342: full control, no AI, a proper menu,
@@ -119,7 +119,7 @@ std::optional<std::string_view> FormActorFor(std::string_view enemy, const std::
 // The pack's "forms" list from the manifest text (coop_puppet.json); none or not a list of names: empty.
 std::set<std::string> PackFormsIn(std::string_view manifest);
 
-// Hold D-pad Down: one toggle once it has been held kHoldMs; it must be let go before the next one.
+// Hold the forms button: one toggle once it has been held kHoldMs; it must be let go before the next one.
 class HoldToggle {
 public:
     static constexpr std::uint64_t kHoldMs = 500;
@@ -133,26 +133,30 @@ private:
     bool fired_ = false;
 };
 
-// D-pad Down as the game gets it. Every press reaches the game at once, the same read it comes (the game's HUD has
-// a D-pad Down item slot: layout PlayerStatus_00, Pa_GuideCross_00 N_Down_00, hookshot/src/coop_map_page.h, so the
-// button is the game's too). Only while `armed` (DownArmed: a form could start now, or one is on) a hold is also
-// counted, and the toggle fires once it has lasted HoldToggle::kHoldMs; the rest of that hold (after the toggle) is
-// not handed on, so Link never gets a held D-pad Down when he comes back. Not armed (a menu, an event, adult Link, a
-// pack without the form, forms off): as it comes, held too, never a toggle. One Step per pad read.
-class DownButton {
+// The forms button (the left stick pressed in, design-ootrr-buttons 2.5: the D-pad is the game's and OOTRR's) while
+// the game's banner cannot show the strip. Only while `armed` (StickArmed: a form could start now, or one is on) a
+// hold is counted, and the toggle fires once it has lasted HoldToggle::kHoldMs; an armed hold is kept from the game
+// from its first read until let go, also when arming ends under it (no game action reads the press in free play; an
+// event reads a held press as "hide the text box", design-ootrr-buttons B0). Not armed (a menu, an event, adult Link,
+// a pack without the form, forms off): as it comes, held too, never a toggle. R3 (design-ootrr-buttons 4.3): the right
+// stick pressed in (`stick_r`) before the toggle makes the whole hold the game's (OOTRR's Spawn enemies chord), never
+// a toggle. One Step per pad read.
+class StickButton {
 public:
     struct Out {
-        bool toggle = false;  // the hold reached HoldToggle::kHoldMs this read
-        bool down = false;    // the game gets D-pad Down this read
+        bool toggle = false;   // the hold reached HoldToggle::kHoldMs this read
+        bool to_game = false;  // the game gets the stick press this read
     };
-    Out Step(bool held, std::uint64_t now_ms, bool armed = true);
+    Out Step(bool held, std::uint64_t now_ms, bool armed = true, bool stick_r = false);
 
 private:
     HoldToggle hold_;
     bool fired_ = false;  // this hold toggled (or began unarmed): not counted again until let go
+    bool ours_ = false;   // this hold is kept from the game (began or went on armed), until let go
+    bool game_ = false;   // this hold began unarmed (or R3): the game's until let go
 };
 
-// Whether D-pad Down is ours to watch now (DownButton's `armed`), the module frame's view: a form is on, or one could
+// Whether the forms button is ours to watch now (StickButton's `armed`), the module frame's view: a form is on, or one could
 // start (forms on, the pack has the form, in play, no event, no menu, and Link a living child: from the caller's read
 // once it runs, before that from the module's own reading of the player, solo too: its age and, in a session, the
 // objects walk's life; unknown parts arm it, the first hold then reads him).
@@ -173,7 +177,7 @@ struct ArmWorld {
     std::optional<bool> reading_adult;
     std::optional<std::int32_t> reading_life;
 };
-bool DownArmed(const ArmWorld& w);
+bool StickArmed(const ArmWorld& w);
 
 // One frame of what the Driver needs (design-forms-native-463 P2: Link drives, the body follows). Link moves by his
 // own controller (the left stick is his); the Driver only picks the body's animation verb from what he does and
@@ -348,7 +352,7 @@ enum class Leave : std::uint8_t {
     none,
     not_made,     // the form actor was not made in time (Session::kMakeMs), or the game refused it
     no_driver,    // the form is there but its AI never named a node to ask moves with (Session::kNodeMs)
-    button,       // the D-pad Down hold again
+    button,       // the forms button hold again
     link_dead,    // Link's life 0 (his own death and game over play)
     form_gone,    // the form actor went (deleted by the game, fell out of the world)
     do_action,    // A pressed at a door, a ladder or ivy, a crawlspace, a talk (SendsBackToLink)
@@ -476,7 +480,7 @@ public:
     static constexpr std::uint64_t kMakeMs = 4000;
     static constexpr std::uint64_t kNodeMs = 3000;
     struct In {
-        bool toggle = false;            // DownButton's toggle since the last Step
+        bool toggle = false;            // StickButton's toggle since the last Step
         StartWorld start;               // (its link_life, event, menu, child also used to leave)
         std::optional<std::string> scene;
         std::array<float, 3> link{};    // Link's place (the form is made there)

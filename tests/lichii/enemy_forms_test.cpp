@@ -1269,14 +1269,16 @@ TEST_CASE("form move P1 C3: a Tektite's stick asks the hop as an ability, the ne
     Driver d(k);
     std::vector<Move> asks;
     std::uint64_t taken_at = 0;
-    for (std::uint64_t f = 1; f <= 300; ++f) {
+    for (std::uint64_t f = 1; f <= 100; ++f) {  // (hop 1 at 1, hop 2 at 38, hop 2's count ends it at 110)
         Pad p = LinkPad(0.5f);
         if (d.Playing()) {
-            // The first hop's clip advances to frame 37 and then holds (the runner ends it at 40); the second
-            // hop's keeps advancing.
+            // design-forms-0433 F1: the first hop's clip is Jump for 36 frames, then the rest clip Wait (the runner
+            // ends it there, at 37); the second hop's stays Jump, so its kind's count (72) is its upper bound.
             const float at = static_cast<float>(f - taken_at);
-            p.anim_command = std::string("Jump");
-            p.anim_frame = asks.size() == 1 ? std::min(at, 36.0f) : at;
+            const bool landed = asks.size() == 1 && at > 36.0f;
+            p.anim_command = std::string(landed ? "Wait" : "Jump");
+            p.anim_rest = landed;
+            p.anim_frame = 0.0f;  // (the slot-0 frame does not advance on form bodies)
         }
         if (auto m = d.Step(p, f, Slot{asks.empty() ? verb::kWait : verb::kRun, false})) {
             asks.push_back(*m);
@@ -1285,6 +1287,7 @@ TEST_CASE("form move P1 C3: a Tektite's stick asks the hop as an ability, the ne
         }
     }
     REQUIRE(asks.size() == 2);
+    CHECK(taken_at == 38);
     CHECK(Count(asks, verb::kRun) == 2);
     CHECK(Count(asks, verb::kWait) == 0);
     CHECK(asks[0].changed);  // (asked as an ability)
@@ -1304,14 +1307,15 @@ TEST_CASE("form move P1 C3: a Tektite's stick asks the hop as an ability, the ne
     std::uint64_t at = 0;
     for (std::uint64_t f = 21; f <= 30 && !wait; ++f) {
         Pad p = LinkPad(0.0f);
-        p.anim_command = std::string("Jump");
-        p.anim_frame = 20.0f;
+        p.anim_command = std::string("Wait");  // (landed: back on the rest clip)
+        p.anim_rest = true;
+        p.anim_frame = 0.0f;
         wait = e.Step(p, f, Slot{verb::kRun, false});
         at = f;
     }
     REQUIRE(wait);
     CHECK(wait->verb == verb::kWait);
-    CHECK(at == 23);  // (held at 21, 22, 23)
+    CHECK(at == 21);
 }
 
 TEST_CASE("form move P1: no kind's locomotion ask carries more than its verb and place (no desired distance)") {
@@ -1614,73 +1618,127 @@ Driver Attacking(float stick = 0.0f) {
     REQUIRE(d.Playing());
     return d;
 }
-Pad AnimPad(float stick, std::optional<std::string> command, std::optional<float> frame) {
+Pad AnimPad(float stick, std::optional<std::string> command, std::optional<float> frame, bool rest = false) {
     Pad p = LinkPad(stick);
     p.anim_command = std::move(command);
     p.anim_frame = frame;
+    p.anim_rest = rest;
     return p;
 }
 }  // namespace
 
-TEST_CASE("form move P1: an ability's frame advancing keeps it playing, held 3 calls ends it") {
+// design-forms-0433 F1 (rows 478 + 477): the owner's build cut every move at 12 frames by "frame held"; the slot-0
+// frame does not advance on form bodies. A move now ends back on a rest clip.
+TEST_CASE("forms-0433 F1: a constant frame no longer ends a move, it ends when the clip is back on a rest clip") {
     Driver d = Attacking();
-    for (std::uint64_t f = 11; f <= 39; ++f) {
-        CAPTURE(f);
-        CHECK_FALSE(d.Step(AnimPad(0.0f, "Attack", static_cast<float>(f - 10)), f, Slot{verb::kBasicAttack, false}));
+    // Frames 11..13 still the Wait clip (the ask settles), then the move's own clip with a frame that never moves.
+    for (std::uint64_t f = 11; f <= 13; ++f) {
+        CHECK_FALSE(d.Step(AnimPad(0.0f, "Wait", 0.0f, true), f, Slot{verb::kBasicAttack, false}));
     }
-    CHECK_FALSE(d.Step(AnimPad(0.0f, "Attack", 29.0f), 40, Slot{verb::kBasicAttack, false}));
-    CHECK_FALSE(d.Step(AnimPad(0.0f, "Attack", 29.0f), 41, Slot{verb::kBasicAttack, false}));
-    const auto m = d.Step(AnimPad(0.0f, "Attack", 29.0f), 42, Slot{verb::kBasicAttack, false});
+    for (std::uint64_t f = 14; f <= 54; ++f) {
+        CAPTURE(f);
+        CHECK_FALSE(d.Step(AnimPad(0.0f, "Attack", 7.0f), f, Slot{verb::kBasicAttack, false}));
+    }
+    const auto m = d.Step(AnimPad(0.0f, "Wait", 7.0f, true), 55, Slot{verb::kBasicAttack, false});
     REQUIRE(m);
     CHECK(m->verb == verb::kWait);
     const auto ended = d.TakeEnded();
     REQUIRE(ended);
-    CHECK(ended->by == Driver::EndBy::frame_held);
-    CHECK(ended->frames == 32);
+    CHECK(ended->by == Driver::EndBy::rest);
+    CHECK(ended->frames == 45);
     CHECK_FALSE(ended->unread);
     REQUIRE(ended->command);
     CHECK(*ended->command == "Attack");
+    REQUIRE(ended->frame);
+    CHECK(*ended->frame == 7.0f);
 }
 
-TEST_CASE("form move P1: a command change ends an ability, a frame going back too, never before 12 calls") {
+TEST_CASE("forms-0433 F1: a move of several clips ends at the rest clip, not at its first clip change") {
+    Driver d = Attacking();
+    const char* clips[] = {"Jump_St", "JumpVertical", "Land"};
+    for (std::uint64_t f = 11; f <= 40; ++f) {
+        CAPTURE(f);
+        CHECK_FALSE(d.Step(AnimPad(0.0f, clips[(f - 11) / 10], 0.0f), f, Slot{verb::kBasicAttack, false}));
+    }
+    REQUIRE(d.Step(AnimPad(0.0f, "Walk", 0.0f, true), 41, Slot{verb::kBasicAttack, false}));
+    const auto ended = d.TakeEnded();
+    REQUIRE(ended);
+    CHECK(ended->by == Driver::EndBy::rest);
+    CHECK(*ended->command == "Jump_St");
+}
+
+TEST_CASE("forms-0433 F1: never before 12 frames, a rest clip with no move clip seen does not end it") {
     {
         Driver d = Attacking();
-        for (std::uint64_t f = 11; f <= 19; ++f) {
-            CHECK_FALSE(d.Step(AnimPad(0.0f, "Attack", static_cast<float>(f)), f, Slot{verb::kBasicAttack, false}));
+        for (std::uint64_t f = 11; f <= 14; ++f) {
+            CHECK_FALSE(d.Step(AnimPad(0.0f, "Attack", 0.0f), f, Slot{verb::kBasicAttack, false}));
         }
-        CHECK_FALSE(d.Step(AnimPad(0.0f, "Wait", 0.0f), 20, Slot{verb::kBasicAttack, false}));
-        CHECK_FALSE(d.Step(AnimPad(0.0f, "Wait", 1.0f), 21, Slot{verb::kBasicAttack, false}));
-        REQUIRE(d.Step(AnimPad(0.0f, "Wait", 2.0f), 22, Slot{verb::kBasicAttack, false}));
+        for (std::uint64_t f = 15; f <= 21; ++f) {
+            CAPTURE(f);
+            CHECK_FALSE(d.Step(AnimPad(0.0f, "Wait", 0.0f, true), f, Slot{verb::kBasicAttack, false}));
+        }
+        REQUIRE(d.Step(AnimPad(0.0f, "Wait", 0.0f, true), 22, Slot{verb::kBasicAttack, false}));
         const auto ended = d.TakeEnded();
-        REQUIRE(ended);
-        CHECK(ended->by == Driver::EndBy::command);
+        CHECK(ended->by == Driver::EndBy::rest);
         CHECK(ended->frames == Driver::kAnimMinFrames);
     }
     {
+        // Only the rest clip ever shows (the move's clip never reached slot 0): the kind's count (60) ends it.
         Driver d = Attacking();
-        for (std::uint64_t f = 11; f <= 29; ++f) {
-            CHECK_FALSE(d.Step(AnimPad(0.0f, "Attack", static_cast<float>(f)), f, Slot{verb::kBasicAttack, false}));
+        for (std::uint64_t f = 11; f <= 69; ++f) {
+            CHECK_FALSE(d.Step(AnimPad(0.0f, "Wait", 0.0f, true), f, Slot{verb::kBasicAttack, false}));
         }
-        REQUIRE(d.Step(AnimPad(0.0f, "Attack", 0.0f), 30, Slot{verb::kBasicAttack, false}));  // looped
-        CHECK(d.TakeEnded()->by == Driver::EndBy::frame_back);
-    }
-    {
-        Driver d = Attacking();
-        for (std::uint64_t f = 11; f <= 21; ++f) {
-            CHECK_FALSE(d.Step(AnimPad(0.0f, "Attack", 5.0f), f, Slot{verb::kBasicAttack, false}));
-        }
-        REQUIRE(d.Step(AnimPad(0.0f, "Attack", 5.0f), 22, Slot{verb::kBasicAttack, false}));
-        CHECK(d.TakeEnded()->by == Driver::EndBy::frame_held);
+        REQUIRE(d.Step(AnimPad(0.0f, "Wait", 0.0f, true), 70, Slot{verb::kBasicAttack, false}));
+        const auto ended = d.TakeEnded();
+        CHECK(ended->by == Driver::EndBy::count);
+        CHECK_FALSE(ended->unread);
+        CHECK_FALSE(ended->command);
     }
 }
 
-TEST_CASE("form move P1: a read animation is never cut by a count, an unread one ends by it") {
+TEST_CASE("forms-0433 F1: the result word 2 / 3 ends a move from 12 frames") {
+    Driver d = Attacking();
+    for (std::uint64_t f = 11; f <= 21; ++f) {
+        Pad p = AnimPad(0.0f, "Attack", 0.0f);
+        p.result_done = f == 15;  // (too early: ignored)
+        CHECK_FALSE(d.Step(p, f, Slot{verb::kBasicAttack, false}));
+    }
+    Pad p = AnimPad(0.0f, "Attack", 0.0f);
+    p.result_done = true;
+    REQUIRE(d.Step(p, 22, Slot{verb::kBasicAttack, false}));
+    CHECK(d.TakeEnded()->by == Driver::EndBy::result);
+}
+
+TEST_CASE("forms-0433 F1 (row 477): a second press during a move gives exactly one more ask, after its end") {
+    Driver d = Attacking();
+    std::vector<Move> asks;
+    for (std::uint64_t f = 11; f <= 110; ++f) {  // (the kept bite, from 51, shows only Wait: its count ends it at 111)
+        const bool rest = f >= 51;  // (the bite's clip from 11 to 50, then Wait)
+        Pad p = AnimPad(0.0f, rest ? "Wait" : "Attack", 3.0f, rest);
+        p.attack = f == 20 || f == 35;  // (two more presses mid-bite: the newest is kept)
+        if (auto m = d.Step(p, f, Slot{d.Playing() ? verb::kBasicAttack : verb::kWait, false})) {
+            CAPTURE(f);
+            CHECK(f >= 51);
+            asks.push_back(*m);
+            d.Answer(true, f);
+        }
+    }
+    REQUIRE(asks.size() == 1);
+    CHECK(asks[0].verb == verb::kBasicAttack);
+    CHECK(asks[0].start_over);
+}
+
+TEST_CASE("form move P1: an unread animation ends by its kind's count, a read one is bounded by it too") {
     {
         Driver d = Attacking();
-        for (std::uint64_t f = 11; f <= 400; ++f) {
+        for (std::uint64_t f = 11; f <= 69; ++f) {
             CAPTURE(f);
             CHECK_FALSE(d.Step(AnimPad(0.0f, "Attack", static_cast<float>(f)), f, Slot{verb::kBasicAttack, false}));
         }
+        REQUIRE(d.Step(AnimPad(0.0f, "Attack", 70.0f), 70, Slot{verb::kBasicAttack, false}));
+        const auto ended = d.TakeEnded();
+        CHECK(ended->by == Driver::EndBy::count);
+        CHECK_FALSE(ended->unread);
     }
     {
         Driver d = Attacking();

@@ -34,8 +34,8 @@ void Put64(std::array<std::uint8_t, FakeNode::kSize>& out, std::size_t at, std::
 std::vector<EntityOff::Set> EntityOff::Off(const std::vector<Body>& now) {
     std::vector<Set> calls;
     for (const Body& b : now) {
-        if (b.body == 0 || !b.settled || (b.mask & addr::kCharacterBit) == 0) {
-            continue;  // (not read as the node reads it, or the Character layer already off: nothing to do)
+        if (b.body == 0 || !b.settled || (b.mask & bit_) == 0) {
+            continue;  // (not read as the node reads it, or the layer already off: nothing to do)
         }
         auto it = std::find_if(kept_.begin(), kept_.end(), [&](const Set& k) { return k.first == b.body; });
         if (it == kept_.end()) {
@@ -43,7 +43,7 @@ std::vector<EntityOff::Set> EntityOff::Off(const std::vector<Body>& now) {
         } else {
             it->second = b.mask;  // the game turned it on again: its newer mask is the one given back
         }
-        calls.emplace_back(b.body, b.mask & ~addr::kCharacterBit);
+        calls.emplace_back(b.body, b.mask & ~bit_);
     }
     return calls;
 }
@@ -52,7 +52,7 @@ std::vector<EntityOff::Set> EntityOff::Back(const std::vector<Body>& now) {
     std::vector<Set> calls;
     for (const Set& k : kept_) {
         const auto it = std::find_if(now.begin(), now.end(), [&](const Body& b) { return b.body == k.first; });
-        if (it != now.end() && it->mask == (k.second & ~addr::kCharacterBit)) {
+        if (it != now.end() && it->mask == (k.second & ~bit_)) {
             calls.push_back(k);
         }
     }
@@ -120,6 +120,8 @@ void Anchor::Begin(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t l
         form_rows_ = form_rows;
     }
     if (form_ != was) {
+        form_entities_.Reset();  // design-forms-0433 F4: another form (or none): its bodies are new
+        form_entities_said_ = false;
         layers_said_ = false;  // another form (or none): its sensor layers are logged afresh (design-form-attack A1 step 4)
     }
     if (link_ == 0) {
@@ -289,7 +291,7 @@ void Anchor::Hide(CoopPuppet::Guest& guest) {
             calls_.push_back(c);
         }
     }
-    const auto entities = Entities(guest);
+    const auto entities = Entities(guest, link_);
     if (entities.empty()) {
         Failed(kFailEntities, "his entity bodies (no layer changed)");
     }
@@ -299,6 +301,25 @@ void Anchor::Hide(CoopPuppet::Guest& guest) {
         c.x[0] = body;
         c.x[1] = mask;
         calls_.push_back(c);
+    }
+    // design-forms-0433 F4 (row 476): our form's own entity bodies stop asking to hit the Player layer (our hidden
+    // Link inside it), through the same setter, every frame (the game may write a mask back).
+    const auto form_bodies = Entities(guest, form_);
+    const auto form_calls = form_entities_.Off(form_bodies);
+    for (const auto& [body, mask] : form_calls) {
+        CoopPuppet::Call c;
+        c.function = main_ + addr::kLayerMaskSetter;
+        c.x[0] = body;
+        c.x[1] = mask;
+        calls_.push_back(c);
+    }
+    if (!form_bodies.empty() && !std::exchange(form_entities_said_, true)) {
+        std::string masks;
+        for (const auto& b : form_bodies) {
+            masks += (masks.empty() ? "" : " ") + Hex(b.mask) + (b.settled ? "" : " (pending)");
+        }
+        say_("anchor: the form's " + std::to_string(form_calls.size()) + " of " + std::to_string(form_bodies.size()) +
+             " entity bodies off the Player layer (masks " + masks + " before)");
     }
     CoopCharColours::HideGear(GameOf(guest), link_, gear_);
     if (!std::exchange(hidden_, true)) {
@@ -423,7 +444,9 @@ void Anchor::Show(CoopPuppet::Guest& guest) {
     }
     no_hit_.Reset();
     const std::size_t kept = entities_.Kept();
-    const auto back = entities_.Back(Entities(guest));
+    const auto back = entities_.Back(Entities(guest, link_));
+    form_entities_.Reset();  // (design-forms-0433 F4: nothing given back to the form, which is deleted)
+    form_entities_said_ = false;
     for (const auto& [body, mask] : back) {
         CoopPuppet::Call c;
         c.function = main_ + addr::kLayerMaskSetter;
@@ -456,6 +479,8 @@ void Anchor::Drop() {
     failed_ = 0;
     no_hit_.Reset();
     entities_.Reset();
+    form_entities_.Reset();
+    form_entities_said_ = false;
     state_.Reset();
     calls_.clear();
 }
@@ -505,12 +530,13 @@ std::vector<Anchor::Slot> Anchor::NoHitSlots(CoopPuppet::Guest& guest) const {
     return out;
 }
 
-// Link's ENTITY bodies (only), each with its layer mask read as the layer-mask node's enter reads it.
-std::vector<EntityOff::Body> Anchor::Entities(CoopPuppet::Guest& guest) const {
+// An actor's ENTITY bodies (only: Link's, or our form's for design-forms-0433 F4), each with its layer mask read as the
+// layer-mask node's enter reads it.
+std::vector<EntityOff::Body> Anchor::Entities(CoopPuppet::Guest& guest, std::uint64_t actor) {
     std::vector<EntityOff::Body> out;
     std::uint64_t table = 0, physics = 0, lists = 0, list = 0;
     std::int32_t n = 0;
-    if (link_ == 0 || !guest.Read(link_ + kActorComponents, &table, sizeof table) || table == 0 ||
+    if (actor == 0 || !guest.Read(actor + kActorComponents, &table, sizeof table) || table == 0 ||
         !guest.Read(table + addr::kComponentPhysics, &physics, sizeof physics) || physics == 0 ||
         !guest.Read(physics + addr::kPhysicsBodies, &lists, sizeof lists) || lists == 0 ||
         !guest.Read(lists + addr::kEntityCount, &n, sizeof n) || n <= 0 || n > addr::kMaxBodyList ||

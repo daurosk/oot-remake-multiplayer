@@ -2529,9 +2529,9 @@ TEST_CASE("hookshot: party-hud-crash-c126: the map page and the pause tab call i
     const std::size_t early = body.find("CoopNativeUi::ScreenLive(g_pages_screen) &&");
     REQUIRE(early != std::string::npos);
     CHECK(early < body.find("ApplyPages(ctx, pages, page_only);"));
-    const std::size_t live = body.find("LiveDue(g_pages_gen) && CoopNativeUi::ScreenLive(g_pages_screen)) {");
+    const std::size_t live = body.find("LiveDue(early_gen) && CoopNativeUi::ScreenLive(early_screen)) {");
     REQUIRE(live != std::string::npos);
-    CHECK(live < body.find("LiveRows(ctx, g_pages_layout, g_pages_gen, ViewNow(ViewShown()));"));
+    CHECK(live < body.find("LiveRows(ctx, early_layout, early_gen, ViewNow(ViewShown()));"));
 }
 
 TEST_CASE("hookshot: chartab-0121: Character Select's Customize keys get their texts from the module before they count as shown") {
@@ -2676,7 +2676,7 @@ TEST_CASE("hookshot: design-pause-run phase 1: every path that makes WorldRuns f
     }
     CHECK(outside == 1);
     // OnScreen: kIdle, kFallback, a failed release and the catch each Follow(false); the normal end Follows WorldRuns.
-    const std::size_t on = src.find("void OnScreen(void* ctx, MenuKind menu) noexcept {");
+    const std::size_t on = src.find("void OnScreen(void* ctx, MenuKind (*kind_now)()) noexcept {");
     REQUIRE(on != std::string::npos);
     const std::string on_body = src.substr(on, src.find("\nbool WorldRuns() noexcept", on) - on);
     std::size_t drops = 0;
@@ -2696,7 +2696,7 @@ TEST_CASE("hookshot: design-pause-run phase 1: every path that makes WorldRuns f
     CHECK(src.find("return false;   // (never hide a pane we did not find)") != std::string::npos);
     // The call site passes which menu is in front.
     const std::string module = ReadFile(kRepo / "hookshot" / "src" / "coop_hookshot.cpp");
-    CHECK(module.find("CoopPauseWorld::OnScreen(ctx, quick     ? CoopPauseWorld::MenuKind::kQuick") != std::string::npos);
+    CHECK(module.find("CoopPauseWorld::OnScreen(ctx, +[]() -> CoopPauseWorld::MenuKind {") != std::string::npos);
     // design-pause-run-v2 phase 1a: the ocarina's notes screen is a menu kind at the same call site.
     CHECK(module.find(": ocarina ? CoopPauseWorld::MenuKind::kOcarina") != std::string::npos);
     CHECK(module.find("CoopPauseWorld::OcarinaOpen(menu_state->screens.data(), menu_state->screen_count)") !=

@@ -16,6 +16,14 @@
 // So after such a write this asks the game's own refresh once, a moment later (after the setter's queue and Link's
 // component write-back have landed), on the game's thread through the callers (CoopCallerOrders::kLifeGauge), in play
 // only. It writes nothing in the gauges itself. It logs the gauge's own max before and after (the proof's check).
+//
+// design-magic-flash (owner 12-04: "player 2 magic bar flashes rapidly after host spent magic"): the game's action is
+// two halves. The start half (main+0x28625d0) runs the two refreshes above; the magic one (main+0x33be680) takes
+// nothing in: it zeroes the gauge's timer (+168) and sets bit 3 of its state byte (+181), a timed mode. The update half
+// (main+0x2862630) runs every frame after: the hearts step (main+0x33bc220), and in a frame where that returns true the
+// magic step (main+0x33be6a0), which alone clears bit 3 again; when it returns true the action ends. Row 238 ran the
+// start half only, so the magic gauge stayed in that mode for the life of the HUD. The Runner below runs the action
+// whole, in the game's own order (c_232.cpp f_71028625d0 / f_7102862630, c_296.cpp f_71033be680 / f_71033be6a0).
 // No emulator or Hookshot code here: standard C++ only (tests/lichii/life_gauge_test.cpp).
 #pragma once
 
@@ -31,7 +39,11 @@ inline constexpr std::uint32_t kHudHash = 0x5c7f1c3c;      // the HUD that holds
 inline constexpr std::uint64_t kHudHearts = 792;           // the heart gauge in it (0: none)
 inline constexpr std::uint64_t kHudMagic = 800;            // the magic gauge in it (0: none)
 inline constexpr std::uint64_t kHeartsRefresh = 0x33bc100; // (gauge): takes Life / MaxLife in
-inline constexpr std::uint64_t kMagicRefresh = 0x33be680;  // (gauge): takes MP / MPMax in
+inline constexpr std::uint64_t kMagicRefresh = 0x33be680;  // (gauge): start of the magic gauge's timed mode
+inline constexpr std::uint64_t kHeartsStep = 0x33bc220;    // (gauge) -> bit 0: the hearts' part of the action ended
+inline constexpr std::uint64_t kMagicStep = 0x33be6a0;     // (gauge) -> bit 0: the timed mode ended
+inline constexpr std::uint64_t kMagicState = 181;          // u8 on the magic gauge: bit 3 = the timed mode (read only)
+inline constexpr std::uint64_t kMagicTimer = 168;          // float on the magic gauge: the mode's timer (read only)
 inline constexpr std::uint64_t kGaugeLife = 1876;          // s32
 inline constexpr std::uint64_t kGaugeShownMax = 1880;      // float
 inline constexpr std::uint64_t kGaugeMax = 1884;           // s32
@@ -71,6 +83,10 @@ public:
         std::lock_guard lock(mutex_);
         settled_ = settled;
     }
+    bool InPlay() {
+        std::lock_guard lock(mutex_);
+        return in_play_;
+    }
     // True once when the refresh is to be asked now.
     bool Due(std::uint64_t now_ms) {
         std::lock_guard lock(mutex_);
@@ -86,6 +102,112 @@ private:
     std::uint64_t first_ms_ = 0;  // the first write since the last refresh
     bool in_play_ = false;
     bool settled_ = true;
+};
+
+// The game's refresh action run whole (design-magic-flash phase 1), one step of the caller at a time. Pure: the
+// caller makes the game calls it names and hands back what they return. Each game frame, in play:
+//   a refresh wanted (Due) -> the start half: find the HUD, hearts refresh, magic refresh (when there is a magic gauge);
+//   then, from the next frame on, the update half: find the HUD, hearts step, and when that returns true the magic step
+//   in the same frame; when that returns true (or there is no magic gauge) the action ended.
+// The HUD and both gauges are looked up again every frame and only compared with the start's (never called through a
+// kept pointer): one changed or gone (a scene load, a warp) ends it without a call. A new want while stepping runs the
+// start half again, then steps on. Off play it waits. A frame whose calls ran out in the start half starts it again.
+class Runner {
+public:
+    enum class Call : std::uint8_t { kNone, kFind, kHeartsStart, kMagicStart, kHeartsStep, kMagicStep };
+    enum class Event : std::uint8_t { kNone, kStarted, kEnded, kNoGauge, kDropped, kCapped };
+    // Stepping frames at most after a start (the game's own timer ends the magic step; this guards a hearts step that
+    // never ends).
+    static constexpr int kMostStepFrames = 1800;
+
+    // The first ask of a game frame. due: Refresher::Due said a refresh now.
+    Call Frame(bool due, bool in_play) {
+        if (open_ && starting_) start_again_ = true;  // the last frame's calls ran out in the start half
+        open_ = false;
+        event_ = Event::kNone;
+        if (due) start_again_ = true;
+        if (!in_play) return Call::kNone;
+        if (start_again_) {
+            start_again_ = false;
+            starting_ = true;
+        } else if (stepping_) {
+            starting_ = false;
+        } else {
+            return Call::kNone;
+        }
+        open_ = true;
+        return cur_ = Call::kFind;
+    }
+    // After kFind: the HUD (0: none) and its heart and magic gauges, read this frame.
+    Call Found(std::uint64_t hud, std::uint64_t hearts, std::uint64_t magic) {
+        if (starting_) {
+            if (hud == 0 || hearts == 0) return Stop(Event::kNoGauge);
+            hud_ = hud;
+            hearts_ = hearts;
+            magic_ = magic;
+            return cur_ = Call::kHeartsStart;
+        }
+        if (hud == 0 || hud != hud_ || hearts != hearts_ || magic != magic_) return Stop(Event::kDropped);
+        if (++step_frames_ > kMostStepFrames) return Stop(Event::kCapped);
+        ++hearts_frames_;
+        return cur_ = Call::kHeartsStep;
+    }
+    // A gauge call returned (x0).
+    Call Returned(std::uint64_t result) {
+        const bool done = (result & 1) != 0;
+        switch (cur_) {
+        case Call::kHeartsStart:
+            if (magic_ != 0) return cur_ = Call::kMagicStart;
+            [[fallthrough]];
+        case Call::kMagicStart:  // the start half done: the update half from the next frame on
+            stepping_ = true;
+            starting_ = false;
+            step_frames_ = hearts_frames_ = magic_frames_ = 0;
+            event_ = Event::kStarted;
+            return Close();
+        case Call::kHeartsStep:
+            if (!done) return Close();
+            if (magic_ == 0) return Stop(Event::kEnded);
+            ++magic_frames_;
+            return cur_ = Call::kMagicStep;
+        case Call::kMagicStep:
+            return done ? Stop(Event::kEnded) : Close();
+        default:
+            return Close();
+        }
+    }
+    // What the last Found/Returned did, for the log (kStarted: the start half just ran).
+    Event TakeEvent() {
+        const Event e = event_;
+        event_ = Event::kNone;
+        return e;
+    }
+    bool Idle() const { return !stepping_ && !starting_ && !start_again_; }
+    Call Asked() const { return cur_; }  // the call last asked (its result comes next)
+    std::uint64_t Hearts() const { return hearts_; }  // the gauges of this frame's calls
+    std::uint64_t Magic() const { return magic_; }
+    int HeartsFrames() const { return hearts_frames_; }
+    int MagicFrames() const { return magic_frames_; }
+
+private:
+    Call Close() {
+        open_ = false;
+        return cur_ = Call::kNone;
+    }
+    Call Stop(Event e) {
+        stepping_ = starting_ = false;
+        event_ = e;
+        return Close();
+    }
+
+    Call cur_ = Call::kNone;  // the call just asked
+    bool open_ = false;       // this frame's chain has not ended yet
+    bool starting_ = false;   // this frame runs the start half
+    bool start_again_ = false;
+    bool stepping_ = false;   // the update half runs each frame
+    std::uint64_t hud_ = 0, hearts_ = 0, magic_ = 0;
+    int step_frames_ = 0, hearts_frames_ = 0, magic_frames_ = 0;
+    Event event_ = Event::kNone;
 };
 
 inline Refresher& TheRefresher() {

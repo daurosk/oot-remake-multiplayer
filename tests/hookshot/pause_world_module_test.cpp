@@ -167,8 +167,25 @@ const HosCoopApi& Api() {
     return api;
 }
 
+// Each test's end (also on a failed REQUIRE): the module idle again (the setting off for one update) and
+// CoopPauseWorldMode back to a game's start (its choice on, no session), so no later test (pause_world_mode_test's
+// defaults) finds the setting this file put in force. Before, the last test left TestSet(false) (choice off).
+struct Session {
+    Session() = default;
+    Session(const Session&) = delete;
+    Session& operator=(const Session&) = delete;
+    ~Session() {
+        CoopPauseWorldMode::TestSet(false);
+        g_kind = P::MenuKind::kNone;
+        P::OnScreen(nullptr, &KindNow);
+        CoopPauseWorldMode::SetChoice(true);
+        CoopPauseWorldMode::OnLeft();
+    }
+};
+
 // The module's state back to a session's start: the setting off for one update (kIdle resets its flags), then on.
-void Fresh() {
+// Hold what it gives for the whole test (`const Session session = Fresh();`).
+[[nodiscard]] Session Fresh() {
     t_screen_thread = true;   // (the test's own thread calls OnScreen too)
     MakeManager();
     P::Init(&Api());
@@ -177,12 +194,13 @@ void Fresh() {
     P::OnScreen(nullptr, &KindNow);
     CoopPauseWorldMode::TestSet(true);
     g_inside = 0, g_max_inside = 0, g_max_depth = 0, g_work = 0, g_calls = 0;
+    return {};
 }
 
 }  // namespace
 
 TEST_CASE("pause world module: screen updates on several threads take turns (row 462)") {
-    Fresh();
+    const Session session = Fresh();
     const int skips_before = g_skip_lines.load();
     constexpr int kThreads = 4;
     constexpr int kUpdates = 20000;
@@ -223,7 +241,7 @@ TEST_CASE("pause world module: screen updates on several threads take turns (row
 }
 
 TEST_CASE("pause world module: after the storm the turn is free and the picture whole (row 462)") {
-    Fresh();
+    const Session session = Fresh();
     std::vector<std::thread> workers;
     for (int t = 0; t < 4; ++t) {
         workers.emplace_back([t] {
@@ -246,7 +264,7 @@ TEST_CASE("pause world module: after the storm the turn is free and the picture 
 }
 
 TEST_CASE("pause world module: a throw inside the turn gives it back (row 462)") {
-    Fresh();
+    const Session session = Fresh();
     g_kind = P::MenuKind::kMenu;
     g_log_throws = true;                    // (the first release's line throws)
     P::OnScreen(nullptr, &KindNow);
@@ -254,7 +272,4 @@ TEST_CASE("pause world module: a throw inside the turn gives it back (row 462)")
     const long before = g_work.load();
     P::OnScreen(nullptr, &KindNow);
     CHECK(g_work.load() > before);
-    CoopPauseWorldMode::TestSet(false);
-    g_kind = P::MenuKind::kNone;
-    P::OnScreen(nullptr, &KindNow);
 }

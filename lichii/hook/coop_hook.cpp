@@ -2473,8 +2473,10 @@ public:
 
 private:
     // Row 238 (coop_life_gauge.h): after co-op wrote life, max life or magic (any Int write of the flag setter, the
-    // object walk's writes to our Link), the game's own refresh action's work, in its order: the HUD found by its
-    // hash, then the heart gauge's refresh and the magic gauge's. Logs the heart gauge's own max before and after.
+    // object walk's writes to our Link), the game's own refresh action, whole and in its order (design-magic-flash):
+    // the start half (the HUD found by its hash, the heart gauge's refresh, the magic gauge's), then each frame the
+    // update half (the HUD again, the hearts step, the magic step) until it ends (CoopLifeGauge::Runner). Logs the heart
+    // gauge's own max and the magic gauge's state byte and timer at the start and at the end; writes neither.
     // LICHII_COOP_LIFE_GAUGE=0 turns it off.
     void AddLifeGaugeCaller() {
         if (EnvString("LICHII_COOP_LIFE_GAUGE") == "0") {
@@ -2485,14 +2487,17 @@ private:
             if (CoopLifeGauge::Shown(hash)) CoopLifeGauge::TheRefresher().Want(SteadyMs());
         });
         struct Step {
-            int at = 0;             // 0: nothing asked; 1: the HUD asked; 2: hearts refreshed; 3: magic refreshed
-            std::uint64_t hud = 0;  // the HUD object (this frame only)
-            std::int32_t max_before = -1;
+            CoopLifeGauge::Runner runner;
+            std::int32_t max_before = -1;  // the heart gauge's max before the first start of this run
+            int state_start = -1;          // the magic gauge's state byte after the last start (-1: no magic gauge)
         };
         CoopSvc::AddCaller(CoopCallerOrders::kLifeGauge, [this, s = Step{}](CoopPuppet::Guest& guest, bool after_call,
                                                                               std::uint64_t result, std::uint64_t) mutable
                                                              -> std::optional<CoopPuppet::Call> {
             namespace lg = CoopLifeGauge::addr;
+            using Call = CoopLifeGauge::Runner::Call;
+            using Event = CoopLifeGauge::Runner::Event;
+            auto& r = s.runner;
             const auto u64_at = [&guest](std::uint64_t at) {
                 std::uint64_t v = 0;
                 return at != 0 && guest.Read(at, &v, sizeof v) ? v : 0;
@@ -2501,58 +2506,102 @@ private:
                 std::int32_t v = -1;
                 return guest.Read(at, &v, sizeof v) ? v : -1;
             };
-            CoopPuppet::Call c;
+            const auto magic_state = [&guest](std::uint64_t magic) {
+                std::uint8_t v = 0;
+                return magic != 0 && guest.Read(magic + lg::kMagicState, &v, sizeof v) ? int{v} : -1;
+            };
+            const auto magic_timer = [&guest](std::uint64_t magic) {
+                float v = -1.0f;
+                return magic != 0 && guest.Read(magic + lg::kMagicTimer, &v, sizeof v) ? v : -1.0f;
+            };
+            Call next = Call::kNone;
             if (!after_call) {
-                // The last frame's calls ran out before this chain ended (CoopSvc::kCallsPerFrame): asked again.
-                if (s.at != 0) CoopLifeGauge::TheRefresher().Want(SteadyMs());
-                s = {};
-                if (base_ == 0 || !CoopLifeGauge::TheRefresher().Due(SteadyMs())) return std::nullopt;
-                const std::uint64_t registry = u64_at(u64_at(base_ + lg::kHudRegistry));
-                if (registry == 0) {
-                    LOG_INFO(Core, "coop: life gauge: no HUD registry now: not refreshed");
-                    return std::nullopt;
+                const bool idle = r.Idle();
+                next = r.Frame(base_ != 0 && CoopLifeGauge::TheRefresher().Due(SteadyMs()),
+                               base_ != 0 && CoopLifeGauge::TheRefresher().InPlay());
+                if (idle) s.max_before = -1;
+            } else {
+                // The call asked last returned: the HUD lookup or a gauge call.
+                if (r.Asked() == Call::kFind) {
+                    const std::uint64_t hud = result;
+                    const std::uint64_t hearts = hud ? u64_at(hud + lg::kHudHearts) : 0;
+                    if (hearts != 0 && s.max_before < 0) s.max_before = s32_at(hearts + lg::kGaugeMax);
+                    next = r.Found(hud, hearts, hud ? u64_at(hud + lg::kHudMagic) : 0);
+                } else {
+                    next = r.Returned(result);
                 }
-                s.at = 1;
+            }
+            std::uint64_t registry = 0;
+            if (next == Call::kFind && (registry = u64_at(u64_at(base_ + lg::kHudRegistry))) == 0)
+                next = r.Found(0, 0, 0);  // no HUD registry now (a load): as no HUD
+            switch (r.TakeEvent()) {
+            case Event::kStarted:
+                s.state_start = magic_state(r.Magic());
+                LOG_INFO(Core, "coop: life gauge: started: HUD max {}, magic state 0x{:02x} timer {:.0f}",
+                         s32_at(r.Hearts() + lg::kGaugeMax), s.state_start < 0 ? 0 : s.state_start,
+                         magic_timer(r.Magic()));
+                break;
+            case Event::kEnded: {
+                const std::uint64_t hearts = r.Hearts();
+                float shown = 0.0f;
+                if (!guest.Read(hearts + lg::kGaugeShownMax, &shown, sizeof shown)) shown = -1.0f;
+                const auto link = CoopObjects::OurLife();
+                const int state_end = magic_state(r.Magic());
+                LOG_INFO(Core,
+                         "coop: life gauge: the game's refresh ran: HUD max {} -> {} (shown {}), life {}; our Link's "
+                         "life {} of {} (quarter hearts); hearts {} frames, magic {} frames, magic state 0x{:02x} -> "
+                         "0x{:02x} timer {:.0f}",
+                         s.max_before, s32_at(hearts + lg::kGaugeMax), shown, s32_at(hearts + lg::kGaugeLife),
+                         link ? link->life : -1, link ? link->max : -1, r.HeartsFrames(), r.MagicFrames(),
+                         s.state_start < 0 ? 0 : s.state_start, state_end < 0 ? 0 : state_end,
+                         magic_timer(r.Magic()));
+                s.max_before = -1;
+                break;
+            }
+            case Event::kNoGauge:
+                LOG_INFO(Core, "coop: life gauge: no HUD or heart gauge now: not refreshed");
+                s.max_before = -1;
+                break;
+            case Event::kDropped:
+                LOG_INFO(Core, "coop: life gauge: the HUD changed (a scene load) after {} hearts / {} magic frames: "
+                               "stopped", r.HeartsFrames(), r.MagicFrames());
+                s.max_before = -1;
+                break;
+            case Event::kCapped:
+                LOG_WARNING(Core, "coop: life gauge: the hearts step did not end in {} frames (magic {} frames, state "
+                                  "0x{:02x}): stopped", CoopLifeGauge::Runner::kMostStepFrames, r.MagicFrames(),
+                            std::max(0, magic_state(r.Magic())));
+                s.max_before = -1;
+                break;
+            case Event::kNone:
+                break;
+            }
+            CoopPuppet::Call c;
+            switch (next) {
+            case Call::kFind:
                 c.function = base_ + lg::kFindByHash;
                 c.x[0] = registry;
                 c.x[1] = lg::kHudHash;
-                return c;
-            }
-            if (s.at == 1) {
-                s.hud = result;
-                const std::uint64_t hearts = u64_at(s.hud + lg::kHudHearts);
-                if (s.hud == 0 || hearts == 0) {
-                    LOG_INFO(Core, "coop: life gauge: the HUD has no heart gauge now: not refreshed");
-                    s = {};
-                    return std::nullopt;
-                }
-                s.max_before = s32_at(hearts + lg::kGaugeMax);
-                s.at = 2;
+                break;
+            case Call::kHeartsStart:
                 c.function = base_ + lg::kHeartsRefresh;
-                c.x[0] = hearts;
-                return c;
+                c.x[0] = r.Hearts();
+                break;
+            case Call::kMagicStart:
+                c.function = base_ + lg::kMagicRefresh;
+                c.x[0] = r.Magic();
+                break;
+            case Call::kHeartsStep:
+                c.function = base_ + lg::kHeartsStep;
+                c.x[0] = r.Hearts();
+                break;
+            case Call::kMagicStep:
+                c.function = base_ + lg::kMagicStep;
+                c.x[0] = r.Magic();
+                break;
+            case Call::kNone: return std::nullopt;
             }
-            if (s.at == 2) {
-                s.at = 3;
-                if (const std::uint64_t magic = u64_at(s.hud + lg::kHudMagic)) {
-                    c.function = base_ + lg::kMagicRefresh;
-                    c.x[0] = magic;
-                    return c;
-                }
-            }
-            if (s.at == 3) {
-                const std::uint64_t hearts = u64_at(s.hud + lg::kHudHearts);
-                float shown = 0.0f;
-                if (hearts == 0 || !guest.Read(hearts + lg::kGaugeShownMax, &shown, sizeof shown)) shown = -1.0f;
-                const auto link = CoopObjects::OurLife();
-                LOG_INFO(Core,
-                         "coop: life gauge: the game's refresh ran: HUD max {} -> {} (shown {}), life {}; our Link's "
-                         "life {} of {} (quarter hearts)",
-                         s.max_before, hearts ? s32_at(hearts + lg::kGaugeMax) : -1, shown,
-                         hearts ? s32_at(hearts + lg::kGaugeLife) : -1, link ? link->life : -1, link ? link->max : -1);
-            }
-            s = {};
-            return std::nullopt;
+            return c;
         });
     }
 

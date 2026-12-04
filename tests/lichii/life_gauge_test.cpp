@@ -63,3 +63,157 @@ TEST_CASE("life gauge: writes without end do not hold the refresh off past the l
     CHECK(asked);
     CHECK(now <= 1000 + kMostWaitMs + 16);
 }
+
+// design-magic-flash: the game's refresh action run whole (start half, then the update half each frame).
+namespace {
+using Runner = CoopLifeGauge::Runner;
+using Call = Runner::Call;
+using Event = Runner::Event;
+constexpr std::uint64_t kHud = 0x1000, kHearts = 0x2000, kMagic = 0x3000;
+
+// One start half on a frame where the refresh is due: find, hearts refresh, magic refresh.
+void Start(Runner& r, std::uint64_t magic = kMagic) {
+    REQUIRE(r.Frame(true, true) == Call::kFind);
+    REQUIRE(r.Found(kHud, kHearts, magic) == Call::kHeartsStart);
+    CHECK(r.Hearts() == kHearts);
+    if (magic != 0) {
+        REQUIRE(r.Returned(0) == Call::kMagicStart);
+        CHECK(r.Magic() == kMagic);
+    }
+    REQUIRE(r.Returned(0) == Call::kNone);
+    CHECK(r.TakeEvent() == Event::kStarted);
+}
+}  // namespace
+
+TEST_CASE("life gauge runner: start, hearts steps until true, then the magic step until true, then idle") {
+    Runner r;
+    CHECK(r.Idle());
+    CHECK(r.Frame(false, true) == Call::kNone);  // nothing wanted
+    Start(r);
+    CHECK_FALSE(r.Idle());
+    for (int frame = 0; frame < 3; ++frame) {  // the hearts' part not ended yet
+        REQUIRE(r.Frame(false, true) == Call::kFind);
+        REQUIRE(r.Found(kHud, kHearts, kMagic) == Call::kHeartsStep);
+        CHECK(r.Returned(0) == Call::kNone);
+        CHECK(r.TakeEvent() == Event::kNone);
+    }
+    // Hearts ended: the magic step in the same frame, as the game does.
+    REQUIRE(r.Frame(false, true) == Call::kFind);
+    REQUIRE(r.Found(kHud, kHearts, kMagic) == Call::kHeartsStep);
+    REQUIRE(r.Returned(1) == Call::kMagicStep);
+    CHECK(r.Returned(0) == Call::kNone);  // the gauge not at its value yet
+    // The next frame: hearts again (the game calls it every frame), then the magic step ends it.
+    REQUIRE(r.Frame(false, true) == Call::kFind);
+    REQUIRE(r.Found(kHud, kHearts, kMagic) == Call::kHeartsStep);
+    REQUIRE(r.Returned(0x101) == Call::kMagicStep);  // bit 0 only
+    CHECK(r.Returned(1) == Call::kNone);
+    CHECK(r.TakeEvent() == Event::kEnded);
+    CHECK(r.HeartsFrames() == 5);
+    CHECK(r.MagicFrames() == 2);
+    CHECK(r.Idle());
+    CHECK(r.Frame(false, true) == Call::kNone);  // nothing more
+}
+
+TEST_CASE("life gauge runner: no magic gauge (no meter yet): hearts only, ends with the hearts step") {
+    Runner r;
+    Start(r, 0);
+    REQUIRE(r.Frame(false, true) == Call::kFind);
+    REQUIRE(r.Found(kHud, kHearts, 0) == Call::kHeartsStep);
+    CHECK(r.Returned(1) == Call::kNone);  // never a magic call on gauge 0
+    CHECK(r.TakeEvent() == Event::kEnded);
+    CHECK(r.Idle());
+}
+
+TEST_CASE("life gauge runner: no HUD or no heart gauge: nothing called") {
+    Runner r;
+    REQUIRE(r.Frame(true, true) == Call::kFind);
+    CHECK(r.Found(0, 0, 0) == Call::kNone);
+    CHECK(r.TakeEvent() == Event::kNoGauge);
+    CHECK(r.Idle());
+    REQUIRE(r.Frame(true, true) == Call::kFind);
+    CHECK(r.Found(kHud, 0, kMagic) == Call::kNone);
+    CHECK(r.TakeEvent() == Event::kNoGauge);
+}
+
+TEST_CASE("life gauge runner: a want while stepping runs the start half again, then still ends") {
+    Runner r;
+    Start(r);
+    REQUIRE(r.Frame(false, true) == Call::kFind);
+    REQUIRE(r.Found(kHud, kHearts, kMagic) == Call::kHeartsStep);
+    REQUIRE(r.Returned(0) == Call::kNone);
+    Start(r);  // a new co-op write: the start half again
+    REQUIRE(r.Frame(false, true) == Call::kFind);
+    REQUIRE(r.Found(kHud, kHearts, kMagic) == Call::kHeartsStep);
+    REQUIRE(r.Returned(1) == Call::kMagicStep);
+    CHECK(r.Returned(1) == Call::kNone);
+    CHECK(r.TakeEvent() == Event::kEnded);
+    CHECK(r.HeartsFrames() == 1);  // counted from the last start
+    CHECK(r.Idle());
+}
+
+TEST_CASE("life gauge runner: off play it waits, then steps on") {
+    Runner r;
+    Start(r);
+    CHECK(r.Frame(false, false) == Call::kNone);  // a menu, a load: no call, not dropped
+    CHECK_FALSE(r.Idle());
+    REQUIRE(r.Frame(false, true) == Call::kFind);
+    REQUIRE(r.Found(kHud, kHearts, kMagic) == Call::kHeartsStep);
+    REQUIRE(r.Returned(1) == Call::kMagicStep);
+    CHECK(r.Returned(1) == Call::kNone);
+    CHECK(r.TakeEvent() == Event::kEnded);
+}
+
+TEST_CASE("life gauge runner: a want off play starts once back in play") {
+    Runner r;
+    CHECK(r.Frame(true, false) == Call::kNone);
+    CHECK_FALSE(r.Idle());
+    Start(r);  // due again or not, the start half runs once in play
+    CHECK(r.Frame(false, true) == Call::kFind);
+}
+
+TEST_CASE("life gauge runner: the HUD or a gauge changed between frames (scene load): idle without a call") {
+    for (int which = 0; which < 4; ++which) {
+        Runner r;
+        Start(r);
+        REQUIRE(r.Frame(false, true) == Call::kFind);
+        const std::uint64_t hud = which == 0 ? 0 : which == 1 ? kHud + 8 : kHud;
+        const std::uint64_t hearts = which == 2 ? kHearts + 8 : kHearts;
+        const std::uint64_t magic = which == 3 ? 0 : kMagic;
+        CHECK(r.Found(hud, hearts, magic) == Call::kNone);
+        CHECK(r.TakeEvent() == Event::kDropped);
+        CHECK(r.Idle());
+    }
+}
+
+TEST_CASE("life gauge runner: a frame whose calls ran out in the start half starts it again") {
+    Runner r;
+    REQUIRE(r.Frame(true, true) == Call::kFind);
+    REQUIRE(r.Found(kHud, kHearts, kMagic) == Call::kHeartsStart);
+    // CoopSvc::kCallsPerFrame ran out: no result; the next frame asks again.
+    CHECK(r.Frame(false, true) == Call::kFind);
+    CHECK(r.Found(kHud, kHearts, kMagic) == Call::kHeartsStart);
+}
+
+TEST_CASE("life gauge runner: a frame whose calls ran out while stepping just steps on") {
+    Runner r;
+    Start(r);
+    REQUIRE(r.Frame(false, true) == Call::kFind);
+    REQUIRE(r.Found(kHud, kHearts, kMagic) == Call::kHeartsStep);
+    REQUIRE(r.Returned(1) == Call::kMagicStep);  // ran out before the magic step's result
+    CHECK(r.Frame(false, true) == Call::kFind);
+    CHECK(r.Found(kHud, kHearts, kMagic) == Call::kHeartsStep);  // not the start half again
+}
+
+TEST_CASE("life gauge runner: a hearts step that never ends stops at the cap") {
+    Runner r;
+    Start(r);
+    for (int frame = 0; frame < Runner::kMostStepFrames; ++frame) {
+        REQUIRE(r.Frame(false, true) == Call::kFind);
+        REQUIRE(r.Found(kHud, kHearts, kMagic) == Call::kHeartsStep);
+        REQUIRE(r.Returned(0) == Call::kNone);
+    }
+    REQUIRE(r.Frame(false, true) == Call::kFind);
+    CHECK(r.Found(kHud, kHearts, kMagic) == Call::kNone);
+    CHECK(r.TakeEvent() == Event::kCapped);
+    CHECK(r.Idle());
+}

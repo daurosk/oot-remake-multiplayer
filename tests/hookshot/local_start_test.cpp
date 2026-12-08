@@ -55,7 +55,7 @@ TEST_CASE("local start: the launcher's answer and the page's line for it") {
     // a game closed and started again: only the missing one; all running already
     const auto none = ParseResult("started=\r\nrunning=2,3\r\nfailed=\r\nproblem=\r\n");
     REQUIRE(none);
-    CHECK(ResultNote(*none) == "Every game runs already.");
+    CHECK(ResultNote(*none) == "Every game runs: placed by Layout.");
     const auto stopped = ParseResult("started=\r\nrunning=\r\nfailed=\r\nproblem=The launcher stopped: x\r\n");
     REQUIRE(stopped);
     CHECK(ResultNote(*stopped) == "Not started: see Start's help.");

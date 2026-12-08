@@ -129,6 +129,10 @@ struct Request {
                       // kLocalStart: `text` is how many games this PC runs (kLocalFewest to kLocalMost), this one
                       // included: this game hosts them (when it does not yet) and the launcher starts the missing ones
                       kLocalStart,
+                      // kLocalChoice: `text` is "key=value", a Local co-op page Layout or Picture row's new choice
+                      // (kLocalLayoutKey / kLocalFitKey, a kLocalLayouts / kLocalFits key), saved into the kit's
+                      // coop-options.ini for the launcher (its next Start places the games by it)
+                      kLocalChoice,
                       // Seed gate (docs/seed-gate.md, SetSeedOffer): kSeedYes: the offer's Yes (build the host's seed,
                       // or turn the randomizer off); kSeedNo: the offer dropped (Back); kSeedOk: the done page's Okay
                       // (the game closes).
@@ -193,6 +197,40 @@ struct LocalGames {
 };
 // The most games of one PC: a controller each and a quarter of the screen (the kit's scripts\local-coop.ps1).
 inline constexpr int kLocalFewest = 2, kLocalMost = 4;
+
+// The Local co-op page's Layout and Picture rows (design-local-coop-layouts phase 4): the kit's coop-options.ini keys the
+// launcher places this PC's games by (local-coop.ps1 Get-KitLocalChoice / Get-KitLocalPlan; the setup window writes them
+// too). `key` is the ini value, `shown` the row's value (a native list line holds 46 letters with the row's name),
+// `words` the help line (the setup window's words, local-coop.ps1 KitLocalLayoutWords).
+struct LocalValue {
+    const char* key;
+    const char* shown;
+    const char* words;
+};
+inline constexpr const char* kLocalLayoutKey = "local_layout";
+inline constexpr const char* kLocalFitKey = "local_fit";
+inline constexpr LocalValue kLocalLayouts[] = {
+    {"auto", "Auto: own monitor each if enough", "Auto: own monitor each if there are enough, else shared."},
+    {"monitors", "Full screen, one monitor each", "Full screen, one monitor each."},
+    {"side", "Side by side (one monitor)", "Side by side (one monitor)."},
+    {"stacked", "Top and bottom (one monitor)", "Top and bottom (one monitor)."},
+    {"quarters", "Quarters (one monitor)", "Quarters (one monitor)."},
+    {"tile", "Shared monitor (as before)", "Shared monitor (as before): side by side for 2, quarters for 3 or 4."},
+    {"free", "Free: windows as the game opens them", "Free: windows as the game opens them (F11 in a game: full screen)."},
+};
+inline constexpr LocalValue kLocalFits[] = {
+    {"fill", "Fill my part", "Fill my part: each picture takes its part's shape."},
+    {"16:9", "Keep 16:9 (black bars)", "Keep 16:9 (black bars): the game's own picture shape."},
+};
+// What the launcher goes by now. "" = not saved: the launcher's default (tile, fill), shown as such.
+struct LocalChoice {
+    std::string layout;   // local_layout
+    std::string fit;      // local_fit
+    bool split = false;   // local_split = on: one game, split screen: its own views decide, so no Layout or Picture row
+    bool operator==(const LocalChoice&) const = default;
+};
+// The LocalChoice of a coop-options.ini text (CoopTitle::ReadKitOptions'): values as the launcher reads them (lower case).
+LocalChoice LocalChoiceOf(std::string_view options);
 
 // Seed gate (docs/seed-gate.md): a join the host refused for the randomizer seed, and what this game can do about it
 // (coop_seed_gate.h Offer), shown on the Join page in place of its rows until the player answers.
@@ -289,6 +327,9 @@ public:
     void SetLocal(LocalGames local);
     const LocalGames& local() const { return local_; }
     int local_count() const { return local_count_; }
+    // The kit's Layout and Picture choice (the Local co-op page's rows show it; read when the menu opens).
+    void SetLocalChoice(LocalChoice choice);
+    const LocalChoice& local_choice() const { return local_choice_; }
     // The answer to the last request, shown until the next press ("Settings
     // saved.", "Copy your friend's answer code first").
     void SetNote(std::vector<std::string> lines);
@@ -411,7 +452,7 @@ private:
         kApproveJoins, kGoldSkulltulas, kRace, kFloorSwitches, kPauseWorld, kPvp, kPartyWait, kDbno, kDbnoTime, kDbnoHold, kDbnoHearts,
         kDifficulty, kDifficultyLife, kDifficultyDamage, kDifficultyCount,
         kCharAges, kCharChild, kCharAdult,
-        kLocalGames, kLocalStart,
+        kLocalGames, kLocalStart, kLocalLayout, kLocalFit,
         kSeedYes, kSeedNo, kSeedOk,
         kOpenYourGame, kOpenInvite, kOpenConnection, kOpenRules,
         kOpenSetYou, kOpenSetVoice, kOpenSetControls, kOpenSetMap, kOpenSetHosting, kOpenSetGame,
@@ -512,6 +553,7 @@ private:
     Session session_;
     LocalGames local_;        // SetLocal
     int local_count_ = kLocalFewest;   // the Games on this PC row (kLocalFewest to kLocalMost)
+    LocalChoice local_choice_;         // SetLocalChoice; the Layout and Picture rows change it (and ask kLocalChoice)
     void LocalLines(std::vector<Line>& out) const;
     std::vector<std::string> note_;
     std::optional<Request> request_;

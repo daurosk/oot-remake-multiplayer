@@ -1552,15 +1552,51 @@ function Get-KitLocalPlayerOfPath([string]$Root, [string]$Path) {
     return 0
 }
 
-# The players 2..N whose game runs now (a longshot.exe started from <game>\local-players\playerN).
-function Get-KitLocalRunning([string]$Game) {
+# The games of players 2..N that run now (a longshot.exe started from <game>\local-players\playerN): @{ Player; Process }.
+function Get-KitLocalRunningGames([string]$Game) {
     $root = (Join-Path $Game 'local-players').TrimEnd('\') + '\'
     $out = @()
     foreach ($p in @(Get-Process longshot -ErrorAction SilentlyContinue)) {
         $n = Get-KitLocalPlayerOfPath $root "$($p.Path)"
-        if ($n) { $out += $n }
+        if ($n) { $out += @{ Player = $n; Process = $p } }
     }
-    return @($out | Sort-Object -Unique)
+    return $out
+}
+
+# The players 2..N whose game runs now.
+function Get-KitLocalRunning([string]$Game) {
+    return @(@(Get-KitLocalRunningGames $Game) | ForEach-Object { $_.Player } | Sort-Object -Unique)
+}
+
+# Design-local-coop-layouts phase 4: what the page's Start does with a game that runs already (game 1, and every running
+# game 2..N: Start places them all again by the plan, so a Layout chosen in game reaches games already open; before, only
+# game 1 was moved, and only when it was not full screen). Pure: $Fills = the window fills its monitor (the game's own full
+# screen), $On = the monitor it is on (left, top, right, bottom), $Slot = its plan slot, $Full = the plan says full screen.
+# 'free' (no place: Free layout), 'keep' (full screen on its slot's monitor already), 'window' (out of the game's full
+# screen first: the plan says a window there, or full screen on another monitor), 'place' (Set-KitLocalSlotWindow).
+function Get-KitLocalRunningStep([bool]$Fills, [int[]]$On, $Slot, [bool]$Full) {
+    if (-not $Slot -or -not $Slot.Rect) { return 'free' }
+    if (-not $Fills) { return 'place' }
+    $w = $Slot.Screen
+    if ($Full -and $On -and $w -and $On[0] -eq $w[0] -and $On[1] -eq $w[1] -and ($On[2] - $On[0]) -eq $w[2] -and ($On[3] - $On[1]) -eq $w[3]) { return 'keep' }
+    return 'window'
+}
+
+# A running game's window ($Handle, player $Player) to its slot of $Layout by Get-KitLocalRunningStep; one line said and
+# logged. $false when there is no window.
+function Set-KitLocalRunningWindow([IntPtr]$Handle, [int]$Player, [hashtable]$Layout) {
+    if ($Handle -eq [IntPtr]::Zero -or -not $Layout -or $Player -lt 1 -or $Player -gt $Layout.Rects.Count) { return $false }
+    $slot = $Layout.Plan.Slots[$Player - 1]
+    $full = [bool]($Layout.Full -and $Layout.Full[$Player - 1])
+    $step = Get-KitLocalRunningStep ([KitLocalWin32]::FillsScreen($Handle)) ([KitLocalWin32]::MonitorOf($Handle)) $slot $full
+    if ($Layout.Kit) { Write-KitLocalLog $Layout.Kit @("running window $($Player): $step") }
+    switch ($step) {
+        'free' { Write-Host "  window $Player free (where the game opened it)" }
+        'keep' { Write-Host "  window $Player full screen on monitor $($slot.Monitor) already" }
+        'window' { [void][KitLocalWin32]::FullScreen($Handle, $false); Start-Sleep -Milliseconds 500; Set-KitLocalSlotWindow $Handle $Layout.Rects[$Player - 1] $Player $Layout }
+        default { Set-KitLocalSlotWindow $Handle $Layout.Rects[$Player - 1] $Player $Layout }
+    }
+    return $true
 }
 
 # Row 446: game 1 started alone keeps the picture shape it started with (the game reads HOS_ASPECT / its output size
@@ -1648,6 +1684,19 @@ function Get-KitV4LocalRunning($Install, [int]$Players, [object[]]$Builders = $n
     }
     return $out
 }
+# The games (longshot-game.exe) of players 2..4 that run now, each the child of its Longshot.exe --profile: @{ Player; Process }.
+function Get-KitV4LocalRunningGames($Install, [int[]]$Players) {
+    $out = @()
+    $builders = @(Get-CimInstance Win32_Process -Filter "Name = 'Longshot.exe'" -ErrorAction SilentlyContinue)
+    foreach ($p in $Players) {
+        $dir = [regex]::Escape((Get-KitV4ProfileDir $Install $p))
+        $b = @($builders | Where-Object { "$($_.CommandLine)" -match "--profile\s+""?$dir""?(\s|$)" })[0]
+        if (-not $b) { continue }
+        $c = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($b.ProcessId) AND Name = 'longshot-game.exe'" -ErrorAction SilentlyContinue)
+        if ($c) { try { $out += @{ Player = $p; Process = (Get-Process -Id $c[0].ProcessId -ErrorAction Stop) } } catch { } }
+    }
+    return $out
+}
 function Add-KitLocalCoopV4([string]$Kit, $Install, [int]$Players, [int]$Port, [string]$Password, [int]$HostPid, [string]$Result, [switch]$Restart) {
     $Players = [math]::Max(2, [math]::Min(4, $Players))   # (profiles B-D only, as the v3 path)
     $running = @(Get-KitV4LocalRunning $Install $Players)
@@ -1675,12 +1724,16 @@ function Add-KitLocalCoopV4([string]$Kit, $Install, [int]$Players, [int]$Port, [
     } finally {
         foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) }
     }
-    # (game 1's window into player 1's part unless it fills the screen, as Add-KitLocalCoop does; then the started ones,
-    # each in its player's part. Row 508: a game that closed before its window showed is failed, not started)
+    # (game 1's window and every game that ran already into its player's part by the plan (phase 4: Set-KitLocalRunningWindow,
+    # as Add-KitLocalCoop does); then the started ones, each in its player's part. Row 508: a game that closed before its
+    # window showed is failed, not started)
     try {
         Initialize-KitLocalWin32
         $h = if ($HostPid -gt 0) { [KitLocalWin32]::MainWindow([uint32]$HostPid) } else { [IntPtr]::Zero }
-        if ($h -ne [IntPtr]::Zero -and -not [KitLocalWin32]::FillsScreen($h)) { Set-KitLocalSlotWindow $h $place.Rects[0] 1 $place }
+        [void](Set-KitLocalRunningWindow $h 1 $place)
+        foreach ($r in @(Get-KitV4LocalRunningGames $Install @($running | Where-Object { $_ -le $Players }))) {
+            [void](Set-KitLocalRunningWindow ([KitLocalWin32]::MainWindow([uint32]$r.Process.Id)) $r.Player $place)
+        }
     } catch { }
     if ($games) {
         $gone = @((Set-KitLocalWindows $games 120 $place $started).Closed)
@@ -1830,15 +1883,20 @@ function Add-KitLocalCoop([string]$Kit, [string]$Exe, [int]$Players, [int]$Port,
             Show-KitLocalProblem $Kit $problem
         }
     }
-    # The windows: every game of the session in its part of the screen (game 1 too when it is in a window). Game 1 started
-    # alone keeps the picture's shape it started with (the game sets it at its start) unless it was restarted (-Restart,
-    # row 446): kept, its picture fits its part with bars at two sides when the shapes differ.
+    # The windows: every game of the session in its part of the screen by the plan (phase 4: game 1 and every game that
+    # ran already too, Set-KitLocalRunningWindow: full screen on its slot or out of full screen into its part). Game 1
+    # started alone keeps the picture's shape it started with (the game sets it at its start) unless it was restarted
+    # (-Restart, row 446): kept, its picture fits its part with bars at two sides when the shapes differ.
     try {
         Initialize-KitLocalWin32
         $rects = $layout.Rects
         if ($HostPid -gt 0 -and -not $host1) {
-            $h = [KitLocalWin32]::MainWindow([uint32]$HostPid)
-            if ($h -ne [IntPtr]::Zero -and -not [KitLocalWin32]::FillsScreen($h)) { Set-KitLocalSlotWindow $h $rects[0] 1 $layout }
+            [void](Set-KitLocalRunningWindow ([KitLocalWin32]::MainWindow([uint32]$HostPid)) 1 $layout)
+        }
+        foreach ($r in @(Get-KitLocalRunningGames $game)) {
+            if ($running -contains $r.Player -and $r.Player -le $Players) {
+                [void](Set-KitLocalRunningWindow ([KitLocalWin32]::MainWindow([uint32]$r.Process.Id)) $r.Player $layout)
+            }
         }
         # (each window once it shows: game 1 started again (row 446) first, player 1's part, then the started ones)
         $place = @(); $who = @()

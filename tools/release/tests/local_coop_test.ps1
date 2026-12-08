@@ -705,7 +705,25 @@ try {
     Check ($start.Contains('Add-KitLocalCoop') -and $start.Contains('problem-send.ps1')) 'local-coop-start.ps1 runs Add-KitLocalCoop and watches each game for problem reports'
     Remove-Item -Path env:LICHII_COOP_PAD -ErrorAction SilentlyContinue
     Initialize-KitLocalWin32
-    Check (-not [KitLocalWin32]::FillsScreen([IntPtr]::Zero)) 'from the game: no window is not a full-screen one (game 1''s window is placed only when not full screen)'
+    Check (-not [KitLocalWin32]::FillsScreen([IntPtr]::Zero)) 'from the game: no window is not a full-screen one (a window not filling its monitor is placed: Get-KitLocalRunningStep place)'
+    # Layouts phase 4: the page's Start places every RUNNING game again by the plan (game 1 and games 2..N; before, only
+    # game 1 and only when not full screen), so a Layout chosen on the page reaches games already open.
+    $m1 = @(0, 0, 1920, 1080); $m2 = @(1920, 0, 4480, 1440)   # (MonitorOf: left, top, right, bottom)
+    $fullSlot = @{ Player = 2; Monitor = 2; Rect = @(1920, 0, 2560, 1400); Screen = @(1920, 0, 2560, 1440); Full = $true }
+    $partSlot = @{ Player = 2; Monitor = 1; Rect = @(960, 0, 960, 1040); Screen = @(0, 0, 1920, 1080); Full = $false }
+    $freeSlot = @{ Player = 2; Monitor = 1; Rect = $null; Screen = @(0, 0, 1920, 1080); Full = $false }
+    Check ((Get-KitLocalRunningStep $false $m1 $freeSlot $false) -eq 'free' -and (Get-KitLocalRunningStep $true @(0, 0, 1920, 1080) $freeSlot $false) -eq 'free') 'layouts phase 4: a running game under Free is not moved'
+    Check ((Get-KitLocalRunningStep $false $m1 $partSlot $false) -eq 'place' -and (Get-KitLocalRunningStep $false $m1 $fullSlot $true) -eq 'place') 'layouts phase 4: a running game in a window is placed (then full screen when its slot is)'
+    Check ((Get-KitLocalRunningStep $true $m2 $fullSlot $true) -eq 'keep') 'layouts phase 4: a running game full screen on its slot''s monitor already is left as it is'
+    Check ((Get-KitLocalRunningStep $true $m1 $fullSlot $true) -eq 'window') 'layouts phase 4: a running game full screen on ANOTHER monitor leaves full screen, then goes to its slot (full screen there)'
+    Check ((Get-KitLocalRunningStep $true $m1 $partSlot $false) -eq 'window') 'layouts phase 4: a running game full screen where the plan says a part leaves full screen and is placed in its part'
+    Check (@(Get-KitLocalRunningGames $game).Count -eq 0) 'layouts phase 4: Get-KitLocalRunningGames: none in the made-up folder'
+    Check (-not (Set-KitLocalRunningWindow ([IntPtr]::Zero) 1 (Get-KitLocalLayout 2 -Work @(0, 0, 1920, 1040)))) 'layouts phase 4: Set-KitLocalRunningWindow: no window, nothing done'
+    $addV3 = [regex]::Match($lcText, '(?s)function Add-KitLocalCoop\(.*?\n}\r?\n').Value
+    $addV4 = [regex]::Match($lcText, '(?s)function Add-KitLocalCoopV4\(.*?\n}\r?\n').Value
+    Check ($addV3.Contains('Set-KitLocalRunningWindow ([KitLocalWin32]::MainWindow([uint32]$HostPid)) 1 $layout') -and $addV3.Contains('Get-KitLocalRunningGames $game') -and $addV3 -match 'Set-KitLocalRunningWindow \(\[KitLocalWin32\]::MainWindow\(\[uint32\]\$r\.Process\.Id\)\) \$r\.Player \$layout') 'layouts phase 4: Add-KitLocalCoop (v3) places game 1 and every running game by the plan'
+    Check ($addV4.Contains('Set-KitLocalRunningWindow $h 1 $place') -and $addV4.Contains('Get-KitV4LocalRunningGames $Install') -and $addV4 -match 'Set-KitLocalRunningWindow \(\[KitLocalWin32\]::MainWindow\(\[uint32\]\$r\.Process\.Id\)\) \$r\.Player \$place') 'layouts phase 4: Add-KitLocalCoopV4 places game 1 and every running game by the plan'
+    Check (-not ($addV3 + $addV4).Contains('-not [KitLocalWin32]::FillsScreen($h)')) 'layouts phase 4: no start skips a full-screen game 1 any more (the plan decides)'
     Check ((Read-File (Join-Path $scripts 'collect-logs.ps1')).Contains("local-players")) 'collect-logs takes the local players'' logs'
     Check ((Read-File (Join-Path $release 'kit\coop-options.ini')) -match '(?m)^#\s*local_fps') 'coop-options.ini explains local_fps'
     # Row 446: Start from a game 1 started alone restarts it with its part's shape (Restart-KitLocalHost), into the same

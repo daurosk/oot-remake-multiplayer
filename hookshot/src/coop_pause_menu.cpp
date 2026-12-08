@@ -995,6 +995,43 @@ std::vector<Menu::Line> Menu::Lines() const {
 // many games, one press to start them (this game hosts them; each other game is its own player with its own controller,
 // colour and name, and joins), and how they stand. A start with fewer games than asked, a game closed, a game started
 // again: the same Start row starts the missing ones into the same session.
+// (design-local-coop-layouts phase 4) Which of `list` is `key`; a value not in it (not saved, or typed by hand) is
+// `fallback`, as the launcher reads it (Get-KitLocalPlan: tile and fill, with a Note).
+static std::size_t LocalAt(const LocalValue* list, std::size_t n, std::string_view key, std::size_t fallback) {
+    for (std::size_t i = 0; i < n; ++i) {
+        if (key == list[i].key) return i;
+    }
+    return fallback;
+}
+static constexpr std::size_t kLocalLayoutCount = std::size(kLocalLayouts), kLocalFitCount = std::size(kLocalFits);
+static constexpr std::size_t kLocalTileAt = 5;   // (kLocalLayouts' "tile": the launcher's layout when none is saved)
+static_assert(std::string_view(kLocalLayouts[kLocalTileAt].key) == "tile");
+
+LocalChoice LocalChoiceOf(std::string_view options) {
+    const auto lower = [&options](std::string_view key) {
+        std::string v(CoopTitleMenu::Trim(CoopTitleMenu::IniGet(options, key).value_or("")));
+        for (char& c : v) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return v;
+    };
+    LocalChoice c;
+    c.layout = lower(kLocalLayoutKey);
+    c.fit = lower(kLocalFitKey);
+    c.split = lower("local_split") == "on";   // (local-coop.ps1 Get-KitLocalSplitWanted)
+    return c;
+}
+
+void Menu::SetLocalChoice(LocalChoice choice) {
+    if (choice == local_choice_) return;
+    const auto before = Lines();
+    const Act act = selected_ < before.size() ? before[selected_].act : Act::kNone;
+    local_choice_ = std::move(choice);
+    if (page_ != Page::kLocal) return;
+    const auto after = Lines();
+    const auto same = std::find_if(after.begin(), after.end(), [act](const Line& l) { return l.act == act; });
+    if (same != after.end()) selected_ = static_cast<std::size_t>(same - after.begin());
+    Clamp();
+}
+
 void Menu::LocalLines(std::vector<Line>& out) const {
     if (local_.player >= kLocalFewest) {   // (an extra game: game 1 has the rows)
         out.push_back({Note("This game is player " + std::to_string(local_.player) + " of this PC's games."), Act::kNone, {}});
@@ -1031,12 +1068,31 @@ void Menu::LocalLines(std::vector<Line>& out) const {
                             : "This game hosts a private game for this PC only, and the other games start beside it: "
                               "each its own window, controller, colour and name. Each player then loads a save or "
                               "presses Continue. About 10 GB of RAM a game.")});
+    } else {
+        // (phase 4: every game runs: Start places them all again by Layout, a Layout changed in game reaches them; the
+        // launcher starts nothing, local-coop.ps1 Add-KitLocalCoop)
+        out.push_back({Action("Place the windows", ""), Act::kLocalStart,
+                       (local_.problem.empty() ? std::string() : local_.problem + " ") +
+                           "Puts every game of this PC in its place by Layout, at once (no game restarts). "
+                           "Picture counts for a game when it starts."});
     }
     // (design-menu-ux 3.1 / appendix G3c: the Start row first, so the page opens with the cursor on it, A starts;
     // the count is one Down away. While starting, the Start row is fixed (dim, "Starting...", A asks nothing).)
     out.push_back({Choice("Games on this PC", std::to_string(local_count_)), Act::kLocalGames,
                    "How many games run on this PC, this one included: a player and a controller each (2 to " +
                        std::to_string(kLocalMost) + "). This game is player 1 with controller 1 and the keyboard."});
+    // (phase 4: where the games go, saved for the launcher; split screen is one game whose own views decide: no rows)
+    if (!local_choice_.split) {
+        const LocalValue& layout = kLocalLayouts[LocalAt(kLocalLayouts, kLocalLayoutCount, local_choice_.layout, kLocalTileAt)];
+        out.push_back({Choice("Layout", layout.shown), Act::kLocalLayout,
+                       std::string(layout.words) + " Where this PC's games go: saved, used at the next Start (with every "
+                                                   "game running, Place the windows)."});
+        if (std::string_view(layout.key) != "free") {   // (free windows get no shape)
+            const LocalValue& fit = kLocalFits[LocalAt(kLocalFits, kLocalFitCount, local_choice_.fit, 0)];
+            out.push_back({Choice("Picture", fit.shown), Act::kLocalFit,
+                           std::string(fit.words) + " Saved; counts for each game when it starts."});
+        }
+    }
     if (local) {
         out.push_back({Note("Players in: " + std::to_string(std::max(local_.joined, 1)) + " of " +
                             std::to_string(std::max(local_.asked, local_count_))),
@@ -2234,6 +2290,8 @@ void Menu::Decide(Act act) {
     case Act::kCharChild:
     case Act::kCharAdult:
     case Act::kLocalGames:
+    case Act::kLocalLayout:
+    case Act::kLocalFit:
         Change(act, 1);
         break;
     case Act::kVoice:
@@ -2281,6 +2339,22 @@ void Menu::Change(Act act, int step) {
                        CoopTitleMenu::kMinPlayers;
         options_.max_players = CoopTitleMenu::kMinPlayers + (at + (step < 0 ? span - 1 : 1)) % span;
         request_ = Request{Request::Kind::kSave, {}};
+        break;
+    }
+    case Act::kLocalLayout:
+    case Act::kLocalFit: {   // (phase 4: the next value, saved at once for the launcher: kLocalChoice)
+        const bool is_layout = act == Act::kLocalLayout;
+        const LocalValue* list = is_layout ? kLocalLayouts : kLocalFits;
+        const std::size_t n = is_layout ? kLocalLayoutCount : kLocalFitCount;
+        std::string& value = is_layout ? local_choice_.layout : local_choice_.fit;
+        const std::size_t at = LocalAt(list, n, value, is_layout ? kLocalTileAt : 0);
+        value = list[(at + (step < 0 ? n - 1 : 1)) % n].key;
+        request_ = Request{Request::Kind::kLocalChoice,
+                           std::string(is_layout ? kLocalLayoutKey : kLocalFitKey) + "=" + value};
+        // (Free hides the Picture row below this one: the cursor stays on the row changed)
+        const auto lines = Lines();
+        const auto same = std::find_if(lines.begin(), lines.end(), [act](const Line& l) { return l.act == act; });
+        if (same != lines.end()) selected_ = static_cast<std::size_t>(same - lines.begin());
         break;
     }
     case Act::kLocalGames: {   // (2, 3, 4, 2...: this page only, not saved; Start uses it)

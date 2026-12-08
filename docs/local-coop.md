@@ -38,6 +38,16 @@ saved setup without the window when its plan has no Problems (a monitor gone, to
 before. The window also writes `local_players` and `local_split`. Without any of these keys nothing
 changes: the main monitor, side by side for 2 players, quarters for 3-4.
 
+In game, game 1's **Multiplayer > Local co-op** page has the rows **Layout** and **Picture** (phase 4,
+`hookshot/src/coop_pause_menu.cpp`): left/right (or A) steps through the values below and saves
+`local_layout` / `local_fit` at once; nothing saved shows "Shared monitor (as before)" (`tile`). Picture
+is not shown under Free, and neither row in split screen (`local_split = on`: the game's own views
+decide). The page's Start uses the saved choice and opens no window. It places every game of this PC
+again by the plan: game 1 and the games that run already too (full screen on its slot when the plan
+says so; a game full screen where the plan says a part leaves full screen first). With every game
+running, the Start row reads **Place the windows** and only does that. Picture counts for a game
+when it starts.
+
 | Key | Values | What it does |
 |---|---|---|
 | `local_layout` | `tile` (default), `monitors`, `auto`, `side`, `stacked`, `quarters`, `free` | `monitors`: each game full screen on its own monitor. `auto`: `monitors` when there are enough, else shared. `side` / `stacked` / `quarters`: all on one monitor. `free`: the windows stay where the games open them (F11 in a game for full screen). |

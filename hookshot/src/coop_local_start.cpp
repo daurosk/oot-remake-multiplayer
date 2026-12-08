@@ -124,7 +124,7 @@ std::string ResultNote(const Result& r) {
     // (a native list line holds 46 letters: the most important first, the problem line in the page's help)
     if (!r.failed.empty()) return "Did not start: player " + List(r.failed) + ".";
     if (!r.started.empty()) return "Started: player " + List(r.started) + ". They join soon.";
-    if (!r.running.empty()) return "Every game runs already.";
+    if (!r.running.empty()) return "Every game runs: placed by Layout.";   // (phase 4: Add-KitLocalCoop placed them again)
     return r.problem.empty() ? std::string("No game was started.") : std::string("Not started: see Start's help.");
 }
 

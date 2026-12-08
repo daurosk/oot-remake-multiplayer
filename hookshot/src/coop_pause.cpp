@@ -242,6 +242,7 @@ struct Opening {
     bool skip_title = false;   // Longshot's Skip title screen is on (design-longshot4-ui 0028; off g_mutex: the game's list)
     std::string characters;   // Character Select's list and the files this PC has (FeedCharacterAges)
     decltype(CoopPuppetConfig::OwnCharacterFiles()) known;
+    CoopPauseMenu::LocalChoice local_choice;   // the Local co-op page's Layout and Picture (the kit's coop-options.ini)
 };
 Opening GatherOpening() {
     Opening o;
@@ -255,6 +256,7 @@ Opening GatherOpening() {
     o.skip_title = skip.has_value() && skip->value != 0;
     o.characters = CoopPuppetConfig::CharacterListText();
     o.known = CoopPuppetConfig::OwnCharacterFiles();
+    o.local_choice = CoopPauseMenu::LocalChoiceOf(CoopTitle::ReadKitOptions());
     return o;
 }
 const Opening* g_opening = nullptr;   // (under g_mutex, set by MenuStep for a SHOW: ShowTab reads it; null: live)
@@ -1082,6 +1084,24 @@ void CycleInput(bool controller) {
     }
 }
 
+// The Local co-op page's Layout or Picture row (design-local-coop-layouts phase 4): `setting` "local_layout=monitors"
+// into the kit's coop-options.ini, as CycleInput saves (local_* are not a player's own keys: WriteKitOptions keeps them in
+// the kit's file, which the launcher reads at the next Start, local-coop.ps1 Get-KitLocalChoice).
+void SaveLocalChoice(const std::string& setting) {
+    const std::size_t eq = setting.find('=');
+    if (eq == std::string::npos) return;
+    const std::string key = setting.substr(0, eq), value = setting.substr(eq + 1);
+    LOG_INFO(Core, "coop: multiplayer tab: local co-op: {} = {}", key, value);
+    if (!CoopTitle::KitOptionsFile()) {
+        g_menu.SetNote({"No co-op kit found with this game: the layout is not saved."});
+        return;
+    }
+    const std::string after = CoopTitleMenu::IniSet(CoopTitle::ReadKitOptions(), key, value, true);
+    if (!CoopTitle::WriteKitOptions(after)) {
+        g_menu.SetNote({"A settings file could not be written: the layout is not saved."});
+    }
+}
+
 // The address and the join password for a friend on the host's home network (Same network) or on a VPN with the
 // host (VPN): the first address's line on the clipboard (never logged).
 void CopyLan(bool vpn) {
@@ -1205,6 +1225,7 @@ void OpenRows(const Opening& o) {
     g_menu.SetInputRows(o.input ? o.controller : std::string(), o.input ? o.keyboard : std::string());
     g_menu.SetMicrophones(o.options.voice ? o.microphones : std::nullopt);
     g_menu.SetSkipTitle(o.skip_title);
+    g_menu.SetLocalChoice(o.local_choice);
 }
 
 // Seed gate (docs/seed-gate.md): a join the host refused for the randomizer seed, its offer on the Join page, and what
@@ -1364,6 +1385,7 @@ void Act(const Request& r) {
     case Request::Kind::kCopyVpn: CopyLan(true); break;
     case Request::Kind::kController: CycleInput(true); break;
     case Request::Kind::kKeyboard: CycleInput(false); break;
+    case Request::Kind::kLocalChoice: SaveLocalChoice(r.text); break;
     case Request::Kind::kSaveSet:   // (Navi) solo or multiplayer saves (coop_save.h)
         g_menu.SetNote({CoopSave::ChooseSaveSet(r.text == "multiplayer")});
         g_menu.SetSaveSet(CoopSave::MultiplayerSaves());

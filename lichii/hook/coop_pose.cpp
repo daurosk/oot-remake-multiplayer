@@ -1047,6 +1047,7 @@ struct Seen {
     float ours[12]{};  // the rows we wrote on `bone` on the last write
     bool has_ours = false;
     unsigned checked = 0, followed = 0, moved = 0, tries = 0;  // per write, in the c40 layout
+    unsigned overwritten = 0, follows_back = 0;  // locals not ours at the next write; world = those locals
     std::vector<M3> last;        // while the bone is picked: each bone's rows on the last write
     std::vector<float> motion;   // and how far it turned since
 };
@@ -1240,6 +1241,10 @@ void Look(State& s, CoopPuppet::Guest& guest, std::uint64_t actor, std::uint32_t
                 ++seen.checked;
                 // c40 against our rows transposed: the pairing the puppet proves (0.0 deg on a moving bone).
                 if (Deg(*rel, Of34(seen.ours), true) < kYesDeg) ++seen.followed;
+                // What the locals hold now (before our write): the game's own if it wrote them after ours.
+                const M3 back = Of34(before[seen.bone].rows);
+                if (Deg(back, Of34(seen.ours)) >= kYesDeg) ++seen.overwritten;
+                if (Deg(*rel, back, true) < kYesDeg) ++seen.follows_back;
                 if (Deg(Of34(seen.ours), Of34(after[seen.bone].rows)) > 0.5f) ++seen.moved;
             }
         }
@@ -1344,10 +1349,12 @@ void Look(State& s, CoopPuppet::Guest& guest, std::uint64_t actor, std::uint32_t
             }
         }
         line += "; per write (c40): world follows ours " + std::to_string(seen.followed) + "/" +
-                std::to_string(seen.checked) + ", ours moved on " + std::to_string(seen.moved);
+                std::to_string(seen.checked) + ", ours moved on " + std::to_string(seen.moved) +
+                "; locals not ours at the next write " + std::to_string(seen.overwritten) +
+                ", world follows the locals then " + std::to_string(seen.follows_back);
         Say(s, line);
         seen.locals_changes = seen.world_changes = 0;
-        seen.checked = seen.followed = seen.moved = 0;
+        seen.checked = seen.followed = seen.moved = seen.overwritten = seen.follows_back = 0;
     }
     if (seen.bone >= 0 && static_cast<std::size_t>(seen.bone) < after.size()) {
         std::copy_n(after[seen.bone].rows, 12, seen.ours);

@@ -220,13 +220,20 @@ bool LauncherLive() {
 // it is not. The client goes as the menu's own does (CoopHook::End; CoopHook::Begin may run again), and coop.ini's
 // server and join password lines are commented out, so the next start of this game by hand is solo (a launcher
 // writes them again at its own start).
+// A local co-op seat (player 2-9 of this PC's session, v4 profileB..): its coop.ini's session lines are player 1's game
+// on this PC (127.0.0.1 only), the one game it can join; they are kept, and its own Join goes there (Join).
+bool ThisLocalSeat() {
+    return CoopLocalStart::LocalSeat(std::getenv(CoopLocalStart::kProfileEnv));
+}
+
 void EndLauncher(const char* why) {
     if (!g_coop_on) return;
     g_coop_on = false;
     CoopHook::End();
     CoopLobby::Forget();   // (the Lobby tab shows nobody once co-op is left, as the menu's own Leave)
     const std::string before = ReadText(CoopIni());
-    const std::string after = CoopTitleMenu::IniUnset(CoopTitleMenu::IniUnset(before, "server"), "password");
+    const std::string after = ThisLocalSeat() ? before   // (kept: the way back to player 1's game; the kit writes them anyway)
+                                              : CoopTitleMenu::IniUnset(CoopTitleMenu::IniUnset(before, "server"), "password");
     const bool kept = after == before || WriteText(CoopIni(), after);
     LOG_INFO(Core, "coop: multiplayer tab: co-op that came with the game's start ended: {}{}", why,
              after == before ? "" : kept ? " (coop.ini's server line commented out)" : " (coop.ini could not be written)");
@@ -335,6 +342,7 @@ std::vector<std::string> StatusLines(const HosCoopStatus& st, const CoopLobby::S
     v.invite = st.invite;
     v.answer = st.answer;
     v.copied = g_copied;
+    v.local_seat = !v.host && ThisLocalSeat();
     if (v.host && v.state == HOS_COOP_HOSTING && !g_lan_lines.empty() && g_lan_password == st.password) {
         return g_lan_lines;
     }
@@ -884,6 +892,19 @@ bool Join(const std::string& text_in, bool keeps_game) {
     namespace nat = coop::server::nat;
     // A bare name ("mypc", "forest-gang"): a PC on the home network first, then a room on the relay.
     std::string text = text_in;
+    if (ThisLocalSeat() && !g_auto_join) {
+        // A local co-op seat joins player 1's game on this PC: it hosts on 127.0.0.1 only (OOT_COOP_LOCAL_HOST), so
+        // game 1's code or address, pasted here, never reached it ("Your friend could not be reached", 0.14.0-rc1).
+        if (const auto seat = CoopTitleMenu::LocalSeatJoinLine(ReadText(CoopIni()))) {
+            const bool typed = !CoopTitleMenu::Trim(text).empty() && CoopTitleMenu::Trim(text) != *seat;
+            LOG_INFO(Core, "coop: multiplayer tab: join: a local co-op seat: player 1's game on this PC ({}){}",
+                     seat->substr(0, seat->find(' ')), typed ? " (what was typed is not used: game 1 takes only this PC's games)" : "");
+            text = *seat;
+        } else {
+            LOG_INFO(Core, "coop: multiplayer tab: join: a local co-op seat with no server line in {}: the typed text is joined",
+                     CoopFiles::Utf8Path(CoopIni()));
+        }
+    }
     std::string fallback;   // (a bare name joined as a PC: its room, should no game answer there)
     const auto bare = CoopTitleMenu::BareJoinName(text);
     const std::string relay(CoopTitleMenu::Trim(g_menu.options().relay));

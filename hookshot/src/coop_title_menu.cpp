@@ -733,6 +733,23 @@ bool RelayLineWithoutPassword(std::string_view join_line) {
     return t.find('@') != std::string_view::npos && t.find_first_of(" \t") == std::string_view::npos && AddressOk(t);
 }
 
+std::optional<std::string> LocalSeatJoinLine(std::string_view coop_ini) {
+    const auto server = IniGet(coop_ini, "server");
+    if (!server || Trim(*server).empty()) {
+        return std::nullopt;
+    }
+    std::string line(Trim(*server));
+    const auto port = IniGet(coop_ini, "port");
+    if (port && !Trim(*port).empty() && line.find(':') == std::string::npos) {
+        line += ":" + std::string(Trim(*port));
+    }
+    const auto password = IniGet(coop_ini, "password");
+    if (password && !Trim(*password).empty()) {
+        line += " " + std::string(Trim(*password));
+    }
+    return line;
+}
+
 JoinTarget ReadJoin(std::string_view typed, const CodeResult& code) {
     const std::string_view t = Trim(typed);
     if (t.empty()) {
@@ -1056,6 +1073,12 @@ std::vector<std::string> PlainStatus(const HostView& v) {
         }
         return {"Connected! Choose your file and play."};
     case HOS_COOP_FAILED:
+        if (v.local_seat) {
+            // (player 1's game listens on 127.0.0.1 only: this seat joins it from the kit's coop.ini, LocalSeatJoinLine)
+            return {"Player 1's game on this PC could not be reached.",
+                    "Check that game 1 is still open and hosting, then press Join again (no code is needed).",
+                    "Still nothing: close every game and start Local Co-op again."};
+        }
         return {"Your friend could not be reached.",
                 "Check that they are hosting right now and that the code is their newest one.",
                 "Same home network or VPN as them? Ask for the line from \"Same network\" or \"VPN\" on their Host page."};

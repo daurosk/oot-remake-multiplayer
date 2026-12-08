@@ -3123,6 +3123,10 @@ TEST_CASE("hookshot: patch-v4 0028 (design-longshot4-install A3 4+5): coop.ini p
     const std::string pause = ReadFile(kRepo / "hookshot" / "src" / "coop_pause.cpp");
     CHECK(pause.find("CoopFiles::PlayerDir() / \"coop-bans.txt\"") != std::string::npos);
     CHECK(pause.find("GameDir() / \"coop-bans.txt\"") == std::string::npos);
+    // (a local co-op seat: Join goes to player 1's game on 127.0.0.1 from its coop.ini, whose lines Join no longer unsets)
+    CHECK(pause.find("CoopTitleMenu::LocalSeatJoinLine(ReadText(CoopIni()))") != std::string::npos);
+    CHECK(pause.find("ThisLocalSeat() ? before") != std::string::npos);
+    CHECK(pause.find("v.local_seat = !v.host && ThisLocalSeat();") != std::string::npos);
     const std::string i18n = ReadFile(kRepo / "hookshot" / "src" / "coop_i18n.cpp");
     CHECK(i18n.find("CoopGameSetting::Line(\"game_language\")") != std::string::npos);
     CHECK(i18n.find("CoopGameSetting::LineWith(line, \"menu_language\")") != std::string::npos);

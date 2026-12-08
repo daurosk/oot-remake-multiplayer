@@ -295,6 +295,9 @@ coop-bans.txt are read there, by the module and by the emulator code's ConfigDir
 (`hookshot/compat/common/fs/path_util.h` = `CoopFiles::PlayerDir()`). Before 0.14.0-rc2 the emulator code read the module
 home's coop.ini (no server line), so player 2 never joined player 1's game. Player 1 and a single online game keep the
 module home unless their profile has its own coop.ini (as before: the Multiplayer tab already read that one).
+Player 1's game hosts on 127.0.0.1 only, so a code or address from its Host page never reaches it: a player 2-4 game's
+own Join (Multiplayer tab) always joins player 1's game from its coop.ini, keeps those lines when it ends the start's
+co-op, and a failed join says "Player 1's game on this PC could not be reached" (not "Your friend ...").
 
 **P-C, shared cache writes.** Two games can share one game folder, so cache files are written to a per-process
 stand-in and moved over; if the move is refused, that game serves its own stand-in (`hos_zs_write_shared`).

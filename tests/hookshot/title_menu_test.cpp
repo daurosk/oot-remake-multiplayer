@@ -1534,3 +1534,27 @@ TEST_CASE("title menu: each of Multiplayer's rows has a hint that fits the title
         }
     }
 }
+
+TEST_CASE("title menu: fix-local-same-world-2: a local co-op seat joins player 1's game on this PC") {
+    // (the kit's coop.ini for player 2, local-coop.ps1 Write-KitLocalPlayer)
+    const std::string ini = "# Local co-op\nserver = 127.0.0.1\nport = 27560\nname = Player 2\npassword = abc123\n";
+    const auto line = LocalSeatJoinLine(ini);
+    REQUIRE(line.has_value());
+    CHECK(*line == "127.0.0.1:27560 abc123");
+    const auto t = ReadJoin(*line, CodeResult{});
+    const auto* a = std::get_if<JoinAddress>(&t);
+    REQUIRE(a != nullptr);
+    CHECK(a->server == "127.0.0.1:27560");
+    CHECK(a->password == "abc123");
+    // (the server line commented out by an older build's Join, or a player 1 file: nothing, the typed text is used)
+    CHECK_FALSE(LocalSeatJoinLine("# server = 127.0.0.1\nport = 27560\n").has_value());
+    CHECK(LocalSeatJoinLine("server = 127.0.0.1:27561\nport = 27560\n") == std::optional<std::string>("127.0.0.1:27561"));
+
+    HostView v;
+    v.state = HOS_COOP_FAILED;
+    CHECK(PlainStatus(v).front() == "Your friend could not be reached.");
+    v.local_seat = true;
+    const auto s = PlainStatus(v);
+    REQUIRE(!s.empty());
+    CHECK(s.front() == "Player 1's game on this PC could not be reached.");
+}

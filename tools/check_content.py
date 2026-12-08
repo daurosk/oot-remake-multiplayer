@@ -65,9 +65,10 @@ PLAYTEST_LOCAL = re.compile(
 PLAYTEST_OUTPUT_FILES = ("calls.jsonl", "state-history.json", "session.json", ".mcp.json")
 PLAYTEST_OUTPUT_DIRS = ("playtest-logs", "sessions")
 
-# Files that may name a release because they cannot change ("path": "why").
+# Release names a file may still use ("path": ("name", ...)); any other release name in that file fails.
+# README.md names the emulator release (the last one with an emulator), as the owner asked for GameBanana.
 RELEASE_NAME_ALLOWED = {
-    "README.md": "names the emulator release (the last one with an emulator), as the owner asked for GameBanana",
+    "README.md": ("v0.1.0-" "tes" "t10",),  # in pieces: this file is checked too
 }
 
 
@@ -104,8 +105,8 @@ def problem(root, path):
 
 def release_names(root, path):
     """The lines of a text file that name a release, as "line N: text"."""
-    if path.replace("\\", "/") in RELEASE_NAME_ALLOWED:
-        return []
+    allowed = [re.compile(re.escape(name) + r"(?!\.?\w)", re.IGNORECASE)
+               for name in RELEASE_NAME_ALLOWED.get(path.replace("\\", "/"), ())]
     full = os.path.join(root, path)
     if not os.path.isfile(full) or os.path.getsize(full) > MAX_BYTES:
         return []
@@ -115,7 +116,10 @@ def release_names(root, path):
         return []  # a binary file
     found = []
     for number, line in enumerate(data.decode("utf-8", "replace").splitlines(), 1):
-        if RELEASE_NAME.search(line):
+        rest = line
+        for name in allowed:
+            rest = name.sub("", rest)
+        if RELEASE_NAME.search(rest):
             found.append(f"line {number}: {line.strip()[:120]}")
     return found
 

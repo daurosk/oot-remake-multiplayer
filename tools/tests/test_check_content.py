@@ -216,5 +216,23 @@ class UnlistedPythonTests(unittest.TestCase):
                                                              check_content.runner_text(root, files)), [])
 
 
+class ReleaseNames(unittest.TestCase):
+    def found(self, path, text):
+        with tempfile.TemporaryDirectory() as root:
+            with open(os.path.join(root, path), "w", encoding="utf-8") as f:
+                f.write(text)
+            return check_content.release_names(root, path)
+
+    def test_readme_may_name_only_the_emulator_release(self):
+        # the names are joined here so this file does not name a release itself
+        emulator = "v0.1.0-" + "tes" + "t10"
+        self.assertEqual(self.found("README.md", f"[{emulator}](releases/tag/{emulator}). It is {emulator}."), [])
+        for other in ("v0.1.0-" + "tes" + "t9", emulator + "0", emulator + ".1", "tes" + "t10"):
+            self.assertEqual(len(self.found("README.md", f"{emulator} and {other}")), 1, other)
+
+    def test_other_files_may_not_name_it(self):
+        self.assertEqual(len(self.found("notes.md", "v0.1.0-" + "tes" + "t10")), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

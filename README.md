@@ -33,7 +33,7 @@ Releases run on [Longshot](https://git.magicbean.dev/MagicBeanDev/Longshot) v3.2
 
 ## Emulator support
 
-Co-op was first built into the Lichii emulator ([Fritchii](https://github.com/Frizti/Fritchii) by Frizti). The emulator build is **[v0.1.0-test10](https://github.com/daurosk/oot-remake-multiplayer/releases/tag/v0.1.0-test10)**, an early test release (2026-11-12) and the last one that ships the emulator; later releases are Longshot only. It needs the emulator's own setup: your game, keys and firmware, and `make-puppet-pack.cmd` run once; the host runs `Host.bat` and the others `Join.bat` with the invite code. Steps: [docs/setup-emulator.md](docs/setup-emulator.md). It is an early build with known bugs ([known issues](docs/known-issues.md)); newer features come in the Longshot releases, and it cannot join a Longshot game.
+Co-op was first built into the Lichii emulator ([Fritchii](https://github.com/Frizti/Fritchii) by Frizti). The emulator build is **[v0.1.0-test10](https://github.com/daurosk/oot-remake-multiplayer/releases/tag/v0.1.0-test10)**, an early test release (2026-11-12) and the last one that ships the emulator; later releases are Longshot only. It needs the emulator's own setup: your game, keys and firmware, and `make-puppet-pack.cmd` run once; the host runs `Host.bat` and the others `Join.bat` with the invite code. Steps: [docs/setup-emulator.md](docs/setup-emulator.md). It is an early build with known bugs ([known issues in its release notes](https://github.com/daurosk/oot-remake-multiplayer/releases/tag/v0.1.0-test10)); newer features come in the Longshot releases, and it cannot join a Longshot game.
 
 ## More
 

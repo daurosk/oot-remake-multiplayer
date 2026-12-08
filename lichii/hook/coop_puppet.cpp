@@ -3237,6 +3237,17 @@ std::vector<Director::TheirActor> Director::OtherPlayersActors(std::uint64_t lin
     for (const auto& parked : live_pvp_parked_all_) {
         for (const auto& a : parked) add(a.load(std::memory_order_relaxed), "a parked PvP Player", true);
     }
+    // fix-equip-pause (holydig 0.13.7 log, report #530): every live _Pvp body of a player (the shown twin or donor,
+    // the drawn one, the parked one), the set the Navi target code knows a player's body by. A _Pvp real Player's
+    // setup writes its id to M+0x480 like any Player's; when that body was none of the above the keeper said "none
+    // of theirs: left" and the game's "the player" stayed theirs (pause-menu equips, D-pad, Sheik). Not marked a
+    // real Player: a donor has no life receiver at +0x3e8 (the heal keeper reads it only from real Players).
+    for (std::size_t n = 0; n < live_pvp_actor_.size(); ++n) {
+        const std::string who = "P" + std::to_string(n) + "'s _Pvp body";
+        add(live_pvp_actor_[n].load(std::memory_order_relaxed), who, false);
+        add(live_pvp_aim_[n].load(std::memory_order_relaxed), who, false);
+        add(live_pvp_parked_[n].load(std::memory_order_relaxed), who, false);
+    }
     for (const auto& seat : CoopLocalGame::Seats()) {
         add(seat.actor, "local P" + std::to_string(seat.player + 1) + "'s Link", true);
     }

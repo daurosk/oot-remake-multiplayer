@@ -414,12 +414,13 @@ function Enable-SquadalaMods([string]$Exe, [string]$ProfileDir, [string]$Cache, 
 # from the game's menu): OOT_COOP_LOCAL_PLAYERS 2-4, else 1, as before. -Ask: local-coop.ps1 Read-KitLocalPlayers, the
 # same choice as the 0.13 start (play.ps1): OOT_COOP_LOCAL_PLAYERS answers outright, OOT_COOP_LOCAL_SETUP=1 opens the
 # setup window, a key pressed while Squadala started (2-4, L, S) asks, L starts the saved setup.
-function Get-SquadalaV4LocalPlayers([string]$Kit, [switch]$Ask) {
+function Get-SquadalaV4LocalPlayers([string]$Kit, [switch]$Ask, [string]$Game = '') {
     if (-not $Ask) {
         if ("$env:OOT_COOP_LOCAL_PLAYERS" -match '^[2-4]$') { return [int]$env:OOT_COOP_LOCAL_PLAYERS }
         return 1
     }
     . (Join-Path $PSScriptRoot 'local-coop.ps1')
+    $script:KitLocalPadGame = $Game   # (phase 3: the setup window lists the pads with the built game's SDL; '' = by order)
     return [int](Read-KitLocalPlayers $Kit)
 }
 
@@ -554,7 +555,7 @@ function Invoke-SquadalaV4Start([string]$Kit, $Source, [switch]$Repair, [switch]
     }
     # (the places after the build: asked again, kit-paths.ps1 Get-KitV4Layout -Fresh; every game's stderr in its profile's run log)
     $v4 = Get-KitV4Install $sq
-    $players = Get-SquadalaV4LocalPlayers $Kit -Ask:$AskLocal
+    $players = Get-SquadalaV4LocalPlayers $Kit -Ask:$AskLocal -Game $(if ($AskLocal -and $v4) { "$((Get-KitV4Layout $v4).GameDir)" } else { '' })
     if ($players -ge 2) {
         . (Join-Path $PSScriptRoot 'local-coop.ps1')
         $games = @(Start-KitLocalCoopV4 $Kit $v4 $players)

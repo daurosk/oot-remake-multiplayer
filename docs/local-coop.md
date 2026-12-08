@@ -44,6 +44,8 @@ changes: the main monitor, side by side for 2 players, quarters for 3-4.
 | `local_monitors` | e.g. `\\.\DISPLAY2, \\.\DISPLAY1` or `2, 1` | Each player's monitor, by Windows' device name or by our number (1 = leftmost, then top to bottom). `side` / `stacked` / `quarters` use player 1's. |
 | `local_share` | `side` (default), `stacked`, `quarters` | How 2+ players on one monitor share it under `monitors` / `auto`. |
 | `local_fit` | `fill` (default), `16:9` | `fill`: each picture takes its window's shape. `16:9`: the game's own picture, black bars. |
+| `local_pads` | e.g. `keyboard, 3f2a...` | Each player's controller, claimed in the setup window (phase 3): a 16-digit key per player (a hash of the pad's device path, never the path), `keyboard` = player 1 plays with keyboard + mouse, empty = not claimed. No `local_pads`: player N plays controller N, as before. |
+| `local_pads_by` | `order` | Written by the start when the games numbered the claimed pads under other keys than the launcher's (it says so in `logs\local-coop.log`): from then on a claim means "controller N as plugged in". Delete the line to claim by key again. |
 
 - Full screen is the game's own (the Insert menu's Fullscreen row, the message `WM_APP + 7`): the
   launcher puts the window on its monitor first, then asks; on Longshot 4 that game runs Borderless, so a
@@ -58,6 +60,16 @@ changes: the main monitor, side by side for 2 players, quarters for 3-4.
 - Monitor names: "Windows: n" is the number in the device name `\\.\DISPLAYn`; it is usually, not
   always, the number Windows Settings shows.
 - A game that moves to a monitor with another scale (DPI) is sized for that monitor's scale.
+- Controllers (phase 3, `scripts/local-pads.ps1`): in the setup window each player row says "press A";
+  the first A pressed on a controller no player has claims it for the first player without one (player 1
+  first, unless "Player 1 plays with keyboard + mouse" is ticked). The row shows the pad's name and lights
+  while its A is held; "Controllers again" clears the claims. The pads are read through the game folder's
+  own SDL dll, keyed exactly as the games key them (`host/pad_numbers.h`). At the start the launcher joins
+  the games' shared pad table (`Local\SquadalaPadNumbers.1`), takes the claimed pads in player order (then
+  the other plugged-in pads), so each game is told its pad's number (`LICHII_COOP_PAD`: game 1's variable,
+  players 2-4 in their `coop-player.ini`), and leaves once every window is placed; it then writes whether
+  the games opened the same keys. Problems before the start: "Player 3 has no controller", a claimed
+  controller that is not plugged in. Without the game's SDL dll the rows say "controller N (as plugged in)".
 - `local_players` (2-4, the window's count; a 0.13.x `hookshot\local-players.txt` is still read once
   for it and no longer written).
 

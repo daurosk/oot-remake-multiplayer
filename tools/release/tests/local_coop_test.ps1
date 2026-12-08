@@ -1066,6 +1066,103 @@ try {
     Check ((Read-File $tl) -match 'did not start|no-such-game' -and (Read-File $res508) -match '(?m)^failed=2\r?$') 'row 508: F5: the hidden launcher''s lines are in logs\local-coop-start.log'
     $play508 = Read-File (Join-Path $scripts 'play.ps1')
     Check ($play508 -match 'KitLocalClosed\)\.Count\) \{[\s\S]{0,300}Wait-AnyKey 60' -and $play508 -match 'if \(-not \$games\) \{ exit 1 \}') 'row 508: play.ps1 keeps the window open when a game closed (a good start still exits 0 at once)'
+    # --- Phase 3: controller claim (design-local-coop-layouts; local-pads.ps1) ---
+    Initialize-KitLocalPadTypes
+    $ks = [KitLocalPadTable]::KeyStart()
+    Check ($ks -eq [uint64]1469598103934665603 -and ([KitLocalPadTable]::KeyAdd($ks, [Text.Encoding]::ASCII.GetBytes('a'))).ToString('x16') -eq '44bd8ad473cd9906' -and ([KitLocalPadTable]::KeyAdd($ks, [Text.Encoding]::ASCII.GetBytes('foobar'))).ToString('x16') -eq '88fad7c0a8ff07f2') 'phase 3: the key hash is pad_numbers.h''s FNV-1a 64 with its own start value (the vectors test_pad_numbers.py checks on the header)'
+    Check ((ConvertTo-KitLocalPadText ([KitLocalPadTable]::Key('abc'))) -eq 'a37e62cac8a7390c') 'phase 3: a pad key = "path" + its SDL path + twins 0 (pad_sdl.c pad_number_key; the vector test_pad_numbers.py checks)'
+    $tw = [KitLocalPadTable]::Keys([uint64[]]@(5, 5, 6))
+    Check ($tw[0] -eq [KitLocalPadTable]::KeyTwin(5, 0) -and $tw[1] -eq [KitLocalPadTable]::KeyTwin(5, 1) -and $tw[2] -eq [KitLocalPadTable]::KeyTwin(6, 0)) 'phase 3: two pads with one key: the second adds 1 (pad_number_key twins)'
+    $p50 = Read-File (Join-Path $release '..\..\hookshot\patches\0050-coop-pad-numbers.patch')
+    $p29 = Read-File (Join-Path $release '..\..\hookshot\patches-v4\0029-coop-v4-pads-split.patch')
+    $lpText = Read-File (Join-Path $scripts 'local-pads.ps1')
+    $same = $true
+    foreach ($pt in $p50, $p29) {
+        foreach ($s in 'HOS_PAD_NUMBERS_MAGIC 0x50414431u', 'HOS_PAD_NUMBERS_GAMES 32', 'HOS_PAD_NUMBERS_ENTRIES 32', 'HOS_PAD_NUMBERS_TOP 8', 'L"Local\\SquadalaPadNumbers.1"', 'L"Local\\SquadalaPadNumbers.lock"', 'h = hos_pad_key_add(h, "path", 4);') { if (-not $pt.Contains($s)) { $same = $false } }
+    }
+    Check ($same -and $lpText.Contains('"Local\\SquadalaPadNumbers.1"') -and $lpText.Contains('"Local\\SquadalaPadNumbers.lock"') -and [KitLocalPadTable]::Magic -eq 0x50414431 -and [KitLocalPadTable]::Size -eq 648) 'phase 3: the launcher uses the games'' table (name, mutex, layout of patch 0050 / v4 0029)'
+    # the table on a fake byte[]: the launcher (pid 100) claims B then A; a game (pid 200) opening A then B gets the same numbers
+    $t = New-Object byte[] 648
+    [void][KitLocalPadTable]::Ready($t)
+    $gl = [KitLocalPadTable]::Join($t, 100, $null)
+    $nB = [KitLocalPadTable]::Take($t, $gl, 22); $nA = [KitLocalPadTable]::Take($t, $gl, 11)
+    $gg = [KitLocalPadTable]::Join($t, 200, $null)
+    $gA = [KitLocalPadTable]::Take($t, $gg, 11); $gB = [KitLocalPadTable]::Take($t, $gg, 22)
+    Check ($gl -eq 0 -and $gg -eq 1 -and $nB -eq 1 -and $nA -eq 2 -and $gB -eq 1 -and $gA -eq 2) "phase 3: table: the claimed pad keeps the launcher's number in a game that opens it later ($nB/$nA, game $gB/$gA)"
+    Check ([KitLocalPadTable]::OpenByOther($t, $gl, 22) -and -not [KitLocalPadTable]::OpenByOther($t, $gl, 33)) 'phase 3: table: the launcher sees a game holding its key (the N2 check)'
+    [KitLocalPadTable]::Leave($t, $gl)
+    Check ([KitLocalPadTable]::Take($t, $gg, 33) -eq 3 -and [KitLocalPadTable]::Pid($t, 0) -eq 0 -and [KitLocalPadTable]::Take($t, $gg, 22) -eq 1) 'phase 3: table: the launcher leaves, the game keeps the numbers; a new pad takes 3'
+    $dead = New-Object byte[] 648; [void][KitLocalPadTable]::Ready($dead)
+    $g0 = [KitLocalPadTable]::Join($dead, 300, $null); [void][KitLocalPadTable]::Take($dead, $g0, 44)
+    $g1 = [KitLocalPadTable]::Join($dead, 400, [Func[uint32, bool]] { param($p) $p -ne 300 })
+    Check ($g1 -eq 0 -and [KitLocalPadTable]::Take($dead, $g1, 55) -eq 1) 'phase 3: table: a launcher that ended without leaving is cleared by the next one in'
+    # who plays with what, and the Problems, per fake pad count
+    $k1 = [uint64]11; $k2 = [uint64]22; $k3 = [uint64]33
+    $pr = @{}
+    foreach ($c in 0..3) { $pr[$c] = @((Get-KitLocalPadAssign @() @(@($k1, $k2, $k3) | Select-Object -First $c) 3).Problems) }
+    Check ($pr[0].Count -eq 2 -and $pr[1].Count -eq 2 -and $pr[2].Count -eq 1 -and $pr[2][0] -like 'Player 3 has no controller*' -and $pr[3].Count -eq 0) "phase 3: Problems per pad count for 3 players (0: $($pr[0].Count), 1: $($pr[1].Count), 2: $($pr[2] -join ' '), 3: $($pr[3].Count)); player 1 always has the keyboard"
+    Check (@((Get-KitLocalPadAssign @() $null 4).Problems).Count -eq 0) 'phase 3: no SDL (pads not known): no pad Problems, controller N = player N'
+    $as = Get-KitLocalPadAssign @((ConvertTo-KitLocalPadText $k2)) @($k1, $k2) 2
+    Check ($as.Players[0].Kind -eq 'claimed' -and $as.Players[0].Key -eq $k2 -and $as.Players[1].Kind -eq 'given' -and $as.Players[1].Key -eq $k1 -and -not $as.Problems) 'phase 3: player 1 claims the second pad; player 2 gets the other'
+    $as = Get-KitLocalPadAssign @('keyboard') @($k1) 2
+    Check ($as.Players[0].Kind -eq 'keyboard' -and $as.Players[1].Key -eq $k1 -and -not $as.Problems) 'phase 3: player 1 on keyboard + mouse; the one pad is player 2''s'
+    $as = Get-KitLocalPadAssign @('', (ConvertTo-KitLocalPadText $k3)) @($k1) 2
+    Check (@($as.Problems | Where-Object { $_ -like "Player 2's controller is not plugged in*" }).Count -eq 1) 'phase 3: a claimed pad not plugged in is a Problem'
+    # the start: saved claims -> each player's number from the (fake) shared table, held until the windows are placed
+    $nl = "`r`n"
+    $padKit = Join-Path $root 'padkit'
+    Write-File (Join-Path $padKit 'coop-options.ini') "local_layout = auto$nl"
+    $script:fakeTable = New-Object byte[] 648
+    $fakeShared = { param($f) [void][KitLocalPadTable]::Ready($script:fakeTable); $g = [KitLocalPadTable]::Join($script:fakeTable, 4242, $null); & $f $script:fakeTable $g; $true }
+    [void](Enter-KitLocalPads $padKit 2 '' $fakeShared @($k1, $k2))
+    Check ($null -eq $script:KitLocalPadOf -and $null -eq (Get-KitLocalPadNumber 2)) 'phase 3: no local_pads = no claim, today''s numbering (nothing loaded)'
+    Save-KitLocalSetup $padKit @{ Players = 2; Split = $false; Layout = 'auto'; Monitors = @(); Share = 'side'; Fit = 'fill'; Looks = @(); Pads = @((ConvertTo-KitLocalPadText $k2), '') }
+    $pini = Read-File (Join-Path $padKit 'coop-options.ini')
+    Check ($pini -match '(?m)^local_pads = 0000000000000016\r?$' -and @((Get-KitLocalSetupStart $padKit).Pads)[0] -eq '0000000000000016') "phase 3: the window's claims saved as local_pads (hex keys, no path) and read back"
+    $script:fakeTable = New-Object byte[] 648
+    $said = @(Enter-KitLocalPads $padKit 2 '' $fakeShared @($k1, $k2))
+    Check ((Get-KitLocalPadNumber 1) -eq '1' -and (Get-KitLocalPadNumber 2) -eq '2' -and ($said -join ' ') -match 'player 1 = controller 1 \(claimed\), key 0000000000000016') "phase 3: start: player 1's claimed second pad is controller 1 ($($said -join ' '))"
+    $gp = [KitLocalPadTable]::Join($script:fakeTable, 5151, $null)
+    Check ([KitLocalPadTable]::Take($script:fakeTable, $gp, $k1) -eq 2 -and [KitLocalPadTable]::Take($script:fakeTable, $gp, $k2) -eq 1) 'phase 3: owner check: a game opening both pads gives the claimed one number 1 (game 1 reads it)'
+    $pinst = Join-Path $root 'padplayer2'
+    Write-File (Join-Path $pinst 'coop-player.ini') "LICHII_COOP_PAD = 5$nl"
+    Write-KitLocalPlayer $pinst $padKit 2 27560 'pw' 0
+    Set-KitLocalEnvironment 1 27560 'pw' 0
+    Check ((Read-File (Join-Path $pinst 'coop-player.ini')) -match 'LICHII_COOP_PAD\s*=\s*2' -and $env:LICHII_COOP_PAD -eq '1') 'phase 3: the claimed numbers go to LICHII_COOP_PAD (player 2''s coop-player.ini over its own 5, game 1''s variable)'
+    $ex = @(Exit-KitLocalPads $padKit $fakeShared)
+    Check (($ex -join ' ') -match 'use the launcher''s controller keys' -and [KitLocalPadTable]::Pid($script:fakeTable, 0) -eq 0) "phase 3: after placing, the launcher checks the keys and leaves the table ($($ex -join ' '))"
+    # the games opened other keys (N2 differs): said, and the next start claims by order
+    $script:fakeTable = New-Object byte[] 648
+    [void](Enter-KitLocalPads $padKit 2 '' $fakeShared @($k1, $k2))
+    $go = [KitLocalPadTable]::Join($script:fakeTable, 6161, $null); [void][KitLocalPadTable]::Take($script:fakeTable, $go, 99)
+    $ex = @(Exit-KitLocalPads $padKit $fakeShared)
+    Check (($ex -join ' ') -match 'other keys' -and (Test-KitLocalPadsByOrder $padKit)) 'phase 3: N2: the games'' keys differ -> said, local_pads_by = order'
+    [void](Enter-KitLocalPads $padKit 2 '' $fakeShared @($k1, $k2))
+    Check ((Get-KitLocalPadNumber 1) -eq '2' -and (Get-KitLocalPadNumber 2) -eq '1' -and -not $script:KitLocalPadHeld) 'phase 3: by order: the claimed second pad is "controller 2 as plugged in", no table held'
+    Write-File (Join-Path $padKit 'coop-options.ini') "local_layout = auto$($nl)local_pads = keyboard,$(ConvertTo-KitLocalPadText $k1)$nl"
+    $script:fakeTable = New-Object byte[] 648
+    [void](Enter-KitLocalPads $padKit 2 '' $fakeShared @($k1))
+    Set-KitLocalEnvironment 1 27560 'pw' 0
+    Check ($env:LICHII_COOP_PAD -eq 'none' -and (Get-KitLocalPadNumber 2) -eq '1') 'phase 3: player 1 on keyboard + mouse: LICHII_COOP_PAD = none; player 2 has controller 1'
+    [void](Exit-KitLocalPads $padKit $fakeShared -Quiet)
+    # L / scripted 2|3|4: the pad Problems come with the layout's (a fake reader with one pad)
+    function Open-KitLocalPadReader([string]$Game = '') { $true }
+    function Get-KitLocalPadList([int]$Settle = 0) { , @([pscustomobject]@{ Key = [uint64]11; Name = 'Pad'; A = $false; Order = 1 }) }
+    function Close-KitLocalPadReader { }
+    Write-File (Join-Path $padKit 'coop-options.ini') "local_layout = auto$nl"
+    $oneMon = @(@{ Index = 1; Name = '\\.\DISPLAY1'; Primary = $true; Rect = @(0, 0, 1920, 1080); Work = @(0, 0, 1920, 1040); Dpi = 96 })
+    $script:KitLocalPadGame = ''
+    $noGame = @(Get-KitLocalProblems $padKit 3 $oneMon)
+    $script:KitLocalPadGame = 'game'
+    $withPads = @(Get-KitLocalProblems $padKit 3 $oneMon)
+    Check (-not @($noGame | Where-Object { $_ -like '*controller*' }) -and @($withPads | Where-Object { $_ -like 'Player 3 has no controller*' }).Count -eq 1) "phase 3: L checks the controllers first: 'Player 3 has no controller' ($($withPads -join ' | '))"
+    $script:KitLocalPadGame = ''
+    . (Join-Path $scripts 'local-pads.ps1')   # (the real reader back)
+    $lsPads = Read-File (Join-Path $scripts 'local-setup.ps1')
+    Check ($lsPads.Contains("'press A'") -and $lsPads.Contains('Keyboard + mouse') -and $lsPads.Contains('Get-KitLocalPadAssign $c.Pads') -and $lsPads.Contains('Close-KitLocalPadReader')) 'phase 3: the window has a controller per player (press A, keyboard + mouse), its Problems, and closes the reader'
+    $lcPads = Read-File (Join-Path $scripts 'local-coop.ps1')
+    Check (([regex]::Matches($lcPads, 'Enter-KitLocalPads \$Kit \$Players')).Count -eq 2 -and ([regex]::Matches($lcPads, 'Set-KitLocalWindows [^\r\n]*\r?\n\s*\[void\]\(Exit-KitLocalPads \$Kit\)')).Count -eq 2) 'phase 3: both starts (0.13 and Longshot 4) claim before the games and leave once the windows are placed'
+    Remove-Item env:LICHII_COOP_PAD -ErrorAction SilentlyContinue
     $script:KitLocalProtectedOf = $null; $script:KitLocalBlockEvents = $null
 } finally {
     if (Test-Path -LiteralPath $root) {

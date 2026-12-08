@@ -107,6 +107,17 @@ int main(void) {
     uint64_t k1 = hos_pad_key_end(hos_pad_key_add(hos_pad_key_start(), "x", 1));
     uint64_t k2 = hos_pad_key_end(hos_pad_key_add(hos_pad_key_start(), "x", 1));
     CHECK(k1 == k2 && k1 != 0);
+    /* vectors the kit launcher's copy checks too (tools/release/kit/scripts/local-pads.ps1, local_coop_test.ps1 phase 3):
+       FNV-1a 64 from this header's start value (1469598103934665603, not FNV's usual 14695981039346656037: the keys
+       stay as every game already makes them), and a pad key = "path" + its SDL path + twins (an int, 0) */
+    CHECK(hos_pad_key_add(hos_pad_key_start(), "a", 1) == 0x44bd8ad473cd9906ull);
+    CHECK(hos_pad_key_add(hos_pad_key_start(), "foobar", 6) == 0x88fad7c0a8ff07f2ull);
+    {
+        int twins = 0;
+        uint64_t h = hos_pad_key_add(hos_pad_key_add(hos_pad_key_start(), "path", 4), "abc", 3);
+        CHECK(hos_pad_key_end(hos_pad_key_add(h, &twins, sizeof twins)) == 0xa37e62cac8a7390cull);
+    }
+    CHECK(sizeof(HosPadNumbers) == 648);   /* (the launcher's byte[] copy: local-pads.ps1 KitLocalPadTable.Size) */
     if (!fails) printf("pad_numbers: ok\n");
     return fails != 0;
 }

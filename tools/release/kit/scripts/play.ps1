@@ -693,6 +693,7 @@ if ($Hookshot) {
     # (not at a restart from the game's menu: one game restarts, design-restart-472)
     if ($Mode -eq 'title' -and -not $env:OOT_COOP_TEST_KIT -and $RestartOf -le 0) {
         . (Join-Path $PSScriptRoot 'local-coop.ps1')
+        $script:KitLocalPadGame = Split-Path -Parent $exe   # (phase 3: the setup window lists the pads with this game's SDL)
         $localPlayers = Read-KitLocalPlayers $kit
     }
     if ($localPlayers -gt 1) {

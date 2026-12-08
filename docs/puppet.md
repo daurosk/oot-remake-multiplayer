@@ -551,7 +551,7 @@ Read with the emulator's debug server (`EDEN_NX2_DEBUG_SERVER`, `read_memory` an
 | Skeleton object | model object +0x20; its first word points to the skeleton resource (`FSKL`) | Checked |
 | Bone count | skeleton object +0x48, u16: 309 for `Player_Child` (the resource has it at +0x38) | Checked |
 | Local transforms | skeleton object +0x18, a pointer to bone count entries of 0x60 bytes | Checked |
-| World matrices | skeleton object +0x20 | Seen, not used |
+| World matrices | skeleton object +0x20: one 4x4 per bone (0x40 bytes), column-major; its rotation is the transpose of the local rows' layout (inv(W[parent]) * W[bone] = our local rows transposed) | Proven by the pose probe (probe-anim-p4, 2026-12-08): on a puppet with no AS playing it follows our locals on every write (60/60 on a moving bone) |
 
 One local transform (0x60 bytes): u32 flags at +0x0 (bits 23 to 30 change with the pose; +0x4 to +0xc stay 0), scale 3 x f32 at +0x10, the rotation as 3 rows of 4 floats at +0x20 (the fourth of each row 0), the translation 3 x f32 at +0x50. Every rotation read was orthonormal.
 
@@ -573,7 +573,7 @@ The pose copy wins over the AS commands: while a player's poses arrive (the last
 
 The test puppet (`LICHII_COOP_TEST_PUPPET=1`) copies our own pose when `LICHII_COOP_DEBUG_POSE=1` is set too, so one game shows whether the copy works.
 
-`LICHII_COOP_DEBUG_POSE=1` logs a line a second: `pose: <bones> bones, <n> moving; <s> sent/s, <r> received/s, <w> written/s, <x> refused/s; last write kept <k>, overwritten <o>`. "Kept" and "overwritten" compare one written bone with what the puppet holds a frame later: overwritten means the game's own animation writes the local transforms after our write, and the copy cannot show.
+`LICHII_COOP_DEBUG_POSE=1` also logs, per written actor every 60 writes, `pose probe <actor> P<n>: ...; per write (c40): world follows ours <m>/<n>, ours moved on <k>`: whether the world matrices built after our last write followed it (read at the next write, before it writes). It logs a line a second: `pose: <bones> bones, <n> moving; <s> sent/s, <r> received/s, <w> written/s, <x> refused/s; last write kept <k>, overwritten <o>`. "Kept" and "overwritten" compare one written bone with what the puppet holds a frame later: overwritten means the game's own animation writes the local transforms after our write, and the copy cannot show.
 
 ### Proven in game (2026-11-09)
 

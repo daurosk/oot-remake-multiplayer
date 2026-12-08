@@ -1029,10 +1029,337 @@ std::vector<std::uint64_t> HeldPieces(CoopPuppet::Guest& guest, std::uint64_t ac
     return out;
 }
 
+// anim-sync P4 probe (reports/design-anim-sync-p4-r2.md 'Exact debug line needed'), LICHII_COOP_DEBUG_POSE=1 only:
+// does the drawn pose (the skeleton's world matrices, +0x20) follow the locals we write? Read in WritePose before
+// it writes, so the world matrices are the ones built (and drawn) after our previous write. No wire or save change.
+namespace probe {
+
+using M3 = std::array<float, 9>;
+constexpr unsigned kEvery = 60;     // writes per line (about 1.5 s at 40 fps)
+constexpr std::uint64_t kWorld = 0x20;  // skeleton object: pointer to the world matrices (Mtx34, 0x30 each)
+constexpr std::uint64_t kWorldStride = 0x30;
+constexpr float kYesDeg = 2.0f;
+
+struct Seen {
+    std::uint64_t locals = 0, world = 0;
+    unsigned writes = 0, locals_changes = 0, world_changes = 0;
+    int bone = -1;
+    float ours[12]{};  // the rows we wrote on `bone` on the last write
+    bool has_ours = false;
+    unsigned checked = 0, followed = 0, moved = 0, tries = 0;  // per write, in the c40 layout
+    std::vector<M3> last;        // while the bone is picked: each bone's rows on the last write
+    std::vector<float> motion;   // and how far it turned since
+};
+std::map<std::uint64_t, Seen>& Seens() {
+    static std::map<std::uint64_t, Seen> m;
+    return m;
+}
+
+// The FSKL's bone array, found by its own numbers: each ResBone holds its u16 index, then its s16 parent.
+struct BoneTable {
+    std::uint64_t array = 0;
+    std::uint32_t stride = 0, index_at = 0;
+};
+std::map<std::uint64_t, std::optional<BoneTable>>& Tables() {
+    static std::map<std::uint64_t, std::optional<BoneTable>> m;
+    return m;
+}
+
+std::optional<BoneTable> FindTable(CoopPuppet::Guest& guest, std::uint64_t fskl, std::uint32_t count) {
+    auto& tables = Tables();
+    if (const auto it = tables.find(fskl); it != tables.end()) return it->second;
+    std::optional<BoneTable> found;
+    std::uint64_t head[16]{};
+    const std::uint32_t n = std::min<std::uint32_t>(count, 12);
+    if (n >= 4 && guest.Read(fskl, head, sizeof(head))) {
+        std::vector<std::uint8_t> block(n * 0x80);
+        for (std::size_t h = 1; h < 16 && !found; ++h) {
+            if (head[h] == 0 || !guest.Read(head[h], block.data(), block.size())) continue;
+            for (std::uint32_t stride = 0x40; stride <= 0x80 && !found; stride += 8) {
+                for (std::uint32_t at = 0x10; at + 4 <= 0x48 && !found; at += 2) {
+                    bool ok = true;
+                    for (std::uint32_t i = 0; i < n && ok; ++i) {
+                        if (i * stride + at + 4 > block.size()) { ok = false; break; }
+                        std::uint16_t index = 0;
+                        std::int16_t parent = 0;
+                        std::memcpy(&index, &block[i * stride + at], 2);
+                        std::memcpy(&parent, &block[i * stride + at + 2], 2);
+                        ok = index == i && (i == 0 ? parent == -1 : parent >= 0 && parent < static_cast<int>(i));
+                    }
+                    if (ok) found = BoneTable{head[h], stride, at};
+                }
+            }
+        }
+    }
+    tables[fskl] = found;
+    return found;
+}
+
+int ParentOf(CoopPuppet::Guest& guest, std::uint64_t skel, std::uint32_t count, int bone) {
+    std::uint64_t fskl = 0;
+    if (!ReadValue(guest, skel, fskl) || fskl == 0) return -2;
+    const auto t = FindTable(guest, fskl, count);
+    std::int16_t parent = -2;
+    if (!t || !ReadValue(guest, t->array + std::uint64_t{t->stride} * bone + t->index_at + 2, parent)) return -2;
+    return parent;
+}
+
+// 3x3 of a Mtx34 (rows of 4) and of a local's rows (rows of 4).
+M3 Of34(const float* m) { return {m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]}; }
+
+std::optional<M3> Inverse(const M3& a) {
+    const float c0 = a[4] * a[8] - a[5] * a[7], c1 = a[5] * a[6] - a[3] * a[8], c2 = a[3] * a[7] - a[4] * a[6];
+    const float det = a[0] * c0 + a[1] * c1 + a[2] * c2;
+    if (std::fabs(det) < 1e-12f) return std::nullopt;
+    const float k = 1.0f / det;
+    return M3{c0 * k, (a[2] * a[7] - a[1] * a[8]) * k, (a[1] * a[5] - a[2] * a[4]) * k,
+              c1 * k, (a[0] * a[8] - a[2] * a[6]) * k, (a[2] * a[3] - a[0] * a[5]) * k,
+              c2 * k, (a[1] * a[6] - a[0] * a[7]) * k, (a[0] * a[4] - a[1] * a[3]) * k};
+}
+
+M3 Mul(const M3& a, const M3& b) {
+    M3 r{};
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) r[i * 3 + j] = a[i * 3] * b[j] + a[i * 3 + 1] * b[3 + j] + a[i * 3 + 2] * b[6 + j];
+    return r;
+}
+
+M3 UnitColumns(M3 m) {
+    for (int j = 0; j < 3; ++j) {
+        const float l = std::sqrt(m[j] * m[j] + m[3 + j] * m[3 + j] + m[6 + j] * m[6 + j]);
+        if (l > 1e-9f)
+            for (int i = 0; i < 3; ++i) m[i * 3 + j] /= l;
+    }
+    return m;
+}
+
+// Angle in degrees between two rotations (transposed: b read as its transpose).
+float Deg(const M3& a, const M3& b, bool transposed = false) {
+    float tr = 0;
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) tr += a[i * 3 + j] * (transposed ? b[j * 3 + i] : b[i * 3 + j]);
+    return std::acos(std::clamp((tr - 1.0f) * 0.5f, -1.0f, 1.0f)) * 57.29578f;
+}
+
+// The world matrix layouts tried (the calibration puppet must say yes for one): stride, rows or columns, offset.
+struct Layout {
+    const char* name;
+    std::uint64_t stride;
+    bool columns;  // column-major (each column 3 or 4 floats)
+    int col_len;   // floats per column when columns
+    std::uint64_t at;  // offset of the 3x3 in the entry
+};
+constexpr Layout kLayouts[] = {
+    {"r30", 0x30, false, 0, 0}, {"c30", 0x30, true, 3, 0}, {"r40", 0x40, false, 0, 0},
+    {"c40", 0x40, true, 4, 0},  {"r60", 0x60, false, 0, 0x20},
+};
+// The layout the puppet (no AS: drawn from our locals, docs/puppet.md) proves: 4x4, column-major (probe-anim-p4).
+constexpr const Layout& kWorldLayout = kLayouts[3];
+constexpr unsigned kPickWrites = 120;
+
+M3 Read3(const float* f, const Layout& l) {
+    if (!l.columns) return {f[0], f[1], f[2], f[4], f[5], f[6], f[8], f[9], f[10]};
+    const int c = l.col_len;
+    return {f[0], f[c], f[2 * c], f[1], f[c + 1], f[2 * c + 1], f[2], f[c + 2], f[2 * c + 2]};
+}
+
+// How far a 3x3 is from a rotation times a scale (columns of one length, at right angles): 0 = one.
+float Skew(const M3& m) {
+    float len[3];
+    for (int j = 0; j < 3; ++j) len[j] = std::sqrt(m[j] * m[j] + m[3 + j] * m[3 + j] + m[6 + j] * m[6 + j]);
+    if (len[0] < 1e-6f || len[1] < 1e-6f || len[2] < 1e-6f) return 9.0f;
+    float worst = std::max(std::fabs(len[1] / len[0] - 1.0f), std::fabs(len[2] / len[0] - 1.0f));
+    for (int a = 0; a < 3; ++a) {
+        const int b = (a + 1) % 3;
+        const float dot = (m[a] * m[b] + m[3 + a] * m[3 + b] + m[6 + a] * m[6 + b]) / (len[a] * len[b]);
+        worst = std::max(worst, std::fabs(dot));
+    }
+    return worst;
+}
+
+// inv(W[p]) * W[k] of a skeleton object's world matrices in layout l, its scale taken out.
+std::optional<M3> WorldRelative(CoopPuppet::Guest& guest, std::uint64_t world, int parent, int bone,
+                                const Layout& l = kLayouts[0], float* skew = nullptr) {
+    float wp[16]{}, wk[16]{};
+    const std::size_t n = l.columns ? static_cast<std::size_t>(l.col_len) * 4 * sizeof(float) : 12 * sizeof(float);
+    if (world == 0 || !guest.Read(world + l.stride * parent + l.at, wp, n) ||
+        !guest.Read(world + l.stride * bone + l.at, wk, n))
+        return std::nullopt;
+    const M3 p = Read3(wp, l), k = Read3(wk, l);
+    if (skew) *skew = std::max(Skew(p), Skew(k));
+    const auto inv = Inverse(p);
+    if (!inv) return std::nullopt;
+    return UnitColumns(Mul(*inv, k));
+}
+
+std::string Hex(std::uint64_t v) {
+    char b[24];
+    std::snprintf(b, sizeof(b), "0x%llx", static_cast<unsigned long long>(v));
+    return b;
+}
+
+std::string Verdict(const std::optional<M3>& rel, const M3& ours, const char* what) {
+    char b[160];
+    if (!rel) {
+        std::snprintf(b, sizeof(b), "%s unreadable", what);
+        return b;
+    }
+    const float d = Deg(*rel, ours), dt = Deg(*rel, ours, true);
+    std::snprintf(b, sizeof(b), "%s vs ours %.1f deg (transposed %.1f) -> world follows ours %s", what, d, dt,
+                  std::min(d, dt) < kYesDeg ? "yes" : "no");
+    return b;
+}
+
+}  // namespace probe
+
+
+namespace probe {
+// One line per kEvery writes on an actor (see the block above).
+void Look(State& s, CoopPuppet::Guest& guest, std::uint64_t actor, std::uint32_t count, const Pose& pose,
+          const std::vector<LocalMtx>& before, const std::vector<LocalMtx>& after, unsigned number) {
+    Seen& seen = Seens()[actor];
+    std::uint64_t table = 0, comp = 0, unit = 0, holder = 0, skel = 0, locals = 0, world = 0;
+    if (!ReadValue(guest, actor + 0x270, table) || table == 0 || !ReadValue(guest, table + 0x8, comp) || comp == 0 ||
+        !ReadValue(guest, comp + 0x18, unit) || unit == 0 || !ReadValue(guest, unit + 0x18, holder) || holder == 0 ||
+        !ReadValue(guest, holder + 0x140, skel) || skel == 0 || !ReadValue(guest, skel + addr::kLocalArray, locals) ||
+        !ReadValue(guest, skel + kWorld, world)) {
+        return;
+    }
+    if (seen.writes > 0) {
+        if (locals != seen.locals) ++seen.locals_changes;
+        if (world != seen.world) ++seen.world_changes;
+    }
+    seen.locals = locals;
+    seen.world = world;
+    ++seen.writes;
+    // Every write: did the world matrices built after our last write follow it (r40: the layout the puppet proves)?
+    if (seen.has_ours && seen.bone >= 0 && static_cast<std::size_t>(seen.bone) < after.size()) {
+        const int p = ParentOf(guest, skel, count, seen.bone);
+        if (p >= 0) {
+            if (const auto rel = WorldRelative(guest, world, p, seen.bone, kWorldLayout)) {
+                ++seen.checked;
+                // c40 against our rows transposed: the pairing the puppet proves (0.0 deg on a moving bone).
+                if (Deg(*rel, Of34(seen.ours), true) < kYesDeg) ++seen.followed;
+                if (Deg(Of34(seen.ours), Of34(after[seen.bone].rows)) > 0.5f) ++seen.moved;
+            }
+        }
+    }
+    // The probe bone: the written bone that turned most over the first kPickWrites writes (a still bone cannot
+    // tell our pose from the game's own).
+    if (seen.bone < 0) {
+        if (seen.last.size() != after.size()) {
+            seen.last.assign(after.size(), M3{});
+            seen.motion.assign(after.size(), 0.0f);
+            for (std::size_t i = 0; i < after.size(); ++i) seen.last[i] = Of34(after[i].rows);
+        }
+        for (const BonePose& b : pose.bones) {
+            if (!b.rotation || b.bone >= after.size()) continue;
+            const M3 now = Of34(after[b.bone].rows);
+            seen.motion[b.bone] += Deg(now, seen.last[b.bone]);
+            seen.last[b.bone] = now;
+        }
+        if (++seen.tries >= kPickWrites) {
+            int pick = -1;
+            float most = 0;
+            for (std::size_t i = 0; i < seen.motion.size(); ++i) {
+                if (seen.motion[i] > most && ParentOf(guest, skel, count, static_cast<int>(i)) >= 0) {
+                    most = seen.motion[i];
+                    pick = static_cast<int>(i);
+                }
+            }
+            seen.bone = pick;
+            seen.last.clear();
+            seen.motion.clear();
+        }
+    }
+    if (seen.writes % kEvery == 0) {
+        std::string name = "?";
+        std::uint64_t name_at = 0;
+        char text[48]{};
+        if (ReadValue(guest, actor + 0x260, name_at) && name_at != 0 && guest.Read(name_at, text, sizeof(text) - 1)) {
+            name = text;
+        }
+        // The other way to a model (docs/puppet.md: the Player has one through component +0x0, +0x60).
+        std::uint64_t c0 = 0, alt = 0, alt_holder = 0, alt_skel = 0, alt_world = 0;
+        std::uint16_t alt_count = 0;
+        if (ReadValue(guest, table, c0) && c0 != 0 && ReadValue(guest, c0 + 0x60, alt) && alt != 0) {
+            ReadValue(guest, alt + 0x18, alt_holder);
+            if (alt_holder != 0 && ReadValue(guest, alt_holder + 0x140, alt_skel) && alt_skel != 0) {
+                ReadValue(guest, alt_skel + addr::kBoneCount, alt_count);
+                ReadValue(guest, alt_skel + kWorld, alt_world);
+            }
+        }
+        std::string line = "pose probe " + name + " P" + std::to_string(number) + ": model +0x8 unit " + Hex(unit) +
+                           " holder " + Hex(holder) + " / +0x0,+0x60 " + Hex(alt) + " holder " + Hex(alt_holder) +
+                           "; skel " + Hex(skel) + " locals(+0x18) " + Hex(locals) + " world(+0x20) " + Hex(world) +
+                           ", ptr changes locals " + std::to_string(seen.locals_changes) + "/" +
+                           std::to_string(kEvery) + " world " + std::to_string(seen.world_changes) + "/" +
+                           std::to_string(kEvery);
+        const int k = seen.bone;
+        const int p = k >= 0 ? ParentOf(guest, skel, count, k) : -2;
+        if (k < 0 || p < 0 || !seen.has_ours || static_cast<std::size_t>(k) >= before.size()) {
+            line += "; no probe bone (bone " + std::to_string(k) + ", parent " + std::to_string(p) +
+                    (seen.has_ours ? "" : ", nothing written yet") + ")";
+        } else {
+            const M3 ours = Of34(seen.ours);
+            const M3 back = Of34(before[k].rows);
+            char b[96];
+            std::snprintf(b, sizeof(b), "; bone %d (parent %d): local read back vs ours %.1f deg", k, p,
+                          Deg(back, ours));
+            line += b;
+            // Every layout: its skew (0 = rotation-like) and the angle to ours; the verdict takes the least skewed.
+            const Layout* best = nullptr;
+            float best_skew = 9.0f;
+            line += "; layouts";
+            for (const Layout& l : kLayouts) {
+                float skew = 9.0f;
+                const auto rel = WorldRelative(guest, world, p, k, l, &skew);
+                if (!rel) continue;
+                std::snprintf(b, sizeof(b), " %s skew %.3f %.1f/%.1f deg", l.name, skew, Deg(*rel, ours),
+                              Deg(*rel, ours, true));
+                line += b;
+                if (skew < best_skew) best_skew = skew, best = &l;
+            }
+            if (best) line += "; least skewed " + std::string(best->name);
+            line += "; " + Verdict(WorldRelative(guest, world, p, k, kWorldLayout), ours, "c40 world-relative");
+            float raw[12]{};
+            if (guest.Read(world + 0x30 * static_cast<std::uint64_t>(k), raw, sizeof(raw))) {
+                line += "; raw W+0x30*k";
+                for (float f : raw) {
+                    std::snprintf(b, sizeof(b), " %.3g", f);
+                    line += b;
+                }
+            }
+            line += "; ours";
+            for (int i = 0; i < 12; ++i) {
+                std::snprintf(b, sizeof(b), " %.3g", seen.ours[i]);
+                line += b;
+            }
+            if (alt_holder != 0 && alt_holder != holder) {
+                line += "; other model (count " + std::to_string(alt_count) + ", world " + Hex(alt_world) + ") ";
+                line += alt_count == count ? Verdict(WorldRelative(guest, alt_world, p, k, kWorldLayout), ours, "its world-relative")
+                                           : std::string("other skeleton");
+            } else {
+                line += "; +0x0,+0x60 reaches the same model";
+            }
+        }
+        line += "; per write (c40): world follows ours " + std::to_string(seen.followed) + "/" +
+                std::to_string(seen.checked) + ", ours moved on " + std::to_string(seen.moved);
+        Say(s, line);
+        seen.locals_changes = seen.world_changes = 0;
+        seen.checked = seen.followed = seen.moved = 0;
+    }
+    if (seen.bone >= 0 && static_cast<std::size_t>(seen.bone) < after.size()) {
+        std::copy_n(after[seen.bone].rows, 12, seen.ours);
+        seen.has_ours = true;
+    }
+}
+}  // namespace probe
+
 // Calc thread, under the lock: the pose onto a puppet's skeleton.
 // `as_id` (row 316, a fairy): the id the actor's skeleton counts as, in place of its own model's.
 bool WritePose(State& s, CoopPuppet::Guest& guest, std::uint64_t actor, const Pose& pose,
-               std::optional<std::uint32_t> as_id = std::nullopt) {
+               std::optional<std::uint32_t> as_id = std::nullopt, unsigned number = 0) {
     const auto skel = FindSkeleton(guest, actor);
     if (!skel || (as_id ? *as_id : SkeletonId(skel->count, skel->model)) != pose.skeleton) return false;
     std::vector<LocalMtx> bones(skel->count);
@@ -1052,6 +1379,7 @@ bool WritePose(State& s, CoopPuppet::Guest& guest, std::uint64_t actor, const Po
         }
     }
 
+    const std::vector<LocalMtx> before = s.debug ? bones : std::vector<LocalMtx>{};
     std::optional<std::uint16_t> probe;
     for (const BonePose& b : pose.bones) {
         if (b.bone >= bones.size()) continue;
@@ -1069,6 +1397,7 @@ bool WritePose(State& s, CoopPuppet::Guest& guest, std::uint64_t actor, const Po
         if (b.translation) std::copy_n(b.translation->data(), 3, m.translation);
         if (b.scale) std::copy_n(b.scale->data(), 3, m.scale);
     }
+    if (s.debug) probe::Look(s, guest, actor, skel->count, pose, before, bones, number);
     if (!guest.Write(skel->local, bones.data(), bones.size() * sizeof(LocalMtx))) return false;
     if (probe) {
         if (last == s.written_last.end()) {
@@ -1207,7 +1536,7 @@ Wrote WriteFor(State& s, CoopPuppet::Guest& guest, std::uint8_t number, std::uin
         }
     }
     if (!pose) return Wrote::none;
-    return WritePose(s, guest, actor, *pose) ? Wrote::written : Wrote::refused;
+    return WritePose(s, guest, actor, *pose, std::nullopt, number) ? Wrote::written : Wrote::refused;
 }
 
 }  // namespace
@@ -1455,7 +1784,7 @@ void WriteCopies(CoopPuppet::Guest& guest, const std::vector<CopyTarget>& target
         const auto pose = track->At(now_ms, CoopShowDelay::Us(t.number) / 1000);
         if (!pose) continue;
         const unsigned kept = s.kept, overwritten = s.overwritten;
-        if (WritePose(s, guest, t.actor, *pose)) {
+        if (WritePose(s, guest, t.actor, *pose, std::nullopt, t.number)) {
             ++s.copies_written;
             s.copies_kept += s.kept - kept;
             s.copies_overwritten += s.overwritten - overwritten;

@@ -169,16 +169,7 @@ std::filesystem::path Profile() {
 }
 
 // As Hookshot's host/mods.c finds it; on Longshot v4 the profile's mods/ folder (design-longshot4-p4 2.9).
-std::filesystem::path ModsRoot() {
-    const std::string env = Env("HOS_MODS");
-    if (!env.empty()) {
-        return CoopMods::FromUtf8(env);
-    }
-    if (const std::filesystem::path profile = Profile(); !profile.empty()) {
-        return profile / "mods";
-    }
-    return CoopRuntime::GameDir() / "mods";
-}
+std::filesystem::path ModsRoot() { return CoopProfileMods::LoaderModsDir(CoopRuntime::GameDir()); }
 
 unsigned long ThisProcess() {
 #ifdef _WIN32

@@ -2745,12 +2745,11 @@ bool Start(const HosCoopApi* api) {
     // Started without the kit's launcher: its coop-options.ini switches still count.
     CoopTitle::ApplyKitOptions();
     // Row 219 (#84): the one-time placements the kit's start lists beside the mods (merge_tables.py one_time_keys),
-    // read by the hook when a session starts. The mods folder as Hookshot's host/mods.c finds it.
+    // read by the hook when a session starts. The mods folder as Longshot's loader finds it (v4: <profile>/mods,
+    // where merge_tables.py --profile writes the list; LoaderModsDir).
     if (Env("LICHII_COOP_ONE_TIME_KEYS").empty()) {
-        const std::string mods = Env("HOS_MODS");
-        const std::filesystem::path root =
-            mods.empty() ? CoopRuntime::GameDir() / "mods" : std::filesystem::path(std::u8string(mods.begin(), mods.end()));
-        CoopFiles::SetEnv("LICHII_COOP_ONE_TIME_KEYS", CoopFiles::Utf8Path(root / CoopPickups::kOneTimeFile));
+        CoopFiles::SetEnv("LICHII_COOP_ONE_TIME_KEYS",
+                          CoopFiles::Utf8Path(CoopProfileMods::LoaderModsDir(CoopRuntime::GameDir()) / CoopPickups::kOneTimeFile));
     }
     // Original game (coop_original.h): the module stays off, all of it, and Longshot's F1 menu gets one tab with the
     // switch alone, so the player can turn it back.
@@ -2762,7 +2761,7 @@ bool Start(const HosCoopApi* api) {
     if (options && !v4_profile) {   // (v4: profile.json, put in step by hos_coop_before_mods at boot, coop_start_merge.h)
         bool changed = false;
         std::string why;
-        if (!CoopOriginal::Sync(CoopRuntime::GameDir() / "mods", original, changed, why)) {
+        if (!CoopOriginal::Sync(CoopProfileMods::LoaderModsDir(CoopRuntime::GameDir()), original, changed, why)) {
             LOG_WARNING(Core, "coop: original game: the mods list is not in step with the switch: {}", why);
         } else if (changed) {
             LOG_INFO(Core, "coop: original game {}: the mods list put in step with it (from the next start)",
@@ -2770,7 +2769,7 @@ bool Start(const HosCoopApi* api) {
         }
     }
     if (original) {
-        g_original.Open(*options, CoopRuntime::GameDir() / "mods");
+        g_original.Open(*options, CoopProfileMods::LoaderModsDir(CoopRuntime::GameDir()));
         g_original_on = true;
         LOG_INFO(Core, "coop: original game ({}): the module stays off; F1's \"Original game\" tab turns it back",
                  CoopFiles::Utf8Path(*options));

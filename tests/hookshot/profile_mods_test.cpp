@@ -169,6 +169,51 @@ TEST_CASE("profile mods: the module's pack readers look where the game reads the
     }
 }
 
+struct HosModsEnv {
+    std::string before;
+    bool had = false;
+    explicit HosModsEnv(const char* value) {
+        if (const char* b = std::getenv("HOS_MODS")) {
+            had = true;
+            before = b;
+        }
+        Set(value);
+    }
+    ~HosModsEnv() { Set(had ? before.c_str() : nullptr); }
+    static void Set(const char* value) {
+#ifdef _WIN32
+        _putenv_s("HOS_MODS", value != nullptr ? value : "");
+#else
+        if (value != nullptr) setenv("HOS_MODS", value, 1); else unsetenv("HOS_MODS");
+#endif
+    }
+};
+
+TEST_CASE("profile mods: the loader's mods folder, where the one-time list is (fix-form-menu-access-2)") {
+    // coop_hookshot reads LICHII_COOP_ONE_TIME_KEYS from LoaderModsDir/coop-one-time-keys.txt; merge_tables.py writes it
+    // to --profile's mods on Longshot 4 (a.mods = <profile>/mods). It read <game>/mods there: one-time pickups off on v4.
+    const std::filesystem::path game = std::filesystem::path("g") / "builds" / "default";
+    {
+        ProfileEnv v3(nullptr);
+        HosModsEnv none(nullptr);
+        CHECK(CoopProfileMods::LoaderModsDir(game) == game / "mods");
+    }
+    {
+        ProfileEnv v4("prof");
+        HosModsEnv none(nullptr);
+        CHECK(CoopProfileMods::LoaderModsDir(game) == std::filesystem::path("prof") / "mods");
+        CHECK(CoopProfileMods::LoaderModsDir(game) / "coop-one-time-keys.txt" ==
+              std::filesystem::path("prof") / "mods" / "coop-one-time-keys.txt");
+        CHECK(CoopProfileMods::LoaderModsDir(game) != game / "mods");
+        CHECK(CoopProfileMods::LoaderModsDir(game) == CoopProfileMods::PackDir(game).parent_path());
+    }
+    {
+        ProfileEnv v4("prof");
+        HosModsEnv set("elsewhere");
+        CHECK(CoopProfileMods::LoaderModsDir(game) == std::filesystem::path("elsewhere"));
+    }
+}
+
 TEST_CASE("profile mods: Longshot 4's game file is profile.json \"game\" (design-v4-kit-mods-p2b)") {
     const auto dir = ModTestDir("profile_mods_game");
     std::error_code ec;

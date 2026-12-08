@@ -113,6 +113,7 @@ CoopPuppet::PlannerSettings Settings(const EnvFn& env, const std::function<bool(
 #include <vector>
 
 #include "common/fs/path_util.h"
+#include "coop_pack_dir.h"
 #include "common/logging.h"
 #include "coop_manifest_cache.h"
 #include "coop_pvp_native.h"
@@ -147,7 +148,7 @@ CoopManifestCache::Cache& Manifests() {
     return cache;
 }
 std::vector<std::string_view> PackManifests() {
-    return Manifests().Texts(Common::FS::GetEdenPath(Common::FS::EdenPath::LoadDir) / "0400486024DEC000");
+    return Manifests().Texts(CoopPackDir::ModsDir());
 }
 
 bool PackGreenPuppets() {
@@ -214,8 +215,9 @@ std::string PackCharacterMod(std::string_view manifest) {
 std::vector<std::filesystem::path> ModRoots() {
     std::filesystem::path load = Common::FS::GetEdenPath(Common::FS::EdenPath::LoadDir);
     if (load.filename().empty()) load = load.parent_path();
-    std::vector<std::filesystem::path> roots{load / "0400486024DEC000"};
-    if (load.filename() == "contents") roots.push_back(load.parent_path());
+    std::vector<std::filesystem::path> roots{CoopPackDir::ModsDir()};
+    // Longshot v3 (mods/contents/<title id>): also mods. Longshot 4 (<profile>/mods) and Lichii: the one folder.
+    if (load.filename() == "contents" && roots.front().parent_path() == load) roots.push_back(load.parent_path());
     return roots;
 }
 

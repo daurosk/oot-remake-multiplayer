@@ -151,6 +151,24 @@ TEST_CASE("profile mods: the puppet pack's folder and row name, v4 by LONGSHOT_P
     }
 }
 
+TEST_CASE("profile mods: the module's pack readers look where the game reads the pack (fix-form-menu-access)") {
+    // lichii/hook/coop_pack_dir.h ModsDir: InstalledForms, InstalledCopies, PackStandIns, PackManifests, rooms, maps and
+    // the HUD scan its subfolders. On Longshot 4 that is <profile>/mods (the pack the game loads); the old
+    // <game>/mods/contents/<title id> has no pack there, so the forms menu never opened.
+    const std::filesystem::path game = std::filesystem::path("g") / "builds" / "default";
+    {
+        ProfileEnv v3(nullptr);
+        CHECK(CoopProfileMods::ModsDir(game) == game / "mods" / "contents" / "0400486024DEC000");
+        CHECK(CoopProfileMods::PackDir(game).parent_path() == CoopProfileMods::ModsDir(game));
+    }
+    {
+        ProfileEnv v4("prof");
+        CHECK(CoopProfileMods::ModsDir(game) == std::filesystem::path("prof") / "mods");
+        CHECK(CoopProfileMods::PackDir(game).parent_path() == CoopProfileMods::ModsDir(game));
+        CHECK(CoopProfileMods::ModsDir(game) != game / "mods" / "contents" / "0400486024DEC000");
+    }
+}
+
 TEST_CASE("profile mods: Longshot 4's game file is profile.json \"game\" (design-v4-kit-mods-p2b)") {
     const auto dir = ModTestDir("profile_mods_game");
     std::error_code ec;

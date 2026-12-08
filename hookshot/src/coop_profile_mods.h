@@ -42,10 +42,17 @@ inline std::filesystem::path ProfileFromEnv() {
 }
 // The pack's row name (relative to the mods folder the game reads, '/' between parts).
 inline std::string PackName() { return ProfileFromEnv().empty() ? kPackV3 : kPackV4; }
+// The folder whose subfolders are the mods the game reads (the pack's coop_puppet.json, coop_rooms.txt, coop_maps.txt,
+// coop_hud, the Character Select mod): v4 <profile>/mods, v3 <game_dir>/mods/contents/<title id>. Every reader of the
+// pack's files looks here (lichii/hook/coop_pack_dir.h), never at a folder of its own (fix-form-menu-access: on v4 the
+// module's readers looked in <game>/mods/contents/<title id>, found no pack, and the forms menu never opened).
+inline std::filesystem::path ModsDir(const std::filesystem::path& game_dir) {
+    if (const std::filesystem::path profile = ProfileFromEnv(); !profile.empty()) return profile / "mods";
+    return game_dir / "mods" / "contents" / "0400486024DEC000";
+}
 // The pack's folder: v4 <profile>/mods/coop-puppet, v3 under `game_dir`.
 inline std::filesystem::path PackDir(const std::filesystem::path& game_dir) {
-    if (const std::filesystem::path profile = ProfileFromEnv(); !profile.empty()) return profile / "mods" / kPackV4;
-    return game_dir / "mods" / "contents" / "0400486024DEC000" / "coop-puppet";
+    return ModsDir(game_dir) / kPackV4;   // (the folder is coop-puppet on both)
 }
 
 struct Entry {

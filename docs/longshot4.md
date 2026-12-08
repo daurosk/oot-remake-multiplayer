@@ -74,7 +74,7 @@ Squadala home is `%LOCALAPPDATA%\Squadala` (Linux `~/.local/share/squadala`):
 | `longshot-<tag>/Longshot.exe` | our program |
 | `longshot-<tag>/builds/<name>/` | the game the builder made |
 | `longshot-<tag>/squadala/` | the module home: `hookshot_coop`, `coop.ini`, our data (patch-v4 0027) |
-| `profile/` | `profile.json`, `settings/`, `saves/`, `mods/` (the puppet pack is a mod here) |
+| `profile/` | `profile.json`, `settings/`, `saves/`, `mods/` (the puppet pack is a mod here; every module reader of the pack's files, from the forms menu to rooms, maps and the HUD, looks in this `mods/` through `CoopProfileMods::ModsDir`) |
 | `install.json` | what was found and made, with the program's SHA-256 |
 
 The module home sits two folders above the game program because a profile with accepted code mods plays

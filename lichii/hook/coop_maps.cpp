@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "common/fs/path_util.h"
+#include "coop_pack_dir.h"
 #include "common/logging.h"
 
 namespace CoopMaps {
@@ -22,7 +23,7 @@ map::Table Load() {
     std::vector<map::Capture> all;
     int bad_all = 0;
     std::error_code ec;
-    const auto title = Common::FS::GetEdenPath(Common::FS::EdenPath::LoadDir) / "0400486024DEC000";
+    const auto title = CoopPackDir::ModsDir();
     // ++ with an error_code: a folder gone or denied mid-scan ends the scan instead of throwing.
     for (std::filesystem::directory_iterator it(title, ec), end; !ec && it != end; it.increment(ec)) {
         const auto& mod = *it;

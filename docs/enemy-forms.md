@@ -89,7 +89,10 @@ the left stick press key (Longshot's default: Ctrl).
   is open A, B, the D-pad and both sticks reach neither Link, the form nor the camera.
 - The pure part (switch, numbers, hold, pad-to-move, back-to-Link rules) is `lichii/hook/coop_enemy_forms.h`, tested
   in `tests/lichii/enemy_forms_test.cpp`. Forms are ON by default (`LICHII_COOP_ENEMY_FORMS=0`
-  turns them off); a pack without the form actor keeps plain Link.
+  turns them off); a pack without the form actor keeps plain Link. The module finds the form actors in the
+  `coop_puppet.json` of each mod folder where the game reads the pack (`lichii/hook/coop_pack_dir.h`: Longshot 4
+  `<profile>/mods`, Longshot v3 `mods/contents/<title id>`); 0.14.0-rc1 looked in the v3 folder on Longshot 4 too, so
+  the menu never opened.
 
 ## How it runs (P1 step 2b, `lichii/hook/coop_enemy_forms_game.h`)
 

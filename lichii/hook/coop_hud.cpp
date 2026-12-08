@@ -16,6 +16,7 @@
 #include <variant>
 
 #include "common/fs/path_util.h"
+#include "coop_pack_dir.h"
 #include "common/logging.h"
 #include "coop/host/session.hpp"
 #include "coop/net/client.hpp"
@@ -68,7 +69,7 @@ std::optional<std::filesystem::path> FindFolder(std::string& why) {
         return std::nullopt;
     }
     std::error_code ec;
-    const auto title = Common::FS::GetEdenPath(Common::FS::EdenPath::LoadDir) / "0400486024DEC000";
+    const auto title = CoopPackDir::ModsDir();
     // The default mod name first, then any other mod folder.
     if (HasLook(title / "coop-puppet" / "coop_hud")) {
         return title / "coop-puppet" / "coop_hud";

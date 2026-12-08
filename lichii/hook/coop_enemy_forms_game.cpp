@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "common/fs/path_util.h"
+#include "coop_pack_dir.h"
 #include "common/logging.h"
 #include "coop_caller_orders.h"
 #include "coop_camera.h"
@@ -85,7 +86,7 @@ std::set<std::string> InstalledForms() {
     // Every mod folder's coop_puppet.json under LoadDir/<title id>, as coop_spawn's PackStandIns reads them.
     std::set<std::string> forms;
     std::error_code ec;
-    const auto title = Common::FS::GetEdenPath(Common::FS::EdenPath::LoadDir) / "0400486024DEC000";
+    const auto title = CoopPackDir::ModsDir();
     // ++ with an error_code: a folder gone or denied mid-scan ends the scan instead of throwing.
     for (std::filesystem::directory_iterator it(title, ec), end; !ec && it != end; it.increment(ec)) {
         const auto& mod = *it;
@@ -105,7 +106,7 @@ ui::FormNames InstalledFormNames() {
     // shows each form's word.
     ui::FormNames names;
     std::error_code ec;
-    const auto title = Common::FS::GetEdenPath(Common::FS::EdenPath::LoadDir) / "0400486024DEC000";
+    const auto title = CoopPackDir::ModsDir();
     // ++ with an error_code: a folder gone or denied mid-scan ends the scan instead of throwing.
     for (std::filesystem::directory_iterator it(title, ec), end; !ec && it != end; it.increment(ec)) {
         const auto& mod = *it;

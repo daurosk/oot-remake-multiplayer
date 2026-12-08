@@ -1418,7 +1418,7 @@ void SaveLook(const CoopLook::Look& look) {
 }
 
 std::optional<fs::path> PlayerOptionsFile() {
-    const fs::path p = CoopRuntime::GameDir() / "coop-player.ini";
+    const fs::path p = CoopFiles::PlayerDir() / "coop-player.ini";   // (v4 local player 2-4: <profile>/squadala's)
     std::error_code ec;
     if (!fs::exists(p, ec)) {
         return std::nullopt;

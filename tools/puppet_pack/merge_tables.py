@@ -78,6 +78,7 @@ TAIL = ".rsizetable.zs"
 CONTROL = "oot-remake-randomizer"
 PACK_DIR = "contents/0400486024DEC000/coop-puppet"   # (the module's kPackFolder)
 PACK = PACK_DIR.lower()   # (folded)
+PACK_V4 = PACK_DIR.rsplit("/", 1)[1].lower()   # (Longshot v4: <profile>/mods/coop-puppet; is_pack)
 MAX_DEPTH = 4   # mods/contents/<title>/coop-puppet is at depth 3
 RSDB = ("romfs", "RSDB")
 RSDB_TAIL = ".rstbl.byml.zs"
@@ -110,6 +111,14 @@ class MergeError(Exception):
 def fold(name):
     """Names as Hookshot compares them: ASCII letters without case, '\\' as '/'."""
     return "".join(chr(ord(c) + 32) if "A" <= c <= "Z" else c for c in name.replace("\\", "/"))
+
+
+def is_pack(name):
+    """The puppet pack's row: v3 <mods>/contents/<title>/coop-puppet; Longshot v4 (--profile) <profile>/mods/coop-puppet
+    (design-v4-kit-mods: one folder name, the module's CoopProfileMods pack row). Before, v4 never matched PACK, so
+    merge_members did not put co-op's MenuOverlay_00 (the - menu's tabs) on Character Select's copy: no native tabs."""
+    f = fold(name)
+    return f == PACK or (_profile["dir"] is not None and f == PACK_V4)
 
 
 def find_mods(root):
@@ -597,7 +606,7 @@ def merge_rows(root, romfs, say=print):
     Returns (tables not merged, {size path: the size the merged file needs}): merge_mods raises those entries in the
     size table the game serves, as the pack did for its own copy."""
     order = load_order(root)
-    pack_path = next((p for n, p in order if fold(n) == PACK), None)
+    pack_path = next((p for n, p in order if is_pack(n)), None)
     codec = Codec(romfs)
     failed, fit, marks = 0, {}, {}
     touched = set()
@@ -972,7 +981,7 @@ def merge_members(root, romfs, say=print):
 
     Returns (archives not merged, {size path: the size the merged file needs})."""
     order = load_order(root)
-    pack_path = next((p for n, p in order if fold(n) == PACK), None)
+    pack_path = next((p for n, p in order if is_pack(n)), None)
     # (the pack's menu lists also hold RSDB/UIScreen, which merge_rows merges by row: archives and the layout
     # category table only here)
     files = [rel for rel in menu_files(pack_path)
@@ -1941,7 +1950,7 @@ def fit_in_place(root, codec, win_name, win_path, fname, fit, say, what=None):
     if not apply_fit(table, fit):
         if source != path:   # (the original needs nothing now: an earlier start's raise goes, the mod's own table is back)
             write_atomic(path, raw)
-            shown = "the puppet pack" if fold(win_name) == PACK else win_name
+            shown = "the puppet pack" if is_pack(win_name) else win_name
             say(f"Size tables: {shown}'s needs no raise now; its own table is back.")
         # (else a new table, which holds the fit already: the kept copy and stamp of the old one are of no use)
         drop_keep(root, win_path, fname)
@@ -1961,7 +1970,7 @@ def fit_in_place(root, codec, win_name, win_path, fname, fit, say, what=None):
                  stamp_text(root, path, [], f"{rel} {len(data)} {fnv64_bytes(data)}", fit,
                             prev_line(root, path, ours)).encode("utf-8"))
     write_atomic(path, data)
-    shown = "the puppet pack" if fold(win_name) == PACK else win_name
+    shown = "the puppet pack" if is_pack(win_name) else win_name
     names = sorted(fit)
     listed = ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
     head = what or f"the game reads {shown}'s; raised the entries of the merged actor tables"
@@ -2003,7 +2012,7 @@ def other_actor_fit(root, romfs, order, codec, say=print):
     """{table name: {path: entry}}: the entries other mods' actor packs need in the table the game reads (row 506);
     {} when no other enabled mod has an actor pack (nothing read, nothing written) or the game's romfs is not given."""
     cache = os.path.join(root, OTHER_ACTORS_FILE)
-    scanned = [(n, p, _actor_packs(p)) for n, p in order if fold(n) != PACK and not is_ours(n, p)]
+    scanned = [(n, p, _actor_packs(p)) for n, p in order if not is_pack(n) and not is_ours(n, p)]
     scanned = [(n, p, fs_) for n, p, fs_ in scanned if fs_]
     game_tables = glob.glob(os.path.join(romfs, *size_guard.TABLE_GLOB)) if romfs else []
     if not scanned or len(game_tables) != 1:
@@ -2092,8 +2101,8 @@ def merge_mods(root, romfs, say=print, fit=None):
         having = [(n, p) for n, p, fs_ in order if fname in fs_]
         win_name, win_path = having[-1]
         extra = actor_fit.get(fname, {})
-        if (is_ours(win_name, win_path) and pack_path and fold(win_name) != PACK
-                and any(fold(n) == PACK for n, _ in having)):
+        if (is_ours(win_name, win_path) and pack_path and not is_pack(win_name)
+                and any(is_pack(n) for n, _ in having)):
             # (our seed wins: the actors' entries in the pack's own table, which the seed's stamp names as it shipped
             # (original_table), so the seed is not made again; none now: an earlier raise goes, the pack's table back)
             if extra or has_keep(pack_path, fname):
@@ -2107,7 +2116,7 @@ def merge_mods(root, romfs, say=print, fit=None):
         fit = dict(base_fit)
         for k, n in extra.items():
             fit[k] = max(fit.get(k, 0), n)
-        if fold(win_name) == PACK:
+        if is_pack(win_name):
             # The puppet pack wins (another mod sorts under it by name, e.g. "bestbuddy" < "contents/", and the Mods
             # list does not name it): that mod's entries go into the pack's table, else a file it made larger has no
             # size the game accepts and the game aborts at the start (player report 101). Our seeds are left out:
@@ -2139,7 +2148,7 @@ def merge_mods(root, romfs, say=print, fit=None):
                             "other players can't be shown with it on.")
                         failed += 1
                 continue
-            pack_in = [] if ours else [p for n, p in others if fold(n) == PACK]
+            pack_in = [] if ours else [p for n, p in others if is_pack(n)]
         try:
             merged_before = os.path.isfile(os.path.join(win_path, KEEP_DIR, STAMP))
             if pack_in and len(others) == 1 and not merged_before:
@@ -2210,7 +2219,7 @@ def _menu_short(codec, order, pack_path, files):
     for fname in tables_of(pack_path):
         having = [(n, p) for n, p in order if fname in tables_of(p)]
         win_name, win_path = having[-1]
-        if fold(win_name) == PACK:
+        if is_pack(win_name):
             continue
         theirs, ours = load_table(codec, win_path, fname), load_table(codec, pack_path, fname)
         short = 0
@@ -2239,7 +2248,7 @@ def guard_menus(root, romfs, say=print, put_back=True):
     files kept aside stay there. The game was built without the code that goes with them (charsel_native_parked), and
     the game cannot build itself; the next start with the kit puts them back and builds."""
     order = load_order(root)
-    pack_path = next((p for n, p in order if fold(n) == PACK), None)
+    pack_path = next((p for n, p in order if is_pack(n)), None)
     if pack_path is None:
         return 0
     files = menu_files(pack_path)
@@ -2302,12 +2311,12 @@ def park_menus(root, say=print):
     moved = 0
     try:
         order = load_order(root)
-        pack_path = next((p for n, p in order if fold(n) == PACK), None)
+        pack_path = next((p for n, p in order if is_pack(n)), None)
         if pack_path is None:
             return 0
         # Only where another mod that is on could win a table the pack has (the last mod in the load order having that
         # table name is the one the game reads): when the pack's own table wins, its menus are safe, no check needed.
-        if all(fold(having[-1][0]) == PACK
+        if all(is_pack(having[-1][0])
                for having in ([(n, p) for n, p in order if fname in tables_of(p)] for fname in tables_of(pack_path))
                if having):
             return 0
@@ -2428,8 +2437,8 @@ def merge_one(root, codec, fname, win_name, win_path, others, say, fit=None):
                                         prev_line(root, table_path, ours)).encode("utf-8"))
     write_atomic(table_path, data)
     write_mark(root, win_path, fname)
-    names = ", ".join("the puppet pack" if fold(n) == PACK else n for n, _ in others)
-    shown = "the puppet pack" if fold(win_name) == PACK else win_name
+    names = ", ".join("the puppet pack" if is_pack(n) else n for n, _ in others)
+    shown = "the puppet pack" if is_pack(win_name) else win_name
     say(f"Size tables: the game reads {shown}'s; merged in the entries of {names} "
         f"({added} added, {raised} made larger). Its own table is kept in {win_name}/{KEEP_DIR}"
         " (merge_tables.py --undo puts it back).")
@@ -2482,12 +2491,12 @@ def merge_self_models(root, romfs, say=print):
     off, gone or without your own tunic textures those names would name textures no mod has, so every mod's own
     models go back (put_back_models, as --undo does) and nothing is named."""
     order = load_order(root)
-    pack_path = next((p for n, p in order if fold(n) == PACK), None)
+    pack_path = next((p for n, p in order if is_pack(n)), None)
     own_tile = None if pack_path is None else os.path.join(
         pack_path, "romfs", "Tex", tunic.tile_name("green", tunic.SELF_LETTER) + ".bntx.zs")
     if own_tile is None or not os.path.isfile(own_tile):
         for name, path in find_mods(root).items():
-            if fold(name) != PACK:
+            if not is_pack(name):
                 put_back_models(root, name, path, say)
         if own_tile is not None:
             # Row 265 (0.11.12): the pack on, but its romfs has none of your own tunic textures, because the start that
@@ -2496,7 +2505,7 @@ def merge_self_models(root, romfs, say=print):
             # your colours but the tunic never does, in the field and in Customize's preview. Said at every start.
             for name, path in order:
                 shipped = [rel for rel in SELF_MODELS.values()
-                           if fold(name) != PACK and os.path.isfile(os.path.join(path, "romfs", *rel.split("/")))]
+                           if not is_pack(name) and os.path.isfile(os.path.join(path, "romfs", *rel.split("/")))]
                 if shipped:
                     say(f"Your Link's colours: {name} has its own {', '.join(shipped)} and the puppet pack has none "
                         "of your own tunic textures (put in by the kit's start before this merge: "
@@ -2505,7 +2514,7 @@ def merge_self_models(root, romfs, say=print):
     codec = Codec(romfs)
     failed = 0
     for name, path in order:
-        if fold(name) == PACK:
+        if is_pack(name):
             continue
         for age, rel in SELF_MODELS.items():
             target = os.path.join(path, "romfs", *rel.split("/"))
@@ -3283,6 +3292,72 @@ def undo(root, say=print):
     return n
 
 
+# Longshot v4 (design-v4-kit-mods N4): the game is a .nup (data\image.bin in the game folder, no romfs\Pack), so the
+# module's start merge (coop_start_merge_module.cpp) finds no --romfs and every step that needs the game's own copy
+# said "Not merged without the game's own copy": Character Select's whole MenuOverlay_00 (no native - menu tabs), his
+# UIScreen and GameDataList tables. The files those steps read (V4_ROMFS_FILES) are taken out of the .nup that
+# <Squadala home>/install.json "game" names (a RomFS dump folder is used as it is) into <Squadala home>/downloads/
+# merge-romfs, once per .nup (its size and time in V4_ROMFS_STAMP); about 80 MB in under a second. Two to four local
+# co-op games merging at once each write their own .part-<pid> and the first to finish is kept.
+V4_ROMFS_FILES = ("Pack/ZsDic.pack.zs", "RSDB/*", "GameData/*", "Mals/*", "UI/Layout2Archive/*", CATEGORY_FILE,
+                  "Pack/Actor/Player_Child.pack.zs")
+V4_ROMFS_DIR = ("downloads", "merge-romfs")
+V4_ROMFS_STAMP = "coop-romfs.txt"
+
+
+def v4_menu_romfs(profile_dir, say=print):
+    """The game RomFS for --profile when none was given: a folder, or "" (said why) when it cannot be had."""
+    home = os.path.dirname(os.path.abspath(profile_dir))
+    try:
+        with open(os.path.join(home, "install.json"), encoding="utf-8-sig") as f:
+            game = json.load(f).get("game") or ""
+    except (OSError, ValueError, AttributeError):
+        return ""
+    if not game:
+        return ""
+    if os.path.isdir(game):
+        for d in (game, os.path.join(game, "romfs")):
+            if os.path.isfile(os.path.join(d, "Pack", "ZsDic.pack.zs")):
+                return d
+        return ""
+    out = os.path.join(home, *V4_ROMFS_DIR)
+    try:
+        st = os.stat(game)
+    except OSError:
+        return ""
+    stamp = f"{V4_ROMFS_STAMP} 1\n{os.path.abspath(game)}\n{st.st_size} {st.st_mtime_ns}\n{' '.join(V4_ROMFS_FILES)}\n"
+    try:
+        with open(os.path.join(out, V4_ROMFS_STAMP), encoding="utf-8") as f:
+            if f.read() == stamp:
+                return out
+    except OSError:
+        pass
+    tmp = f"{out}.part-{os.getpid()}"
+    try:
+        from puppet_pack import nup
+        shutil.rmtree(tmp, ignore_errors=True)
+        with nup.Nup(game) as n:
+            n.extract(V4_ROMFS_FILES, tmp)
+        if not os.path.isfile(os.path.join(tmp, "Pack", "ZsDic.pack.zs")):
+            raise OSError("no Pack/ZsDic.pack.zs in it")
+        with open(os.path.join(tmp, V4_ROMFS_STAMP), "w", encoding="utf-8") as f:
+            f.write(stamp)
+        shutil.rmtree(out, ignore_errors=True)
+        os.replace(tmp, out)
+    except Exception as e:   # (nup.NupError, OSError, no zstandard: the merge goes on without, as before)
+        shutil.rmtree(tmp, ignore_errors=True)
+        try:
+            with open(os.path.join(out, V4_ROMFS_STAMP), encoding="utf-8") as f:
+                if f.read() == stamp:
+                    return out   # (another game of this PC took it out at the same time)
+        except OSError:
+            pass
+        say(f"Game files: the menu files could not be taken out of {game} ({type(e).__name__}: {e}); "
+            "merged without the game's own copy.")
+        return ""
+    return out
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     ap.add_argument("--mods", default="")
@@ -3323,6 +3398,8 @@ def _main(a):
             print(f"{t}: {mod} is a downloaded mod and wins it: not merged; move a mod from your mods folder below it")
         if won:
             return 1
+    if not a.romfs and _profile["dir"] is not None:
+        a.romfs = v4_menu_romfs(_profile["dir"])
     try:
         rows_failed, fit = merge_rows(a.mods, a.romfs)
         for k, n in merge_gamedata(a.mods, a.romfs).items():

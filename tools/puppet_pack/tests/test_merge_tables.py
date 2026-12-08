@@ -3,6 +3,7 @@
     python tools/puppet_pack/tests/test_merge_tables.py
 """
 import contextlib
+import json
 import io
 import os
 import random
@@ -3944,6 +3945,61 @@ class ProfileOrderTest(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             mt.main([])
 
+
+
+class V4PackAndRomfsTest(unittest.TestCase):
+    """fix-local-same-world (0.14.0-rc1): on Longshot v4 the pack is <profile>/mods/coop-puppet and the game a .nup, so
+    the module's start merge matched no pack and had no --romfs: Character Select's MenuOverlay_00 alone (no tabs)."""
+
+    def tearDown(self):
+        mt._profile["dir"] = None
+
+    def test_is_pack_v4_only_with_a_profile(self):
+        mt._profile["dir"] = None
+        self.assertTrue(mt.is_pack("contents/0400486024DEC000/coop-puppet"))
+        self.assertFalse(mt.is_pack("coop-puppet"))
+        mt._profile["dir"] = "/p"
+        self.assertTrue(mt.is_pack("coop-puppet"))
+        self.assertTrue(mt.is_pack("Coop-Puppet"))
+        self.assertFalse(mt.is_pack("OoT Character Select"))
+
+    def test_menu_romfs_from_the_nup_once(self):
+        from puppet_pack import nup
+        with tempfile.TemporaryDirectory() as d:
+            home = os.path.join(d, "Squadala")
+            prof = os.path.join(home, "profileB")
+            os.makedirs(prof)
+            game = os.path.join(d, "game.nup")
+            files = {"Pack/ZsDic.pack.zs": b"dic", "Mals/USen.Product.110.sarc.zs": b"msg",
+                     "UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2.blarc.zs": b"ui", "Banc/x.bcett.byml.zs": b"no"}
+            nup.write_nup(game, [(0x0100000000010000, 0, nup.KIND_BASE, {k: (v, nup.CODEC_RAW) for k, v in files.items()})])
+            # (no install.json, or one naming no game: nothing)
+            self.assertEqual(mt.v4_menu_romfs(prof, say=lambda s: None), "")
+            with open(os.path.join(home, "install.json"), "w", encoding="utf-8") as f:
+                json.dump({"game": game}, f)
+            out = mt.v4_menu_romfs(prof, say=lambda s: None)
+            self.assertEqual(out, os.path.join(home, "downloads", "merge-romfs"))
+            self.assertEqual(read(os.path.join(out, "Pack", "ZsDic.pack.zs")), b"dic")
+            self.assertTrue(os.path.isfile(os.path.join(out, "Mals", "USen.Product.110.sarc.zs")))
+            self.assertFalse(os.path.exists(os.path.join(out, "Banc")))   # (only the files the merge reads)
+            os.remove(os.path.join(out, "Mals", "USen.Product.110.sarc.zs"))
+            self.assertEqual(mt.v4_menu_romfs(prof, say=lambda s: None), out)   # (stamped: not taken out again)
+            self.assertFalse(os.path.exists(os.path.join(out, "Mals", "USen.Product.110.sarc.zs")))
+            os.utime(game, ns=(1, 1))   # (another .nup time: taken out again)
+            self.assertTrue(os.path.isfile(os.path.join(mt.v4_menu_romfs(prof, say=lambda s: None), "Mals",
+                                                        "USen.Product.110.sarc.zs")))
+            self.assertEqual([n for n in os.listdir(os.path.join(home, "downloads")) if ".part" in n], [])
+
+    def test_menu_romfs_a_dump_folder_as_it_is(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = os.path.join(d, "S")
+            os.makedirs(os.path.join(home, "profile"))
+            dump = os.path.join(d, "dump", "romfs", "Pack")
+            os.makedirs(dump)
+            open(os.path.join(dump, "ZsDic.pack.zs"), "wb").close()
+            with open(os.path.join(home, "install.json"), "w", encoding="utf-8") as f:
+                json.dump({"game": os.path.join(d, "dump")}, f)
+            self.assertEqual(mt.v4_menu_romfs(os.path.join(home, "profile")), os.path.join(d, "dump", "romfs"))
 
 if __name__ == "__main__":
     unittest.main()

@@ -288,6 +288,16 @@ The kit's start does the same before the builder and stays the main path.
 merge (`tools/puppet_pack/merge_tables.py --profile`) runs at every start, including v4's own Restart. It is stamped: with
 nothing changed it writes nothing. Not run in Original game, in a sandboxed game, or with `OOT_COOP_START_MERGE=0`.
 The kit is found through `coop-kit.txt`; a path from a file only says where to look for two fixed file names.
+A v4 game has no RomFS folder, so the merge takes the files it compares against (ZsDic, RSDB, GameData, Mals, the UI
+layout archives, Player_Child) out of the .nup that `<Squadala home>\install.json` names, once, into
+`<Squadala home>\downloads\merge-romfs` (about 80 MB, under a second; stamped with the .nup's size and time). Without
+it, Character Select's `MenuOverlay_00` won whole and the - menu had no co-op tabs (0.14.0-rc1). The pack is the
+profile's `coop-puppet` row (`is_pack`).
+
+**Local co-op player 2-4.** Each such game's own co-op folder is `<profile>\squadala` (the folder of the coop.ini the
+bridge picks): coop.ini, coop-player.ini (its controller) and player-key.txt are read there, by the module and by the
+emulator code's ConfigDir (`hookshot/compat/common/fs/path_util.h` = `CoopFiles::PlayerDir()`). Before 0.14.0-rc2 the
+emulator code read the module home's coop.ini (no server line), so player 2 never joined player 1's game.
 
 **P-C, shared cache writes.** Two games can share one game folder, so cache files are written to a per-process
 stand-in and moved over; if the move is refused, that game serves its own stand-in (`hos_zs_write_shared`).

@@ -3125,6 +3125,14 @@ TEST_CASE("hookshot: patch-v4 0028 (design-longshot4-install A3 4+5): coop.ini p
         const std::string src = ReadFile(kRepo / "hookshot" / "src" / f);
         CHECK_MESSAGE(src.find("EdenPath::ConfigDir) / \"coop.ini\"") == std::string::npos, f);
     }
+    // fix-local-same-world (0.14.0-rc1, local co-op player 2 never joined): the emulator code's ConfigDir (CoopHook::Start's
+    // coop.ini, player-key.txt, gold-race) is the chosen coop.ini's folder, as is coop-player.ini (the player's pad).
+    const std::string paths = ReadFile(kRepo / "hookshot" / "compat" / "common" / "fs" / "path_util.h");
+    CHECK(paths.find(": CoopFiles::PlayerDir();") != std::string::npos);
+    CHECK(files.find("return CoopIni().parent_path();") != std::string::npos);
+    const std::string title = ReadFile(kRepo / "hookshot" / "src" / "coop_title.cpp");
+    CHECK(title.find("CoopFiles::PlayerDir() / \"coop-player.ini\"") != std::string::npos);
+    CHECK(title.find("GameDir() / \"coop-player.ini\"") == std::string::npos);
     const std::string i18n = ReadFile(kRepo / "hookshot" / "src" / "coop_i18n.cpp");
     CHECK(i18n.find("CoopGameSetting::Line(\"game_language\")") != std::string::npos);
     CHECK(i18n.find("CoopGameSetting::LineWith(line, \"menu_language\")") != std::string::npos);

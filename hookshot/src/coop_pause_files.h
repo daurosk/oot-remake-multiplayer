@@ -37,6 +37,9 @@ std::optional<std::filesystem::path> FindKit();
 // The coop.ini this game reads and writes: on v4 the bridge's choice (patches-v4 0028: the profile's
 // <profile>/squadala/coop.ini when it has one, else <version>/squadala/coop.ini), on v3 beside longshot.exe.
 std::filesystem::path CoopIni();
+// The folder of CoopIni(): this game's own co-op files (coop.ini, coop-player.ini, player-key.txt; local co-op player
+// 2-4 on Longshot 4: <profile>/squadala). hookshot/compat's ConfigDir.
+std::filesystem::path PlayerDir();
 // Longshot's bug-reports folder for this game (CoopProblemAsk::ReportsFolder: v4 <game folder>/diagnostics/bug-reports,
 // v3 beside longshot.exe).
 std::filesystem::path BugReports();

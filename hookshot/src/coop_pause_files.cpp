@@ -168,6 +168,13 @@ fs::path CoopIni() {
     return CoopRuntime::GameDir() / "coop.ini";
 }
 
+fs::path PlayerDir() {
+    // This game's own co-op folder: the chosen coop.ini's (v4 local co-op player 2-4: <profile>/squadala, where the kit
+    // writes coop.ini, coop-player.ini and player-key.txt; else the module home). The emulator code's ConfigDir
+    // (hookshot/compat path_util.h) is this folder, so CoopHook::Start reads the same coop.ini as LoadSettings above.
+    return CoopIni().parent_path();
+}
+
 fs::path BugReports() {
     return CoopProblemAsk::ReportsFolder(CoopProblemAsk::ProgramFolder(), CoopRuntime::GameDir());
 }

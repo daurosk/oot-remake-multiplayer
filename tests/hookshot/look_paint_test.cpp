@@ -9,7 +9,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <string>
 #include <vector>
 
@@ -18,6 +20,19 @@
 using namespace CoopLookPaint;
 
 namespace {
+
+// Texture bytes: the blocks one after another. The vector is sized once and filled: a loop of insert(end) on a growing
+// vector, fully unrolled over constant blocks, trips g++ 13's -Wstringop-overflow on a reallocation path that never
+// runs ("writing 16 bytes into a region of size 0", the WSL gcc job), so the tests build their textures here.
+template <class Block>
+std::vector<std::uint8_t> Join(std::initializer_list<Block> blocks) {
+    std::size_t n = 0;
+    for (const Block& b : blocks) n += b.size();
+    std::vector<std::uint8_t> out(n);
+    auto at = out.begin();
+    for (const Block& b : blocks) at = std::copy(b.begin(), b.end(), at);
+    return out;
+}
 
 std::vector<std::uint8_t> Hex(const std::string& h) {
     std::vector<std::uint8_t> out;
@@ -231,11 +246,8 @@ TEST_CASE("look paint: the Hylian frame's warm grey is painted with the frame, t
     auto rgb565 = [](int r, int g, int b) {
         return static_cast<std::uint16_t>(((r * 31 + 127) / 255) << 11 | ((g * 63 + 127) / 255) << 5 | ((b * 31 + 127) / 255));
     };
-    std::vector<std::uint8_t> tex;
-    for (const auto& b : {block(rgb565(184, 168, 136), rgb565(160, 158, 152)),   // frame: warm grey + grey
-                          block(rgb565(240, 192, 96), rgb565(200, 160, 80))}) {  // the Triforce's gold
-        tex.insert(tex.end(), b.begin(), b.end());
-    }
+    auto tex = Join({block(rgb565(184, 168, 136), rgb565(160, 158, 152)),    // frame: warm grey + grey
+                     block(rgb565(240, 192, 96), rgb565(200, 160, 80))});     // the Triforce's gold
     std::vector<std::uint8_t> out(tex.size());
     const std::size_t changed = Recolour(Format::bc1, tex, out, {{kGrey | kWarmGrey, 0x2060E0}});
     CHECK(changed == 1);
@@ -257,14 +269,11 @@ TEST_CASE("look paint: a part's region takes the encoder's pale and dark ends (r
                                         static_cast<std::uint8_t>(b), static_cast<std::uint8_t>(b >> 8), 0xe4, 0xe4, 0xe4, 0xe4};
         return out;
     };
-    std::vector<std::uint8_t> tex;
-    for (const auto& b : {block(0xa632, 0xa473),    // (165, 199, 148) green + (165, 142, 156) grey
-                          block(0xa513, 0x6b2b),    // (165, 162, 156) grey + (107, 101, 90) dark brown
-                          block(0xa632, 0xa473),    // the same pair outside the region
-                          block(0xfe6d, 0xad14),    // the Triforce's gold (247, 207, 107) + grey
-                          block(0xad14, 0x2973)}) { // grey + the face's blue (41, 44, 156)
-        tex.insert(tex.end(), b.begin(), b.end());
-    }
+    auto tex = Join({block(0xa632, 0xa473),     // (165, 199, 148) green + (165, 142, 156) grey
+                     block(0xa513, 0x6b2b),     // (165, 162, 156) grey + (107, 101, 90) dark brown
+                     block(0xa632, 0xa473),     // the same pair outside the region
+                     block(0xfe6d, 0xad14),     // the Triforce's gold (247, 207, 107) + grey
+                     block(0xad14, 0x2973)});   // grey + the face's blue (41, 44, 156)
     auto ends = [](const std::vector<std::uint8_t>& t, std::size_t k) {
         return Ends(Format::bc1, std::span<const std::uint8_t>(t.data() + 8 * k, 8));
     };
@@ -351,11 +360,8 @@ TEST_CASE("look paint: parts of one texture, each its own colour, the rest stays
     auto rgb565 = [](int r, int g, int b) {
         return static_cast<std::uint16_t>(((r * 31 + 127) / 255) << 11 | ((g * 63 + 127) / 255) << 5 | ((b * 31 + 127) / 255));
     };
-    std::vector<std::uint8_t> tex;
-    for (const auto& b : {block(rgb565(60, 70, 160), rgb565(30, 35, 80)), block(rgb565(180, 176, 170), rgb565(90, 88, 85)),
-                          block(rgb565(150, 50, 40), rgb565(80, 28, 20)), block(rgb565(110, 90, 70), rgb565(60, 50, 40))}) {
-        tex.insert(tex.end(), b.begin(), b.end());
-    }
+    auto tex = Join({block(rgb565(60, 70, 160), rgb565(30, 35, 80)), block(rgb565(180, 176, 170), rgb565(90, 88, 85)),
+                     block(rgb565(150, 50, 40), rgb565(80, 28, 20)), block(rgb565(110, 90, 70), rgb565(60, 50, 40))});
     std::vector<std::uint8_t> out(tex.size());
     const std::size_t changed = Recolour(Format::bc1, tex, out, {{kGrey, 0xE0C030}, {kBlue, 0x20A040}});
     CHECK(changed == 2);
@@ -410,14 +416,10 @@ TEST_CASE("look paint: a base given shades every texture against it, as the tuni
     auto bc3 = [](int r, int g, int b) {
         const auto c = static_cast<std::uint16_t>(((r * 31 + 127) / 255) << 11 | ((g * 63 + 127) / 255) << 5 |
                                                   ((b * 31 + 127) / 255));
-        std::vector<std::uint8_t> out;
-        for (int i = 0; i < 8; ++i) {
-            const std::uint8_t block[16] = {0xFF, 0xFF, 0, 0, 0, 0, 0, 0, static_cast<std::uint8_t>(c),
-                                            static_cast<std::uint8_t>(c >> 8), static_cast<std::uint8_t>(c),
-                                            static_cast<std::uint8_t>(c >> 8), 0, 0, 0, 0};
-            out.insert(out.end(), block, block + 16);
-        }
-        return out;
+        const std::array<std::uint8_t, 16> block{0xFF, 0xFF, 0, 0, 0, 0, 0, 0, static_cast<std::uint8_t>(c),
+                                                 static_cast<std::uint8_t>(c >> 8), static_cast<std::uint8_t>(c),
+                                                 static_cast<std::uint8_t>(c >> 8), 0, 0, 0, 0};
+        return Join({block, block, block, block, block, block, block, block});
     };
     const auto tile = bc3(76, 140, 60), dark = bc3(60, 114, 48);
     const double base = AverageLuma(Format::bc3, tile);
@@ -492,11 +494,8 @@ TEST_CASE("look paint: BC7 is Link's hair format, its end points are read (hair-
 
 TEST_CASE("look paint: hair in any colour is strong, keeps the strands and the rest of the block (hair-link)") {
     // Link's blond: two blocks of brownish-blond ends and one padding block.
-    std::vector<std::uint8_t> t;
-    for (const auto& b : {Mode6({200, 150, 50}, {100, 60, 20}), Mode6({220, 170, 70}, {150, 100, 30}),
-                          std::array<std::uint8_t, 16>{}}) {
-        t.insert(t.end(), b.begin(), b.end());
-    }
+    auto t = Join({Mode6({200, 150, 50}, {100, 60, 20}), Mode6({220, 170, 70}, {150, 100, 30}),
+                   std::array<std::uint8_t, 16>{}});
     for (const std::uint32_t colour : {0xDD4527u, 0x4F8AE1u, 0x30C040u}) {   // red, blue, green
         CAPTURE(colour);
         std::vector<std::uint8_t> o(t.size());

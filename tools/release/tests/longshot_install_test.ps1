@@ -197,6 +197,22 @@ public static class FakeLongshot {
             Console.WriteLine("{\"ok\": true}");
             return 0;
         }
+        if (what == "mod" && Array.IndexOf(args, "installed") >= 0) {
+            // (fix-native-tabs-cs: mod --profile P --output json installed: FAKE_INSTALLED is the rows Longshot gives)
+            string rows = Environment.GetEnvironmentVariable("FAKE_INSTALLED");
+            Console.WriteLine("{\"ok\": true, \"command\": \"installed\", \"result\": {\"mods\": " + (string.IsNullOrEmpty(rows) ? "[]" : rows) + "}, \"notes\": []}");
+            return 0;
+        }
+        if (what == "mod" && Array.IndexOf(args, "allow") >= 0) {
+            // (mod --profile P --output json allow ID --yes --sha256 H: FAKE_ALLOW_FAIL's id answers content_changed)
+            string aid = args[Array.IndexOf(args, "allow") + 1];
+            if (aid == Environment.GetEnvironmentVariable("FAKE_ALLOW_FAIL")) {
+                Console.WriteLine("{\"ok\": false, \"error\": {\"code\": \"content_changed\", \"text\": \"" + aid + ": its files are not the ones shown\"}}");
+                return 1;
+            }
+            Console.WriteLine("{\"ok\": true, \"command\": \"allow\", \"result\": {\"accepted\": true}}");
+            return 0;
+        }
         if (what == "mod") {
             // (mod --profile P --output json enable ID: FAKE_ENABLE_FAIL's id answers needs_trust; any other is switched
             // on in profile.json as Longshot does: an off "copied" entry turns on, a missing one is added on)
@@ -526,6 +542,43 @@ public static class FakeLongshot {
     $cl = @((Read-Text $calls) -split "`n" | Where-Object { $_ })
     Check ($n -eq 1 -and $cl.Count -eq 2 -and $cl[1] -eq "7:mod|--profile|$p4|--output|json|enable|local/OoT Character Select") "p1 space id: one argument, the other id still on, an absent folder skipped [$($cl -join ' / ')]"
     Check ((Get-SquadalaModEntry $p4 'OoT Character Select').On -and $null -eq (Get-SquadalaModEntry $p4 'coop-puppet')) 'p1: the failed id is left as it was'
+    # (g) fix-native-tabs-cs: the kit's Character Select copy brings an ExeFS patch that waits for the player's yes
+    # (Longshot 4.1, a mod without mod.toml too): accepted with Longshot's own hash before the build. A folder without
+    # exefs asks nothing (no call); one accepted already is left; a refusal is one line and the start goes on.
+    Set-P1Profile ''
+    $csKit = Join-Path $p4 'mods\OoT Character Select'
+    Remove-Item -LiteralPath $csKit -Recurse -Force -ErrorAction SilentlyContinue
+    Write-File (Join-Path $csKit 'romfs\x.txt') 'x'
+    $exeP = Join-Path $v4dir 'Longshot.exe'
+    $kitF = @('OoT Character Select', 'coop-puppet')
+    Check ((Approve-SquadalaKitModCode $exeP $p4 'c' $kitF 6>$null) -eq 0 -and -not (Test-Path -LiteralPath $calls)) 'code (g): no exefs, no call'
+    Write-File (Join-Path $csKit 'exefs\E0F3CCFAF50065AE4EA01EB5AEB13B1A45DA3348.ips') 'ips'
+    $asks = '[{"id": "local/coop-puppet", "kind": "manual", "trust": {"accepted": true, "asks": false}, "sha256": null}, {"id": "local/OoT Character Select", "kind": "files", "trust": {"accepted": false, "asks": true}, "sha256": "ab12"}]'
+    $env:FAKE_INSTALLED = $asks
+    $said = @(Approve-SquadalaKitModCode $exeP $p4 'c' $kitF 6>&1)
+    $cl = @((Read-Text $calls) -split "`n" | Where-Object { $_ })
+    Check ("$($said[-1])" -eq '1' -and $cl.Count -eq 2 -and $cl[0] -eq "6:mod|--profile|$p4|--output|json|installed" -and $cl[1] -eq "10:mod|--profile|$p4|--output|json|allow|local/OoT Character Select|--yes|--sha256|ab12") "code (g): installed, then allow with Longshot's hash [$($cl -join ' / ')]"
+    Check ((($said | ForEach-Object { "$_" }) -join "`n") -match 'OoT Character Select: its code patch accepted') 'code (g): said'
+    Remove-Item -LiteralPath $calls -Force
+    $env:FAKE_INSTALLED = $asks.Replace('"accepted": false, "asks": true', '"accepted": true, "asks": false')
+    $n = Approve-SquadalaKitModCode $exeP $p4 'c' $kitF 6>$null
+    Check ($n -eq 0 -and @((Read-Text $calls) -split "`n" | Where-Object { $_ }).Count -eq 1) 'code (g): accepted already: no allow'
+    Remove-Item -LiteralPath $calls -Force
+    $env:FAKE_INSTALLED = $asks
+    $env:FAKE_ALLOW_FAIL = 'local/OoT Character Select'
+    $said = @(Approve-SquadalaKitModCode $exeP $p4 'c' $kitF 6>&1)
+    $env:FAKE_ALLOW_FAIL = ''
+    Check ("$($said[-1])" -eq '0' -and ((($said | ForEach-Object { "$_" }) -join "`n") -match 'OoT Character Select: its code patch was not accepted \(content_changed: local/OoT Character Select: its files are not the ones shown\)\. Accept it in the Mods tab\.')) 'code (g): refused: one line, the start goes on'
+    # (the start: the kit's mods' code accepted after their switch, before the one build; here the pack's own exefs)
+    Set-P1Profile '{"id": "local/coop-puppet", "path": "mods/coop-puppet", "on": true}' -Folder
+    Write-File (Join-Path $p4 'mods\coop-puppet\exefs\x.ips') 'ips'
+    $env:FAKE_INSTALLED = '[{"id": "local/coop-puppet", "kind": "files", "trust": {"accepted": false, "asks": true}, "sha256": "cd34"}]'
+    $r = Invoke-P1Start
+    $env:FAKE_INSTALLED = ''
+    Remove-Item -LiteralPath (Join-Path $p4 'mods\coop-puppet\exefs') -Recurse -Force
+    $cl = @((Read-Text $calls) -split "`n" | Where-Object { $_ } | ForEach-Object { ((($_ -replace '^\d+:', '') -split '\|') | Where-Object { $_ -in 'installed', 'allow', 'build', 'play' }) -join '' })
+    Check ($r.Code -eq '0' -and (($cl | Where-Object { $_ }) -join ',') -eq 'installed,allow,build,play') "code (g): the start accepts before its build [$($cl -join ',')]"
+    Remove-Item -LiteralPath $csKit -Recurse -Force -ErrorAction SilentlyContinue
     # --- 17. design-v4-kit-mods P3: the randomizer on Longshot 4 (OOTRR into <home>\tools\ootrr, seeds in profile\mods) ---
     # (a stand-in ootrr.exe, compiled here: 'shuffle 1 1' ends with 0 as OOTRR's does; zipped as a release with its SHA-256)
     $oSrc = Join-Path $root 'fake-ootrr'
@@ -717,7 +770,7 @@ public static class FakeLongshot {
 } finally {
     $env:OOT_COOP_HS_CACHE = $had.V
     $env:SQUADALA_LOCALAPPDATA = $had.L; $env:SQUADALA_HOME = $had.H; $env:OOT_COOP_DESKTOP = $had.D; $env:LONGSHOT_CACHE = $had.C
-    $env:FAKE_BUILD_EXIT = ''; $env:FAKE_BUILD_MAKES = ''; $env:FAKE_ENABLE_FAIL = ''; $env:FAKE_BUILD_TABLE = ''
+    $env:FAKE_BUILD_EXIT = ''; $env:FAKE_BUILD_MAKES = ''; $env:FAKE_ENABLE_FAIL = ''; $env:FAKE_BUILD_TABLE = ''; $env:FAKE_INSTALLED = ''; $env:FAKE_ALLOW_FAIL = ''
     Start-Sleep -Milliseconds 300
     # (the fake Longshot.exe kept for P4's one-copy step below, in its folder, removed with it)
     $fakeP4Dir = Join-Path ([System.IO.Path]::GetFullPath($env:TEMP)) "oot-p4-cs-$PID\fake"

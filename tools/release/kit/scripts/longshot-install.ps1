@@ -605,6 +605,63 @@ function Enable-SquadalaMods([string]$Exe, [string]$ProfileDir, [string]$Cache, 
     return $on
 }
 
+# fix-native-tabs-cs (owner, 0.14.0-rc1 2026-12-08: an NPC pick on the Characters page said Snail's mod was needed):
+# Longshot 4.1 builds a mod's ExeFS code only once the player accepted it, a mod of the emulators' layout too (no
+# mod.toml: api loader/mod.rs plain_code_row; exefs.rs "not applied: it waits for the player to accept it"), so the code
+# patch of the Character Select copy the kit installs for the player was never in the game. The kit accepts the code of
+# ITS OWN copies ($Folders: Get-SquadalaKitModFolders, the pack's and Character Select's with the kit's stamp; a copy put
+# in by hand is the player's to accept in the Mods tab) as a launcher that asked the player itself does (modtool
+# cmd/allow.rs: `mod allow <id> --yes --sha256 <hash>`, no window, the yes bound to the code as it is now). The hash is
+# Longshot's own: `mod --profile <p> --output json installed` gives each row's "trust" ("asks") and "sha256" (state.rs:
+# a files row's code hash). Only folders with files in exefs\ are looked up; one line per id not accepted, the start goes
+# on. Run before the build, so this build has the code. Player N's profile gets player 1's trust.json (local-coop.ps1
+# Initialize-KitV4LocalProfile; a yes is bound to the copy's content, the same in player N's mirror). Returns how many.
+function Approve-SquadalaKitModCode([string]$Exe, [string]$ProfileDir, [string]$Cache, [string[]]$Folders) {
+    $asking = @(@($Folders) | Where-Object { $_ -and @(Get-ChildItem -LiteralPath (Join-Path $ProfileDir "mods\$_\exefs") -File -ErrorAction SilentlyContinue).Count })
+    if (-not $asking.Count) { return 0 }
+    $r = Invoke-SquadalaModTool $Exe @('mod', '--profile', $ProfileDir, '--output', 'json', 'installed') $Cache
+    $rows = $null
+    foreach ($l in @("$($r.Out)" -split "`n")) {
+        $t = $l.Trim()
+        if (-not $t.StartsWith('{')) { continue }
+        try { $j = $t | ConvertFrom-Json } catch { continue }
+        if ($j.result -and $null -ne $j.result.mods) { $rows = @($j.result.mods) }
+    }
+    if ($r.Code -ne 0 -or $null -eq $rows) {
+        Write-Host "  The code patches of the kit's mods could not be checked (Longshot.exe mod installed: exit $($r.Code)); if the Mods tab says one waits, accept it there." -ForegroundColor Yellow
+        return 0
+    }
+    $done = 0
+    foreach ($f in $asking) {
+        $id = Get-KitModId (Join-Path $ProfileDir 'mods') $f
+        $row = @($rows | Where-Object { $_ -and "$($_.id)" -ceq $id }) | Select-Object -First 1
+        if (-not $row -or -not $row.trust -or $row.trust.asks -ne $true) { continue }
+        $name = if ($f -eq 'coop-puppet') { 'co-op pack' } else { $f }
+        $sha = "$($row.sha256)"
+        if (-not $sha) {
+            Write-Host "  ${name}: its code patch waits to be accepted and Longshot gave no hash of it: accept it in the Mods tab." -ForegroundColor Yellow
+            continue
+        }
+        $a = Invoke-SquadalaModTool $Exe @('mod', '--profile', $ProfileDir, '--output', 'json', 'allow', $id, '--yes', '--sha256', $sha) $Cache
+        if ($a.Code -eq 0) {
+            Write-Host "  ${name}: its code patch accepted (the kit installed it), so it is in this build" -ForegroundColor Green
+            $done++
+            continue
+        }
+        $code = ''; $text = ''
+        foreach ($l in @("$($a.Out)" -split "`n")) {
+            $t = $l.Trim()
+            if (-not $t.StartsWith('{')) { continue }
+            try { $j = $t | ConvertFrom-Json } catch { continue }
+            if ($j.error) { $code = "$($j.error.code)"; $text = "$($j.error.text)" }
+        }
+        if (-not $code) { $code = "exit $($a.Code)" }
+        if (-not $text) { $text = (("$($a.Err)" -split "`n" | Where-Object { $_.Trim() } | Select-Object -Last 1) -as [string]).Trim() }
+        Write-Host "  ${name}: its code patch was not accepted (${code}: ${text}). Accept it in the Mods tab." -ForegroundColor Yellow
+    }
+    return $done
+}
+
 # Character Select on Longshot 4 (design-v4-kit-mods P4): the 0.13 start's own step (kit-paths.ps1
 # Invoke-KitCharacterSelectStep: asked once, the Characters page for every kit, the NPC characters on the player's yes,
 # out after "Uninstall Character Select.bat", one copy) on the profile's mods folder, before the pack and the build so his
@@ -843,6 +900,8 @@ function Invoke-SquadalaV4Start([string]$Kit, $Source, [switch]$Repair, [switch]
     # switched in by the make's start above is in place now; one being made goes in after the build, below)
     $kitMods = Get-SquadalaKitModFolders $sq $profileDir $Kit
     [void](Enable-SquadalaMods $exe $profileDir $cache $kitMods $modsFailed)
+    # (fix-native-tabs-cs: the code patches of the kit's own mods accepted before the build reads the trust)
+    [void](Approve-SquadalaKitModCode $exe $profileDir $cache $kitMods)
     # (design-v4-dlss P2: an upscaler the player's own Longshot builds with is asked once; a yes goes on THIS build as
     # the builder's own --upscaler <whole list> --accept-licenses <vendor>, which writes it into the profile)
     # (not on -Restart, the game's menu restart: its console may take no answer while the game is closed, so a question
@@ -864,6 +923,7 @@ function Invoke-SquadalaV4Start([string]$Kit, $Source, [switch]$Repair, [switch]
     # same rule runs again; when it switched a mod on, the game is built again with it, at most two builds a start)
     if ($code -eq 0 -and (Enable-SquadalaMods $exe $profileDir $cache $kitMods $modsFailed) -gt 0) {
         Write-Host '  Putting the co-op pack into the game: Longshot builds once more (seconds to a few minutes; its window shows the progress).'
+        [void](Approve-SquadalaKitModCode $exe $profileDir $cache $kitMods)   # (a mod switched in after the first build: its code too)
         $code = Invoke-SquadalaBuilder $exe @('build', '--profile', $profileDir, '--game', $game, '--output', 'user') $cache 'Building with the co-op pack'
     }
     Complete-SquadalaCharacterSelect $Kit $csMods $code

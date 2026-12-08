@@ -3945,5 +3945,119 @@ class ProfileOrderTest(unittest.TestCase):
             mt.main([])
 
 
+@unittest.skipIf(zstandard is None, "needs zstandard")
+class ProfileGameNupTest(unittest.TestCase):
+    """fix-native-tabs-cs (owner, 0.14.0-rc1): on Longshot 4 the game is the profile's .nup (profile.json "game") and
+    the pack is <profile>/mods/coop-puppet. The module's start merge ran without the game's files and took the pack for
+    a plain mod, so Character Select's menu archives won whole: co-op's - menu tabs gone, its pages black."""
+
+    CS = "OoT Character Select"
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="merge_tables_nup_")
+        self.home = os.path.join(self.dir, "Squadala")
+        self.profile = os.path.join(self.home, "profile")
+        self.mods = os.path.join(self.profile, "mods")
+        self.pack = os.path.join(self.mods, "coop-puppet")
+        self.cs = os.path.join(self.mods, self.CS)
+        self.game = {"A.msbt": b"game A", "Hdr.msbt": b"game header", "X.msbt": b"game X"}
+        self.nup = os.path.join(self.dir, "OoT.nup")
+        self.write_nup({MALS: MergeMembersTest.archive(self.game)})
+        MergeMembersTest.put(os.path.join(self.pack, "romfs", *MALS.split("/")), MergeMembersTest.archive(
+            dict(self.game, **{"A.msbt": b"pack A", "Coop.msbt": b"pack only"})))
+        MergeMembersTest.put(os.path.join(self.pack, "coop_puppet.json"), b'{"pause_menu": ["%s"]}' % MALS.encode())
+        MergeMembersTest.put(os.path.join(self.cs, "romfs", *MALS.split("/")), MergeMembersTest.archive(
+            dict(self.game, **{"Hdr.msbt": b"his header", "Char.msbt": b"his only"})))
+        self.write_profile(self.nup)
+
+    def tearDown(self):
+        mt._profile["dir"] = None
+        mt._profile["store"] = set()
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def write_nup(self, files):
+        from puppet_pack import nup
+        nup.write_nup(self.nup, [(0x0100000000010000, 0, nup.KIND_BASE,
+                                  {k: (v, nup.CODEC_RAW) for k, v in files.items()})])
+
+    def write_profile(self, game):
+        import json
+        with open(os.path.join(self.profile, mt.PROFILE_LIST), "w", encoding="utf-8", newline="\n") as f:
+            json.dump({"v": 1, "name": "Squadala", "game": game, "mods_recorded": 1,
+                       "mods": [{"id": "local/coop-puppet", "path": "mods/coop-puppet", "on": True},
+                                {"id": "local/" + self.CS, "path": "mods/" + self.CS, "on": True}]}, f)
+
+    def run_main(self, *more):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            mt.main(["--profile", self.profile, "--in-game", *more])
+        return out.getvalue()
+
+    def served(self):
+        raw = read(os.path.join(self.cs, "romfs", *MALS.split("/")))
+        return sarc.read(zstandard.ZstdDecompressor().decompressobj().decompress(raw))
+
+    def test_the_profile_s_nup_is_the_game_s_romfs(self):
+        said = self.run_main()
+        got = self.served()
+        self.assertEqual(got["A.msbt"], b"pack A")         # (the pack's change, told from the game's in the .nup)
+        self.assertEqual(got["Coop.msbt"], b"pack only")
+        self.assertEqual(got["Char.msbt"], b"his only")
+        self.assertEqual(got["Hdr.msbt"], b"his header")
+        self.assertIn("Game files: 1 of the game's files taken out of OoT.nup", said)
+        self.assertIn("merged in the puppet pack's members", said)   # (mods/coop-puppet is the pack on v4)
+        self.assertNotIn("without the game's own copy", said)
+        copies = os.listdir(os.path.join(self.home, mt.GAME_FILES_DIR))
+        self.assertEqual(len(copies), 1)                  # (beside the profiles: one copy for every player's profile)
+        # The next start: the copy kept, nothing taken out again.
+        self.assertNotIn("Game files:", self.run_main())
+        # A new .nup (another size): taken out again, the old copy gone.
+        self.write_nup({MALS: MergeMembersTest.archive(dict(self.game, **{"X.msbt": b"game X, update 2"}))})
+        self.assertIn("Game files: 1 of the game's files taken out", self.run_main())
+        self.assertEqual(len(os.listdir(os.path.join(self.home, mt.GAME_FILES_DIR))), 1)
+        self.assertNotEqual(os.listdir(os.path.join(self.home, mt.GAME_FILES_DIR)), copies)
+
+    def test_a_given_romfs_folder_stays_and_a_given_nup_is_read(self):
+        folder = os.path.join(self.dir, "romfs")
+        MergeMembersTest.put(os.path.join(folder, *MALS.split("/")), MergeMembersTest.archive(self.game))
+        said = self.run_main("--romfs", folder)
+        self.assertNotIn("Game files:", said)
+        self.assertEqual(self.served()["A.msbt"], b"pack A")
+        mt._profile["dir"] = None
+        self.assertEqual(mt.game_romfs(folder, self.home), folder)
+        self.assertTrue(mt.game_romfs(self.nup, self.home, say=lambda line: None).endswith(os.path.join("coop-game-files",
+                        os.listdir(os.path.join(self.home, mt.GAME_FILES_DIR))[0], "romfs")))
+
+    def test_a_game_that_cannot_be_read_merges_as_before_and_says_so(self):
+        with open(self.nup, "wb") as f:
+            f.write(b"not a nup")
+        said = self.run_main()
+        self.assertIn("Game files: ", said)
+        self.assertIn("merged without the game's own files", said)
+        self.assertIn("without the game's own copy (--romfs)", said)   # (the steps say what they skipped)
+        self.write_profile("")
+        self.assertNotIn("Game files:", self.run_main())
+
+    def test_the_pack_is_mods_coop_puppet_with_a_profile_only(self):
+        mt._profile["dir"] = self.profile
+        self.assertTrue(mt.is_pack("coop-puppet"))
+        self.assertFalse(mt.is_pack(PACK))
+        self.assertEqual(mt.pack_dir(), "coop-puppet")
+        mt._profile["dir"] = None
+        self.assertTrue(mt.is_pack(PACK))
+        self.assertTrue(mt.is_pack(PACK.replace("/", "\\").upper()))
+        self.assertFalse(mt.is_pack("coop-puppet"))
+
+    def test_the_mark_names_the_v4_pack_s_table(self):
+        # (the module's MergedByKit reads <winner>/coop-merged.txt: on v4 write_mark looked for the pack's table under
+        # contents/... and wrote none, so the puppets' check found no kit merge)
+        table = rstb.Rstb(by_crc={1: 5}).dumps()
+        for d in (self.pack, self.cs):
+            MergeMembersTest.put(os.path.join(d, "romfs", "System", "Resource", NAME), table)
+        mt._profile["dir"] = self.profile
+        self.assertIsNotNone(mt.write_mark(self.mods, self.cs, NAME))
+        self.assertIn("pack ", read(os.path.join(self.cs, mt.MARK)).decode())
+
+
 if __name__ == "__main__":
     unittest.main()

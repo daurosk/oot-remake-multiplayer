@@ -265,6 +265,70 @@ squadala_run() {
     return "$code"
 }
 
+# squadala_approve_kit_code PROGRAM PROFILE CACHE (fix-native-tabs-cs, owner 0.14.0-rc1: "Make sure it handles it for
+# people who download our kit so they don't have to do that"): Longshot 4.1 builds a mod's ExeFS code only once the
+# player accepted it, a mod of the emulators' layout too ("not applied: it waits for the player to accept it"), so a
+# Character Select copy the kit put in had no code in the game and its NPC picks said Snail's mod was missing. The kit
+# accepts the code of ITS OWN copies (mods/coop-puppet and a folder with the kit's coop-charsel.txt; a copy put in by
+# hand is the player's to accept in the Mods tab) as longshot-install.ps1 Approve-SquadalaKitModCode does: `mod installed`
+# gives each row's trust.asks and its code hash (sha256), `mod allow ID --yes --sha256 HASH` keeps that yes (no window,
+# bound to the code as it is now). Before the build, so this build has the code. Never stops the start.
+squadala_approve_kit_code() {
+    local program=$1 profile=$2 cache=$3 d f py out pick id sha folders=() code
+    for d in "$profile"/mods/*/; do
+        d=${d%/}; f=${d##*/}
+        [[ $f == coop-puppet || -f $d/coop-charsel.txt ]] || continue
+        compgen -G "$d/exefs/*" >/dev/null || continue
+        folders+=("$f")
+    done
+    ((${#folders[@]})) || return 0
+    py=$(command -v python3 || command -v python || true)
+    if [[ -z $py ]]; then
+        say "  The code patches of the kit's mods were not checked (no python3 on this PC); if the Mods tab says one waits, accept it there."
+        return 0
+    fi
+    out=$( (cd "${program%/*}" && LONGSHOT_CACHE=$cache "$program" mod --profile "$profile" --output json installed) </dev/null 2>/dev/null 9>&-) || out=
+    pick=$(printf '%s' "$out" | "$py" -I -B -c '
+import json, sys
+rows = None
+for line in sys.stdin.read().splitlines():
+    line = line.strip()
+    if line.startswith("{"):
+        try:
+            j = json.loads(line)
+        except ValueError:
+            continue
+        mods = (j.get("result") or {}).get("mods") if isinstance(j, dict) else None
+        if isinstance(mods, list):
+            rows = mods
+if rows is None:
+    sys.exit(3)
+for f in sys.argv[1:]:
+    for r in rows:
+        if isinstance(r, dict) and (r.get("id") == "local/" + f or r.get("path") == "mods/" + f):
+            if (r.get("trust") or {}).get("asks") is True:
+                print("%s\t%s\t%s" % (f, r.get("id"), r.get("sha256") or ""))
+            break
+' "${folders[@]}") || {
+        say "  The code patches of the kit's mods could not be checked (Squadala's program gave no list of mods); if the Mods tab says one waits, accept it there."
+        return 0
+    }
+    while IFS=$'\t' read -r f id sha; do
+        [[ -n $f ]] || continue
+        sha=${sha%$'\r'}
+        [[ $f == coop-puppet ]] && f='co-op pack'
+        if [[ -z $sha ]]; then
+            say "  $f: its code patch waits to be accepted and Longshot gave no hash of it: accept it in the Mods tab."
+            continue
+        fi
+        code=0
+        (cd "${program%/*}" && LONGSHOT_CACHE=$cache exec "$program" mod --profile "$profile" --output json allow "$id" --yes --sha256 "$sha") </dev/null >/dev/null 2>&1 9>&- || code=$?
+        if ((code == 0)); then say "  $f: its code patch accepted (the kit installed it), so it is in this build"
+        else say "  $f: its code patch was not accepted (exit $code). Accept it in the Mods tab."; fi
+    done <<<"$pick"
+    return 0
+}
+
 # squadala_install KIT [--game FILE] [--repair]: find, say, install, build. Leaves SQUADALA_PROGRAM, SQUADALA_PROFILE
 # and SQUADALA_CACHE for the start. Fails (said) when the game is not ready.
 squadala_install() {
@@ -392,6 +456,7 @@ squadala_install() {
 
     squadala_build_words "$built" "$cache"
     export OOT_COOP_KIT=$kit/data
+    squadala_approve_kit_code "$SQUADALA_PROGRAM" "$profile" "$cache"   # (the kit's own mods' code in this build)
     code=0
     squadala_run "$SQUADALA_PROGRAM" "$cache" Building build --profile "$profile" --game "$game" --output user || code=$?
     if ((code == 123)); then say 'Squadala is already running (or building in another window).'; return 1; fi

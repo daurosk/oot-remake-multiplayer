@@ -61,6 +61,10 @@ printf '%s | cache=%s\n' "$*" "${LONGSHOT_CACHE-}" >>"$dir/calls.txt"
 case $1 in
     info) [[ -n ${FAKE_FAIL_INFO-} ]] && exit 3; printf '{\n  "build": {\n    "folder": "%s/builds/sq"\n  },\n  "platform": "linux-x64"\n}\n' "$dir" ;;
     build) [[ -f $dir/fail-build ]] && exit 7; mkdir -p "$dir/builds/sq/logs" ;;
+    mod) case " $* " in
+            *" installed "*) printf '{"ok": true, "command": "installed", "result": {"mods": %s}}\n' "${FAKE_INSTALLED:-[]}" ;;
+            *" allow "*) [[ " $* " == *" ${FAKE_ALLOW_FAIL:-none} "* ]] && exit 1; printf '{"ok": true, "result": {"accepted": true}}\n' ;;
+         esac ;;
 esac
 exit 0
 STUB
@@ -157,6 +161,30 @@ mv "$game.gone" "$game"
 mkdir -p "$tmp/pg" && printf '{\n  "v": 1,\n  "mods": [{"id": "x"}]\n}\n' >"$tmp/pg/profile.json"
 squadala_set_profile_game "$tmp/pg" '/a "b"/g.nup'
 check 'set game: put first when the profile had none, every other byte kept' eq "$(cat "$tmp/pg/profile.json")" "$(printf '{"game": "/a \\"b\\"/g.nup", \n  "v": 1,\n  "mods": [{"id": "x"}]\n}')"
+
+# --- fix-native-tabs-cs: the kit's own Character Select copy's ExeFS code accepted before the build (no trust window);
+# a copy put in by hand (no coop-charsel.txt) is the player's; one accepted already is left ---
+cs="$sq/profile/mods/OoT Character Select"
+mkdir -p "$cs/exefs" "$sq/profile/mods/hand/exefs"
+echo ips >"$cs/exefs/E0F3.ips"; echo ips >"$sq/profile/mods/hand/exefs/a.ips"
+echo 'v0.2.2' >"$cs/coop-charsel.txt"
+export FAKE_INSTALLED='[{"id": "local/OoT Character Select", "kind": "files", "path": "mods/OoT Character Select", "trust": {"accepted": false, "asks": true}, "sha256": "ab12"}, {"id": "local/hand", "kind": "files", "path": "mods/hand", "trust": {"accepted": false, "asks": true}, "sha256": "cd34"}]'
+: >"$ver/calls.txt"
+out=$(inst); code=$?
+seq=$(cut -d'|' -f1 "$ver/calls.txt" | grep -E '^(mod |build )' | tr '\n' '#')
+check 'code: installed, the kit copy allowed with its hash, then the build' has "$seq" "mod --profile $sq/profile --output json installed #mod --profile $sq/profile --output json allow local/OoT Character Select --yes --sha256 ab12 #build --profile"
+((code == 0)) || printf '%s\n' "$out"
+check 'code: said' has "$out" 'OoT Character Select: its code patch accepted (the kit installed it)'
+check 'code: a copy put in by hand is not allowed by the kit' bash -c '! grep -q "allow local/hand" "$1"' _ "$ver/calls.txt"
+export FAKE_INSTALLED='[{"id": "local/OoT Character Select", "kind": "files", "path": "mods/OoT Character Select", "trust": {"accepted": true, "asks": false}, "sha256": "ab12"}]'
+: >"$ver/calls.txt"; out=$(inst)
+check 'code: accepted already: no allow' bash -c '! grep -q " allow " "$1" && grep -q " installed" "$1"' _ "$ver/calls.txt"
+export FAKE_INSTALLED='[{"id": "local/OoT Character Select", "kind": "files", "path": "mods/OoT Character Select", "trust": {"accepted": false, "asks": true}, "sha256": "ab12"}]'
+out=$(FAKE_ALLOW_FAIL=ab12 inst); code=$?
+check 'code: refused: one line, the start goes on' bash -c '[[ $1 == 0 && $2 == *"OoT Character Select: its code patch was not accepted (exit 1). Accept it in the Mods tab."* ]]' _ "$code" "$out"
+rm -rf "$cs/exefs"; : >"$ver/calls.txt"; out=$(inst)
+check 'code: no exefs, no call' bash -c '! grep -q "^mod " "$1"' _ "$ver/calls.txt"
+rm -rf "$cs" "$sq/profile/mods/hand"; unset FAKE_INSTALLED
 
 # --- The kit's own zstd ----------------------------------------------------------------------------------------------
 printf '#!/bin/sh\n' >"$kit/scripts/zstd"

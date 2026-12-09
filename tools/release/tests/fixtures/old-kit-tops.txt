@@ -1,0 +1,556 @@
+# Old kit tops, per tag v0.10.1..v0.13.7 (fixture for tools/release/tests/kit_layout_test.ps1).
+# Built by phase K1 from each tag's Windows kit builder (make_kit.ps1 up to v0.11.2, make_kit_hookshot.ps1 from v0.11.3):
+# $KitTop, the foreach copy lists, every Join-Path $kit '<name>' and the top doc copies. A folder ends in \.
+# [runtime] = top items any tag's kit scripts (tools/release/kit/scripts/*.ps1) make (design N2: grep Join-Path $kit '),
+# plus the updater's own player paths (Test-KitPlayerPath, $Previous, $StayFile, $InProgress, debug-log.txt).
+[v0.10.1]
+Build-Hookshot-Coop.bat
+check-hosting.cmd
+collect-logs.cmd
+coop-options.ini
+emulator\
+hookshot\
+Host-Hookshot.bat
+Host.bat
+Join-Hookshot.bat
+Join.bat
+KNOWN-ISSUES.md
+LICENSE.txt
+licenses\
+logs\
+make-puppet-pack.cmd
+MANIFEST.txt
+PLAY-LAN.md
+PLAY-ONLINE.md
+Play-OoT-Coop.bat
+play.cmd
+python\
+scripts\
+server\
+SETUP.md
+SOURCE.txt
+start-join.cmd
+start-relay.cmd
+start-server.cmd
+TESTING.md
+THIRD_PARTY_NOTICES.md
+tools\
+Update.bat
+VERSION.txt
+[v0.11.0]
+Build-Hookshot-Coop.bat
+check-hosting.cmd
+collect-logs.cmd
+coop-options.ini
+emulator\
+hookshot\
+Host-Hookshot.bat
+Host.bat
+Join-Hookshot.bat
+Join.bat
+KNOWN-ISSUES.md
+LICENSE.txt
+licenses\
+logs\
+make-puppet-pack.cmd
+MANIFEST.txt
+PLAY-LAN.md
+PLAY-ONLINE.md
+Play-OoT-Coop.bat
+play.cmd
+python\
+scripts\
+server\
+SETUP.md
+SOURCE.txt
+start-join.cmd
+start-relay.cmd
+start-server.cmd
+TESTING.md
+THIRD_PARTY_NOTICES.md
+tools\
+Update.bat
+VERSION.txt
+[v0.11.1]
+Build-Hookshot-Coop.bat
+check-hosting.cmd
+collect-logs.cmd
+coop-options.ini
+emulator\
+hookshot\
+Host-Hookshot.bat
+Host.bat
+Join-Hookshot.bat
+Join.bat
+KNOWN-ISSUES.md
+LICENSE.txt
+licenses\
+logs\
+make-puppet-pack.cmd
+MANIFEST.txt
+PLAY-LAN.md
+PLAY-ONLINE.md
+Play-OoT-Coop.bat
+play.cmd
+python\
+scripts\
+server\
+SETUP.md
+SOURCE.txt
+start-join.cmd
+start-relay.cmd
+start-server.cmd
+TESTING.md
+THIRD_PARTY_NOTICES.md
+tools\
+Update.bat
+VERSION.txt
+[v0.11.2]
+Build-Hookshot-Coop.bat
+check-hosting.cmd
+collect-logs.cmd
+coop-options.ini
+emulator\
+hookshot\
+Host-Hookshot.bat
+Host.bat
+Join-Hookshot.bat
+Join.bat
+KNOWN-ISSUES.md
+LICENSE.txt
+licenses\
+logs\
+make-puppet-pack.cmd
+MANIFEST.txt
+PLAY-LAN.md
+PLAY-ONLINE.md
+Play-OoT-Coop.bat
+play.cmd
+python\
+scripts\
+server\
+SETUP.md
+SOURCE.txt
+start-join.cmd
+start-relay.cmd
+start-server.cmd
+TESTING.md
+THIRD_PARTY_NOTICES.md
+tools\
+Update.bat
+VERSION.txt
+[v0.11.3]
+coop-options.ini
+docs\
+hookshot\
+licenses\
+logs\
+make-puppet-pack.cmd
+MANIFEST.txt
+README.txt
+Revert.bat
+scripts\
+server\
+Start OoT Co-op.bat
+Start Squadala.bat
+start-server.cmd
+tools\
+Update.bat
+VERSION.txt
+[v0.11.4]
+coop-options.ini
+docs\
+hookshot\
+licenses\
+logs\
+make-puppet-pack.cmd
+MANIFEST.txt
+nucleus\
+README.txt
+Revert.bat
+scripts\
+server\
+Start Squadala.bat
+start-server.cmd
+tools\
+Update.bat
+VERSION.txt
+[v0.11.5]
+coop-options.ini
+docs\
+hookshot\
+licenses\
+logs\
+make-puppet-pack.cmd
+MANIFEST.txt
+nucleus\
+README.txt
+Revert.bat
+scripts\
+server\
+Start Squadala.bat
+start-server.cmd
+tools\
+Update.bat
+VERSION.txt
+[v0.11.6]
+coop-options.ini
+docs\
+hookshot\
+licenses\
+logs\
+make-puppet-pack.cmd
+MANIFEST.txt
+nucleus\
+NVIDIA DLSS.bat
+README.txt
+Revert.bat
+scripts\
+server\
+Start Squadala.bat
+start-server.cmd
+tools\
+Update.bat
+VERSION.txt
+[v0.11.7]
+coop-options.ini
+docs\
+hookshot\
+licenses\
+logs\
+make-puppet-pack.cmd
+MANIFEST.txt
+nucleus\
+NVIDIA DLSS.bat
+README.txt
+Revert.bat
+scripts\
+server\
+Start Squadala.bat
+start-server.cmd
+tools\
+Update.bat
+VERSION.txt
+[v0.11.8]
+coop-options.ini
+docs\
+hookshot\
+licenses\
+logs\
+make-puppet-pack.cmd
+MANIFEST.txt
+nucleus\
+NVIDIA DLSS.bat
+README.txt
+Revert.bat
+scripts\
+server\
+Start Squadala.bat
+start-server.cmd
+tools\
+Update.bat
+VERSION.txt
+[v0.11.9]
+coop-options.ini
+docs\
+hookshot\
+licenses\
+logs\
+make-puppet-pack.cmd
+MANIFEST.txt
+nucleus\
+NVIDIA DLSS.bat
+README.txt
+Revert.bat
+scripts\
+server\
+Start Squadala.bat
+start-server.cmd
+tools\
+Update.bat
+VERSION.txt
+[v0.11.10]
+coop-options.ini
+docs\
+hookshot\
+licenses\
+logs\
+make-puppet-pack.cmd
+MANIFEST.txt
+nucleus\
+NVIDIA DLSS.bat
+README.txt
+Revert.bat
+scripts\
+server\
+Start Squadala.bat
+start-server.cmd
+tools\
+Update.bat
+VERSION.txt
+[v0.11.11]
+coop-options.ini
+docs\
+hookshot\
+licenses\
+logs\
+make-puppet-pack.cmd
+MANIFEST.txt
+nucleus\
+NVIDIA DLSS.bat
+README.txt
+Revert.bat
+scripts\
+server\
+Start Squadala.bat
+start-server.cmd
+tools\
+Update.bat
+VERSION.txt
+[v0.11.12]
+coop-options.ini
+docs\
+hookshot\
+licenses\
+logs\
+make-puppet-pack.cmd
+MANIFEST.txt
+nucleus\
+NVIDIA DLSS.bat
+README.txt
+Revert.bat
+scripts\
+server\
+Start Squadala.bat
+start-server.cmd
+Update.bat
+VERSION.txt
+[v0.12.0]
+AMD FSR 4.bat
+coop-options.ini
+docs\
+hookshot\
+Intel XeSS.bat
+licenses\
+logs\
+make-puppet-pack.cmd
+MANIFEST.txt
+nucleus\
+NVIDIA DLSS.bat
+README.txt
+Reinstall Character Select.bat
+Revert.bat
+scripts\
+server\
+Start Squadala.bat
+start-server.cmd
+Uninstall Character Select.bat
+Update.bat
+VERSION.txt
+[v0.13.0]
+AMD FSR 4.bat
+coop-options.ini
+docs\
+hookshot\
+Intel XeSS.bat
+licenses\
+logs\
+make-puppet-pack.cmd
+MANIFEST.txt
+nucleus\
+NVIDIA DLSS.bat
+README.txt
+Reinstall Character Select.bat
+Revert.bat
+scripts\
+server\
+Start Squadala Local Co-op.bat
+Start Squadala.bat
+start-server.cmd
+Uninstall Character Select.bat
+Update.bat
+VERSION.txt
+[v0.13.1]
+AMD FSR 4.bat
+coop-options.ini
+docs\
+hookshot\
+Intel XeSS.bat
+licenses\
+logs\
+make-puppet-pack.cmd
+MANIFEST.txt
+nucleus\
+NVIDIA DLSS.bat
+README.txt
+Reinstall Character Select.bat
+Revert.bat
+scripts\
+server\
+Start Squadala Local Co-op.bat
+Start Squadala.bat
+start-server.cmd
+Uninstall Character Select.bat
+Update.bat
+VERSION.txt
+[v0.13.2]
+AMD FSR 4.bat
+coop-options.ini
+docs\
+hookshot\
+Intel XeSS.bat
+licenses\
+logs\
+make-puppet-pack.cmd
+MANIFEST.txt
+nucleus\
+NVIDIA DLSS.bat
+README.txt
+Reinstall Character Select.bat
+Revert.bat
+scripts\
+server\
+Start Squadala Local Co-op.bat
+Start Squadala.bat
+start-server.cmd
+Uninstall Character Select.bat
+Update.bat
+VERSION.txt
+[v0.13.3]
+AMD FSR 4.bat
+coop-options.ini
+docs\
+hookshot\
+Intel XeSS.bat
+licenses\
+logs\
+make-puppet-pack.cmd
+MANIFEST.txt
+nucleus\
+NVIDIA DLSS.bat
+README.txt
+Reinstall Character Select.bat
+Revert.bat
+scripts\
+server\
+Start Squadala Local Co-op.bat
+Start Squadala.bat
+start-server.cmd
+Uninstall Character Select.bat
+Update.bat
+VERSION.txt
+[v0.13.4]
+AMD FSR 4.bat
+coop-options.ini
+docs\
+hookshot\
+Intel XeSS.bat
+licenses\
+logs\
+make-puppet-pack.cmd
+MANIFEST.txt
+nucleus\
+NVIDIA DLSS.bat
+README.txt
+Reinstall Character Select.bat
+Revert.bat
+scripts\
+server\
+Start Squadala Local Co-op.bat
+Start Squadala.bat
+start-server.cmd
+Uninstall Character Select.bat
+Update.bat
+VERSION.txt
+[v0.13.5]
+AMD FSR 4.bat
+coop-options.ini
+docs\
+hookshot\
+Intel XeSS.bat
+licenses\
+logs\
+make-puppet-pack.cmd
+MANIFEST.txt
+nucleus\
+NVIDIA DLSS.bat
+README.txt
+Reinstall Character Select.bat
+Revert.bat
+scripts\
+server\
+Start Squadala Local Co-op.bat
+Start Squadala.bat
+start-server.cmd
+Uninstall Character Select.bat
+Update.bat
+VERSION.txt
+[v0.13.6]
+AMD FSR 4.bat
+coop-options.ini
+docs\
+hookshot\
+Intel XeSS.bat
+licenses\
+logs\
+make-puppet-pack.cmd
+MANIFEST.txt
+nucleus\
+NVIDIA DLSS.bat
+README.txt
+Reinstall Character Select.bat
+Revert.bat
+scripts\
+server\
+Start Squadala Local Co-op.bat
+Start Squadala.bat
+start-server.cmd
+Uninstall Character Select.bat
+Update.bat
+VERSION.txt
+[v0.13.7]
+AMD FSR 4.bat
+coop-options.ini
+docs\
+hookshot\
+Intel XeSS.bat
+licenses\
+logs\
+make-puppet-pack.cmd
+MANIFEST.txt
+nucleus\
+NVIDIA DLSS.bat
+README.txt
+Reinstall Character Select.bat
+Revert.bat
+scripts\
+server\
+Start Squadala Local Co-op.bat
+Start Squadala.bat
+start-server.cmd
+Uninstall Character Select.bat
+Update.bat
+VERSION.txt
+[runtime]
+backup-*\
+coop-options.ini
+debug-log.txt
+emulator\
+hookshot\
+logs\
+MANIFEST.txt
+nucleus\
+Play-OoT-Coop.bat
+previous\
+python\
+relay-join.txt
+scripts\
+server\
+Start OoT Co-op.bat
+Start Squadala.bat
+start-join.cmd
+start-server.cmd
+stay-on-version.txt
+tools\
+update-in-progress.txt
+VERSION.txt

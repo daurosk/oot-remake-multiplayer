@@ -241,7 +241,7 @@ try {
     $order = Get-KitInstallOrder @('VERSION.txt', 'Host.bat', 'MANIFEST.txt', 'emulator\lichii.exe', 'scripts\play.ps1')
     Check ($order[-1] -eq 'VERSION.txt') 'VERSION.txt is written last'
     Check ($order[-2] -eq 'MANIFEST.txt') 'MANIFEST.txt just before it'
-    Check ($order.Count -eq 5 -and $order[0] -eq 'Host.bat') 'the rest keep their order'
+    Check ($order.Count -eq 5 -and $order[0] -eq 'emulator\lichii.exe' -and $order[1] -eq 'scripts\play.ps1' -and $order[2] -eq 'Host.bat') 'the rest: files in folders first, then the top launchers (stop-safe order, design-kit-cleanup R2 item 2)'
     foreach ($p in 'tools\gone.txt', 'emulator\old.dll', 'a/b.txt') { Check (Test-KitRelativePath $p) "a plain kit path: $p" }
     foreach ($p in '..\outside.txt', 'tools\..\..\x', 'C:\Windows\x', '\\server\share\x', '\root.txt', 'tools\.\x', 'a\\b', '') {
         Check (-not (Test-KitRelativePath $p)) "not a plain kit path: '$p'"
@@ -393,6 +393,13 @@ try {
     Check (($out -join ' ') -match 'new version is out: v0\.1\.0-beta3') '-Check names the new version'
     $out = & $ps -NoProfile -ExecutionPolicy Bypass -File $updater -Kit $kit -Check -Api (Join-Path $tmp 'missing.json') 2>&1
     Check ($LASTEXITCODE -eq 0 -and ($out -join ' ') -match 'Could not check') '-Check says when the list cannot be read'
+    # A dated test kit (VERSION.txt with no release tag) is told nothing: no notice from -Check, no 'newer' from -Status.
+    $dkit = Join-Path $tmp 'kit-dated'; New-OldKit $dkit
+    Write-File "$dkit\VERSION.txt" "kit: oot-coop-20261109-1805`r`nbuilt: x`r`n"
+    $out = & $ps -NoProfile -ExecutionPolicy Bypass -File $updater -Kit $dkit -Check -Api $good 2>&1
+    Check ($LASTEXITCODE -eq 0 -and -not (($out -join ' ') -match 'new version')) 'a dated test kit: -Check says no new version'
+    $out = & $ps -NoProfile -ExecutionPolicy Bypass -File $updater -Kit $dkit -Status -Api $good 2>&1
+    Check (($out -join ' ').Trim() -eq 'current') 'a dated test kit: -Status says current, not newer'
 
     # A file that cannot be replaced: everything is put back.
     $kit = Join-Path $tmp 'kit3'; New-OldKit $kit
@@ -985,6 +992,24 @@ try {
     $ek = Join-Path $tmp 'repair-emu'
     New-Item -ItemType Directory -Force -Path "$ek\emulator" | Out-Null
     Check ((Invoke-KitGameRepair $ek) -eq 0) 'repair: a kit with no Longshot game has nothing to repair'
+    # Longshot 4 kits (design-longshot4-install I4): no 0.13 game repair on them; their game change is the program's.
+    $v4a = Join-Path $tmp 'v4-kit-a'
+    Copy-Item -LiteralPath $gk -Destination $v4a -Recurse
+    Remove-Item -LiteralPath "$v4a\repaired.txt" -ErrorAction SilentlyContinue
+    Write-File "$v4a\longshot4\squadala-program.json" '{"made_for":"v4.0.0","bases":[]}'
+    Write-File "$v4a\longshot4\Longshot.exe" 'program 1'
+    Write-File "$v4a\scripts\longshot-install.ps1" '# install'
+    Check ((Test-KitV4Kit $v4a) -and -not (Test-KitV4Kit $gk)) 'v4 kit: longshot4\squadala-program.json marks it'
+    Check ((Invoke-KitGameRepair $v4a) -eq 0 -and -not (Test-Path "$v4a\repaired.txt")) 'repair: a Longshot 4 kit never runs the 0.13 hookshot-build.ps1 -Repair'
+    $v4b = Join-Path $tmp 'v4-kit-b'
+    Copy-Item -LiteralPath $v4a -Destination $v4b -Recurse
+    Remove-Item -LiteralPath "$v4b\hookshot\PIN" -ErrorAction SilentlyContinue
+    Check ((Test-KitNewKit $v4b) -eq '' -and (Test-KitFolder $v4b)) 'v4 kit: installable and a kit without hookshot\PIN (phase I6)'
+    Check ((Get-KitGameChange $v4a $v4b) -eq 'same') 'game change: v4 -> v4, same program -> same (co-op files only)'
+    Write-File "$v4b\longshot4\Longshot.exe" 'program 2'
+    Check ((Get-KitGameChange $v4a $v4b) -eq 'program') 'game change: v4 -> v4, another program -> program'
+    Check ((Get-KitGameChange $gk $v4b) -eq 'longshot4') 'game change: a 0.13 kit -> a v4 kit -> longshot4'
+    Check ((Get-KitGameChangeText 'longshot4' 'v0.14.0') -match 'Longshot 4' -and (Get-KitGameChangeText 'program' 'v0.14.1') -match '3 minutes') 'game change texts for v4'
     # Whole Update.bat runs: the kit is the newest already -> still repaired; -Check, -Status and -Launch never repair.
     Write-File "$gk\scripts\hookshot-build.ps1" $stub
     $out = & $ps -NoProfile -ExecutionPolicy Bypass -File $updater -Kit $gk -Yes -Api $l2 2>&1

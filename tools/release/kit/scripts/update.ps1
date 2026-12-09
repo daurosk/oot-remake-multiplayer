@@ -31,8 +31,9 @@
 # What it does: reads the kit's version from VERSION.txt, asks GitHub for the releases of
 # daurosk/oot-remake-multiplayer (test builds count, drafts never) and takes the newest. If that
 # is newer, it downloads the release's zip, checks it against the SHA-256 published beside it
-# (Squadala-<version>-windows.zip.sha256; oot-coop-<version>-windows.zip.sha256 up to v0.11.2, oot-coop-<version>.zip.sha256
-# before v0.11.0), unpacks it to a temp folder and copies the kit's own files
+# (Squadala-<version>-windows.sha256 from 0.14.0, so the updaters of 0.11.3-0.13.7 never take a kit they cannot install;
+# Squadala-<version>-windows.zip.sha256 up to 0.13.8; oot-coop-<version>-windows.zip.sha256 up to v0.11.2,
+# oot-coop-<version>.zip.sha256 before v0.11.0), unpacks it to a temp folder and copies the kit's own files
 # over this kit. Every file it replaces is first copied to backup-<old version>\; if anything
 # fails, those are put back and the new files removed. VERSION.txt is written last, and
 # update-in-progress.txt marks an update that has started: an update that was stopped half way
@@ -87,6 +88,63 @@ $KeepPrevious = 2
 $UpdaterFiles = @('scripts\update.ps1', 'Update.bat', 'Revert.bat')
 $KitPage = ''
 
+# --- The kit's layout -------------------------------------------------------------------
+# From 0.14.0 a kit folder ("top") holds Start Squadala.bat, Start Squadala Local Co-op.bat, collect-logs.cmd, Tools\
+# (Update.bat, Revert.bat ...) and "Squadala files\" ("home": the kit's data root, what the whole kit folder held before:
+# scripts\, VERSION.txt, MANIFEST.txt, coop-options.ini, logs\, previous\, backup-*\ ...; design-kit-cleanup). An older
+# kit has all of it at the top (top = home). Here kit files are named top-relative (a clean MANIFEST.txt names them so
+# too); VERSION.txt, MANIFEST.txt and the player's items are in home; update-in-progress.txt is at the top. Going to a
+# clean kit, the new kit's scripts\kit-layout.ps1 tidies an old top into the clean one; going back to an old-layout
+# version, this kit's runs it backwards (Invoke-KitSwitch).
+$KitHomeName = 'Squadala files'
+$KitToolsName = 'Tools'
+$KitLayoutJournalName = 'layout-move.txt'
+
+# The kit folder for a folder a kit file runs from: the top, Tools\ or home of a clean kit, or an old kit itself (also
+# from its own tools\ folder). The same as kit-layout.ps1's (this file runs alone from a temp file; update_test.ps1
+# checks the two match), so Update.bat is one file: at the top of any kit or in Tools\, -Kit "%~dp0." finds the kit.
+function Resolve-KitTop([string]$Dir) {
+    $d = [System.IO.Path]::GetFullPath($Dir).TrimEnd('\')
+    if (Test-Path -LiteralPath (Join-Path $d "$KitHomeName\scripts\start.ps1")) { return $d }
+    $parent = Split-Path -Parent $d
+    $leaf = Split-Path -Leaf $d
+    if ($parent -and $leaf -ieq $KitToolsName -and (Test-Path -LiteralPath (Join-Path $parent $KitHomeName) -PathType Container)) { return $parent }
+    if ($parent -and $leaf -ieq $KitHomeName -and (Test-Path -LiteralPath (Join-Path $d 'scripts\start.ps1')) -and
+        (Test-Path -LiteralPath (Join-Path $parent $KitToolsName) -PathType Container)) { return $parent }
+    # (an old kit's own tools folder, the same name as Tools: the release Update.bat dropped in there finds its kit)
+    if ($parent -and $leaf -ieq $KitToolsName -and (Test-Path -LiteralPath (Join-Path $parent 'scripts\start.ps1') -PathType Leaf)) { return $parent }
+    return $d
+}
+
+# The kit folder this run is about: -Kit (Update.bat gives its own folder: the top, Tools\, or an old kit), else the kit
+# of this scripts\ folder.
+function Get-KitRunTop {
+    $d = if ($Kit) { $Kit } else { Split-Path -Parent $PSScriptRoot }
+    try { return (Resolve-KitTop $d) } catch { return $d }
+}
+
+# Home of a kit folder, an unpacked release or a kept version: "Squadala files\" when it holds the kit's scripts or its
+# VERSION.txt, else the folder itself (an old layout).
+function Get-KitHomeDir([string]$Top) {
+    $h = Join-Path $Top $KitHomeName
+    foreach ($f in 'VERSION.txt', 'scripts\start.ps1') { if (Test-Path -LiteralPath (Join-Path $h $f) -PathType Leaf) { return $h } }
+    return $Top
+}
+
+function Test-KitClean([string]$Top) { return (Get-KitHomeDir $Top) -ne $Top }
+
+# A path inside home ('coop-options.ini'), top-relative for that kit.
+function Get-KitHomeRel([string]$Top, [string]$Rel) {
+    if (Test-KitClean $Top) { return (Join-Path $KitHomeName $Rel) }
+    return $Rel
+}
+
+# The updater's own files (not replaced when going back) where a kit of that layout has them.
+function Get-KitUpdaterFiles([bool]$Clean) {
+    if ($Clean) { return [string[]]@("$KitHomeName\scripts\update.ps1", "$KitToolsName\Update.bat", "$KitToolsName\Revert.bat") }
+    return [string[]]$UpdaterFiles
+}
+
 # --- Versions ---------------------------------------------------------------------------
 
 # 'v0.1.0-beta2' -> @{ Core = 0,1,0; Pre = 'beta2' }; $null when it is not a version.
@@ -138,27 +196,58 @@ function Compare-KitVersion([string]$A, [string]$B) {
 
 # The release this kit was made from, from the first line of VERSION.txt
 # ("kit: Squadala-v0.11.3 (release v0.11.3)", "kit: oot-coop-..." up to v0.11.2); '' for a kit that is no release.
+# (a clean kit's VERSION.txt is in its home, an old kit's at its top; a kit half way to the clean layout has the old one
+# at the top until the new one is written)
 function Get-KitVersion([string]$KitDir) {
-    $file = Join-Path $KitDir 'VERSION.txt'
-    if (-not (Test-Path -LiteralPath $file)) { return '' }
-    foreach ($line in [System.IO.File]::ReadAllLines($file)) {
-        if ($line -match '\(release ([^)]+)\)') { return $Matches[1] }
-        if ($line -match '^kit: (?:Squadala|oot-coop)-(v\d[^ ]*)') { return $Matches[1] }
+    foreach ($d in (Join-Path $KitDir $KitHomeName), $KitDir) {
+        $file = Join-Path $d 'VERSION.txt'
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { continue }
+        foreach ($line in [System.IO.File]::ReadAllLines($file)) {
+            if ($line -match '\(release ([^)]+)\)') { return $Matches[1] }
+            if ($line -match '^kit: (?:Squadala|oot-coop)-(v\d[^ ]*)') { return $Matches[1] }
+        }
+        return ''
     }
     return ''
 }
 
 # True when an update of this kit started and did not finish.
+# (at the top; an older updater of an old kit wrote it there too, which is the same place)
+function Get-KitMarkerFile([string]$KitDir) {
+    foreach ($d in $KitDir, (Join-Path $KitDir $KitHomeName)) {
+        $f = Join-Path $d $InProgress
+        if (Test-Path -LiteralPath $f -PathType Leaf) { return $f }
+    }
+    return ''
+}
+
 function Test-KitUnfinished([string]$KitDir) {
-    return Test-Path -LiteralPath (Join-Path $KitDir $InProgress)
+    return [bool](Get-KitMarkerFile $KitDir)
+}
+
+# The marker: at the top, true at every step of an update (R2 item 2): a launcher and an Update.bat exist all the way.
+function Write-KitMarker([string]$KitDir, [string]$From, [string]$To, [bool]$Back) {
+    $fromText = if ($From) { "from $From " } else { '' }
+    $text = if ($Back) { "This kit was going back $($fromText)to $To (Revert.bat or Update.bat -Version). Run Revert.bat (in this folder or in Tools) again to finish it." }
+            else { "Update.bat was updating this kit $($fromText)to $To. Run Start Squadala.bat or Update.bat (in this folder or in Tools) again to finish it." }
+    [System.IO.File]::WriteAllText((Join-Path $KitDir $InProgress), $text + "`r`n")
+}
+
+# A stopped going back (Write-KitMarker -Back): @{ From; To }, else $null.
+function Get-KitMarkerBack([string]$KitDir) {
+    $file = Get-KitMarkerFile $KitDir
+    if (-not $file) { return $null }
+    $text = [System.IO.File]::ReadAllText($file)
+    if ($text -notmatch '^This kit was going back (?:from (\S+) )?to (v\d[0-9A-Za-z.-]*) \(' -or -not (ConvertTo-KitVersion $Matches[2])) { return $null }
+    return @{ From = $(if ($Matches[1] -and (ConvertTo-KitVersion $Matches[1])) { $Matches[1] } else { '' }); To = $Matches[2] }
 }
 
 # The version a stopped update started from, from update-in-progress.txt ("... this kit from
 # v0.1.0-beta4.1 to ..."); '' when there is no marker or it does not say (older updaters).
 # VERSION.txt may already be the new one then, so the backup is named after this one.
 function Get-KitUnfinishedFrom([string]$KitDir) {
-    $file = Join-Path $KitDir $InProgress
-    if (-not (Test-Path -LiteralPath $file)) { return '' }
+    $file = Get-KitMarkerFile $KitDir
+    if (-not $file) { return '' }
     $text = [System.IO.File]::ReadAllText($file)
     if ($text -match '\bfrom (v\d[0-9A-Za-z.-]*) to ' -and (ConvertTo-KitVersion $Matches[1])) { return $Matches[1] }
     return ''
@@ -166,6 +255,7 @@ function Get-KitUnfinishedFrom([string]$KitDir) {
 
 # Shader caches an earlier update moved into a backup-*\ folder of the kit (full paths).
 function Get-KitBackedUpShaders([string]$KitDir) {
+    $KitDir = Get-KitHomeDir $KitDir
     return @(Get-ChildItem -LiteralPath $KitDir -Directory -Filter 'backup-*' -Force -ErrorAction SilentlyContinue |
         ForEach-Object { Join-Path $_.FullName $ShaderCache } | Where-Object { Test-Path -LiteralPath $_ -PathType Container })
 }
@@ -213,10 +303,15 @@ function Read-KitReleaseList([string]$Source) {
 # oot-coop-<tag>-windows.zip from v0.11.0 to v0.11.2, else oot-coop-<tag>.zip (every release before, and the same
 # file again in later ones, for the older kits: up to v0.10.1 their updater knows only that name, and from v0.11.3
 # it is the one the v0.11.0 to v0.11.2 updaters find). @(zip asset, sha256 asset) or $null.
+# The checksum is <zip>.sha256, or Squadala-<tag>-windows.sha256 from 0.14.0 on (design-kit-cleanup Q1: the updaters of
+# 0.11.3-0.13.7 pick a release only by <zip>.sha256 and cannot install a clean kit, so they never see 0.14.0 and take the
+# 0.13.8 bridge instead; every updater from 0.13.8 takes both names).
 function Get-KitReleaseZip($Release, [string]$Tag) {
     foreach ($n in "Squadala-$Tag-windows.zip", "oot-coop-$Tag-windows.zip", "oot-coop-$Tag.zip") {
         $zip = @($Release.assets) | Where-Object { $_.name -eq $n } | Select-Object -First 1
-        $sum = @($Release.assets) | Where-Object { $_.name -eq "$n.sha256" } | Select-Object -First 1
+        $sums = @("$n.sha256")
+        if ($n -like 'Squadala-*-windows.zip') { $sums += "Squadala-$Tag-windows.sha256" }
+        $sum = @($Release.assets) | Where-Object { $sums -contains $_.name } | Select-Object -First 1
         if ($zip -and $sum) { return @($zip, $sum) }
     }
     return $null
@@ -266,9 +361,13 @@ function Read-KitSha256([string]$File) {
 # --- What belongs to the player ---------------------------------------------------------
 
 # True for a kit-relative path the updater never writes or removes.
+# A clean kit's paths are the same inside "Squadala files\" (top-relative, as its MANIFEST.txt names them); the tidy-up's
+# journal and leftovers\ (kit-layout.ps1) and the marker are never the kit's either.
 function Test-KitPlayerPath([string]$Rel) {
     $p = $Rel.Replace('/', '\').TrimStart('\')
+    if ($p.StartsWith("$KitHomeName\", [StringComparison]::OrdinalIgnoreCase)) { $p = $p.Substring($KitHomeName.Length + 1) }
     if ($p -ieq 'coop-options.ini') { return $true }            # merged, never replaced
+    if ($p -ieq $KitLayoutJournalName -or $p.StartsWith('leftovers\', [StringComparison]::OrdinalIgnoreCase) -or $p -ieq $InProgress) { return $true }
     foreach ($dir in 'emulator\user\', 'logs\') {
         if ($p.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase)) { return $true }
     }
@@ -293,13 +392,30 @@ function Get-KitFiles([string]$Dir) {
     return @(Get-ChildItem -LiteralPath $Dir -Recurse -File -Force | ForEach-Object { $_.FullName.Substring($root.Length) })
 }
 
-# The order files are written in: VERSION.txt and MANIFEST.txt last, so a kit whose update
-# stopped half way never says it is the new version.
+# VERSION.txt or MANIFEST.txt of the kit (at the top of an old one, in home of a clean one).
+function Test-KitInstallLast([string]$Rel) {
+    $p = $Rel.TrimStart('\')
+    if ($p.StartsWith("$KitHomeName\", [StringComparison]::OrdinalIgnoreCase)) { $p = $p.Substring($KitHomeName.Length + 1) }
+    return $p -in 'MANIFEST.txt', 'VERSION.txt'
+}
+
+# 0: a file inside a folder (home, or scripts\ ... of an old kit), 1: Tools\ of a clean kit, 2: a file at the top (the
+# launchers). $Clean: the files are a clean kit's (an old kit's tools\ is a folder like any other).
+function Get-KitInstallGroup([string]$Rel, [bool]$Clean) {
+    if ($Clean -and $Rel.StartsWith("$KitToolsName\", [StringComparison]::OrdinalIgnoreCase)) { return 1 }
+    if ($Rel.Contains('\')) { return 0 }
+    return 2
+}
+
+# The order files are written in (stop-safe, design-kit-cleanup R2 item 2): the files inside folders (home), Tools\,
+# the top files (the launchers), then MANIFEST.txt and VERSION.txt last, so a kit whose update stopped half way never
+# says it is the new version, and a launcher is written after the scripts it calls.
 function Get-KitInstallOrder([string[]]$Files) {
-    $last = @('MANIFEST.txt', 'VERSION.txt')
-    $first = @($Files | Where-Object { $last -notcontains $_ })
-    $end = @($last | Where-Object { $Files -contains $_ })
-    return [string[]](@($first) + @($end))
+    $clean = [bool]@($Files | Where-Object { $_.StartsWith("$KitHomeName\", [StringComparison]::OrdinalIgnoreCase) }).Count
+    $out = New-Object System.Collections.Generic.List[string]
+    foreach ($g in 0, 1, 2) { foreach ($f in $Files) { if (-not (Test-KitInstallLast $f) -and (Get-KitInstallGroup $f $clean) -eq $g) { $out.Add($f) } } }
+    foreach ($n in 'MANIFEST.txt', 'VERSION.txt') { foreach ($f in $Files) { if ((Test-KitInstallLast $f) -and (Split-Path -Leaf $f) -ieq $n) { $out.Add($f) } } }
+    return [string[]]$out.ToArray()
 }
 
 # The key names a coop-options.ini mentions, set or behind a '#' ('name =' or 'name='):
@@ -317,7 +433,7 @@ function Get-KitOptionNames([string[]]$Lines) {
 # coop-options.ini's auto_update: 'ask' (the default, also for a value it does not know),
 # 'yes' or 'no'.
 function Get-KitAutoUpdate([string]$KitDir) {
-    $file = Join-Path $KitDir 'coop-options.ini'
+    $file = Join-Path (Get-KitHomeDir $KitDir) 'coop-options.ini'
     if (Test-Path -LiteralPath $file) {
         foreach ($line in [System.IO.File]::ReadAllLines($file)) {
             if ($line -match '^\s*auto_update\s*=\s*(ask|yes|no)\s*$') { return $Matches[1].ToLowerInvariant() }
@@ -380,7 +496,7 @@ function Merge-KitOptions([string[]]$Mine, [string[]]$New, [string]$Version) {
 # and its Merge-KitOptions used, so keys and rules this older updater does not know still
 # reach the player's file. When it has none or fails: this one's.
 function Merge-KitOptionsWith([string]$NewKit, [string[]]$Mine, [string[]]$New, [string]$Version) {
-    $newer = Join-Path $NewKit 'scripts\update.ps1'
+    $newer = Join-Path (Get-KitHomeDir $NewKit) 'scripts\update.ps1'
     if ($NewKit -and (Test-Path -LiteralPath $newer)) {
         try {
             $r = & {
@@ -404,6 +520,7 @@ $OptionsDefault = 'scripts\coop-options.default.ini'
 # True when it changed the file. Never throws.
 function Update-KitOptions([string]$KitDir) {
     try {
+        $KitDir = Get-KitHomeDir $KitDir
         $tmpl = Join-Path $KitDir $OptionsDefault
         $mine = Join-Path $KitDir 'coop-options.ini'
         if (-not (Test-Path -LiteralPath $tmpl)) { return $false }
@@ -425,6 +542,7 @@ function Update-KitOptions([string]$KitDir) {
 
 # coop-options.ini's verify_signature: 'no' skips the signature check, anything else is 'auto'.
 function Get-KitVerifySignature([string]$KitDir) {
+    $KitDir = Get-KitHomeDir $KitDir
     $file = Join-Path $KitDir 'coop-options.ini'
     if (Test-Path -LiteralPath $file) {
         foreach ($line in [System.IO.File]::ReadAllLines($file)) {
@@ -441,7 +559,7 @@ function Get-KitVerifySignature([string]$KitDir) {
 # check. A kit from before the verifier has none: the SHA-256 is then the only check.
 function Test-KitSignature([string]$KitDir, [string]$Zip) {
     if ((Get-KitVerifySignature $KitDir) -eq 'no') { Write-Host 'Signature check skipped (verify_signature = no).'; return 'none' }
-    $verifier = Join-Path $KitDir 'scripts\verify_kit.ps1'
+    $verifier = Join-Path (Get-KitHomeDir $KitDir) 'scripts\verify_kit.ps1'
     if (-not (Test-Path -LiteralPath $verifier -PathType Leaf)) { return 'none' }
     # gh that is not logged in fails every check: that is "could not check", not a bad file.
     $gh = Get-Command gh -ErrorAction SilentlyContinue
@@ -532,7 +650,7 @@ function Update-KitStartLinks([string]$KitDir) {
     $startName = Split-Path -Leaf $start
     $root = [System.IO.Path]::GetFullPath($KitDir).TrimEnd('\')
     $old = Join-Path $root 'Start OoT Co-op.bat'
-    $manifest = Join-Path $root 'MANIFEST.txt'
+    $manifest = Join-Path (Get-KitHomeDir $root) 'MANIFEST.txt'
     $retire = ($startName -eq 'Start Squadala.bat') -and (Test-Path -LiteralPath $old) -and (Test-Path -LiteralPath $manifest) -and
         -not [bool](@([System.IO.File]::ReadAllLines($manifest)) | Where-Object { $_.Trim() -ieq 'Start OoT Co-op.bat' })
     $lines = @()
@@ -598,18 +716,40 @@ function Update-KitStartLinks([string]$KitDir) {
     return $lines
 }
 
-# A co-op kit folder: an emulator kit (emulator\) or a Hookshot-only kit (make_kit_hookshot.ps1: hookshot\PIN and its launcher).
+# A Squadala kit on Longshot 4 (0.14.0 on, design-longshot4-install): it carries Squadala's program and what it is made
+# from (longshot4\squadala-program.json, make_kit_hookshot.ps1 -Longshot4Program) or the release's download list
+# (scripts\squadala-builders.json, -Builders). Its game is the Longshot 4 install in the player's Squadala home, never
+# a game of the kit's own (hookshot\PIN goes with phase I6).
+function Test-KitV4Kit([string]$Dir) {
+    $Dir = Get-KitHomeDir $Dir
+    foreach ($f in 'longshot4\squadala-program.json', 'scripts\squadala-builders.json') {
+        if (Test-Path -LiteralPath (Join-Path $Dir $f) -PathType Leaf) { return $true }
+    }
+    return $false
+}
+
+# A co-op kit folder: an emulator kit (emulator\), a Hookshot-only kit (make_kit_hookshot.ps1: hookshot\PIN and its
+# launcher) or a Longshot 4 kit (Test-KitV4Kit and its launcher).
+# (a clean kit: those in its home, the launcher at its top)
 function Test-KitFolder([string]$Dir) {
-    if (Test-Path -LiteralPath (Join-Path $Dir 'emulator')) { return $true }
-    return (Test-Path -LiteralPath (Join-Path $Dir 'hookshot\PIN')) -and [bool](Get-KitStartFile $Dir)
+    $h = Get-KitHomeDir $Dir
+    if (Test-Path -LiteralPath (Join-Path $h 'emulator')) { return $true }
+    return ((Test-Path -LiteralPath (Join-Path $h 'hookshot\PIN')) -or (Test-KitV4Kit $h)) -and [bool](Get-KitStartFile $Dir)
 }
 
 # Why an unpacked release must not be installed, or ''. An emulator kit: its emulator (Test-KitEmulator).
-# A Hookshot-only kit: the co-op module, the Hookshot pin, the launcher and its script.
+# A Hookshot-only kit: the co-op module (the kit's copy; the start puts it in the module home, <version>\squadala\ on
+# Longshot 4), the Hookshot pin (a Longshot 4 kit: what its program is made from instead), the launcher and its script.
+# A clean kit (its files in "Squadala files\"): also its scripts\kit-layout.ps1, which tidies an old top into it.
 function Test-KitNewKit([string]$Dir) {
-    if (Test-Path -LiteralPath (Join-Path $Dir 'emulator')) { return (Test-KitEmulator (Join-Path $Dir 'emulator\lichii.exe')) }
-    foreach ($f in 'hookshot\hookshot_coop.dll', 'hookshot\PIN', 'scripts\start.ps1') {
-        if (-not (Test-Path -LiteralPath (Join-Path $Dir $f))) { return "it has no $f" }
+    $h = Get-KitHomeDir $Dir
+    if (Test-Path -LiteralPath (Join-Path $h 'emulator')) { return (Test-KitEmulator (Join-Path $h 'emulator\lichii.exe')) }
+    $need = @('hookshot\hookshot_coop.dll', 'scripts\start.ps1')
+    if (-not (Test-KitV4Kit $h)) { $need += 'hookshot\PIN' }
+    elseif (-not (Test-Path -LiteralPath (Join-Path $h 'scripts\longshot-install.ps1'))) { $need += 'scripts\longshot-install.ps1' }
+    if ($h -ne $Dir) { $need += 'scripts\kit-layout.ps1' }
+    foreach ($f in $need) {
+        if (-not (Test-Path -LiteralPath (Join-Path $h $f))) { return "it has no $f" }
     }
     if (-not (Get-KitStartFile $Dir)) { return 'it has no Start Squadala.bat' }
     return ''
@@ -623,9 +763,10 @@ function Complete-KitHookshotOnly([string]$KitDir, [bool]$HadEmulator) {
     if (-not $start) { return @() }
     $startName = Split-Path -Leaf $start
     $lines = @(Update-KitStartLinks $KitDir)
-    if ($HadEmulator -and -not (Test-Path -LiteralPath (Join-Path $KitDir 'emulator\lichii.exe'))) {
+    $h = Get-KitHomeDir $KitDir
+    if ($HadEmulator -and -not (Test-Path -LiteralPath (Join-Path $h 'emulator\lichii.exe'))) {
         $lines += 'This version is Longshot only (no emulator): the emulator and its .bat files were removed (they are in the backup folder).'
-        if (Test-Path -LiteralPath (Join-Path $KitDir 'emulator\user')) {
+        if (Test-Path -LiteralPath (Join-Path $h 'emulator\user')) {
             $lines += 'Your emulator files (emulator\user: its saves, keys and settings) were kept; delete that folder when you no longer need them.'
         }
         $lines += "From now on start the game with ""$startName""."
@@ -660,9 +801,9 @@ function Get-KitUnpackedRoot([string]$Dir) {
     return $Dir
 }
 
-# Copies the new kit's own files over KitDir. Every file replaced or removed goes to
-# Backup first; on failure everything is put back. With MoveShaders the shader cache is moved
-# to Backup before anything else (and back on failure). Returns the number of files written.
+# Copies the new kit's own files over the kit folder $KitDir, top-relative (a clean kit's are in "Squadala files\" and
+# Tools\). Every file replaced or removed goes to Backup first; on failure everything is put back. With MoveShaders the
+# shader cache is moved to Backup before anything else (and back on failure). Returns the number of files written.
 # Copy-Item, tried again for about 3 s when the file is held: an antivirus or the search indexer opens a file it has
 # just seen being written (the kit's own exe a moment ago) for a short scan, and one write in that moment failed the
 # whole update (launch_test's update checks, on a PC's first run). A file held for longer (a running emulator) still fails.
@@ -674,19 +815,96 @@ function Copy-KitFile([string]$From, [string]$To) {
     }
 }
 
-# $Leave: kit-relative files left as they are (neither written nor removed); $NoOptions: coop-options.ini is not merged
-# (going back: the player's file keeps its newer keys, an older kit ignores them).
+# Runs $Do (the tidy-up, or it backwards) with this run's log (Start-KitUpdateLog: hookshot\logs\start-log.txt, held
+# open by the transcript) closed when it is inside the kit folder: Windows cannot move a folder holding an open file, so
+# the move of hookshot\ between the top and home failed and every old -> clean update was rolled back. The log goes on
+# where its folder is afterwards (home or the top; OOT_COOP_START_LOG follows it for the start that runs next).
+function Invoke-KitLogAside([string]$KitDir, [scriptblock]$Do) {
+    $rel = ''
+    if ($script:KitUpdateLog) {
+        $top = [System.IO.Path]::GetFullPath($KitDir).TrimEnd('\') + '\'
+        $full = [System.IO.Path]::GetFullPath($script:KitUpdateLog)
+        if ($full.StartsWith($top, [StringComparison]::OrdinalIgnoreCase)) {
+            try { Stop-Transcript -ErrorAction Stop | Out-Null; $rel = $full.Substring($top.Length) } catch { }
+        }
+    }
+    try { & $Do } finally {
+        if ($rel) {
+            $sub = if ($rel.StartsWith("$KitHomeName\", [StringComparison]::OrdinalIgnoreCase)) { $rel.Substring($KitHomeName.Length + 1) } else { $rel }
+            $to = ''
+            foreach ($c in (Join-Path $KitDir "$KitHomeName\$sub"), (Join-Path $KitDir $sub)) {
+                if (Test-Path -LiteralPath (Split-Path -Parent $c) -PathType Container) { $to = $c; break }
+            }
+            $script:KitUpdateLog = ''
+            if ($to) {
+                try {
+                    Start-Transcript -LiteralPath $to -Append -Force -ErrorAction Stop | Out-Null
+                    $script:KitUpdateLog = $to
+                    if ($env:OOT_COOP_START_LOG) { $env:OOT_COOP_START_LOG = $to }
+                } catch { }
+            }
+        }
+    }
+}
+
+# A file at the top (a launcher): written beside it and renamed over it, so the name always exists (a stop never leaves
+# half a "Start Squadala.bat").
+function Copy-KitFileAside([string]$From, [string]$To) {
+    $tmp = "$To.new"
+    Copy-KitFile $From $tmp
+    for ($try = 1; ; $try++) {
+        try {
+            if (Test-Path -LiteralPath $To -PathType Leaf) {
+                try { [System.IO.File]::Replace($tmp, $To, [NullString]::Value) } catch [System.PlatformNotSupportedException] { Move-Item -LiteralPath $tmp -Destination $To -Force -ErrorAction Stop }
+            } else { Move-Item -LiteralPath $tmp -Destination $To -Force -ErrorAction Stop }
+            return
+        } catch { if ($try -ge 12) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue; throw } }
+        Start-Sleep -Milliseconds 250
+    }
+}
+
+# Tests only (update_test.ps1): OOT_COOP_UPDATE_KILL=<step> ends this process at that step, as a closed window or a power
+# cut would (no catch, no finally): home, tools, copies, top, layout:<n> (after n moves of the tidy-up), moved, gone, last.
+function Stop-KitForTest([string]$At) {
+    if ($env:OOT_COOP_UPDATE_KILL -and $env:OOT_COOP_UPDATE_KILL -eq $At) { [Environment]::Exit(9) }
+}
+
+# The stop-safe order (design-kit-cleanup R2 item 2), for every update: (1) the files inside folders (home), (2) Tools\,
+# (3) the top files (Copy-KitFileAside), (4)+(5) with $Layout (a clean new kit, its kit-layout.ps1 loaded by the caller)
+# the old top's own launchers kept first (Save-KitLayoutLaunchers, before (3)), then the old top tidied: the player's
+# items into home, the old version's own files to home\previous\<old>\, Update.bat and Revert.bat last
+# (Invoke-KitLayoutMove); then the files the new kit no longer has (its Update.bat and Revert.bat last), (6) MANIFEST.txt
+# and VERSION.txt, (7) the marker removed. The marker (top) says at every step how to finish it, and it is true: an
+# Update.bat (the old one at the top until (5), Tools\ from (2)) and a launcher exist all the way. A failure puts back
+# the tidy-up of this run (its journal sections, newest first), then the files.
+# $Leave: top-relative files left as they are (neither written nor removed); $NoOptions: coop-options.ini is not merged
+# (going back: the player's file keeps its newer keys, an older kit ignores them); $Back: the marker says going back.
 function Install-KitFiles([string]$NewKit, [string]$KitDir, [string]$Backup, [string]$Version, [bool]$MoveShaders = $false, [string]$From = '',
-                          [string[]]$Leave = @(), [bool]$NoOptions = $false) {
+                          [string[]]$Leave = @(), [bool]$NoOptions = $false, [bool]$Layout = $false, [bool]$Back = $false) {
     $NewKit = [System.IO.Path]::GetFullPath($NewKit).TrimEnd('\')
+    $KitDir = [System.IO.Path]::GetFullPath($KitDir).TrimEnd('\')
+    # A tidy-up stopped half way (the window closed during an update to a clean kit) is finished first, before anything
+    # is written: its next moves expect the folder as it left it (an old tools\ renamed aside for Tools\: writing Tools\
+    # first made a second folder and the resumed move stopped on it), and every path below is then where it stays. It
+    # only goes forward, as the start's own resume does.
+    if ($Layout) {
+        $j0 = Read-KitLayoutJournal $KitDir
+        if ($j0 -and -not $j0.Done -and -not $j0.UndoNew) { Invoke-KitLogAside $KitDir { $n0 = 0; Complete-KitLayoutSection $KitDir $j0 ([ref]$n0) } }
+    }
+    $newClean = Test-KitClean $NewKit
+    # Where a player's item is now: going to a clean kit ($Layout) it is at the top until the tidy-up moves it, also when
+    # a stopped update already wrote home's new scripts (Get-KitHomeDir then says home: the player's coop-options.ini
+    # was missed there, the default one written, and the tidy-up kept that one and put the player's in leftovers\).
+    $atHome = Get-KitHomeDir $KitDir
+    $playerDir = { param([string]$Rel) if ($Layout -and (Test-Path -LiteralPath (Join-Path $KitDir $Rel))) { $KitDir } else { $atHome } }
     $left = @{}
     foreach ($k in $Leave) { if (Test-Path -LiteralPath (Join-Path $KitDir $k) -PathType Leaf) { $left[$k.ToLowerInvariant()] = $true } }
     $newFiles = Get-KitInstallOrder @(Get-KitFiles $NewKit | Where-Object { -not (Test-KitPlayerPath $_) -and -not $left.ContainsKey($_.ToLowerInvariant()) })
-    # Files of the old kit that the new one no longer has: only those the old kit's
-    # MANIFEST.txt lists (a kit before this updater has none, so nothing is removed), and
-    # only plain files inside the kit.
+    # Files of the old kit that the new one no longer has: only those the old kit's MANIFEST.txt lists (a kit before
+    # this updater has none, so nothing is removed), and only plain files inside the kit. Going to a clean kit only a
+    # clean MANIFEST.txt (home) counts: an old top's own files are moved by the tidy-up (to home\previous\<old>\).
     $gone = @()
-    $manifest = Join-Path $KitDir 'MANIFEST.txt'
+    $manifest = if ($newClean) { Join-Path $KitDir "$KitHomeName\MANIFEST.txt" } else { Join-Path $KitDir 'MANIFEST.txt' }
     if (Test-Path -LiteralPath $manifest) {
         $keep = @{}
         foreach ($f in $newFiles) { $keep[$f.ToLowerInvariant()] = $true }
@@ -694,28 +912,38 @@ function Install-KitFiles([string]$NewKit, [string]$KitDir, [string]$Backup, [st
             $_ -and -not $_.StartsWith('#') -and (Test-KitRelativePath $_) -and -not (Test-KitPlayerPath $_) -and
             -not $keep.ContainsKey($_.ToLowerInvariant()) -and -not $left.ContainsKey($_.ToLowerInvariant()) -and (Test-Path -LiteralPath (Join-Path $KitDir $_) -PathType Leaf)
         })
+        # (Update.bat and Revert.bat last: an Update.bat exists at every step)
+        $gone = @($gone | Where-Object { (Split-Path -Leaf $_) -notin 'Update.bat', 'Revert.bat' }) + @($gone | Where-Object { (Split-Path -Leaf $_) -in 'Update.bat', 'Revert.bat' })
     }
     # A changed puppet pack tool means the pack should be made again (make-puppet-pack.cmd).
     $script:PackToolChanged = $false
     foreach ($rel in $newFiles) {
-        if (-not $rel.StartsWith('tools\puppet_pack\', [StringComparison]::OrdinalIgnoreCase)) { continue }
-        $old = Join-Path $KitDir $rel
+        $sub = if ($rel.StartsWith("$KitHomeName\", [StringComparison]::OrdinalIgnoreCase)) { $rel.Substring($KitHomeName.Length + 1) } else { $rel }
+        if (-not $sub.StartsWith('tools\puppet_pack\', [StringComparison]::OrdinalIgnoreCase)) { continue }
+        $old = Join-Path (& $playerDir $sub) $sub
         if (-not (Test-Path -LiteralPath $old) -or
             (Get-FileHash -LiteralPath $old).Hash -ne (Get-FileHash -LiteralPath (Join-Path $NewKit $rel)).Hash) {
             $script:PackToolChanged = $true
             break
         }
     }
+    $body = @($newFiles | Where-Object { -not (Test-KitInstallLast $_) })
+    $last = @($newFiles | Where-Object { Test-KitInstallLast $_ })
     $saved = New-Object System.Collections.Generic.List[string]    # backed up (replaced or removed)
     $created = New-Object System.Collections.Generic.List[string]  # new, nothing to put back
     $marker = Join-Path $KitDir $InProgress
+    $hadMarker = Test-Path -LiteralPath $marker   # (a stopped update done again: its marker stays if this one fails too)
+    $journal = Join-Path $KitDir "$KitHomeName\$KitLayoutJournalName"
+    $journalStart = if (Test-Path -LiteralPath $journal) { @([System.IO.File]::ReadAllLines($journal)).Count } else { 0 }
+    $homeMade = -not (Test-Path -LiteralPath (Join-Path $KitDir $KitHomeName))
+    $toolsMade = -not (Test-Path -LiteralPath (Join-Path $KitDir $KitToolsName))
+    $script:LayoutText = @()
     $script:ShadersMoved = $false
-    $shaders = Join-Path $KitDir $ShaderCache
+    $shaders = Join-Path (& $playerDir $ShaderCache) $ShaderCache
     $shadersBackup = Join-Path $Backup $ShaderCache
     try {
         # From here until the end, the kit is between two versions.
-        $fromText = if ($From) { "from $From " } else { '' }
-        [System.IO.File]::WriteAllText($marker, "Update.bat was updating this kit ${fromText}to $Version. Run Update.bat again to finish it.`r`n")
+        Write-KitMarker $KitDir $From $Version $Back
         # First: a run stopped later has already moved it (and the next run sees the new exe).
         if ($MoveShaders -and (Test-Path -LiteralPath $shaders -PathType Container)) {
             New-Item -ItemType Directory -Force -Path (Split-Path -Parent $shadersBackup) | Out-Null
@@ -724,47 +952,91 @@ function Install-KitFiles([string]$NewKit, [string]$KitDir, [string]$Backup, [st
         }
         foreach ($rel in @($newFiles) + @($gone)) {
             $dest = Join-Path $KitDir $rel
-            if (Test-Path -LiteralPath $dest) {
+            if (Test-Path -LiteralPath $dest -PathType Leaf) {
                 $b = Join-Path $Backup $rel
                 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $b) | Out-Null
                 Copy-Item -LiteralPath $dest -Destination $b -Force
                 $saved.Add($rel)
             }
         }
-        foreach ($rel in $gone) { Remove-Item -LiteralPath (Join-Path $KitDir $rel) -Force }
-        # The player's options: kept, with the new switches added behind '#'.
-        $mine = Join-Path $KitDir 'coop-options.ini'
-        $tmpl = Join-Path $NewKit 'coop-options.ini'
+        # The player's options: kept, with the new switches added behind '#' (where they are now: the tidy-up moves them).
+        $mineDir = & $playerDir 'coop-options.ini'
+        $mine = Join-Path $mineDir 'coop-options.ini'
+        $mineRel = if ($mineDir -ne $KitDir) { "$KitHomeName\coop-options.ini" } else { 'coop-options.ini' }
+        $tmpl = Join-Path (Get-KitHomeDir $NewKit) 'coop-options.ini'
         if ($NoOptions) {
             # (kept as it is)
         } elseif ((Test-Path -LiteralPath $mine) -and (Test-Path -LiteralPath $tmpl)) {
             $lines = [System.IO.File]::ReadAllLines($mine)
             $merged = Merge-KitOptionsWith $NewKit $lines ([System.IO.File]::ReadAllLines($tmpl)) $Version
             if ($merged.Count -ne $lines.Count) {
-                Copy-Item -LiteralPath $mine -Destination (Join-Path $Backup 'coop-options.ini') -Force
-                $saved.Add('coop-options.ini')
+                New-Item -ItemType Directory -Force -Path (Split-Path -Parent (Join-Path $Backup $mineRel)) | Out-Null
+                Copy-Item -LiteralPath $mine -Destination (Join-Path $Backup $mineRel) -Force
+                $saved.Add($mineRel)
                 [System.IO.File]::WriteAllLines($mine, $merged)
             }
         } elseif (Test-Path -LiteralPath $tmpl) {
-            Copy-Item -LiteralPath $tmpl -Destination $mine
-            $created.Add('coop-options.ini')
+            $newRel = if ($newClean) { "$KitHomeName\coop-options.ini" } else { 'coop-options.ini' }
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent (Join-Path $KitDir $newRel)) | Out-Null
+            Copy-Item -LiteralPath $tmpl -Destination (Join-Path $KitDir $newRel)
+            $created.Add($newRel)
         }
         # Folders the new kit has that this one lacks (empty user\ folders, logs\).
         Get-ChildItem -LiteralPath $NewKit -Recurse -Directory -Force | ForEach-Object {
             $d = Join-Path $KitDir $_.FullName.Substring($NewKit.Length + 1)
             if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
         }
-        # The kit's files, VERSION.txt last (Get-KitInstallOrder).
-        foreach ($rel in $newFiles) {
+        # (1) home, (2) Tools\, (3) the top files; the old launchers kept before (3).
+        $group = 0
+        foreach ($rel in $body) {
+            $g = Get-KitInstallGroup $rel $newClean
+            while ($group -lt $g) {
+                Stop-KitForTest $(if ($group -eq 0) { 'home' } else { 'tools' })
+                $group++
+                if ($group -eq 2 -and $Layout) { Invoke-KitLogAside $KitDir { [void](Save-KitLayoutLaunchers $KitDir) }; Stop-KitForTest 'copies' }
+            }
+            $dest = Join-Path $KitDir $rel
+            if (-not $saved.Contains($rel)) { $created.Add($rel) }
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dest) | Out-Null
+            if ($g -eq 2) { Copy-KitFileAside (Join-Path $NewKit $rel) $dest } else { Copy-KitFile (Join-Path $NewKit $rel) $dest }
+        }
+        while ($group -lt 2) {
+            Stop-KitForTest $(if ($group -eq 0) { 'home' } else { 'tools' })
+            $group++
+            if ($group -eq 2 -and $Layout) { Invoke-KitLogAside $KitDir { [void](Save-KitLayoutLaunchers $KitDir) }; Stop-KitForTest 'copies' }
+        }
+        Stop-KitForTest 'top'
+        # (4) + (5): the old top tidied (a clean top: nothing to do; a stopped tidy-up: finished).
+        if ($Layout) {
+            $stopAfter = if ($env:OOT_COOP_UPDATE_KILL -match '^layout:(\d+)$') { [int]$Matches[1] } else { -1 }
+            Invoke-KitLogAside $KitDir { $script:LayoutText = @((Invoke-KitLayoutMove $KitDir $stopAfter).Text) }
+            Stop-KitForTest 'moved'
+        }
+        foreach ($rel in $gone) { Remove-Item -LiteralPath (Join-Path $KitDir $rel) -Force }
+        Stop-KitForTest 'gone'
+        # (6) MANIFEST.txt, then VERSION.txt.
+        foreach ($rel in $last) {
             $dest = Join-Path $KitDir $rel
             if (-not $saved.Contains($rel)) { $created.Add($rel) }
             New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dest) | Out-Null
             Copy-KitFile (Join-Path $NewKit $rel) $dest
         }
+        Stop-KitForTest 'last'
         Remove-Item -LiteralPath $marker -Force
     } catch {
+        # (tests: Invoke-KitLayoutMove -StopAfter is a closed window, never a failure)
+        if ($_.Exception.GetType().Name -eq 'KitLayoutStop') { [Environment]::Exit(9) }
         $why = $_
         $lost = New-Object System.Collections.Generic.List[string]
+        # The tidy-up of this run back first, newest section first (each puts its moves back): the files below are then
+        # where this run found them.
+        if ($Layout) {
+            try {
+                Invoke-KitLogAside $KitDir {
+                    for ($j = Read-KitLayoutJournal $KitDir; $j -and $j.Start -ge $journalStart; $j = Read-KitLayoutJournal $KitDir) { Undo-KitLayoutSection $KitDir $j }
+                }
+            } catch { $lost.Add("the tidy-up of this folder ($KitHomeName\$($KitLayoutJournalName): $($_.Exception.Message))") }
+        }
         if ($script:ShadersMoved) {
             try {
                 if (Test-Path -LiteralPath $shaders) { Remove-Item -LiteralPath $shaders -Recurse -Force -ErrorAction Stop }
@@ -773,7 +1045,7 @@ function Install-KitFiles([string]$NewKit, [string]$KitDir, [string]$Backup, [st
             } catch { $lost.Add($ShaderCache + '\') }
         }
         foreach ($rel in $created) {
-            try { Remove-Item -LiteralPath (Join-Path $KitDir $rel) -Force -ErrorAction Stop } catch { $lost.Add($rel) }
+            try { if (Test-Path -LiteralPath (Join-Path $KitDir $rel)) { Remove-Item -LiteralPath (Join-Path $KitDir $rel) -Force -ErrorAction Stop } } catch { $lost.Add($rel) }
         }
         foreach ($rel in $saved) {
             $from = Join-Path $Backup $rel
@@ -781,15 +1053,24 @@ function Install-KitFiles([string]$NewKit, [string]$KitDir, [string]$Backup, [st
             try {
                 # A file the failed write never changed (a running emulator's exe) is fine as it is.
                 if ((Test-Path -LiteralPath $to) -and (Get-FileHash -LiteralPath $to).Hash -eq (Get-FileHash -LiteralPath $from).Hash) { continue }
+                New-Item -ItemType Directory -Force -Path (Split-Path -Parent $to) | Out-Null
                 Copy-KitFile $from $to
             } catch { $lost.Add($rel) }
+        }
+        # Folders this run made for a clean kit over an old top, when nothing is left in them (the backup is in home).
+        if ($Layout) {
+            foreach ($d in @(if ($homeMade) { Join-Path $KitDir $KitHomeName }) + @(if ($toolsMade) { Join-Path $KitDir $KitToolsName })) {
+                if ($d -and (Test-Path -LiteralPath $d) -and -not @(Get-ChildItem -LiteralPath $d -Recurse -File -Force).Count) {
+                    try { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction Stop } catch { }
+                }
+            }
         }
         if ($lost.Count) {
             throw ("Updating failed ($why), and these could not be put back: $(($lost | Select-Object -First 5) -join ', ')" +
                    $(if ($lost.Count -gt 5) { " and $($lost.Count - 5) more" } else { '' }) +
                    ". Copy the files in $Backup back into the kit by hand, or run Update.bat again.")
         }
-        Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
+        if (-not $hadMarker) { Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue }
         throw "Updating failed, the old files are back in place: $why"
     }
     return $newFiles.Count
@@ -800,7 +1081,7 @@ function Install-KitFiles([string]$NewKit, [string]$KitDir, [string]$Backup, [st
 # stay-on-version.txt when it is about this kit's version ($Mine): @{ Stay; Left }, else $null (a file about another
 # version, as after the player copied old files in by hand, counts for nothing).
 function Get-KitStay([string]$KitDir, [string]$Mine) {
-    $file = Join-Path $KitDir $StayFile
+    $file = Join-Path (Get-KitHomeDir $KitDir) $StayFile
     if (-not $Mine -or -not (Test-Path -LiteralPath $file)) { return $null }
     $r = @{ Stay = ''; Left = '' }
     foreach ($line in [System.IO.File]::ReadAllLines($file)) {
@@ -812,7 +1093,7 @@ function Get-KitStay([string]$KitDir, [string]$Mine) {
 }
 
 function Write-KitStay([string]$KitDir, [string]$Stay, [string]$Left) {
-    [System.IO.File]::WriteAllText((Join-Path $KitDir $StayFile), (
+    [System.IO.File]::WriteAllText((Join-Path (Get-KitHomeDir $KitDir) $StayFile), (
         "# You went back to $Stay on purpose (Revert.bat or Update.bat -Version). Starting the kit does not update to`r`n" +
         "# $Left or older again; a newer release is asked about first. Update.bat goes forward and removes this file.`r`n" +
         "stay=$Stay`r`nleft=$Left`r`n"))
@@ -823,8 +1104,8 @@ function Write-KitStay([string]$KitDir, [string]$Stay, [string]$Left) {
 function Get-KitOwnFiles([string]$KitDir, [string[]]$Also) {
     $names = New-Object System.Collections.Generic.List[string]
     $seen = @{}
-    $manifest = Join-Path $KitDir 'MANIFEST.txt'
-    $from = @($Also) + @('VERSION.txt', 'MANIFEST.txt')
+    $manifest = Join-Path (Get-KitHomeDir $KitDir) 'MANIFEST.txt'
+    $from = @($Also) + @((Get-KitHomeRel $KitDir 'VERSION.txt'), (Get-KitHomeRel $KitDir 'MANIFEST.txt'))
     if (Test-Path -LiteralPath $manifest) { $from += @([System.IO.File]::ReadAllLines($manifest) | ForEach-Object { $_.Trim() }) }
     foreach ($rel in $from) {
         if (-not $rel -or $rel.StartsWith('#') -or -not (Test-KitRelativePath $rel) -or (Test-KitPlayerPath $rel)) { continue }
@@ -843,11 +1124,11 @@ function Test-KitSafeVersion([string]$Ver) {
     return [bool](ConvertTo-KitVersion $Ver) -and -not $Ver.Contains('..') -and -not $Ver.EndsWith('.')
 }
 
-# Removes a folder, only one directly inside the kit's previous\ (never the kit, never above it).
+# Removes a folder, only one directly inside the kit's previous\ (at the top or in home; never the kit, never above it).
 function Remove-KitPreviousDir([string]$KitDir, [string]$Path) {
-    $root = [System.IO.Path]::GetFullPath((Join-Path $KitDir $Previous)).TrimEnd('\')
+    $roots = @($Previous, "$KitHomeName\$Previous") | ForEach-Object { [System.IO.Path]::GetFullPath((Join-Path $KitDir $_)).TrimEnd('\') }
     $full = [System.IO.Path]::GetFullPath($Path).TrimEnd('\')
-    if ((Split-Path -Parent $full) -ine $root -or (Split-Path -Leaf $full) -in '', '.', '..') { throw "Not removed (outside $Previous\): $Path" }
+    if ($roots -notcontains (Split-Path -Parent $full) -or (Split-Path -Leaf $full) -in '', '.', '..') { throw "Not removed (outside $Previous\): $Path" }
     if (Test-Path -LiteralPath $full) { Remove-Item -LiteralPath $full -Recurse -Force }
 }
 
@@ -855,7 +1136,7 @@ function Remove-KitPreviousDir([string]$KitDir, [string]$Path) {
 # update went through). Returns that folder, or '' for a kit with no version.
 function Save-KitPrevious([string]$KitDir, [string]$Ver, [string[]]$Files) {
     if (-not (Test-KitSafeVersion $Ver) -or -not $Files) { return '' }
-    $part = Join-Path (Join-Path $KitDir $Previous) "$Ver.part"
+    $part = Join-Path (Join-Path (Get-KitHomeDir $KitDir) $Previous) "$Ver.part"
     Remove-KitPreviousDir $KitDir $part
     foreach ($rel in $Files) {
         $to = Join-Path $part $rel
@@ -873,20 +1154,31 @@ function Complete-KitPrevious([string]$KitDir, [string]$Part) {
     Remove-KitPreviousDir $KitDir $dest
     Move-Item -LiteralPath $Part -Destination $dest
     (Get-Item -LiteralPath $dest).LastWriteTime = Get-Date
-    $root = Join-Path $KitDir $Previous
-    Get-ChildItem -LiteralPath $root -Directory -Filter '*.part' -Force | ForEach-Object { try { Remove-KitPreviousDir $KitDir $_.FullName } catch { } }
-    @(Get-ChildItem -LiteralPath $root -Directory -Force | Sort-Object LastWriteTime -Descending | Select-Object -Skip $KeepPrevious) |
-        ForEach-Object { try { Remove-KitPreviousDir $KitDir $_.FullName } catch { } }
+    Limit-KitPrevious $KitDir (Split-Path -Parent $dest)
     return $dest
+}
+
+# Only the last $KeepPrevious versions stay in a previous\ folder ($Root); half-made .part folders go.
+function Limit-KitPrevious([string]$KitDir, [string]$Root) {
+    if (-not (Test-Path -LiteralPath $Root -PathType Container)) { return }
+    Get-ChildItem -LiteralPath $root -Directory -Filter '*.part' -Force | ForEach-Object { try { Remove-KitPreviousDir $KitDir $_.FullName } catch { } }
+    @(Get-ChildItem -LiteralPath $Root -Directory -Force | Sort-Object LastWriteTime -Descending | Select-Object -Skip $KeepPrevious) |
+        ForEach-Object { try { Remove-KitPreviousDir $KitDir $_.FullName } catch { } }
 }
 
 # The versions this kit can go back to without a download: previous\<version>\ (newest first), then the backup-*\
 # folders updates left (an update copies every file it replaces or removes there, so one holds that whole version;
 # older updaters made only those). Each: @{ Version; Dir }; only complete kits (Test-KitNewKit).
+# (a clean kit keeps them in home; a kit half way between the layouts may have them in both places)
 function Get-KitKept([string]$KitDir) {
-    $dirs = @(Get-ChildItem -LiteralPath (Join-Path $KitDir $Previous) -Directory -Force -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -notlike '*.part' } | Sort-Object LastWriteTime -Descending) +
-        @(Get-ChildItem -LiteralPath $KitDir -Directory -Filter 'backup-*' -Force -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending)
+    $dirs = @()
+    foreach ($d in @($KitDir, (Join-Path $KitDir $KitHomeName))) {
+        $dirs += @(Get-ChildItem -LiteralPath (Join-Path $d $Previous) -Directory -Force -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -notlike '*.part' } | Sort-Object LastWriteTime -Descending)
+    }
+    foreach ($d in @($KitDir, (Join-Path $KitDir $KitHomeName))) {
+        $dirs += @(Get-ChildItem -LiteralPath $d -Directory -Filter 'backup-*' -Force -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending)
+    }
     $out = @()
     $seen = @{}
     foreach ($d in $dirs) {
@@ -902,7 +1194,7 @@ function Get-KitKept([string]$KitDir) {
 # A kept kit folder that holds its whole version: every file its own MANIFEST.txt names is in it (a backup-*\ of an
 # update that failed while copying holds only some). One without a MANIFEST.txt (kits before the updater) counts.
 function Test-KitComplete([string]$Dir) {
-    $manifest = Join-Path $Dir 'MANIFEST.txt'
+    $manifest = Join-Path (Get-KitHomeDir $Dir) 'MANIFEST.txt'
     if (-not (Test-Path -LiteralPath $manifest)) { return $true }
     foreach ($l in [System.IO.File]::ReadAllLines($manifest)) {
         $rel = $l.Trim()
@@ -915,7 +1207,17 @@ function Test-KitComplete([string]$Dir) {
 # How the co-op game changes from kit $A to kit $B: 'same' (only co-op itself: seconds on the next start), 'patches'
 # (its co-op patches: the next start updates the game, a few minutes) or 'pin' (another Longshot release or commit:
 # built again, 15 to 45 minutes; the start asks first). An emulator kit on either side has no such game: 'same'.
+# Longshot 4 kits (Test-KitV4Kit): 'longshot4' (a 0.13 kit to a Longshot 4 one: the next start sets Squadala up beside
+# the player's Longshot), 'program' (another Squadala program: the changed parts built again) or 'same' (module only).
 function Get-KitGameChange([string]$A, [string]$B) {
+    $A = Get-KitHomeDir $A; $B = Get-KitHomeDir $B
+    if (Test-KitV4Kit $B) {
+        if (-not (Test-KitV4Kit $A)) { return $(if (Test-Path -LiteralPath (Join-Path $A 'emulator')) { 'same' } else { 'longshot4' }) }
+        $prog = { param($k) (@('longshot4\squadala-program.json', 'longshot4\Longshot.exe', 'scripts\squadala-builders.json') |
+            ForEach-Object { Join-Path $k $_ } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+            ForEach-Object { (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash }) -join ',' }
+        return $(if ((& $prog $A) -eq (& $prog $B)) { 'same' } else { 'program' })
+    }
     $pin = { param($k) (@('PIN', 'TOOLS.txt') | ForEach-Object { @(Get-Content -LiteralPath (Join-Path $k "hookshot\$_") -ErrorAction SilentlyContinue) } |
         Where-Object { $_ -match '^\s*(release|commit)\s*=' } | ForEach-Object { $_.Trim() }) -join "`n" }
     $patches = { param($k) (@(Get-ChildItem -LiteralPath (Join-Path $k 'hookshot\patches') -Filter '*.patch' -File -ErrorAction SilentlyContinue |
@@ -931,6 +1233,8 @@ function Get-KitGameChangeText([string]$Change, [string]$To) {
     switch ($Change) {
         'pin' { "The co-op game is built again for $To on the next start (Longshot changed between these versions: 15 to 45 minutes; it asks first). Your saves are kept." }
         'patches' { "The next start updates the co-op game for $To (a few minutes). Your saves are kept." }
+        'longshot4' { "From $To Squadala runs on Longshot 4: the next start sets it up beside your Longshot (about 3 minutes when Longshot 4 is built on this PC, else about 10). Your saves are copied over once; your 0.13 game folder is left as it is." }
+        'program' { "The next start builds the changed parts of the game for $To (about 3 minutes). Your saves are kept." }
         default { 'The co-op game stays as it is (only the co-op part changes, seconds on the next start).' }
     }
 }
@@ -967,38 +1271,138 @@ function Read-KitYesNo([string]$Question, [int]$Seconds, [bool]$Default) {
     return $Default
 }
 
-# Puts the kit $Source (an unpacked release, or a kept one) in place of this kit's files. Keeps this version in
-# previous\<version>\ first. $Back: going back (the updater files stay, coop-options.ini is not merged, and
-# stay-on-version.txt is written); else stay-on-version.txt goes. @{ N; Backup; Kept; HadEmu; Game }.
+# The tidy-up code: the clean side's own scripts\kit-layout.ps1 (the new kit's going forward, this kit's going back). A
+# going back that was stopped half way has moved this kit's own files already: then the copy in home\undo-<version>\ or
+# previous\<version>\ (Undo-KitLayoutMove's stage) is used.
+function Find-KitLayoutScript([string]$Kit, [string]$Top) {
+    $c = @(Join-Path (Get-KitHomeDir $Kit) 'scripts\kit-layout.ps1')
+    $c += @(Get-ChildItem -LiteralPath (Join-Path $Top $KitHomeName) -Directory -Filter 'undo-*' -Force -ErrorAction SilentlyContinue |
+        ForEach-Object { Join-Path $_.FullName "$KitHomeName\scripts\kit-layout.ps1" })
+    $c += @(Get-ChildItem -LiteralPath (Join-Path $Top $Previous) -Directory -Force -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending |
+        ForEach-Object { Join-Path $_.FullName "$KitHomeName\scripts\kit-layout.ps1" })
+    foreach ($f in $c) { if (Test-Path -LiteralPath $f -PathType Leaf) { return $f } }
+    throw "This kit has no scripts\kit-layout.ps1 (it moves the kit's files between the 0.13 and the 0.14 folder layout). Unzip the release you want into a new folder instead."
+}
+
+# The updater's own files of a clean kit and where an old-layout kit has them (going back keeps the newer updater).
+$UpdaterPlaces = @(@("$KitHomeName\scripts\update.ps1", 'scripts\update.ps1'), @("$KitToolsName\Update.bat", 'Update.bat'), @("$KitToolsName\Revert.bat", 'Revert.bat'))
+
+# Going back across the layout change (a clean kit to 0.13.x or older), before the old version's files are written:
+# this kit's newer updater goes into the kept old files the tidy-up will move back (so Update.bat and Revert.bat at the
+# top are the newer ones as soon as they are back: a stop after that resumes with this code), then the tidy-up runs
+# backwards (Undo-KitLayoutMove: the player's items back to the top, the old version's own files back from
+# home\previous\<old>\, this version's to previous\<this>\; a stopped one is finished). A kit that was never tidied (a 0.14
+# zip unzipped as it is) gets a section for its player's items first (Add-KitLayoutHomeSection). Then the newer updater
+# is put at the old places from previous\<this>\. Needs kit-layout.ps1 loaded. Returns the lines to say.
+function Undo-KitLayoutForBack([string]$Dir) {
+    for ($j = Read-KitLayoutJournal $Dir; $j; $j = $(if ($j.Start -gt 0) { Read-KitLayoutJournal $Dir $j.Start } else { $null })) {
+        foreach ($st in $j.Steps) {
+            if ($st[0] -ne 'move' -or -not $st[2]) { continue }
+            foreach ($p in $UpdaterPlaces) {
+                $now = Join-Path $Dir $p[0]
+                $kept = Join-Path $Dir $st[2]
+                if ($st[1] -ieq $p[1] -and (Test-Path -LiteralPath $now -PathType Leaf) -and (Test-Path -LiteralPath $kept -PathType Leaf)) { Copy-KitFile $now $kept }
+            }
+        }
+    }
+    if (-not (Undo-KitLayoutMove $Dir)) {
+        if (-not (Add-KitLayoutHomeSection $Dir) -or -not (Undo-KitLayoutMove $Dir)) { throw 'Could not move this kit''s files back to the old folder layout.' }
+    }
+    $lines = @($KitLayoutNotes)
+    # (Undo-KitLayoutMove left its journal in previous\<this>\: the newest such folder holds this version)
+    $new = @(Get-ChildItem -LiteralPath (Join-Path $Dir $Previous) -Directory -Force -ErrorAction SilentlyContinue |
+        Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName $KitLayoutJournalName) } | Sort-Object LastWriteTime -Descending | Select-Object -First 1)
+    if ($new) {
+        foreach ($p in $UpdaterPlaces) {
+            $from = Join-Path $new[0].FullName $p[0]
+            $to = Join-Path $Dir $p[1]
+            if (-not (Test-Path -LiteralPath $from -PathType Leaf)) { continue }
+            if ((Test-Path -LiteralPath $to -PathType Leaf) -and (Get-FileHash -LiteralPath $to).Hash -eq (Get-FileHash -LiteralPath $from).Hash) { continue }
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $to) | Out-Null
+            Copy-KitFile $from $to
+        }
+    }
+    return , $lines
+}
+
+# Puts the kit $Source (an unpacked release, or a kept one) in place of this kit's files ($Dir: the kit folder, the top).
+# Keeps this version in previous\<version>\ first (in home). $Back: going back (the updater files stay, coop-options.ini
+# is not merged, and stay-on-version.txt is written); else stay-on-version.txt goes. @{ N; Backup; Kept; HadEmu; Game;
+# Notes }.
+# Across the layout change (design-kit-cleanup K3): to a clean kit from an old one, Install-KitFiles tidies the old top
+# with the new kit's kit-layout.ps1 (the old version is then kept in home\previous\<old>\ by the tidy-up's moves); back
+# from a clean kit to an old-layout one, the tidy-up runs backwards first (Undo-KitLayoutForBack), which already puts the
+# old version back when it is the one going back to, else that version is installed over it as between two old kits.
 function Invoke-KitSwitch([string]$Dir, [string]$Source, [string]$To, [string]$Mine, [bool]$Back, [bool]$Unfinished) {
     # A stopped update may have written the new VERSION.txt already: the backup is named
     # after the version that update started from.
     $from = if ($Unfinished) { Get-KitUnfinishedFrom $Dir } else { '' }
     if (-not $from) { $from = $Mine }
     if (-not (Test-KitSafeVersion $from)) { $from = '' }
-    $backup = Join-Path $Dir ('backup-' + $(if ($from) { $from } else { 'old' }))
-    if (Test-Path -LiteralPath $backup) { $backup += '-' + (Get-Date -Format 'yyyyMMdd-HHmmss') }
+    $srcClean = $Source -and (Test-Path -LiteralPath $Source) -and (Test-KitClean $Source)
+    $curClean = (Test-KitClean $Dir) -or (Test-Path -LiteralPath (Join-Path $Dir "$KitHomeName\$KitLayoutJournalName") -PathType Leaf)
+    if ($srcClean -or $curClean) { . (Find-KitLayoutScript $(if ($srcClean) { $Source } else { $Dir }) $Dir) }
+    $notes = @()
+    $saveFrom = if (-not $Unfinished) { $Mine } else { '' }
+    $hadEmu = Test-Path -LiteralPath (Join-Path (Get-KitHomeDir $Dir) 'emulator\lichii.exe')
+    if (-not $srcClean -and $curClean) {
+        Write-KitMarker $Dir $from $To $true
+        Invoke-KitLogAside $Dir { $script:BackNotes = @(Undo-KitLayoutForBack $Dir) }
+        $notes = @($script:BackNotes)
+        $restored = Get-KitVersion $Dir
+        if (-not (Test-KitSafeVersion $restored)) { $restored = '' }
+        if ($restored -and (Compare-KitVersion $restored $To) -eq 0) {
+            # The tidy-up's moves back were the whole going back.
+            Remove-Item -LiteralPath (Join-Path $Dir $InProgress) -Force -ErrorAction SilentlyContinue
+            if ($Back) { Write-KitStay $Dir $To $(if ($Mine) { $Mine } else { $To }) }
+            return @{ N = 0; Backup = ''; Kept = ''; HadEmu = $hadEmu; Game = (Get-KitGameChange $Dir $Dir); Notes = $notes }
+        }
+        # A kept version moved back with the player's items (previous\, backup-*\): found again at its new place.
+        if (-not $Source -or -not (Test-Path -LiteralPath $Source)) {
+            $k = @(Get-KitKept $Dir | Where-Object { (Compare-KitVersion $_.Version $To) -eq 0 }) | Select-Object -First 1
+            if (-not $k) { throw "The kept $To was not found after this folder went back to the old layout: run Update.bat -Version $To." }
+            $Source = $k.Dir
+        }
+        $from = $restored; $saveFrom = $restored
+    }
+    $backup = Join-Path $(if ($srcClean) { Join-Path $Dir $KitHomeName } else { $Dir }) ('backup-' + $(if ($from) { $from } else { 'old' }))
+    # (a name in use at the top or in home: across the layout change the tidy-up moves the other one in beside it)
+    $leafB = Split-Path -Leaf $backup
+    if ((Test-Path -LiteralPath $backup) -or (Test-Path -LiteralPath (Join-Path $Dir $leafB)) -or (Test-Path -LiteralPath (Join-Path $Dir "$KitHomeName\$leafB"))) {
+        $backup += '-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
+    }
+    $h = Get-KitHomeDir $Dir
     # (a Hookshot-only kit has no emulator: the old emulator's cache stays in emulator\user, the player's)
     $newEmu = (Test-Path -LiteralPath (Join-Path $Source 'emulator\lichii.exe')) -and
-        (Test-KitEmulatorChanged (Join-Path $Dir 'emulator\lichii.exe') (Join-Path $Source 'emulator\lichii.exe'))
-    $hadEmu = Test-Path -LiteralPath (Join-Path $Dir 'emulator\lichii.exe')
+        (Test-KitEmulatorChanged (Join-Path $h 'emulator\lichii.exe') (Join-Path $Source 'emulator\lichii.exe'))
     $game = Get-KitGameChange $Dir $Source
-    # This version, so the player can come back to it (not from a half-done kit: that is no one version).
+    # This version, so the player can come back to it (not from a half-done kit: that is no one version; an old top going
+    # to a clean kit: the tidy-up moves it to home\previous\<old>\). A stopped update kept it already (previous\<from>.part).
+    $crossing = $srcClean -and -not $curClean
     $part = ''
-    if (-not $Unfinished -and $Mine) {
-        try { $part = Save-KitPrevious $Dir $Mine (Get-KitOwnFiles $Dir (Get-KitFiles $Source)) } catch {
-            Write-Host "Could not keep $Mine in $Previous\ ($(Get-KitErrorText $_)); going on without it."
+    if (-not $crossing -and $saveFrom) {
+        try { $part = Save-KitPrevious $Dir $saveFrom (Get-KitOwnFiles $Dir (Get-KitFiles $Source)) } catch {
+            Write-Host "Could not keep $saveFrom in $Previous\ ($(Get-KitErrorText $_)); going on without it."
             $part = ''
         }
+    } elseif ($Unfinished -and $from -and -not $crossing) {
+        $p = Join-Path (Join-Path (Get-KitHomeDir $Dir) $Previous) "$from.part"
+        if ((Test-Path -LiteralPath $p) -and (Test-KitComplete $p)) { $part = $p }
     }
-    $keep = if ($Back) { $UpdaterFiles } else { @() }
-    try { $n = Install-KitFiles $Source $Dir $backup $To $newEmu $from $keep $Back } catch {
-        if ($part) { try { Remove-KitPreviousDir $Dir $part } catch { } }
+    $keep = if ($Back) { Get-KitUpdaterFiles $srcClean } else { @() }
+    try { $n = Install-KitFiles $Source $Dir $backup $To $newEmu $from $keep $Back $srcClean $Back } catch {
+        if ($part -and -not $Unfinished) { try { Remove-KitPreviousDir $Dir $part } catch { } }
         throw
     }
+    $notes += @($script:LayoutText)
     $kept = ''
     try { $kept = Complete-KitPrevious $Dir $part } catch { }
-    $stayPath = Join-Path $Dir $StayFile
+    if ($crossing) {
+        $prev = Join-Path (Join-Path $Dir $KitHomeName) $Previous
+        try { Limit-KitPrevious $Dir $prev } catch { }
+        if ($from -and (Test-Path -LiteralPath (Join-Path $prev $from))) { $kept = Join-Path $prev $from }
+    }
+    $stayPath = Join-Path (Get-KitHomeDir $Dir) $StayFile
     if ($Back) {
         $old = Get-KitStay $Dir $Mine
         $left = if ($old -and (Compare-KitVersion $old.Left $Mine) -gt 0) { $old.Left } else { $Mine }
@@ -1007,7 +1411,14 @@ function Invoke-KitSwitch([string]$Dir, [string]$Source, [string]$To, [string]$M
     } elseif (Test-Path -LiteralPath $stayPath) {
         Remove-Item -LiteralPath $stayPath -Force -ErrorAction SilentlyContinue
     }
-    return @{ N = $n; Backup = $backup; Kept = $kept; HadEmu = $hadEmu; Game = $game }
+    return @{ N = $n; Backup = $backup; Kept = $kept; HadEmu = $hadEmu; Game = $game; Notes = $notes }
+}
+
+# Where a kit's Revert.bat is, as the player says it.
+function Get-KitRevertName([string]$Dir) {
+    if (Test-Path -LiteralPath (Join-Path $Dir "$KitToolsName\Revert.bat")) { return "$KitToolsName\Revert.bat" }
+    if (Test-Path -LiteralPath (Join-Path $Dir 'Revert.bat')) { return 'Revert.bat' }
+    return 'Update.bat -Revert'
 }
 
 # Waits until nothing runs from this kit ($Yes: fails instead).
@@ -1033,32 +1444,46 @@ function Find-KitRelease([string]$List, [string]$Tag) {
     return Select-KitRelease @($rel)
 }
 
-# Revert.bat (update.ps1 -Revert): back to the newest kept version older than this one.
+# Revert.bat (update.ps1 -Revert): back to the newest kept version older than this one. A going back that was stopped
+# (its marker, Write-KitMarker -Back) is finished: to the version it was going to.
 function Invoke-KitRevert([string]$Dir, [string]$Mine, [bool]$Unfinished) {
+    $target = ''
+    if ($Unfinished) {
+        $mb = Get-KitMarkerBack $Dir
+        if (-not $mb) { throw 'An update of this kit did not finish: run Update.bat to finish it first, then Revert.bat.' }
+        $target = $mb.To
+        if ($mb.From) { $Mine = $mb.From }
+        Write-Host "Going back to $target was stopped half way: it is finished now."
+    }
     Write-Host "Kit: $Dir"
     Write-Host "This kit: $(if ($Mine) { $Mine } else { 'a test build' })"
-    if ($Unfinished) { throw 'An update of this kit did not finish: run Update.bat to finish it first, then Revert.bat.' }
     $best = $null
     foreach ($k in @(Get-KitKept $Dir)) {
+        if ($target) { if ((Compare-KitVersion $k.Version $target) -eq 0) { $best = $k; break } else { continue } }
         if ($Mine -and (Compare-KitVersion $k.Version $Mine) -ge 0) { continue }
         if (-not $best -or (Compare-KitVersion $k.Version $best.Version) -gt 0) { $best = $k }
     }
+    # (a stopped going back across the layout change: the kept version may be half way back to the top; found after the
+    # tidy-up has run backwards, Invoke-KitSwitch)
+    if (-not $best -and $target -and (Test-Path -LiteralPath (Join-Path $Dir "$KitHomeName\$KitLayoutJournalName"))) { $best = @{ Version = $target; Dir = '' } }
+    if (-not $best -and $target) { throw "The kept $target was not found: run Update.bat -Version $target to go back to it." }
     if (-not $best) {
         throw ("This kit keeps no older version (an update keeps the one it replaces, from 0.11 on). To install an older release, " +
                "run Update.bat -Version <tag>, such as: Update.bat -Version v0.10.1 (the tags: https://github.com/$Repo/releases).")
     }
     $to = $best.Version
-    Write-Host "Going back to $to (kept in $($best.Dir))."
+    if ($best.Dir) { Write-Host "Going back to $to (kept in $($best.Dir))." } else { Write-Host "Going back to $to." }
     foreach ($l in Get-KitSameVersionText $to) { Write-Host $l }
-    Write-Host (Get-KitGameChangeText (Get-KitGameChange $Dir $best.Dir) $to)
+    if ($best.Dir) { Write-Host (Get-KitGameChangeText (Get-KitGameChange $Dir $best.Dir) $to) }
     Write-Host "Your saves, keys, settings and coop-options.ini are kept, and so is $(if ($Mine) { $Mine } else { 'this version' }): Update.bat goes forward again."
     Wait-KitNotRunning $Dir
     if (-not $Yes) {
         $a = Read-Host "Go back to $to? [Y/n]"
         if ($a -and $a.Trim() -notmatch '^(y|yes)$') { Write-Host 'Nothing changed.'; return 0 }
     }
-    $r = Invoke-KitSwitch $Dir $best.Dir $to $Mine $true $false
-    Write-Host "Back on $($to): $($r.N) files. The replaced files are in $($r.Backup)."
+    $r = Invoke-KitSwitch $Dir $best.Dir $to $Mine $true $Unfinished
+    foreach ($l in @($r.Notes)) { if ($l) { Write-Host $l } }
+    if ($r.N) { Write-Host "Back on $($to): $($r.N) files. The replaced files are in $($r.Backup)." } else { Write-Host "Back on $($to): this folder has its $to files again." }
     foreach ($l in Update-KitStartLinks $Dir) { Write-Host $l }
     if ($script:ShadersMoved) { Write-Host "The emulator changed, so its shader cache was moved to $($r.Backup)\$ShaderCache." }
     Write-Host "Starting the kit stays on $to now; it asks only when a release newer than $(Get-KitStayLeft $Dir $to) comes out. Update.bat goes forward."
@@ -1075,11 +1500,10 @@ function Get-KitStayLeft([string]$Dir, [string]$Ver) {
 # --- The run ----------------------------------------------------------------------------
 
 function Invoke-KitUpdate {
-    $dir = $Kit
-    if (-not $dir) { $dir = Split-Path -Parent $PSScriptRoot }
-    $dir = [System.IO.Path]::GetFullPath($dir)
-    if (-not (Test-KitFolder $dir)) {
-        throw "$dir is not a co-op kit. Put Update.bat in the kit folder, beside ""Start Squadala.bat"" (or Host.bat in an older kit)."
+    # (Update.bat in Tools\ or at the top, an old kit, or this script in a kit's scripts\: the kit folder, Resolve-KitTop)
+    $dir = [System.IO.Path]::GetFullPath((Get-KitRunTop))
+    if (-not (Test-KitFolder $dir) -and -not (Test-KitUnfinished $dir)) {
+        throw "$dir is not a co-op kit. Put Update.bat in the kit folder or in its Tools folder (beside ""Start Squadala.bat"", or Host.bat in an older kit)."
     }
     $mine = Get-KitVersion $dir
     # (a damaged VERSION.txt: this kit counts as no release, the update goes on, nothing is named after it)
@@ -1099,7 +1523,8 @@ function Invoke-KitUpdate {
     if ($Tidy) { return 0 }
     # The player went back to this version on purpose: only a release newer than the one they left counts.
     $stay = Get-KitStay $dir $mine
-    $wanted = { param($tag) (Compare-KitVersion $tag $mine) -gt 0 -and (-not $stay -or (Compare-KitVersion $tag $stay.Left) -gt 0) }
+    # A kit with no release in VERSION.txt (a dated test kit) is never told about a release: no notice, no 'newer' line.
+    $wanted = { param($tag) $mine -and (Compare-KitVersion $tag $mine) -gt 0 -and (-not $stay -or (Compare-KitVersion $tag $stay.Left) -gt 0) }
 
     if ($Status) {
         # Straight to stdout: a function's own output would become its return value.
@@ -1132,6 +1557,18 @@ function Invoke-KitUpdate {
         }
         return 0
     }
+    # A going back that was stopped (Revert.bat, or Update.bat -Version with an older one) is finished, whatever started
+    # this run: to a kept version by Revert's way, else by downloading that release again.
+    $goingBack = if ($unfinished) { Get-KitMarkerBack $dir } else { $null }
+    if ($goingBack -and -not $Revert) {
+        $pending = Test-Path -LiteralPath (Join-Path $dir "$KitHomeName\$KitLayoutJournalName")
+        if ($pending -or @(Get-KitKept $dir | Where-Object { (Compare-KitVersion $_.Version $goingBack.To) -eq 0 }).Count) {
+            return (Invoke-KitRevert $dir $mine $unfinished)
+        }
+        Write-Host "Going back to $($goingBack.To) did not finish: it is done again now."
+        $Version = $goingBack.To
+        if ($goingBack.From) { $mine = $goingBack.From }
+    }
     if ($Revert) { return (Invoke-KitRevert $dir $mine $unfinished) }
 
     Write-Host "Kit: $dir"
@@ -1159,7 +1596,7 @@ function Invoke-KitUpdate {
         return 0
     }
     # Going back: an older release by its tag (Update.bat -Version).
-    $back = $cmp -lt 0 -and [bool]$Version
+    $back = ($cmp -lt 0 -and [bool]$Version) -or [bool]$goingBack
     if ($Launch -and $stay -and -not $Version -and (Get-KitAutoUpdate $dir) -eq 'yes') {
         # (auto_update = ask: the start asked already)
         if (-not (Read-KitYesNo "You went back to $mine on purpose. Co-op $($newest.Tag) is out, newer than $($stay.Left). Update now?" 20 $false)) {
@@ -1226,11 +1663,17 @@ function Invoke-KitUpdate {
         $why = Test-KitNewKit $newKit
         if ($why) { throw "The release zip is not a co-op kit ($why). Nothing changed." }
 
+        # The version kept for Revert: a stopped update may have written the new VERSION.txt already ($mine is then the new
+        # one), so it is the one that update started from, as Invoke-KitSwitch names the backup.
+        $keptVer = if ($unfinished) { Get-KitUnfinishedFrom $dir } else { '' }
+        if (-not $keptVer) { $keptVer = $mine }
         $r = Invoke-KitSwitch $dir $newKit $newest.Tag $mine $back $unfinished
         $n = $r.N; $backup = $r.Backup
+        foreach ($l in @($r.Notes)) { if ($l) { Write-Host $l } }
         # After the install: an emulator kit updated to a Hookshot-only one has the new launcher now.
         $hsOnly = [bool](Get-KitStartFile $dir)
-        Write-Host "$(if ($back) { 'Went back' } else { 'Updated' }) to $($newest.Tag): $n files. The replaced files are in $backup (delete it once the new version works)."
+        if ($n) { Write-Host "$(if ($back) { 'Went back' } else { 'Updated' }) to $($newest.Tag): $n files. The replaced files are in $backup (delete it once the new version works)." }
+        else { Write-Host "Went back to $($newest.Tag): this folder has its $($newest.Tag) files again." }
         if ($script:ShadersMoved) {
             Write-Host "The emulator changed, so its old shader cache was moved to $backup\$ShaderCache. The first minutes of play may stutter while a new one is built."
         } elseif ($unfinished -and -not (Test-Path -LiteralPath (Join-Path $dir $ShaderCache))) {
@@ -1250,8 +1693,8 @@ function Invoke-KitUpdate {
             Write-Host 'Tell the others in your session to go back too: everyone needs the same version.'
         } else {
             if ($r.Kept) {
-                $how = if (Test-Path -LiteralPath (Join-Path $dir 'Revert.bat')) { 'Revert.bat' } else { 'Update.bat -Revert' }
-                Write-Host "Changed your mind? $how goes back to $mine (kept in $Previous\$mine)."
+                $rel = $r.Kept.Substring($dir.TrimEnd('\').Length).TrimStart('\')
+                Write-Host "Changed your mind? $(Get-KitRevertName $dir) goes back to $keptVer (kept in $rel)."
             }
             Write-Host 'Every player needs the same version: tell the others to update too.'
         }
@@ -1297,8 +1740,15 @@ function Disable-KitQuickEdit {
 # Velvet's kit (2026-11-19) played on with no OOTRR, the randomizer broken, after an Update.bat that "worked".
 # A kit with no Longshot game or no hookshot-build.ps1 has nothing to repair. Returns the repair's exit code (0: fine or
 # nothing to do); never throws.
+# A Longshot 4 kit (Test-KitV4Kit) has no game of its own: its start puts the module in and builds (seconds when only
+# co-op changed), so nothing runs here (its hookshot-build.ps1 would build a 0.13 game).
 function Invoke-KitGameRepair([string]$KitDir) {
     try {
+        $KitDir = Get-KitHomeDir $KitDir
+        if (Test-KitV4Kit $KitDir) {
+            Write-Host 'Start Squadala.bat puts the new co-op files into your Squadala game when it starts next (seconds when only co-op changed).'
+            return 0
+        }
         $build = Join-Path $KitDir 'scripts\hookshot-build.ps1'
         if (-not (Test-Path -LiteralPath (Join-Path $KitDir 'hookshot\PIN')) -or -not (Test-Path -LiteralPath $build)) { return 0 }
         if (-not (Select-String -LiteralPath $build -SimpleMatch '[switch]$Repair' -Quiet)) { return 0 }   # (an older kit's script)
@@ -1326,6 +1776,7 @@ function Invoke-KitGameRepair([string]$KitDir) {
 # that runs this (OOT_COOP_START_LOG, play.ps1 stopped its own meanwhile), or, from Update.bat, a new
 # <kit>\hookshot\logs\start-log.txt with the one before kept as start-log.1.txt. Not for -Check, -Status or -Tidy (a
 # start's quiet look while its own log is open). Never stops the update.
+$KitUpdateLog = ''
 function Start-KitUpdateLog([string]$KitDir) {
     try {
         $log = $env:OOT_COOP_START_LOG
@@ -1337,6 +1788,7 @@ function Start-KitUpdateLog([string]$KitDir) {
             if (Test-Path -LiteralPath $log) { Move-Item -LiteralPath $log -Destination (Join-Path $logDir 'start-log.1.txt') -Force -ErrorAction Stop }
         }
         Start-Transcript -LiteralPath $log -Append -Force -ErrorAction Stop | Out-Null
+        $script:KitUpdateLog = $log
         return $true
     } catch {
         return $false
@@ -1346,13 +1798,18 @@ function Start-KitUpdateLog([string]$KitDir) {
 if (-not $NoRun) {
     if (-not ($Check -or $Status -or $Tidy)) {
         [void](Disable-KitQuickEdit)
-        [void](Start-KitUpdateLog $(if ($Kit) { $Kit } else { Split-Path -Parent $PSScriptRoot }))
+        # (where hookshot\logs\ is now: an old top's until the tidy-up moves it to home, so a stopped update goes on with
+        # the same log, and never makes a second hookshot\logs\ beside a moved one: the resumed move then stops on it)
+        $logTop = Get-KitRunTop
+        $logAt = if (Test-Path -LiteralPath (Join-Path $logTop "$KitHomeName\hookshot\logs") -PathType Container) { Join-Path $logTop $KitHomeName }
+                 elseif (Test-Path -LiteralPath (Join-Path $logTop 'hookshot') -PathType Container) { $logTop } else { Get-KitHomeDir $logTop }
+        [void](Start-KitUpdateLog $logAt)
     }
     try {
         $code = Invoke-KitUpdate
         # (not for play.ps1's -Launch, whose new play.ps1 does the same step next, nor going back: the older kit's start does)
         if ($code -eq 0 -and -not ($Check -or $Status -or $Tidy -or $Launch -or $Revert)) {
-            $kitDir = if ($Kit) { $Kit } else { Split-Path -Parent $PSScriptRoot }
+            $kitDir = Get-KitRunTop
             if (Test-Path -LiteralPath $kitDir) { [void](Invoke-KitGameRepair ([System.IO.Path]::GetFullPath($kitDir))) }
         }
         exit $code

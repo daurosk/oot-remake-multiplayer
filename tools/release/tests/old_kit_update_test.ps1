@@ -105,12 +105,15 @@ try {
 
     # --- The new release, as GitHub lists it
     $newWin = Join-Path $NewDir "Squadala-$Tag-windows.zip"
-    foreach ($f in $newWin, "$newWin.sha256") { Check (Test-Path -LiteralPath $f) "the new release has $([System.IO.Path]::GetFileName($f))" }
+    # Its checksum: Squadala-<tag>-windows.sha256 for a clean kit (0.14.0 on, design-kit-cleanup Q1), else <zip>.sha256.
+    $newSum = Join-Path $NewDir "Squadala-$Tag-windows.sha256"
+    $newClean = Test-Path -LiteralPath $newSum
+    if (-not $newClean) { $newSum = "$newWin.sha256" }
+    foreach ($f in $newWin, $newSum) { Check (Test-Path -LiteralPath $f) "the new release has $([System.IO.Path]::GetFileName($f))" }
+    if ($newClean) { Check (-not (Test-Path -LiteralPath "$newWin.sha256")) 'a clean kit''s release has no <zip>.sha256 (the 0.11.3-0.13.7 updaters must not take it)' }
     Check (-not (Test-Path -LiteralPath (Join-Path $NewDir "oot-coop-$Tag.zip"))) "the new release has no oot-coop-$Tag.zip (Squadala- names only, from v0.11.4)"
-    foreach ($z in @($newWin)) {
-        $line = [System.IO.File]::ReadAllText("$z.sha256").Trim()
-        Check ($line -eq "$(Sha $z)  $([System.IO.Path]::GetFileName($z))") "$([System.IO.Path]::GetFileName($z)).sha256 names its own file and hash"
-    }
+    $line = [System.IO.File]::ReadAllText($newSum).Trim()
+    Check ($line -eq "$(Sha $newWin)  $([System.IO.Path]::GetFileName($newWin))") "$([System.IO.Path]::GetFileName($newSum)) names the zip and its hash"
     $assets = @()
     foreach ($f in @(Get-ChildItem -LiteralPath $NewDir -File | Where-Object { $_.Name -like "oot-coop-$Tag*" -or $_.Name -like "Squadala-$Tag*" -or $_.Name -eq 'Update.bat' })) {
         $assets += [pscustomobject]@{ name = $f.Name; browser_download_url = $f.FullName; size = $f.Length }
@@ -131,58 +134,81 @@ try {
     # --- What the old kit's play.ps1 does on start: -Status, then the update from a copy of its updater with -Launch
     $updater = Join-Path $kit 'scripts\update.ps1'
     $status = (& $ps -NoProfile -ExecutionPolicy Bypass -File $updater -Status -Kit $kit | Out-String).Trim()
-    Check ($status -eq "newer $Tag") "the old kit's -Status says 'newer $Tag' [$status]"
-    $copy = Join-Path $Work 'update-copy.ps1'
-    Copy-Item -LiteralPath $updater -Destination $copy
-    $out = & $ps -NoProfile -ExecutionPolicy Bypass -File $copy -Kit $kit -Launch 2>&1 | ForEach-Object { "$_" }
-    $code = $LASTEXITCODE
-    $out | ForEach-Object { Write-Host "     | $_" }
-    Check ($code -eq 3) "the old kit's update -Launch ends with 3 (updated: start the new kit) [$code]"
+    if ($newClean) {
+        # The 0.11.3-0.13.7 updaters take a release only with <zip>.sha256: they never see a clean kit (they reach it through
+        # the 0.13.8 bridge, K5). The release's Update.bat (the new updater) put at the old top does the update at once.
+        Check ($status -eq 'current') "the old kit's own updater does not take the clean $Tag [$status]"
+        Copy-Item -LiteralPath (Join-Path $NewDir 'Update.bat') -Destination (Join-Path $kit 'Update.bat') -Force
+        $ErrorActionPreference = 'Continue'
+        $out = cmd /c ('"' + (Join-Path $kit 'Update.bat') + '" -Yes < NUL') 2>&1 | ForEach-Object { "$_" }
+        $code = $LASTEXITCODE
+        $ErrorActionPreference = 'Stop'
+        $out | ForEach-Object { Write-Host "     | $_" }
+        Check ($code -eq 0) "the release Update.bat at the old top updates it to the clean $Tag [$code]"
+    } else {
+        Check ($status -eq "newer $Tag") "the old kit's -Status says 'newer $Tag' [$status]"
+        $copy = Join-Path $Work 'update-copy.ps1'
+        Copy-Item -LiteralPath $updater -Destination $copy
+        $out = & $ps -NoProfile -ExecutionPolicy Bypass -File $copy -Kit $kit -Launch 2>&1 | ForEach-Object { "$_" }
+        $code = $LASTEXITCODE
+        $out | ForEach-Object { Write-Host "     | $_" }
+        Check ($code -eq 3) "the old kit's update -Launch ends with 3 (updated: start the new kit) [$code]"
+    }
 
     # --- A working new kit
     $newKit = Join-Path $Work 'new'
     New-Item -ItemType Directory -Force -Path $newKit | Out-Null
     & $tar -x -f $newWin -C $newKit
     $newKit = @(Get-ChildItem -LiteralPath $newKit -Directory)[0].FullName
-    $v = [System.IO.File]::ReadAllLines((Join-Path $kit 'VERSION.txt'))[0]
-    $newV = [System.IO.File]::ReadAllLines((Join-Path $newKit 'VERSION.txt'))[0]
+    # A clean kit (design-kit-cleanup): the kit's files are in its home, "Squadala files\"; MANIFEST.txt is top-relative.
+    $kh = if ($newClean) { Join-Path $kit 'Squadala files' } else { $kit }
+    $nh = if ($newClean) { Join-Path $newKit 'Squadala files' } else { $newKit }
+    $game = Join-Path $kh 'hookshot\game'
+    $optFile = Join-Path $kh 'coop-options.ini'
+    $v = [System.IO.File]::ReadAllLines((Join-Path $kh 'VERSION.txt'))[0]
+    $newV = [System.IO.File]::ReadAllLines((Join-Path $nh 'VERSION.txt'))[0]
     # A release gate's test kit names its commit after the tag ('(release v0.11.12-test-<sha8>)'); a published kit has the
     # bare tag. Either way the old updater must leave exactly the new zip's VERSION.txt.
     Check ($newV -match "\(release $([regex]::Escape($Tag))(-test-[0-9a-f]{8})?\)") "the new zip's VERSION.txt is release $Tag or its test kit [$newV]"
     Check ($v -eq $newV) "VERSION.txt is the new release's [$v]"
-    Check (-not (Test-Path -LiteralPath (Join-Path $kit 'update-in-progress.txt'))) 'no unfinished-update marker'
-    $files = @([System.IO.File]::ReadAllLines((Join-Path $newKit 'MANIFEST.txt')) | Where-Object { $_ -and -not $_.StartsWith('#') })
+    Check (-not (Test-Path -LiteralPath (Join-Path $kit 'update-in-progress.txt')) -and -not (Test-Path -LiteralPath (Join-Path $kh 'update-in-progress.txt'))) 'no unfinished-update marker'
+    $files = @([System.IO.File]::ReadAllLines((Join-Path $nh 'MANIFEST.txt')) | Where-Object { $_ -and -not $_.StartsWith('#') })
     $bad = @($files | Where-Object { -not (Test-Path -LiteralPath (Join-Path $kit $_)) -or (Sha (Join-Path $kit $_)) -ne (Sha (Join-Path $newKit $_)) })
     Check ($bad.Count -eq 0) "all $($files.Count) files of the new kit are in place [$(($bad | Select-Object -First 5) -join ', ')]"
     $oldTag = [regex]::Match($oldVersion, 'release ([^ )]+)').Groups[1].Value
-    $oldFiles = @([System.IO.File]::ReadAllLines((Join-Path $kit "backup-$oldTag\MANIFEST.txt")) | Where-Object { $_ -and -not $_.StartsWith('#') })
+    # The old version's own files are kept in backup-<old>\ at the top (an old -> old update) or in the home's previous\<old>\
+    # (the tidy-up's moves of an update to a clean kit).
+    $oldMan = @((Join-Path $kit "backup-$oldTag\MANIFEST.txt"), (Join-Path $kh "previous\$oldTag\MANIFEST.txt")) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    Check ([bool]$oldMan) "the old version is kept (backup-$oldTag\ or previous\$oldTag\)"
+    $oldFiles = if ($oldMan) { @([System.IO.File]::ReadAllLines($oldMan) | Where-Object { $_ -and -not $_.StartsWith('#') }) } else { @() }
     $left = @($oldFiles | Where-Object { $files -notcontains $_ -and (Test-Path -LiteralPath (Join-Path $kit $_)) })
     Check ($left.Count -eq 0) "no file of the old kit that the new one dropped is left [$(($left | Select-Object -First 5) -join ', ')]"
-    $top = @(Get-ChildItem -LiteralPath $kit -File | ForEach-Object Name | Sort-Object)
-    $newTop = @(Get-ChildItem -LiteralPath $newKit -File | ForEach-Object Name | Sort-Object)
+    # (a clean kit: every top entry, folders too: exactly the new zip's five)
+    $top = @(Get-ChildItem -LiteralPath $kit -File:(-not $newClean) | ForEach-Object Name | Sort-Object)
+    $newTop = @(Get-ChildItem -LiteralPath $newKit -File:(-not $newClean) | ForEach-Object Name | Sort-Object)
     Check ((Compare-Object $top $newTop).Count -eq 0) "the kit's top folder is the new kit's [$($top -join ', ')]"
     Check (Test-Path -LiteralPath (Join-Path $kit 'Start Squadala.bat')) 'the start file Start Squadala.bat is there'
-    Check (-not (Test-Path -LiteralPath (Join-Path $kit 'Start OoT Co-op.bat'))) 'one start file: the old updater removed Start OoT Co-op.bat (by its MANIFEST.txt)'
+    Check (-not (Test-Path -LiteralPath (Join-Path $kit 'Start OoT Co-op.bat'))) 'one start file: Start OoT Co-op.bat was removed (by the old MANIFEST.txt)'
     # The new kit's first start (play.ps1 -NoUpdate after the old updater: update.ps1 -Tidy) moves a shortcut that started it.
     $links = Join-Path $Work 'links'
     New-Item -ItemType Directory -Force -Path $links | Out-Null
     $wsh = New-Object -ComObject WScript.Shell
     $l = $wsh.CreateShortcut((Join-Path $links 'My co-op.lnk')); $l.TargetPath = Join-Path $kit 'Start OoT Co-op.bat'; $l.Save()
     $env:OOT_COOP_SHORTCUT_DIRS = $links
-    try { & $ps -NoProfile -ExecutionPolicy Bypass -File (Join-Path $kit 'scripts\update.ps1') -Kit $kit -Tidy | Out-Null } finally { Remove-Item env:OOT_COOP_SHORTCUT_DIRS }
+    try { & $ps -NoProfile -ExecutionPolicy Bypass -File (Join-Path $kh 'scripts\update.ps1') -Kit $kit -Tidy | Out-Null } finally { Remove-Item env:OOT_COOP_SHORTCUT_DIRS }
     Check ($wsh.CreateShortcut((Join-Path $links 'My co-op.lnk')).TargetPath -ieq (Join-Path $kit 'Start Squadala.bat')) 'one start file: the new kit''s -Tidy points the shortcut at Start Squadala.bat'
-    Check ((Select-String -LiteralPath (Join-Path $kit 'scripts\update.ps1') -SimpleMatch 'function Get-KitReleaseZip' -Quiet)) 'the new kit''s updater knows the -windows name'
+    Check ((Select-String -LiteralPath (Join-Path $kh 'scripts\update.ps1') -SimpleMatch 'function Get-KitReleaseZip' -Quiet)) 'the new kit''s updater knows the -windows name'
     $o = [System.IO.File]::ReadAllText($optFile)
     Check ($o -match '(?m)^pvp = on' -and $o -match '(?m)^# mine' -and $o -match '(?m)^verify_signature = no') 'coop-options.ini keeps the player''s values'
-    $want = @([System.IO.File]::ReadAllLines((Join-Path $newKit 'coop-options.ini')) | Where-Object { $_ -match '^\s*[#;]?\s*([A-Za-z_][A-Za-z0-9_]*)\s*=' } |
+    $want = @([System.IO.File]::ReadAllLines((Join-Path $nh 'coop-options.ini')) | Where-Object { $_ -match '^\s*[#;]?\s*([A-Za-z_][A-Za-z0-9_]*)\s*=' } |
         ForEach-Object { [regex]::Match($_, '([A-Za-z_][A-Za-z0-9_]*)\s*=').Groups[1].Value } | Sort-Object -Unique)
     $missing = @($want | Where-Object { $o -notmatch ('(?m)^\s*[#;]?\s*' + $_ + '\s*=') })
     Check ($missing.Count -eq 0) "coop-options.ini has every key of the new kit's [$($missing -join ', ')]"
     foreach ($f in $mine.Keys) {
-        Check ((Test-Path -LiteralPath (Join-Path $kit $f)) -and (Sha (Join-Path $kit $f)) -eq $mine[$f]) "kept: $f"
+        Check ((Test-Path -LiteralPath (Join-Path $kh $f)) -and (Sha (Join-Path $kh $f)) -eq $mine[$f]) "kept: $f"
     }
     # The new kit's play.ps1 (started next with -NoUpdate and the old one's arguments) takes those arguments.
-    $np = Join-Path $kit 'scripts\play.ps1'
+    $np = Join-Path $kh 'scripts\play.ps1'
     $cmd = Get-Command -Name $np -ErrorAction SilentlyContinue
     $params = if ($cmd) { @($cmd.Parameters.Keys) } else { @() }
     $lack = @('NoUpdate', 'Mode', 'Server', 'Name', 'Port', 'Hookshot' | Where-Object { $params -notcontains $_ })
@@ -190,13 +216,32 @@ try {
     # The game: the kit's stamp is now the new release's. When the release changed Longshot's pin, tools or patches, the
     # next start's build sees that and brings the game up to date (incremental: hookshot\work kept); when it did not
     # (v0.11.2 -> v0.11.3: the module only), the built game is reused as it is.
-    $newStamp = Get-Stamp $kit
-    Check ((Select-String -LiteralPath (Join-Path $kit 'scripts\hookshot-build.ps1') -SimpleMatch '$stamp = "release=$($toolsPin.release)`ncommit=$($pin.commit)`npatches=$patchHash"' -Quiet)) 'the new kit''s game stamp is made the same way'
-    Check ($newStamp -eq (Get-Stamp $newKit)) 'the kit''s game stamp is the new release''s'
+    $newStamp = Get-Stamp $kh
+    Check ((Select-String -LiteralPath (Join-Path $kh 'scripts\hookshot-build.ps1') -SimpleMatch '$stamp = "release=$($toolsPin.release)`ncommit=$($pin.commit)`npatches=$patchHash"' -Quiet)) 'the new kit''s game stamp is made the same way'
+    Check ($newStamp -eq (Get-Stamp $nh)) 'the kit''s game stamp is the new release''s'
     if ($newStamp -eq $oldStamp) {
         Write-Host "     | the same Longshot pin, tools and patches as $oldTag`: the built game is reused (no game build on the next start)"
     } else {
         Check ($newStamp -ne $oldStamp) 'the game''s stamp no longer matches: the next start builds the game again'
+    }
+    # A clean kit: Tools\Revert.bat goes back across the layout (the old top again, the newer updater kept), and the
+    # kit's Update.bat goes forward again (design-kit-cleanup K3, its owner check).
+    if ($newClean) {
+        $ErrorActionPreference = 'Continue'
+        $o = cmd /c ('"' + (Join-Path $kit 'Tools\Revert.bat') + '" -Yes < NUL') 2>&1 | ForEach-Object { "$_" }
+        $code = $LASTEXITCODE
+        $ErrorActionPreference = 'Stop'
+        $back = if (Test-Path -LiteralPath (Join-Path $kit 'VERSION.txt')) { [System.IO.File]::ReadAllLines((Join-Path $kit 'VERSION.txt'))[0] } else { '' }
+        Check ($code -eq 0 -and $back -eq $oldVersion -and -not (Test-Path -LiteralPath $kh)) "Revert across: back on $oldTag, the old layout [$code, $back] [$(@($o | Select-Object -Last 2) -join ' / ')]"
+        foreach ($f in $mine.Keys) { Check ((Sha (Join-Path $kit $f)) -eq $mine[$f]) "Revert across: kept: $f" }
+        $ErrorActionPreference = 'Continue'
+        $o = cmd /c ('"' + (Join-Path $kit 'Update.bat') + '" -Yes < NUL') 2>&1 | ForEach-Object { "$_" }
+        $code = $LASTEXITCODE
+        $ErrorActionPreference = 'Stop'
+        $fwd = if (Test-Path -LiteralPath (Join-Path $kh 'VERSION.txt')) { [System.IO.File]::ReadAllLines((Join-Path $kh 'VERSION.txt'))[0] } else { '' }
+        $top2 = @(Get-ChildItem -LiteralPath $kit | ForEach-Object Name | Sort-Object)
+        Check ($code -eq 0 -and $fwd -eq $newV -and (Compare-Object $top2 $newTop).Count -eq 0) "forward again: $Tag, the top clean [$code, $fwd] [$($top2 -join ', ')]"
+        foreach ($f in $mine.Keys) { Check ((Sha (Join-Path $kh $f)) -eq $mine[$f]) "forward again: kept: $f" }
     }
     # (the kit's Python for Character Select's tool: the one on PATH, never the WindowsApps stub; none: that part is skipped)
     $pyHome = ''
@@ -208,7 +253,7 @@ try {
     if ($CharSel -and $pyHome) {
         # The new kit's pinned Character Select, as a stand-in of the same shape: its zip (mod folder + build-from-your-game
         # tool) and characters.json in hookshot\downloads, so nothing is downloaded. The fake tool writes one file.
-        $pinFile = Join-Path $kit 'hookshot\CHARACTER-SELECT.txt'
+        $pinFile = Join-Path $kh 'hookshot\CHARACTER-SELECT.txt'
         $rTag = ''
         Get-Content -LiteralPath $pinFile | ForEach-Object { if ($_ -match '^release=(.*)$') { $rTag = $Matches[1].Trim() } }
         $src = Join-Path $Work 'cs-src'
@@ -234,12 +279,12 @@ $ms.Write([byte[]](0x00, 0x9B, 0x77, 0xB0, 0, 0, 0, 16, 0xAA), 0, 9)
 $ms.Write([System.Text.Encoding]::ASCII.GetBytes('EEOF'), 0, 4)
 [System.IO.File]::WriteAllBytes($Out, $ms.ToArray())
 '@)
-        & $ps -NoProfile -ExecutionPolicy Bypass -File $ipsMaker $kit (Join-Path $top $csCode) | Out-Null
+        & $ps -NoProfile -ExecutionPolicy Bypass -File $ipsMaker $kh (Join-Path $top $csCode) | Out-Null
         [System.IO.File]::WriteAllText((Join-Path $src "CS-$rTag\build-from-your-game\player.py"),
             "import os, sys`na = sys.argv`nmod = a[a.index('--mod') + 1]`nrom = a[a.index('--romfs') + 1]`n" +
             "if not os.path.isfile(os.path.join(rom, 'Pack', 'ZsDic.pack.zs')): sys.exit('no RomFS')`n" +
             "os.makedirs(os.path.join(mod, 'romfs', 'Model'), exist_ok=True)`nopen(os.path.join(mod, 'romfs', 'Model', 'Made_By_Tool.bin'), 'w').write('x')`n")
-        $dl = Join-Path $kit 'hookshot\downloads'
+        $dl = Join-Path $kh 'hookshot\downloads'
         New-Item -ItemType Directory -Force -Path $dl | Out-Null
         $csZip = Join-Path $Work "CS-$rTag.zip"
         & $tar -a -c -f $csZip -C $src "CS-$rTag"
@@ -248,9 +293,9 @@ $ms.Write([System.Text.Encoding]::ASCII.GetBytes('EEOF'), 0, 4)
         [System.IO.File]::WriteAllText($pinFile, "release=$rTag`nurl=https://example.invalid/cs`nzip=CS-$rTag.zip`nzip_sha256=$(Sha $csZip)`nzip_folder=CS-$rTag/mods/OoT Character Select`n" +
             "tool_folder=CS-$rTag/build-from-your-game`nfolder=OoT Character Select`noverlay_url=https://example.invalid/characters.json`noverlay_sha256=$(Sha $json)`nips_url=`nips_sha256=`n")
         # (the game's RomFS beside its mods, and the kit's Python: a junction to the one on PATH)
-        New-Item -ItemType Directory -Force -Path (Join-Path $game 'romfs\Pack'), (Join-Path $kit 'hookshot\tools') | Out-Null
+        New-Item -ItemType Directory -Force -Path (Join-Path $game 'romfs\Pack'), (Join-Path $kh 'hookshot\tools') | Out-Null
         [System.IO.File]::WriteAllText((Join-Path $game 'romfs\Pack\ZsDic.pack.zs'), 'z')
-        $kitPy = Join-Path $kit 'hookshot\tools\python'
+        $kitPy = Join-Path $kh 'hookshot\tools\python'
         if (-not (Test-Path -LiteralPath $kitPy)) { New-Item -ItemType Junction -Path $kitPy -Value $pyHome | Out-Null }
         $s = Join-Path $Work 'new-cs.ps1'
         [System.IO.File]::WriteAllText($s, @'
@@ -283,7 +328,7 @@ $r.built = [System.IO.File]::ReadAllText((Join-Path $g 'coop-built-from.txt'))
 $r.wantNow = Get-KitHookshotStamp $K
 [System.IO.File]::WriteAllText($Out, (ConvertTo-Json -InputObject $r))
 '@)
-        & $ps -NoProfile -ExecutionPolicy Bypass -File $s $kit $csZip (Join-Path $Work 'new-cs.json') 2>&1 | ForEach-Object { Write-Host "     | $_" }
+        & $ps -NoProfile -ExecutionPolicy Bypass -File $s $kh $csZip (Join-Path $Work 'new-cs.json') 2>&1 | ForEach-Object { Write-Host "     | $_" }
         $r = Get-Content -LiteralPath (Join-Path $Work 'new-cs.json') -Raw | ConvertFrom-Json
         $wantUi = "^$([regex]::Escape($rTag)) [0-9a-f]{64} [0-9a-f]{64} - ui "
         $newRel = ($newStamp -split "`n")[0]
@@ -303,3 +348,4 @@ $r.wantNow = Get-KitHookshotStamp $K
 if ($failed) { Write-Host "$failed check(s) failed"; exit 1 }
 Write-Host 'all checks passed'
 exit 0
+

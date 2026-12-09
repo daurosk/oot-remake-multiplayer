@@ -1,0 +1,22 @@
+{
+  "kit": 1,
+  "title": "Hyrule Field as a child: the open grass outside Kakariko, where Stalchildren rise at night",
+  "scene": "HyruleField_Child",
+  "positions": {
+    "kakariko-front": {
+      "x": 200.44,
+      "y": 159.44,
+      "z": 19.29,
+      "note": "The start HyruleField_FrontOfKakarikoVillage (lichii/hook/coop_start_points.inc); the field.A.txt scenario stands here at night and Stalchildren rise near Link. Warp with this entrance: the plain teleport lands in the Kokiri-side tunnel (about 193 163 311), under trees."
+    },
+    "market-front": {
+      "x": -0.04,
+      "y": 150.66,
+      "z": 32.16,
+      "note": "The start HyruleField_FrontOfMarket (coop_start_points.inc), the other open entrance of the field."
+    }
+  },
+  "notes": [
+    "Numbers from coop_start_points.inc; the tunnel spot from the hv-step3 lane report (a teleport with no entrance)."
+  ]
+}

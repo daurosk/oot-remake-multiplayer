@@ -241,6 +241,10 @@ jobs:
         run: python tools/autotest/tests/test_kit_move.py -v
       - name: Play-test kit doctor tests
         run: python tools/autotest/tests/test_kit_doctor.py -v
+      - name: Play-test screens tests (boot, type_text)
+        run: python tools/autotest/tests/test_kit_screens.py -v
+      - name: Play-test songs tests (play_song)
+        run: python tools/autotest/tests/test_kit_songs.py -v
       - name: Shared play-test library (scripts and data) tests
         run: python tools/autotest/tests/test_kit_library.py -v
       - name: Shared play-test library check (every script and data file)

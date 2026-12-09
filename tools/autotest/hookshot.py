@@ -1579,6 +1579,92 @@ def exe_dir(game):
     return os.path.join(game, "bin") if os.path.isfile(os.path.join(game, "bin", "longshot.exe")) else game
 
 
+# ------------------------------------------------------------------------------- Longshot 4 (the v4 layout)
+# A v4 game is a Squadala home (the kit's install, or a lane copy such as oot-test-v4\A): install.json names the
+# version folder that holds Longshot.exe (the builder) and the co-op module (squadala\), and player 1's profile is
+# <home>\profile (tools/release/kit/scripts/kit-paths.ps1 Get-KitV4Install, Get-KitV4ProfileDir). The game is started
+# as the kit's local co-op does (Start-KitV4Play): Longshot.exe play --profile <profile> --output user from the version
+# folder, LONGSHOT_CACHE the install's builder cache, SQUADALA_HOME the home. The builder makes (or reuses) the build
+# and starts longshot-game.exe as its child; the builder's stderr carries every game line. HOS_CONTROL: the builder
+# listens there and hands the game its clients, so the bridge pipe is the same as on the v3 layout.
+V4_GAME_EXE = "longshot-game.exe" if WINDOWS else "longshot-game"
+V4_GAME_WAIT = 900   # s for the builder to start the game (a first build of a profile takes minutes)
+
+
+def v4_install(game):
+    """The Longshot 4 home in folder game: {home, program, version, profile, cache}, or None (not a v4 home)."""
+    try:
+        with open(os.path.join(game, "install.json"), encoding="utf-8-sig") as f:
+            j = json.load(f)
+    except (OSError, ValueError):
+        return None
+    ver = j.get("version_dir") if isinstance(j, dict) else None
+    if not ver:
+        return None
+    program = os.path.join(ver, "Longshot.exe" if WINDOWS else "Longshot")
+    profile = os.path.join(game, "profile")
+    if not os.path.isfile(program) or not os.path.isfile(os.path.join(profile, "profile.json")):
+        return None
+    return {"home": os.path.abspath(game), "program": program, "version": ver, "profile": profile,
+            "cache": j.get("cache") or ""}
+
+
+def v4_argv(inst):
+    return [inst["program"], "play", "--profile", inst["profile"], "--output", "user"]
+
+
+def v4_env(inst, env):
+    """env for the builder of a v4 home: its home and its builder cache (as the kit's start)."""
+    env["SQUADALA_HOME"] = inst["home"]
+    if inst["cache"]:
+        env["LONGSHOT_CACHE"] = inst["cache"]
+    return env
+
+
+def v4_children():
+    """[(pid, parent pid, exe path)] of every running longshot-game (Windows; elsewhere none known)."""
+    if not WINDOWS:
+        return []
+    r = lanes.hs.run_quiet(["powershell", "-NoProfile", "-Command",
+                            "Get-CimInstance Win32_Process -Filter \"Name = '%s'\" | ForEach-Object { '{0} {1} {2}' -f "
+                            "$_.ProcessId, $_.ParentProcessId, $_.ExecutablePath }" % V4_GAME_EXE],
+                           capture_output=True, text=True)
+    out = []
+    for ln in (r.stdout or "").splitlines():
+        f = ln.strip().split(" ", 2)
+        if len(f) >= 2 and f[0].isdigit() and f[1].isdigit():
+            out.append((int(f[0]), int(f[1]), f[2] if len(f) > 2 else ""))
+    return out
+
+
+def v4_start(inst, env, log, say, popen=subprocess.Popen, game=None):
+    """Starts a v4 home's game (its builder's lines into log); the game's process (a PidProcess, .image its exe)."""
+    v4_env(inst, env)
+    with open(log, "wb") as go:
+        builder = popen(v4_argv(inst), cwd=inst["version"], env=env, stdin=subprocess.DEVNULL, stdout=go,
+                        stderr=subprocess.STDOUT, **popen_flags())
+    say("Longshot.exe play --profile %s (pid %d)" % (inst["profile"], builder.pid))
+    pid, image = (game or v4_game)(builder)
+    p = PidProcess(pid)   # (the game itself: quit, kill and the watchdog's job act on it, not the builder)
+    p.image = image
+    return p
+
+
+def v4_game(builder, timeout=V4_GAME_WAIT, children=v4_children, clock=time.monotonic, sleep=time.sleep):
+    """(pid, exe path) of the game the builder process started, waited for; raises when the builder ends first or
+    the time runs out (its run log, game-out-<x>.txt, says why)."""
+    end = clock() + timeout
+    while True:
+        for pid, parent, path in children():
+            if parent == builder.pid:
+                return pid, path
+        if builder.poll() is not None:
+            raise RuntimeError("Longshot.exe ended (exit %s) before it started the game" % builder.returncode)
+        if clock() >= end:
+            raise RuntimeError("Longshot.exe started no game in %d s" % timeout)
+        sleep(1.0)
+
+
 def log_candidates(game):
     """Where the game's longshot_log.txt can be: beside the exe or in the game folder (rc.3), or in their logs\\ (rc.4)."""
     out = []
@@ -1931,7 +2017,8 @@ def run(a):
         if not a.keep_open:
             return
         try:
-            pids = {"games": {x: p.pid for x, p in procs.items()}, "server": server.pid if server else None}
+            pids = {"games": {x: p.pid for x, p in procs.items()}, "server": server.pid if server else None,
+                    "images": {x: p.image for x, p in procs.items() if getattr(p, "image", None)}}
             if getattr(a, "only", None):   # the session's other game and its server stay as they are
                 try:
                     with open(os.path.join(out, "pids.json"), encoding="utf-8") as f:
@@ -1939,7 +2026,8 @@ def run(a):
                 except (OSError, ValueError):
                     old = {}
                 pids = {"games": dict(old.get("games") or {}, **pids["games"]),
-                        "server": pids["server"] or old.get("server")}
+                        "server": pids["server"] or old.get("server"),
+                        "images": dict(old.get("images") or {}, **pids["images"])}
             with open(os.path.join(out, "pids.json"), "w", encoding="utf-8") as f:
                 json.dump(pids, f)
         except OSError as e:
@@ -1963,9 +2051,12 @@ def run(a):
             server_alive(server, os.path.join(out, "server-out.txt"), a.port, sargs)
         for i, x in enumerate(tags):
             g = games[x]
-            if not os.path.isfile(os.path.join(exe_dir(g), "longshot.exe" if WINDOWS else "longshot")):
-                raise FileNotFoundError("no Hookshot game in %s" % g)
-            if not a.no_restore:
+            v4 = v4_install(g)
+            if not v4 and not os.path.isfile(os.path.join(exe_dir(g), "longshot.exe" if WINDOWS else "longshot")):
+                raise FileNotFoundError("no Hookshot game (nor a Longshot 4 home) in %s" % g)
+            if v4:
+                say("%s: Longshot 4 home (%s): its profile's saves and files are used as they are" % (x, v4["version"]))
+            elif not a.no_restore:
                 say("%s: save baseline %s" % (x, "restored" if restore_save(g) else "none (autotest-save missing)"))
                 say(restore_lane_files(g, out, x) if not getattr(a, "keep_lane_files", False)
                     else "%s: lane files: KEPT as they are (--keep-lane-files)" % x)
@@ -2003,8 +2094,11 @@ def run(a):
                 env[k] = v
             exe = os.path.join(exe_dir(g), "longshot.exe" if WINDOWS else "longshot")
             started[x] = time.time()
-            seed_layout(g, env, lambda line, x=x: say("%s: %s" % (x, line)))   # (row 288's test seed, or none: kit too)
-            if kits[x]:
+            if not v4:
+                seed_layout(g, env, lambda line, x=x: say("%s: %s" % (x, line)))   # (row 288's test seed, or none: kit too)
+            if v4:
+                procs[x] = v4_start(v4, env, os.path.join(out, "game-out-%s.txt" % x), lambda line, x=x: say("%s: %s" % (x, line)))
+            elif kits[x]:
                 say("%s: the kit's own start (%s)" % (x, kits[x]))
                 procs[x] = PidProcess(kit_start(kits[x], env, out, x))
             else:

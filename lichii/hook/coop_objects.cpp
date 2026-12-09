@@ -49,6 +49,7 @@
 // dropped, and an actor counts as gone only when two walks in a row miss it.
 
 #include "coop_objects.h"
+#include "coop_magic_record.h"
 #include "coop_dungeon.h"
 #include "coop_life_gauge.h"
 #include "coop_strike.h"
@@ -8617,6 +8618,25 @@ std::optional<LinkLifeWords> FindOurLinkLife(Core::System& system, std::uint64_t
             return std::nullopt;   // (our Link, with no Life component yet)
         }
         return LinkLifeWords{*value + 8, *max + 8};   // (the words the walk reads: LifeValue's +8)
+    }
+    return std::nullopt;
+}
+
+std::optional<std::uint64_t> FindOurLinkMagic(Core::System& system, std::uint64_t main) {
+    if (main == 0) {
+        return std::nullopt;
+    }
+    Reader r(system.ApplicationMemory());
+    std::vector<u64> actors;
+    if (!ListActors(r, main, actors)) {
+        return std::nullopt;
+    }
+    for (const u64 a : actors) {
+        const std::string name = r.Name(a);
+        if (name != "Player_Child" && name != "Player_Adult") {
+            continue;
+        }
+        return CoopMagicRecord::Find([&r](std::uint64_t at, void* out, std::size_t size) { return r.Read(at, out, size); }, a);
     }
     return std::nullopt;
 }

@@ -168,6 +168,12 @@ def session_tags(s):
     return [x for x in TAGS if x in (s.get("games") or {})]
 
 
+# The boot of a `start` given none (no --boot-a, --boot-b or --load): each game past the title, a child at Kakariko's
+# well (the scripts take the title themselves, so no load script).
+DEFAULT_BOOT = {x: os.path.join(os.path.dirname(os.path.abspath(__file__)), "scenarios", "live-kakariko-child.%s.txt" % x)
+                for x in ("A", "B")}
+
+
 def runner_argv(a, games, port, pipe, d):
     """hookshot.py run's arguments for the boot. No --lane: the watchdog holds the lane lock for the whole session (the
     runner would let it go when the boot ends, with the games still open). No --server: the games use their coop.ini
@@ -184,11 +190,14 @@ def runner_argv(a, games, port, pipe, d):
              "--password", SERVER_PASSWORD, "--scenario-timeout", str(a.boot_timeout)]
     if a.no_restore:
         argv.append("--no-restore")
-    if a.boot_a and "A" in games:
-        argv += ["--script-a", a.boot_a]
-    if a.boot_b and "B" in games:
-        argv += ["--script-b", a.boot_b]
-    if a.no_load:
+    boot_a, boot_b, no_load = a.boot_a, a.boot_b, a.no_load
+    if not (boot_a or boot_b or a.load):
+        boot_a, boot_b, no_load = DEFAULT_BOOT["A"], DEFAULT_BOOT["B"], True   # no boot given: Kakariko, as a child
+    if boot_a and "A" in games:
+        argv += ["--script-a", boot_a]
+    if boot_b and "B" in games:
+        argv += ["--script-b", boot_b]
+    if no_load:
         argv.append("--no-load")
     elif a.load:
         argv += ["--load", a.load]
@@ -869,10 +878,13 @@ def adopt(d, job):
     except OSError:
         return {}
     games, server = game_pids(d)
+    images = (read_json(os.path.join(d, "pids.json"), {}) or {}).get("images") or {}
     want = {}
     for x, p in games.items():
         folder = ((s.get("games") or {}).get(x) or {}).get("folder")
-        if p and folder:
+        if p and folder and images.get(x):
+            want[p] = images[x]   # (a Longshot 4 home: the game runs from its build folder, hookshot.py v4_start)
+        elif p and folder:
             want[p] = os.path.join(hookshot.exe_dir(folder), "longshot.exe" if lanes.hs.WINDOWS else "longshot")
         elif p:
             want[p] = None   # (no folder known: never put in)
@@ -1025,8 +1037,8 @@ def main(argv=None):
                          "LICHII_COOP_TEST_HOST, on 127.0.0.1 only) and B joins it on 127.0.0.1 (hookshot.py run "
                          "--host-in-game; rows 260, 292); `server start` and `relaunch` refuse such a session")
     st.add_argument("--port", type=int, help="default %d (a lane: its own)" % PORT)
-    st.add_argument("--boot-a")
-    st.add_argument("--boot-b")
+    st.add_argument("--boot-a", help="default (no --boot-a, --boot-b or --load): scenarios/live-kakariko-child.A.txt")
+    st.add_argument("--boot-b", help="default: scenarios/live-kakariko-child.B.txt")
     st.add_argument("--load", help="a load script (A until play); default: the boot scripts load")
     st.add_argument("--no-load", action="store_true", help="the boot scripts take the title themselves")
     st.add_argument("--no-restore", action="store_true", help="keep the copies' saves (default: their baseline)")

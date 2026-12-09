@@ -1,0 +1,24 @@
+{
+  "preset": "field-night-child",
+  "version": 1,
+  "title": "Hyrule Field at night, child Link on the open grass outside Kakariko (Stalchildren rise here)",
+  "spec": {
+    "items": [
+      "Weapon_Sword_Kokiri",
+      "Weapon_Shield_Deku"
+    ],
+    "hearts": 3,
+    "max_hearts": 3,
+    "age": "child",
+    "warp": {
+      "scene": "HyruleField_Child",
+      "entrance": "HyruleField_FrontOfKakarikoVillage"
+    },
+    "time": "night"
+  },
+  "notes": [
+    "The entrance is a row of lichii/hook/coop_start_points.inc (about 200.4 159.4 19.3), the spot the field scenario field.A.txt uses. A warp with no entrance lands in the Kokiri-side tunnel under the trees (no open grass, no Stalchild).",
+    "The clock is set to 00:00 after the warp and the place (settime). Step about 600 frames: the first Stalchildren rise near Link (field.A.txt waits 600 frames at the same spot). The time set remakes the area, as any time change does.",
+    "On a guest the host's clock takes over again: run the preset in the host's game, or in both with the host first."
+  ]
+}

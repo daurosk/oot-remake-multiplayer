@@ -110,6 +110,27 @@ class Apply(unittest.TestCase):
         self.assertEqual(c.log, [("give", "bombs"), ("flag", "PlayerStatus.Life", 12), ("warp", "S", None)])
         self.assertEqual(len(done), 3)
 
+    def test_wear_is_sent_as_a_wear_line(self):
+        c = Fake()
+        ks.apply(c, {"items": ["Weapon_Sword_Kokiri"], "warp": {"scene": "S"}})
+        self.assertEqual(c.log, [("give", "Weapon_Sword_Kokiri"), ("warp", "S", None),
+                                 ("act", "wear weapon Weapon_Sword_Kokiri")])
+
+    def test_a_warp_with_an_event_on_writes_nothing_and_says_why(self):
+        # NEXT86: a talk left at its choices keeps `event` true and the next preset's warp failed after 60 s
+        c = Fake()
+        c.state = lambda: {"max_life": 40, "event": True, "screen": {"name": "talk"}}
+        with self.assertRaises(ValueError) as e:
+            ks.apply(c, {"hearts": 3, "warp": {"scene": "S"}})
+        self.assertIn("a talk is open", str(e.exception))
+        self.assertEqual(c.log, [])
+        c.state = lambda: {"max_life": 40, "event": True, "screen": {"name": "game"}}   # a cutscene: the event route
+        ks.apply(c, {"warp": {"scene": "S"}})
+        self.assertEqual(c.log, [("warp", "S", None)])
+        c.log.clear()
+        c.state = lambda: {"max_life": 40, "event": True}
+        ks.apply(c, {"hearts": 3})   # no warp: an event does not matter
+
     def test_a_refusal_says_which_step_and_what_was_done(self):
         c = Fake(fail_on="flag")
         with self.assertRaises(RuntimeError) as e:
@@ -152,7 +173,7 @@ class Presets(unittest.TestCase):
             calls = ks.plan(ks.load_preset(name))
             kinds = [c[0] for c in calls]
             self.assertEqual(kinds.count("warp"), 1, name)
-            self.assertTrue(all(k == "place" for k in kinds[kinds.index("warp") + 1:]), name)   # only a place after it
+            self.assertTrue(all(k in ("wear", "place", "settime") for k in kinds[kinds.index("warp") + 1:]), name)   # a wear, a place
             scene, start = calls[kinds.index("warp")][1], calls[kinds.index("warp")][2]
             self.assertIn('{"%s", "%s"' % (scene, start), starts, name)
             for c in calls:
@@ -161,6 +182,18 @@ class Presets(unittest.TestCase):
                                   text, (name, c))
                 elif c[0] == "flag" and not c[1].startswith(("PlayerStatus.", "DungeonInfo.")):
                     self.assertIn(c[1], text, (name, c))
+
+    def test_every_preset_wears_the_sword_and_shield_it_gives_after_the_warp(self):
+        # NEXT86: no sword was equipped after a preset, so `fight` slashes did nothing
+        for name in ks.presets():
+            spec = ks.load_preset(name)
+            calls = ks.plan(spec)
+            wears = {c[1]: c[2] for c in calls if c[0] == "wear"}
+            items = spec["items"]
+            self.assertEqual(wears["weapon"], next(i for i in items if i.startswith("Weapon_Sword_")), name)
+            self.assertEqual(wears["shield"], next(i for i in items if i.startswith("Weapon_Shield_")), name)
+            kinds = [c[0] for c in calls]
+            self.assertGreater(kinds.index("wear"), kinds.index("warp"), name)
 
     def test_the_gohma_preset_walks_in_through_the_door_not_the_rush_room(self):
         # A free-play warp into the boss rush's GohmaStage left both games black, with no control and no camera
@@ -177,6 +210,30 @@ class Presets(unittest.TestCase):
                      "Gohma_IsLightingForBattle", "Gohma_DefeatBoss", "HavePlayedEvent.InsideTheDekuTree_BossDie"):
             self.assertEqual(flags.get(name), 0, name)
         self.assertEqual(flags.get("0x7d776b61"), "DefeatBoss")
+
+    def test_time_is_the_last_call_and_the_field_night_presets_open_on_the_grass(self):
+        # field-night: the time is set after the warp and the place; the field presets name the open-grass start
+        calls = ks.plan({"time": "night", "place": {"x": 1, "y": 2, "z": 3},
+                         "warp": {"scene": "HyruleField_Child", "entrance": "HyruleField_FrontOfKakarikoVillage"}})
+        self.assertEqual([c[0] for c in calls], ["warp", "place", "settime"])
+        self.assertEqual(calls[-1], ("settime", 0))
+        for value, seconds in (("20:00", 72000), ("0:00", 0), ("23:59:59", 86399), (72000, 72000), ("72000", 72000),
+                               ("Dusk", 64800), ("noon", 43200), ("dawn", 21600), ("midnight", 0), (0, 0)):
+            self.assertEqual(ks.time_of_day(value), seconds, value)
+        for bad in ("", "24:00", "12:60", "12:00:60", "1:2:3:4", "86400", "-5", "12:", ":30", "7pm", 86400, -1, True,
+                    None, 1.5, "1e3"):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                ks.time_of_day(bad)
+        fake = Fake()
+        ks.apply(fake, {"time": "20:00"})
+        self.assertEqual(fake.log, [("act", "settime 72000")])
+        for name, scene in (("field-night-child", "HyruleField_Child"), ("field-night-adult", "HyruleField_Adult")):
+            spec = ks.load_preset(name)
+            calls = ks.plan(spec)
+            self.assertIn(("warp", scene, "HyruleField_FrontOfKakarikoVillage"), calls, name)
+            self.assertEqual(calls[-1][0], "settime", name)
+            self.assertEqual(calls[-1][1] // 3600 % 24 in range(0, 6) or calls[-1][1] >= 18 * 3600, True, name)
+        self.assertEqual(("flag", "Sequence_IsChildhood", 1) in ks.plan(ks.load_preset("field-night-child")), True)
 
     def test_age_sets_the_childhood_flag_just_before_the_warp_and_apply_lets_frames_run(self):
         # A warp loads Link at the age of Sequence_IsChildhood; the lane recipe is setflag, wait, then warp.

@@ -29,4 +29,18 @@ bool GameLinkLife::Put(bool max, std::int32_t quarters) {
     return true;
 }
 
+bool GameLinkLife::set_mp(std::int32_t value) {
+    if (value < 0) return false;
+    const auto at = CoopObjects::FindOurLinkMagic(system_, main_);
+    auto& memory = system_.ApplicationMemory();
+    if (!at || !memory.IsValidVirtualAddressRange(*at, 4)) {
+        LOG_INFO(Core, "coop: test our Link's magic: NOT written: no magic record found (no Link in play)");
+        return false;
+    }
+    const auto was = static_cast<std::int32_t>(memory.Read32(*at));
+    memory.Write32(*at, static_cast<std::uint32_t>(value));
+    LOG_INFO(Core, "coop: test our Link's magic {} -> {} (his magic record; the flag is its mirror)", was, value);
+    return true;
+}
+
 }  // namespace CoopLinkLife

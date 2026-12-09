@@ -11,7 +11,8 @@ A spec is a dict (the body of a preset file, tools/playtest/data/presets/*.json,
      "items": ["bow", "Item_Boomerang"],      # `give` names
      "age": "child"|"adult",   # Sequence_IsChildhood, set and given 30 frames before the warp (a warp loads Link at that age)
      "flags": {"Gohma_DefeatBoss": 0},        # any flag name: number, true/false or an enum value's name
-     "place": {"x": -12.0, "y": 48.5, "z": 66.5}}   # after the warp: Link put at a point of the scene (`place`)
+     "place": {"x": -12.0, "y": 48.5, "z": 66.5},   # after the warp: Link put at a point of the scene (`place`)
+     "time": "night"}         # last: the clock set (`settime`): 20:00 or 20:00:00, seconds, or night/midnight/dawn/day/noon/dusk
 
 Names only: nothing from the game. `plan` checks a spec and returns the calls, `apply` runs them on a client and
 returns what each one answered. Unknown spec keys are an error, so a typo never passes as "set".
@@ -32,7 +33,7 @@ KEYS = {"DekuTree": "InsideTheDekuTree", "DodongoCavern": "DodongoCavern", "Jabu
         "GerudoFortress": "GerudoFortress", "GanonsCastle": "InsideGanonCastle",
         "FinalBattleField": "FinalBattleField"}
 SPEC_KEYS = {"warp", "hearts", "max_hearts", "magic", "rupees", "small_keys", "boss_keys", "maps", "compasses",
-             "items", "flags", "place", "age", "name", "version", "note"}
+             "items", "flags", "place", "time", "age", "name", "version", "note"}
 NAME = re.compile(r"^[A-Za-z0-9_.]{1,128}$")
 
 
@@ -49,6 +50,37 @@ def _int(spec, key, lo, hi):
     return v
 
 
+_TIME_WORDS = {"night": 0, "midnight": 0, "dawn": 6 * 3600, "day": 12 * 3600, "noon": 12 * 3600, "dusk": 18 * 3600}
+
+
+def time_of_day(value, what="time"):
+    """A time of day as seconds since midnight (under 86400), the same rules as the module's `settime` line
+    (lichii/hook/coop_testinput.h ParseTimeOfDay): H:MM, HH:MM, HH:MM:SS on a 24 hour clock, a whole number of seconds,
+    or night and midnight (00:00), dawn (06:00), day and noon (12:00), dusk (18:00). Anything else is an error."""
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise ValueError("%s: a clock time (20:00), seconds since midnight, or night, midnight, dawn, day, noon, dusk" % what)
+    if isinstance(value, int):
+        if not 0 <= value < 86400:
+            raise ValueError("%s: seconds since midnight, 0 to 86399 (got %r)" % (what, value))
+        return value
+    text = value.strip().lower()
+    if text in _TIME_WORDS:
+        return _TIME_WORDS[text]
+    parts = text.split(":")
+    if not 1 <= len(parts) <= 3 or any(not p.isascii() or not p.isdigit() or len(p) > 5 for p in parts):
+        raise ValueError("%s: a clock time (20:00), seconds since midnight, or night, midnight, dawn, day, noon, dusk (got %r)" % (what, value))
+    n = [int(p) for p in parts]
+    if len(n) == 1:
+        if n[0] >= 86400:
+            raise ValueError("%s: seconds since midnight, 0 to 86399 (got %r)" % (what, value))
+        return n[0]
+    if len(n) == 2:
+        n.append(0)
+    if n[0] > 23 or n[1] > 59 or n[2] > 59:
+        raise ValueError("%s: a 24 hour clock time (got %r)" % (what, value))
+    return n[0] * 3600 + n[1] * 60 + n[2]
+
+
 def _dungeon(d, what):
     if d not in KEYS:
         raise ValueError("%s: a dungeon, one of %s (got %r)" % (what, ", ".join(sorted(KEYS)), d))
@@ -56,8 +88,8 @@ def _dungeon(d, what):
 
 
 def plan(spec):
-    """The ordered bridge calls for a spec: ("flag", name, value), ("give", item), ("warp", scene, entrance) or
-    ("place", x, y, z)."""
+    """The ordered bridge calls for a spec: ("flag", name, value), ("give", item), ("warp", scene, entrance),
+    ("wear", part, item), ("place", x, y, z) or ("settime", seconds)."""
     if not isinstance(spec, dict):
         raise ValueError("a spec is an object")
     bad = sorted(set(spec) - SPEC_KEYS)
@@ -113,6 +145,15 @@ def plan(spec):
         if not isinstance(w, dict) or "scene" not in w or set(w) - {"scene", "entrance"}:
             raise ValueError("warp: {scene, entrance?}")
         calls.append(("warp", _name(w["scene"], "warp.scene"), _name(w["entrance"], "warp.entrance") if w.get("entrance") else None))
+    # The sword and the shield an item list gives are put on after the warp (the age is then the loaded one): a give
+    # alone leaves "equips.weapon" null and a `fight` slash does nothing. The first of each kind is the one worn.
+    worn = {}
+    for item in spec.get("items", []):
+        for prefix, part in (("Weapon_Sword_", "weapon"), ("Weapon_Shield_", "shield")):
+            if item.startswith(prefix) and part not in worn:
+                worn[part] = item
+    for part, item in worn.items():
+        calls.append(("wear", part, item))
     p = spec.get("place")
     if p is not None:   # after the warp: a warp puts Link at the entrance, so a place before it would be lost
         if not isinstance(p, dict) or set(p) != {"x", "y", "z"}:
@@ -124,6 +165,8 @@ def plan(spec):
                 raise ValueError("place.%s: a finite number (got %r)" % (k, v))
             xyz.append(round(float(v), 3))
         calls.append(("place",) + tuple(xyz))
+    if "time" in spec:   # the very last: a scene change would not lose it, but the field's Stalchildren read the clock after
+        calls.append(("settime", time_of_day(spec["time"], "time")))
     return calls
 
 
@@ -162,6 +205,17 @@ def _remember(log_dir, player, flags):
         json.dump(flags, fh)
 
 
+def refuse_event(client, what="warp"):
+    """A talk left at its choices keeps `event` true and the screen is `talk`; a warp then never arrives (60 s timeout).
+    Say so at once, before anything is written. Only that case: a warp during a cutscene is the bridge's own event
+    route (docs/playtest.md, warp) and stays allowed."""
+    st = pc.game_of(client.state())
+    screen = st.get("screen") if isinstance(st.get("screen"), dict) else {}
+    if st.get("event") is True and screen.get("name") == "talk":
+        raise ValueError("a talk is open (a text box left at its choices): %s refused, nothing was changed. Close it "
+                         "first (`talk` with a reply, or press A/B until `screen.name` is not talk)" % what)
+
+
 def apply(client, spec, warp_timeout=60, shared=True, log_dir=None, player=None):
     """Run a spec's calls in order. Stops at the first refused call and says which; returns the answers. With
     `shared` false (the second game of a pair) the counts the share carries as deltas are left out: the first game's
@@ -175,6 +229,8 @@ def apply(client, spec, warp_timeout=60, shared=True, log_dir=None, player=None)
         have = pc.game_of(client.state()).get("max_life")
         if isinstance(have, int) and 4 * spec["hearts"] > have:
             raise ValueError("hearts: %d is above Link's maximum of %s hearts (give max_hearts too)" % (spec["hearts"], have / 4))
+    if any(c[0] == "warp" for c in calls):
+        refuse_event(client, "the preset/setup warp")
     for call in calls:
         try:
             if call[0] == "give":
@@ -183,6 +239,10 @@ def apply(client, spec, warp_timeout=60, shared=True, log_dir=None, player=None)
                 reply = client.flag(call[1], call[2])
             elif call[0] == "place":
                 reply = client.act("place %s %s %s" % tuple(repr(v) for v in call[1:]))
+            elif call[0] == "wear":
+                reply = client.act("wear %s %s" % call[1:])
+            elif call[0] == "settime":
+                reply = client.act("settime %d" % call[1])
             else:
                 reply = client.warp(call[1], call[2], warp_timeout)
         except Exception as e:  # the client raises its own error with the bridge's code and message

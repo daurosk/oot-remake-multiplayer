@@ -177,6 +177,17 @@ class LiveLane(unittest.TestCase):
             self.assertEqual(live.session_tags(s), ["B"])
             self.assertIn("error", live.do(argparse.Namespace(session=d, player="A", script="press A")))
 
+    def test_start_without_a_boot_plays_the_kakariko_boot(self):
+        # (NEXT85: a Longshot 4 start refused without --boot-a/--boot-b and --no-load)
+        argv = live.runner_argv(start_args(), {"A": "ga", "B": "gb"}, 1, "p", "dir")
+        self.assertEqual(argv[argv.index("--script-a") + 1], live.DEFAULT_BOOT["A"])
+        self.assertEqual(argv[argv.index("--script-b") + 1], live.DEFAULT_BOOT["B"])
+        self.assertIn("--no-load", argv)
+        self.assertTrue(all(os.path.isfile(f) for f in live.DEFAULT_BOOT.values()))
+        argv = live.runner_argv(start_args(load="l.txt"), {"A": "ga", "B": "gb"}, 1, "p", "dir")   # a given load wins
+        self.assertNotIn("--script-a", argv)
+        self.assertNotIn("--no-load", argv)
+
     def test_runner_restores_the_saves_and_never_takes_the_lane_itself(self):
         argv = live.runner_argv(start_args(lane=1), {"A": "ga", "B": "gb"}, 27520, "coop-lane1", "dir")
         self.assertNotIn("--no-restore", argv)   # the baseline save, as lane runs

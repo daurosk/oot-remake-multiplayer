@@ -36,6 +36,11 @@ void OnEvent(const coop::net::Event& event);
 // -1 from the AI node's set), for the log.
 void OnGameSet(std::uint32_t seconds, std::uint32_t mode, std::int32_t days);
 
+// Any thread (tests only: the play-test bridge's `settime`): set our clock to `seconds` since midnight at the next
+// frame, as a Sun's Song would, in solo or in a session. False for a time of a day or more. In a session the set goes to
+// every game as a jump, and each game opens its clock gate first (issue 385).
+bool RequestSet(std::uint32_t seconds);
+
 // U15 (Biggoron's Claim Check wait): present thread, asks the game's calc thread for the stamp the game's own
 // OneShotGameDataSetDayTimeStruct node writes into a GameData UInt (the clock's in-game minutes, the low word of
 // [WorldMgr + 0x578]'s virtual slot 5), with the svc cave. Works with time sharing off too.

@@ -95,6 +95,8 @@ struct LinkLifeWords {
     std::uint64_t max = 0;
 };
 std::optional<LinkLifeWords> FindOurLinkLife(Core::System& system, std::uint64_t main);
+// The address of our Link's magic record value (CoopMagicRecord::Find on the Player_Child/Player_Adult found as above).
+std::optional<std::uint64_t> FindOurLinkMagic(Core::System& system, std::uint64_t main);
 // Any thread: take `quarters` off our Link at the next walk, as the game's
 // own hit at `at` from `from` (Link flinches), or by writing the life when
 // the game does not take that hit within 0.4 s (LICHII_COOP_PVP_REPLAY=0:

@@ -197,16 +197,21 @@ struct FakeLink final : CoopCheatGive::LinkLife {
     std::int32_t life = 16, max = 16;
     bool set_life(std::int32_t q) override { return present && (life = q, true); }
     bool set_max(std::int32_t q) override { return present && (max = q, true); }
+    std::int32_t mp = 0;   // the magic record: the game writes PlayerStatus.MP from it every frame
+    bool has_record = true;
+    bool set_mp(std::int32_t v) override { return present && has_record && (mp = v, true); }
     void frame(FakeFlags& f) const {   // the game's own frame: the component's values back into the flags
         if (!present) return;
         f.flags.at(coop::host::flag_hash("PlayerStatus.Life")).value = static_cast<std::uint32_t>(life);
         f.flags.at(coop::host::flag_hash("PlayerStatus.MaxLife")).value = static_cast<std::uint32_t>(max);
+        if (has_record) f.flags.at(coop::host::flag_hash("PlayerStatus.MP")).value = static_cast<std::uint32_t>(mp);
     }
 };
 
 void LifeSave(FakeFlags& f) {
     f.has("PlayerStatus.Life", FlagKind::int32, 16);
     f.has("PlayerStatus.MaxLife", FlagKind::int32, 16);
+    f.has("PlayerStatus.MP", FlagKind::int32, 0);
 }
 
 }  // namespace
@@ -216,7 +221,8 @@ TEST_CASE("cheat give: the life flags are the mirror of our Link's Life componen
     using CoopCheatGive::LinkWord;
     CHECK(LinkBacked(coop::host::flag_hash("PlayerStatus.MaxLife")) == LinkWord::max);
     CHECK(LinkBacked(coop::host::flag_hash("PlayerStatus.Life")) == LinkWord::life);
-    for (const char* other : {"PlayerStatus.MP", "PlayerStatus.MPMax", "PlayerStatus.CurrentRupee", kBombs, kBow}) {
+    CHECK(LinkBacked(coop::host::flag_hash("PlayerStatus.MP")) == LinkWord::mp);   // (the magic record's mirror)
+    for (const char* other : {"PlayerStatus.MPMax", "PlayerStatus.CurrentRupee", kBombs, kBow}) {
         CHECK(LinkBacked(coop::host::flag_hash(other)) == LinkWord::none);
     }
 }
@@ -261,6 +267,33 @@ TEST_CASE("cheat give: a setflag of Life through the store goes into the compone
     link.frame(f);
     CHECK(link.life == 56);
     CHECK(f.at("PlayerStatus.Life") == 56);
+}
+
+TEST_CASE("cheat give: a setflag of MP goes into the magic record first, so the game's frame keeps it (NEXT89)") {
+    FakeFlags f;
+    LifeSave(f);
+    f.has("PlayerStatus.MPMax", FlagKind::int32, 0);
+    FakeLink link;
+    const auto mp = coop::host::FlagKey(coop::host::flag_hash("PlayerStatus.MP"), 0);
+    const auto mpmax = coop::host::FlagKey(coop::host::flag_hash("PlayerStatus.MPMax"), 0);
+    {   // the fault: the flag alone is put back to the record's 0 by the next frame
+        CoopCheatGive::LinkBackedFlags none(f, nullptr);
+        CHECK(none.write(FlagEntry(mp, FlagKind::int32, 240)));
+        link.frame(f);
+        CHECK(f.at("PlayerStatus.MP") == 0);
+    }
+    CoopCheatGive::LinkBackedFlags store(f, &link);
+    CHECK(store.write(FlagEntry(mpmax, FlagKind::int32, 240)));
+    CHECK(store.write(FlagEntry(mp, FlagKind::int32, 240)));
+    link.frame(f);
+    link.frame(f);
+    CHECK(link.mp == 240);
+    CHECK(f.at("PlayerStatus.MP") == 240);
+    CHECK(f.at("PlayerStatus.MPMax") == 240);   // (a plain flag, as before)
+    // No record yet (a load): the flag alone is written, not refused (a Player made later seeds its record from it).
+    link.has_record = false;
+    CHECK(store.write(FlagEntry(mp, FlagKind::int32, 120)));
+    CHECK(f.at("PlayerStatus.MP") == 120);
 }
 
 TEST_CASE("cheat give: no Link to write into is NOT given, nothing written, and the text says why") {

@@ -14,6 +14,7 @@
 #include "coop_map_icons.h"
 #include "coop_playtest.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -44,6 +45,9 @@
 #include "coop_pause_world.h"
 #include "coop_navi_probe.h"
 #include "coop_playtest_core.h"
+#include "coop_mod_screens.h"
+#include "coop_runtime.h"
+#include "coop_screen_watch.h"
 #include "coop_puppet.h"  // row 499: equip_slot_ours (CoopPuppet::TheDirector().EquipSlotOurs)
 #include "coop_talk_text.h"
 #include "coop_teleport_game.h"
@@ -344,6 +348,27 @@ std::optional<Value> LinkStatus() {
     return status;
 }
 
+// The `screen` member (coop_screen_watch.h): the game's screens up now and the focused button. The pause menu's page:
+// co-op's own tab of the - menu when one shows (CoopMenuState's minus), else the menu manager's current category.
+std::string ScreenJson() {
+    const auto up = CoopScreenWatch::TheWatch().Up(SteadyMs(), g_gate ? g_gate->Frame() : 0, g_gate && g_gate->Held());
+    std::string page;
+    const CoopMenuState::Minus minus = CoopPauseTab::MinusNow();
+    if (minus.open && !minus.tab.empty()) {
+        page = minus.tab;
+    } else if (const std::uint64_t base = CoopRuntime::MainBase(); base != 0) {
+        std::uint64_t manager = 0;
+        std::int32_t minus_on = 0, category = -1;
+        if (CoopRuntime::Read(base + CoopPauseTab::kMenuManager, &manager, sizeof manager) && manager != 0 &&
+            CoopRuntime::Read(manager + 0x53c, &minus_on, sizeof minus_on) &&
+            CoopRuntime::Read(manager + ((minus_on & 0xff) == 1 ? 0x52c : CoopPauseTab::kManagerPage), &category,
+                              sizeof category)) {
+            page = CoopScreenWatch::CategoryWord(category);
+        }
+    }
+    return CoopScreenWatch::Json(up, page);
+}
+
 // The state's members (no braces): Longshot's Link snapshot, then the module's equips, inventory and co-op. `status`: a
 // status reply already read (input asks it before its last frame); none: LinkStatus() reads one.
 std::string StateMembers(bool full_world = false, std::optional<Value> status = std::nullopt) {
@@ -385,6 +410,13 @@ std::string StateMembers(bool full_world = false, std::optional<Value> status = 
         out += std::string(first ? "" : ",") + "\"" + slot + "\":" + (v && !v->empty() ? Quote(*v) : "null");
         first = false;
     }
+    out += "},\"assigned\":{";   // the item on the button (ZR, the remake's one assignable button) per age; read only
+    first = true;
+    for (const char* age : {"child", "adult"}) {
+        const auto v = CoopTestInput::AssignedItem(sys, age[0] == 'c' ? "Child" : "Adult");
+        out += std::string(first ? "" : ",") + "\"" + age + "\":" + (v ? Quote(*v) : "null");
+        first = false;
+    }
     out += "},\"inventory\":{";
     first = true;
     // Every item flag, the per-player counts too (bombs, arrows, seeds, rupees): the panel's list leaves those out.
@@ -405,6 +437,7 @@ std::string StateMembers(bool full_world = false, std::optional<Value> status = 
         first = false;
     }
     out += "]}";
+    out += ",\"screen\":" + ScreenJson();
     out += ",\"coop_menu\":" + Quote(CoopPause::MenuState());
     out += ",\"menu\":" + CoopMenuState::Json(CoopPause::MenuTab(), CoopPauseTab::CustomizeScreen(), CoopPauseTab::MinusNow(),
                                              CoopPauseTab::MapPageNow());
@@ -933,6 +966,35 @@ bool PadMove(std::int32_t stick[4]) {
 }
 
 bool On() { return g_enabled.load(std::memory_order_acquire); }
+
+void NoteScreen(std::uint64_t screen) {
+    if (!On() || screen == 0) return;
+    const std::uint64_t base = CoopRuntime::MainBase();
+    std::uint64_t vtable = 0;
+    if (base == 0 || !CoopRuntime::Read(screen, &vtable, sizeof vtable) || vtable < base) return;
+    const char* name = CoopScreenWatch::NameOf(vtable - base);
+    if (name == nullptr) return;   // (a screen the state does not name: no more reads)
+    CoopScreenWatch::Seen s;
+    s.name = name;
+    std::uint8_t state = 0;
+    CoopRuntime::Read(screen + CoopPauseTab::kScreenState, &state, sizeof state);
+    s.state = state;
+    if (CoopScreenWatch::TakesInput(name)) {
+        const CoopModScreens::Reader read = [](std::uint64_t a, void* out, std::size_t n) {
+            return CoopRuntime::Read(a, out, n);
+        };
+        if (const std::uint64_t focused = CoopModScreens::FocusedButton(read, screen); focused != 0) {
+            s.focused = CoopModScreens::ButtonName(read, focused);
+            s.ready = CoopModScreens::Choosable(read, focused);
+            const auto buttons = CoopModScreens::Buttons(read, screen);
+            const auto at = std::find(buttons.begin(), buttons.end(), focused);
+            s.focused_index = at == buttons.end() ? -1 : static_cast<int>(at - buttons.begin());
+        }
+    }
+    s.ms = SteadyMs();
+    s.frame = g_gate ? g_gate->Frame() : 0;
+    CoopScreenWatch::TheWatch().Note(s);
+}
 
 std::uint64_t Frame() { return On() ? BridgeFrame() : 0; }
 

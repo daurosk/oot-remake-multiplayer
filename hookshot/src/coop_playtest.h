@@ -26,6 +26,9 @@ bool PadMove(std::int32_t stick[4]);
 bool On();
 // The bridge's frame count (0 while it is off).
 std::uint64_t Frame();
+// hos_coop_game_screen (any game thread), while the bridge is on: one of the game's screens updated; the state's
+// `screen` member names the screens up and the focused button (coop_screen_watch.h).
+void NoteScreen(std::uint64_t screen);
 // At exit: lets a held game go and stops the thread.
 void Stop();
 

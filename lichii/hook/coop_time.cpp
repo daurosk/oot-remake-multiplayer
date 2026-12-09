@@ -28,9 +28,11 @@
 #include "common/logging.h"
 #include "core/core.h"
 #include "core/memory.h"
+#include "coop/host/game_flags.hpp"
 #include "coop/host/session.hpp"
 #include "coop/net/client.hpp"
 #include "coop_every.h"
+#include "coop_flags.h"
 #include "coop_puppet.h"
 #include "coop_svc.h"
 #include "coop_time_sync.h"
@@ -127,6 +129,7 @@ std::optional<T> Get(Core::Memory::Memory& memory, std::uint64_t address) {
 // OnGameSet's newest set, for the present thread: bit 63 set while one waits, the seconds below; and how many came.
 std::atomic<std::uint64_t> g_game_set{0};
 std::atomic<std::uint64_t> g_game_sets{0};
+AskedSet g_asked_set;  // RequestSet's time (tests only: the play-test bridge's settime)
 
 struct Glue {
     bool on = false;
@@ -157,6 +160,9 @@ struct Glue {
     std::uint64_t catch_ups_dropped_logged = 0;
     Sync sync;
     Setter setter;
+    AskedHold asked_hold;
+    bool asked_local = false;  // asked_hold holds our own settime (not a time taken from the group)  // an asked set waits for the clock gate (tests only)
+    bool gate_lift_logged = false;
     Stamper stamper;
     // U15: what Read saw last (the record's days word and the flags), and how long our clock has stood.
     std::uint32_t read_days = 0;
@@ -272,6 +278,31 @@ struct Glue {
                  *current / 60 % 60, *current % 60, value / 3600, value / 60 % 60, value % 60);
     }
 
+    // The game's clock gate (docs/time.md "Clock gate"), tests only: open when the flags allow it; when shut, write
+    // the owl flag 1 and the first adult night flag 0 so it opens on the game's next calc (logged once per shut).
+    bool LiftGate(Core::System& system, std::uint64_t main) {
+        CoopHook::EmulatorMemory memory(system.ApplicationMemory(), main);
+        coop::host::GameFlags flags(memory);
+        const auto arrive = flags.get_bool(kGateArriveFlag);
+        const auto adult = flags.get_bool(kGateAdultFlag);
+        if (ClockGateOpen(arrive, adult)) {
+            gate_lift_logged = false;
+            return true;
+        }
+        if (!gate_lift_logged) {
+            gate_lift_logged = true;
+            LOG_INFO(Core, "coop: time: test set: the game's clock gate is shut (owl flag {}, first adult night flag {}): opening it",
+                     arrive ? static_cast<int>(*arrive) : -1, adult ? static_cast<int>(*adult) : -1);
+        }
+        if (arrive == std::optional<bool>(false)) {
+            coop::host::GameFlags::set_bool(memory, kGateArriveFlag, true);
+        }
+        if (adult == std::optional<bool>(true)) {
+            coop::host::GameFlags::set_bool(memory, kGateAdultFlag, false);
+        }
+        return false;
+    }
+
     // U15 (holy, 2026-12-08: Sacred Forest Meadow never turned night): one line when our clock has stood for
     // kStandLogUs and one when it runs again, with the record's day word and flags, so a log shows where and how
     // long the game kept its clock still (indoors, a dungeon, a menu, an event, or the clock gate of docs/time.md).
@@ -305,6 +336,29 @@ struct Glue {
                std::uint64_t now_us, bool in_event, bool paused) {
         if (!on) {
             return;
+        }
+        if (main != 0) {  // tests only (settime): in solo too, before the session's gate
+            if (const auto asked = g_asked_set.Take()) {
+                LOG_INFO(Core, "coop: time: test set to {} (asked)", *asked);
+                asked_hold.Hold(*asked, CoopEvery::NowUs());
+                asked_local = true;  // issue 385: this hold is our settime, sent to the group when set
+                sync.TestGateOpened();  // issue 385: the others open their gates too
+            }
+            if (asked_hold.Holding()) {  // the game's clock gate shut means the sky stays day: open it first
+                const auto now_real = CoopEvery::NowUs();
+                const bool open = LiftGate(system, main);
+                bool timed_out = false;
+                if (const auto t = asked_hold.Release(now_real, open, timed_out)) {
+                    if (timed_out) {
+                        LOG_INFO(Core, "coop: time: test set: the clock gate is still shut after 3 s: setting anyway");
+                    }
+                    setter.Want(main, *t);
+                    if (asked_local && session != nullptr && now_us != 0) {
+                        sync.AskedSet(*t, now_us);  // issue 385: the group's time, the host's too
+                    }
+                    asked_local = false;
+                }
+            }
         }
         const auto step =
             gate.Next(main != 0 && now_us != 0 && session != nullptr, [&] { return every.Due(CoopEvery::NowUs()); });
@@ -357,7 +411,16 @@ struct Glue {
         }
         sync.SetEvent(in_event);  // issue 192: no nudge during a cutscene
         sync.SetPaused(paused, now_us);  // row 164 follow-up: a host back from its pause makes up the time
-        if (const auto target = sync.Tick(now, host, now_us, send)) {
+        auto target = sync.Tick(now, host, now_us, send);
+        if (sync.GateWanted()) {  // issue 385: a test set's gate (ours or another game's): open ours, set behind it
+            const bool open = asked_hold.Holding() ? false : LiftGate(system, main);
+            if (target && !open) {
+                asked_hold.Hold(*target, CoopEvery::NowUs());
+                asked_local = false;  // a time we took, not ours to send
+                target.reset();
+            }
+        }
+        if (target) {
             setter.Want(main, *target);
         }
         if (const auto nudge = sync.TakeNudge()) {
@@ -404,6 +467,10 @@ Glue& TheGlue() {
 void Frame(Core::System& system, std::uint64_t main_base, coop::host::Session* session,
            std::uint64_t server_now_us, bool in_event, bool paused) {
     TheGlue().Frame(system, main_base, session, server_now_us, in_event, paused);
+}
+
+bool RequestSet(std::uint32_t seconds) {
+    return g_asked_set.Ask(seconds);
 }
 
 void OnGameSet(std::uint32_t seconds, std::uint32_t mode, std::int32_t days) {

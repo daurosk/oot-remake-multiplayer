@@ -997,6 +997,42 @@ TEST_CASE("testinput: autosave asks our game for its own autosave, at once (rejo
     CHECK(requests[0].kind == Kind::autosave);
 }
 
+TEST_CASE("testinput: settime asks for a time of day, at once (field-night)") {
+    std::uint32_t t = 99;
+    CHECK(ParseTimeOfDay("0:00", t));
+    CHECK(t == 0);
+    CHECK(ParseTimeOfDay("20:00", t));
+    CHECK(t == 72000);
+    CHECK(ParseTimeOfDay("23:59:59", t));
+    CHECK(t == 86399);
+    CHECK(ParseTimeOfDay("72000", t));
+    CHECK(t == 72000);
+    CHECK(ParseTimeOfDay("Night", t));
+    CHECK(t == 0);
+    CHECK(ParseTimeOfDay("dusk", t));
+    CHECK(t == 64800);
+    for (const char* bad : {"", "24:00", "12:60", "12:00:60", "1:2:3:4", "86400", "-5", "12:", ":30", "noon2", "1e3"}) {
+        t = 7;
+        CHECK_FALSE(ParseTimeOfDay(bad, t));
+        CHECK(t == 7);  // nothing written for a refused time
+    }
+    std::string error;
+    CHECK_FALSE(Parse("settime\n", error));
+    CHECK(error.find("want: settime TIME") != std::string::npos);
+    CHECK_FALSE(Parse("settime 25:00\n", error));
+    CHECK_FALSE(Parse("settime night now\n", error));
+    Runner r(Must("settime 20:00\nsettime night\nmark after\n"));
+    std::vector<std::string> log;
+    r.Advance(0.0, std::nullopt, log);
+    const auto requests = r.TakeRequests();
+    REQUIRE(requests.size() == 2);
+    CHECK(requests[0].kind == Kind::settime);
+    CHECK(requests[0].start == "72000");
+    CHECK(requests[1].start == "0");
+    CHECK(std::string(KindWord(Kind::settime)) == "settime");
+    CHECK(NotAllowed(Must("settime night"), ActKinds()).empty());  // the bridge's act takes it
+}
+
 TEST_CASE("testinput: menu host hands the hook the in-game host (row 260)") {
     std::string error;
     CHECK_FALSE(Parse("menu host now\n", error));

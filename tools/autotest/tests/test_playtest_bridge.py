@@ -49,6 +49,7 @@ class FakeGame:
         self.strike_seq_in_reply = True
         self.loading, self.queue_full = False, False
         self.stale = False      # Longshot's Link snapshot is old (held on a title, a pause, a load): Link members null
+        self.screen = None      # the state's `screen` member when a test sets one
         self.event = False      # an event runs: the module's warp (with an entrance) is taken only then
         self.no_teleport = {"BossStage"}   # maps Longshot's teleport list does not have
         self.via = None
@@ -116,7 +117,8 @@ class FakeGame:
                 "age": None, "event": None, "loading": None, "prompt": None} if self.stale else {
             "pos": [round(v, 4) for v in self.pos], "facing": round(self.facing, 2), "camera": self.camera, "life": 12, "max_life": 12,
             "rupees": self.rupees, "age": "child", "event": self.event, "loading": self.loading, "prompt": self.prompt}
-        return {"scene": self.scene, "room": None, **link, "equips": {}, "inventory": dict(self.items),
+        extra = {"screen": self.screen} if self.screen else {}
+        return {"scene": self.scene, "room": None, **link, **extra, "equips": {}, "inventory": dict(self.items),
                 "coop": {"state": "connected", "players": 2}, "snapshot_present": self.frame - (500 if self.stale else 0),
                 "snapshot_stale": self.stale,
                 "not_ready": "the Link sample is older than the frame" if self.stale else None,
@@ -382,8 +384,8 @@ class PlayerServer(unittest.TestCase):
             sys.stdin, sys.stdout = stdin, stdout
         self.assertEqual(out[0]["result"]["serverInfo"]["name"], "oot-p2")
         self.assertEqual([t["name"] for t in out[1]["result"]["tools"]],
-                         ["get_state", "get_world", "look", "wait_until", "go_to", "record_route", "fight", "get_actor", "walk_to", "press", "step", "step_until", "warp", "flag", "flag_read", "setup", "preset", "save_point", "load_point", "give", "kill", "hit", "hurt", "place", "wear",
-                          "dress", "assign", "chat", "menu", "go_to_actor", "face", "attack", "use_item", "talk", "get_text", "open",
+                         ["get_state", "get_world", "look", "wait_until", "go_to", "record_route", "fight", "get_actor", "walk_to", "press", "boot", "type_text", "play_song", "step", "step_until", "warp", "flag", "flag_read", "setup", "preset", "save_point", "load_point", "give", "kill", "hit", "hurt", "place", "wear",
+                          "dress", "assign", "chat", "menu", "set_time", "go_to_actor", "face", "attack", "use_item", "talk", "get_text", "open",
                           "interact", "shoot", "climb", "push", "jump", "checkpoint",
                           "desync_check", "pause", "resume", "log", "check_logs", "session_status", "screenshot"])
         self.assertEqual(json.loads(out[2]["result"]["content"][0]["text"])["frame"], 1005)
@@ -546,7 +548,10 @@ class PlayerServer(unittest.TestCase):
                  ("dress", {"part": "boots"}, "dress boots"),
                  ("assign", {"item": "Bow"}, "assign Bow"),
                  ("chat", {"text": "hello there"}, "chat hello there"),
-                 ("menu", {"page": "customize"}, "menu customize")]
+                 ("menu", {"page": "customize"}, "menu customize"),
+                 ("set_time", {"time": "night"}, "settime 0"),
+                 ("set_time", {"time": "20:00"}, "settime 72000"),
+                 ("set_time", {"time": 79200}, "settime 79200")]
         for tool, args, line in cases:
             r = self.call("p1", tool, **args)
             self.assertEqual(r["line"] if tool in ("kill", "hit") else r["lines"], line)
@@ -560,7 +565,9 @@ class PlayerServer(unittest.TestCase):
                ("place", {"x": 1, "y": 2}), ("place", {"x": float("nan"), "y": 0, "z": 0}),
                ("wear", {"part": "tail", "name": "X"}), ("dress", {"part": "tail"}), ("assign", {"item": "A;B"}),
                ("chat", {"text": "a;b"}), ("chat", {"text": "a\nb"}), ("chat", {"text": " "}),
-               ("chat", {"text": "x" * 201}), ("menu", {"page": "home"})]
+               ("chat", {"text": "x" * 201}), ("menu", {"page": "home"}),
+               ("set_time", {}), ("set_time", {"time": "24:00"}), ("set_time", {"time": "7pm"}),
+               ("set_time", {"time": 86400}), ("set_time", {"time": "12:60"}), ("set_time", {"time": True})]
         for tool, args in bad:
             with self.assertRaises(ValueError, msg=tool):
                 self.call("p1", tool, **args)
@@ -578,7 +585,9 @@ class PlayerServer(unittest.TestCase):
 
     def test_preset_applies_a_named_start_and_a_wrong_name_lists_the_right_ones(self):
         r = self.call("p1", "preset", name="deku-before-gohma")
-        self.assertEqual([s["call"] for s in r["steps"][-2:]], [["warp", "InsideTheDekuTree", "Entrance"],
+        self.assertEqual([s["call"] for s in r["steps"][-4:]], [["warp", "InsideTheDekuTree", "Entrance"],
+                                                                ["wear", "weapon", "Weapon_Sword_Kokiri"],
+                                                                ["wear", "shield", "Weapon_Shield_Deku"],
                                                                 ["place", -12.0, 48.5, 66.5]])
         self.assertEqual(self.games["p1"].pos, [-12.0, 48.5, 66.5])   # the corridor before Gohma's door
         self.assertEqual(self.games["p1"].flags["Gohma_DefeatBoss"], 0)

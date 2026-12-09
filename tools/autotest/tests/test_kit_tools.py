@@ -164,6 +164,25 @@ class StepUntilTool(unittest.TestCase):
         self.assertNotIn("inventory", r["state"])                  # the MCP layer leaves the bulk out
         json.dumps(r)
 
+    def test_an_unknown_argument_is_an_error_not_ignored(self):
+        # `button` for `buttons` used to press nothing and say ok (NEXT86)
+        with self.assertRaises(ValueError) as e:
+            self.tool.call("press", {"button": ["A"], "frames": 2})
+        self.assertIn("no argument button for press", str(e.exception))
+        self.assertIn("buttons", str(e.exception))
+        self.assertEqual([m for m in self.game.log if m["cmd"] == "input"], [])
+        self.tool.call("press", {"buttons": ["A"], "frames": 2})
+        self.assertEqual([m["cmd"] for m in self.game.log].count("input"), 1)
+
+    def test_a_warp_with_an_event_on_is_refused_and_says_why(self):
+        # a talk left at its choices keeps `event` true; the warp then waited 60 s and failed (NEXT86)
+        self.game.event = True
+        self.game.screen = {"name": "talk"}
+        with self.assertRaises(ValueError) as e:
+            self.tool.call("warp", {"scene": "KokiriForest_Child"})
+        self.assertIn("a talk is open", str(e.exception))
+        self.assertEqual([m for m in self.game.log if m["cmd"] == "warp"], [])
+
     def test_bad_arguments_are_refused(self):
         with self.assertRaises(ValueError):
             self.tool.call("step_until", {})

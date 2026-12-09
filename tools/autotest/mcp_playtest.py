@@ -25,7 +25,10 @@ import kit_fight  # noqa: E402
 import kit_look  # noqa: E402
 import kit_move  # noqa: E402
 import kit_route  # noqa: E402
+import kit_screens  # noqa: E402
 import kit_setup  # noqa: E402
+import kit_songs  # noqa: E402
+import ocarina_notes  # noqa: E402
 import kit_tools  # noqa: E402
 import kit_wait  # noqa: E402
 import playtest_client as pc  # noqa: E402
@@ -37,7 +40,7 @@ SCRIPT_HELP = (
     "holding buttons), `stick LX LY FRAMES`, `wait FRAMES`. Buttons: `press A 8`, `hold ZL+B 30` (A B X Y L R ZL ZR "
     "PLUS MINUS UP DOWN LEFT RIGHT). Co-op test commands (need LICHII_COOP_CHEATS=1): `warp SCENE` (e.g. "
     "ForestTemple, SacredForestMeadow_Adult), `place X Y Z`, `give ITEM`, `setflag NAME VALUE`, "
-    "`kill ACTOR`, `hit ACTOR N`, `hurt N`, `chat TEXT`, `mark NAME`. No `face` line: a written yaw is not play "
+    "`settime TIME` (20:00, or night, dawn, day, dusk), `kill ACTOR`, `hit ACTOR N`, `hurt N`, `chat TEXT`, `mark NAME`. No `face` line: a written yaw is not play "
     "(turn Link with the `face` tool, which uses the stick, or set him up with `place` and a facing).")
 
 FACE_REFUSED = ("`face` is refused in act: no player can set Link's yaw. Turn him with the `face` tool (the stick) "
@@ -224,6 +227,8 @@ def act_line(name, args):
         if page not in ("customize", "close"):
             raise ValueError("page: customize or close")
         return "menu " + page
+    if name == "set_time":
+        return "settime %d" % kit_setup.time_of_day(args.get("time"))
     return None
 
 
@@ -270,6 +275,15 @@ ACT_TOOLS = [
      "sees the game's own pause screen (use screenshot). " + ACT_NOTE,
      "inputSchema": {"type": "object", "required": ["page"],
                      "properties": {"page": {"type": "string", "enum": ["customize", "close"]}}}},
+    {"name": "set_time", "description": "Set this game's time of day, through the game's own time set (what the Sun's "
+     "Song calls), solo or in a session. `time`: a 24 hour clock time (\"20:00\", \"23:30:15\"), seconds since "
+     "midnight, or night (00:00), midnight, dawn (06:00), day or noon (12:00), dusk (18:00). Stalchildren rise in "
+     "Hyrule Field at night: warp to HyruleField_Child with the entrance HyruleField_FrontOfKakarikoVillage (open grass "
+     "outside Kakariko; a warp with no entrance lands in the Kokiri-side tunnel), set the time, step about 600 frames. "
+     "On a guest the host's clock takes over again: set it in the host's game. The set remakes the area as any time "
+     "change does. " + ACT_NOTE,
+     "inputSchema": {"type": "object", "required": ["time"],
+                     "properties": {"time": {"type": ["string", "integer"]}}}},
 ]
 
 # The helpers of playtest_helpers.py as tools: a few calls in one, each bounded to 120 frames, each saying why it stopped.
@@ -392,7 +406,7 @@ MOVE_TOOLS = [
 # One game's tools (--player): that game's play-test bridge (docs/playtest.md, "Bridge protocol").
 PLAYER_TOOLS = [
     {"name": "get_state", "description": "This game's state: scene and room, Link's position [x,y,z] in metres, "
-     "facing and camera yaw (degrees: 0 = +z, 90 = +x), life and max life (quarter hearts), rupees, age, equips, "
+     "facing and camera yaw (degrees: 0 = +z, 90 = +x), life and max life (quarter hearts), rupees, age, equips, `assigned` (the item on the button, ZR, per age: child/adult), "
      "co-op status, event/loading and the A prompt, plus words: `life_word` (full, ok, low, critical), "
      "`enemy_near` (living enemies within 10 m) and `danger` (one within 4 m); the last two are null when there is "
      "no world list (solo). The inventory is NOT in the reply unless you ask: `inventory_count` says how many items "
@@ -474,6 +488,29 @@ PLAYER_TOOLS = [
          "buttons": {"type": "array", "items": {"type": "string", "enum": list(pc.BUTTONS)}},
          "stick_angle": {"type": "number"}, "stick_strength": {"type": "number", "minimum": 0, "maximum": 1},
          "frames": FRAMES}}},
+    {"name": "boot", "description": "From the title to play, by the state's `screen` (title, load_list, load_question, "
+     "system_window: A on the focused button once it is ready; other screens and loads: a few frames run). `slot`: the "
+     "save list's place to load, counted from the newest (0 the newest, 1 the one before; default the one focused, the newest). Ends `ok` in play, or says why "
+     "(stuck, timeout). Replies with the steps taken and the state.",
+     "inputSchema": {"type": "object", "properties": {"slot": {"type": "integer", "minimum": 0, "maximum": 99},
+                                                      "timeout_s": {"type": "number", "minimum": 5, "maximum": 600}}}},
+    {"name": "type_text", "description": "Type text (1 to 64 printable ASCII characters) into the co-op field that "
+     "has the keys (Settings > Your name, a room name, a password: open it with its row and A first), as the PC "
+     "keyboard would; `enter` true presses Enter after it. Refused when no field took it. Replies with how many "
+     "characters were taken, the field's typed length and the screen.",
+     "inputSchema": {"type": "object", "required": ["text"],
+                     "properties": {"text": {"type": "string", "minLength": 1, "maxLength": 64},
+                                    "enter": {"type": "boolean"}}}},
+    {"name": "play_song", "description": "Play an Ocarina song with the pad: D-pad Left to take the ocarina out (`take_out` "
+     "false when it is already out), then each note's key held `hold` frames (24) with `gap` frames (90) between two "
+     "notes, from the one key table (ocarina_notes.py). Needs the ocarina held and Link free to play. Songs: " +
+     ", ".join(sorted(ocarina_notes.SONGS)) + ". Replies with the notes, keys and frames, and the state after the song "
+     "(`get_state`'s `event` and the log say whether the game took it).",
+     "inputSchema": {"type": "object", "required": ["song"],
+                     "properties": {"song": {"type": "string", "enum": sorted(ocarina_notes.SONGS)},
+                                    "take_out": {"type": "boolean"},
+                                    "hold": {"type": "integer", "minimum": 1, "maximum": kit_songs.MAX_TICKS},
+                                    "gap": {"type": "integer", "minimum": 1, "maximum": kit_songs.MAX_TICKS}}}},
     {"name": "step", "description": "Let the game run N frames with no input, then pause. " + PAUSED,
      "inputSchema": {"type": "object", "required": ["frames"], "properties": {"frames": FRAMES}}},
     {"name": "step_until", "description": "Let the game run in steps of `chunk` frames (8 by default, up to 60) with no "
@@ -684,6 +721,7 @@ class Game:
         return out
 
     def call(self, name, args):
+        _refuse_unknown_args(name, args)
         if name == "session_status":
             return self.session_status()   # (also for an ended session; never counts as a tester command)
         if name == "check_logs":
@@ -835,12 +873,19 @@ class Game:
             strength = float(args.get("stick_strength", 0))
             stick = [float(args.get("stick_angle", 0)), strength] if strength > 0 else None
             return c.input(stick, buttons, int(args.get("frames", 2)))
+        if name == "boot":
+            return kit_screens.boot(c, args.get("slot"), float(_bounded(args, "timeout_s", kit_screens.BOOT_TIMEOUT_S, 5, 600)))
+        if name == "type_text":
+            return kit_screens.type_text(c, args.get("text"), bool(args.get("enter")))
+        if name == "play_song":
+            return kit_songs.play_song(c, args.get("song"), args.get("take_out", True), args.get("hold"), args.get("gap"))
         if name == "step":
             return c.step(int(args["frames"]))
         if name == "step_until":
             return kit_tools.step_until(c, args.get("condition"), int(_bounded(args, "max_frames", 300, 1, 3600)),
                                         int(_bounded(args, "chunk", kit_tools.CHUNK, 1, kit_tools.MAX_CHUNK)))
         if name == "warp":
+            kit_setup.refuse_event(c, "the warp")
             return c.warp(args["scene"], args.get("entrance"), _bounded(args, "timeout", 60, 1, 600))
         if name == "flag":
             return c.flag(args["name"], args.get("value", 1))
@@ -939,6 +984,19 @@ CALLS_FILE = "calls.jsonl"
 # Two games from one server (--pair): every PLAYER_TOOLS tool with a `player`; the frames one game runs, the other runs too.
 NO_FRAME_TOOLS = frozenset(("get_state", "look", "get_world", "get_actor", "get_text", "checkpoint", "desync_check",
                             "pause", "resume", "log", "check_logs", "session_status"))
+def _refuse_unknown_args(name, args):
+    """An argument the tool's schema does not list is an error, never ignored: `button` for `buttons` pressed nothing
+    and said ok. `player` (a pair's) and `_shared` (the pair's own) are not the tester's."""
+    for t in PLAYER_TOOLS:
+        if t["name"] == name:
+            known = set((t.get("inputSchema") or {}).get("properties") or {}) | {"player", "_shared"}
+            bad = sorted(k for k in args if k not in known)
+            if bad:
+                raise ValueError("no argument %s for %s (it takes: %s)" % (", ".join(bad), name,
+                                                                          ", ".join(sorted(known - {"player", "_shared"})) or "none"))
+            return
+
+
 BOTH_TOOLS = frozenset(("get_state", "step", "setup", "preset", "save_point", "load_point"))   # with no `player`: both games
 ALWAYS_BOTH = frozenset(("pause", "resume"))    # both games always: one running free would leave the other behind
 IN_STEP = (" Both games run the same frames: every frame this player's game runs, the other game runs too (walks, "

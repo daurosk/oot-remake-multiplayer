@@ -161,6 +161,7 @@ enum class Kind {
     dump,    // test only (play-test kit): this game's shared flags written to <commands file>.dump-TAG.json
     event,   // test only (boss-route-01112): an event setting asked of our game by name (the live-event requester)
     autosave,  // test only (rejoin-host-273-2): our game asked for its own autosave (CoopSave::AskOwnAutoSave)
+    settime,   // test only (field-night): our clock set to a time of day (CoopTime::RequestSet); start: the seconds
 };
 
 struct Step {
@@ -204,6 +205,11 @@ std::string WarpGiveUpLine(std::string_view target, double seconds, const std::o
 // Reads a script. On a bad line returns nothing and sets `error` to
 // "line N: why".
 std::optional<Script> Parse(std::string_view text, std::string& error);
+
+// A time of day for `settime`, in seconds since midnight (under 86400): H:MM, HH:MM or HH:MM:SS (24 hour clock), a
+// plain number of seconds, or a word: night and midnight 00:00, dawn 06:00, day and noon 12:00, dusk 18:00. False
+// for anything else.
+bool ParseTimeOfDay(std::string_view text, std::uint32_t& seconds);
 
 // The kinds the play-test bridge's `act` command may run (hookshot/src/coop_playtest.cpp): kill, hit, hurt, place, face,
 // aim, wear, dress, assign, chat, menu, setflag, setenum, verb (row 287: a boss move the harness cannot bring about,
@@ -407,6 +413,8 @@ std::vector<std::pair<std::string, std::int32_t>> SharedFlags(Core::System& syst
 // One game flag by name: an Int, or a Bool as 0 or 1; a String64. Nothing when the game has no such flag.
 std::optional<std::int32_t> FlagInt(Core::System& system, std::string_view name);
 std::optional<std::string> FlagText(Core::System& system, std::string_view name);
+// The item on the button (ZR) for "Child" or "Adult": the value name of PlayerStatus.AssignableItem.<age>; nothing when unreadable.
+std::optional<std::string> AssignedItem(Core::System& system, std::string_view age);
 // One flag read for the play-test bridge's `flag_read`: read only, writes nothing. `name` is a GameData flag name, a
 // 0x hash, or key64:0xKEY. The kinds are tried in this order: Int, Bool, Enum, UInt, String64 (key64 only for the
 // key64: form). `kind` is "int", "bool", "enum", "uint", "key64", "text", or "unknown" when the game has no such flag

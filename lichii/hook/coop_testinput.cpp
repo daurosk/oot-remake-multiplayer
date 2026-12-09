@@ -304,7 +304,7 @@ std::optional<std::uint32_t> DressNext() {
 
 // assign: the values of PlayerStatus.AssignableItem.Child / .Adult (Enum,
 // GameDataList of build e0f3ccfaf50065ae).
-bool AssignableItem(std::string_view name) {
+static const std::string_view* AssignableValues(std::size_t& count) {
     static constexpr std::string_view kValues[] = {
         "Empty", "DekuStick", "DekuNut", "Bomb", "Boomerang", "SlingShot", "Hookshot",
         "Longshot", "Hammer", "GlassTruth", "Bombchu", "DinFire", "FaroreWind", "NayruLove",
@@ -315,8 +315,15 @@ bool AssignableItem(std::string_view name) {
         "PoacherSaw", "BrokenSword", "Prescription", "EyeballFrog", "EyeDrop", "ClaimCheck",
         "SheikahWarp", "FireArrow", "IceArrow", "LightArrow", "ScrubBusinessSeed", "BottleE",
         "Amiibo", "SinkLure", "NormalLure"};
-    for (const std::string_view v : kValues) {
-        if (v == name) return true;
+    count = std::size(kValues);
+    return kValues;
+}
+
+bool AssignableItem(std::string_view name) {
+    std::size_t count = 0;
+    const std::string_view* values = AssignableValues(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        if (values[i] == name) return true;
     }
     return false;
 }
@@ -379,6 +386,56 @@ bool StrikeId(const std::vector<std::string_view>& w, std::size_t& at, std::uint
         return false;
     }
     at = 2;
+    return true;
+}
+
+bool ParseTimeOfDay(std::string_view text, std::uint32_t& seconds) {
+    struct Word {
+        std::string_view name;
+        std::uint32_t at;
+    };
+    static constexpr Word kWords[] = {{"night", 0}, {"midnight", 0}, {"dawn", 6 * 3600}, {"day", 12 * 3600},
+                                      {"noon", 12 * 3600}, {"dusk", 18 * 3600}};
+    std::string lower(text);
+    for (char& ch : lower) {
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    for (const Word& w : kWords) {
+        if (lower == w.name) {
+            seconds = w.at;
+            return true;
+        }
+    }
+    const auto whole = [](std::string_view part, std::uint32_t& out) {
+        const auto r = std::from_chars(part.data(), part.data() + part.size(), out);
+        return !part.empty() && part.size() <= 5 && r.ec == std::errc{} && r.ptr == part.data() + part.size();
+    };
+    if (text.find(':') == std::string_view::npos) {
+        std::uint32_t n = 0;
+        if (!whole(text, n) || n >= 86400) {
+            return false;
+        }
+        seconds = n;
+        return true;
+    }
+    std::uint32_t parts[3] = {0, 0, 0};
+    std::size_t count = 0;
+    std::string_view rest = text;
+    while (true) {
+        const auto colon = rest.find(':');
+        const std::string_view piece = rest.substr(0, colon);
+        if (count == 3 || !whole(piece, parts[count++])) {
+            return false;
+        }
+        if (colon == std::string_view::npos) {
+            break;
+        }
+        rest = rest.substr(colon + 1);
+    }
+    if (count < 2 || parts[0] > 23 || parts[1] > 59 || parts[2] > 59) {
+        return false;
+    }
+    seconds = parts[0] * 3600 + parts[1] * 60 + parts[2];
     return true;
 }
 
@@ -615,6 +672,17 @@ std::optional<Script> Parse(std::string_view text, std::string& error) {
             }
             step.kind = Kind::hurt;
             step.mark = std::to_string(quarters);
+        } else if (cmd == "SETTIME") {
+            // settime TIME: our clock set to a time of day through the game's own time set (the Sun's Song's call),
+            // in solo too (CoopTime::RequestSet). Test only (field-night): Stalchildren rise at night. On a guest the
+            // host's clock takes over again.
+            std::uint32_t seconds = 0;
+            if (w.size() != 2 || !ParseTimeOfDay(w[1], seconds)) {
+                return fail("want: settime TIME (H:MM or HH:MM:SS on a 24 hour clock, seconds under 86400, or night, "
+                            "midnight, dawn, day, noon, dusk)");
+            }
+            step.kind = Kind::settime;
+            step.start = std::to_string(seconds);
         } else if (cmd == "GIVE") {
             if (w.size() != 2) {
                 return fail("want: give ITEM");
@@ -888,7 +956,7 @@ void Runner::Advance(double now_s, std::optional<std::array<float, 2>> player,
             s.kind == Kind::assign || s.kind == Kind::dress || s.kind == Kind::chat || s.kind == Kind::kill || s.kind == Kind::drop || s.kind == Kind::verb || s.kind == Kind::hurt ||
             s.kind == Kind::hit || s.kind == Kind::stun ||
             s.kind == Kind::setflag || s.kind == Kind::setenum || s.kind == Kind::menu || s.kind == Kind::dump ||
-            s.kind == Kind::event || s.kind == Kind::autosave) {
+            s.kind == Kind::event || s.kind == Kind::autosave || s.kind == Kind::settime) {
             requests_.push_back(Request{s.kind, s.mark, s.start, {}, s.id});
             ++index_;
             continue;
@@ -1040,7 +1108,7 @@ const std::vector<Kind>& ActKinds() {
     static const std::vector<Kind> kinds = {Kind::kill, Kind::hit,  Kind::hurt,    Kind::place, Kind::face,
                                             Kind::aim,  Kind::wear, Kind::dress,   Kind::assign, Kind::chat,
                                             Kind::menu, Kind::setflag, Kind::setenum, Kind::verb,
-                                            Kind::event};   // a boss stage's boot event after a warp (boss-hit-react-138)
+                                            Kind::event, Kind::settime};   // a boss stage's boot event after a warp (boss-hit-react-138)
     return kinds;
 }
 
@@ -1072,6 +1140,7 @@ const char* KindWord(Kind kind) {
     case Kind::menu: return "menu";
     case Kind::dump: return "dump";
     case Kind::autosave: return "autosave";
+    case Kind::settime: return "settime";
     }
     return "?";
 }
@@ -1118,6 +1187,7 @@ std::string NotAllowed(const Script& script, const std::vector<Kind>& allowed) {
 #include "coop_objects.h"
 #include "coop_save.h"
 #include "coop_story.h"
+#include "coop_time.h"
 #include "core/arm/debug.h"
 #include "core/core.h"
 #include "core/hle/kernel/k_process.h"
@@ -1380,12 +1450,15 @@ void SetFlag(Core::System& system, const std::string& name, int value) {
     bool ok = false;
     const char* type = "unknown";
     if (flags.get_int(hash) && CoopCheatGive::LinkBacked(hash) != CoopCheatGive::LinkWord::none) {
-        // PlayerStatus.Life/MaxLife: the game keeps it in our Link's Life component and writes the flag from it
-        // every frame, so the component is written first (else the next frame puts the old value back).
-        type = "int, our Link's Life component";
+        // PlayerStatus.Life/MaxLife/MP: the game keeps it in our Link's Life component (MP: its magic record) and writes
+        // the flag from it every frame, so that is written first (else the next frame puts the old value back).
+        type = CoopCheatGive::LinkBacked(hash) == CoopCheatGive::LinkWord::mp ? "int, our Link's magic record"
+                                                                              : "int, our Link's Life component";
         CoopLinkLife::GameLinkLife link(system, g_state.main);
-        const bool in = CoopCheatGive::LinkBacked(hash) == CoopCheatGive::LinkWord::max ? link.set_max(value)
-                                                                                         : link.set_life(value);
+        const auto word = CoopCheatGive::LinkBacked(hash);
+        const bool in = word == CoopCheatGive::LinkWord::max  ? link.set_max(value)
+                        : word == CoopCheatGive::LinkWord::mp ? (link.set_mp(value) || true)   // (no record: the flag alone)
+                                                              : link.set_life(value);
         ok = in && coop::host::GameFlags::set_int(memory, hash, value);
     } else if (flags.get_int(hash)) {
         type = "int";
@@ -1434,6 +1507,24 @@ std::optional<std::string> FlagText(Core::System& system, std::string_view name)
     PlayerXZ(system);
     CoopHook::EmulatorMemory memory(system.ApplicationMemory(), g_state.main);
     return coop::host::GameFlags(memory).get_string64(coop::host::flag_hash(std::string(name)));
+}
+
+// The item on the button for an age ("Child" or "Adult"): PlayerStatus.AssignableItem.<age>, an Enum whose value is the
+// flag_hash of the value's name (GameFlags::get_enum, the getter `assign` writes through), found again in the value list
+// above. "Empty" for the Empty value; nothing when the flag is unreadable or holds a name not in the list.
+std::optional<std::string> AssignedItem(Core::System& system, std::string_view age) {
+    std::lock_guard play_lock(g_play_mu);
+    PlayerXZ(system);
+    CoopHook::EmulatorMemory memory(system.ApplicationMemory(), g_state.main);
+    const auto value = coop::host::GameFlags(memory).get_enum(
+        coop::host::flag_hash("PlayerStatus.AssignableItem." + std::string(age)));
+    if (!value) return std::nullopt;
+    std::size_t count = 0;
+    const std::string_view* names = AssignableValues(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        if (coop::host::flag_hash(std::string(names[i])) == *value) return std::string(names[i]);
+    }
+    return std::nullopt;
 }
 
 namespace {
@@ -1757,7 +1848,7 @@ bool NowKind(Kind k) {
     case Kind::mark: case Kind::give: case Kind::wear: case Kind::assign: case Kind::dress: case Kind::chat:
     case Kind::place: case Kind::face: case Kind::aim: case Kind::kill: case Kind::hurt: case Kind::hit:
     case Kind::stun: case Kind::drop: case Kind::verb: case Kind::setflag: case Kind::setenum: case Kind::menu: case Kind::dump:
-    case Kind::event: case Kind::autosave:
+    case Kind::event: case Kind::autosave: case Kind::settime:
         return true;
     default:
         return false;
@@ -1799,6 +1890,10 @@ void Do(Core::System& system, const Runner::Request& request, double now,
         // requester's own lines say when it was asked and whether the game took it.
         CoopBoss::WantEvent(request.name);
         LOG_INFO(Core, "coop: test event {}: handed to the live-event requester", request.name);
+    } else if (request.kind == Kind::settime) {
+        const int seconds = Whole(request.start);
+        LOG_INFO(Core, "coop: test settime {:02}:{:02}:{:02}: {}", seconds / 3600, seconds / 60 % 60, seconds % 60,
+                 seconds >= 0 && CoopTime::RequestSet(static_cast<std::uint32_t>(seconds)) ? "asked" : "NOT asked");
     } else if (request.kind == Kind::autosave) {
         // (the game's own gate may still refuse it: its autosave off, its cooldown, a state it does not save in; the
         // save itself shows as "fs: save: published" (a second one after the load's))

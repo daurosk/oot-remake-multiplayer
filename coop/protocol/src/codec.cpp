@@ -2405,10 +2405,10 @@ Error read_s16s(Reader& r, std::array<std::int16_t, N>& v) {
 }
 
 // u8 player, u32 seconds since midnight (below one day), u8 flags (bit 0
-// jump, the others 0).
+// jump, bit 1 test_gate, the others 0).
 Error encode_body(const TimeOfDay& m, Writer& w) {
   if (!valid_player_or_self(m.player_number)) return Error::bad_value;
-  if (m.seconds >= kSecondsPerDay || (m.flags & ~time_of_day::jump) != 0) return Error::bad_value;
+  if (m.seconds >= kSecondsPerDay || (m.flags & ~time_of_day::known) != 0) return Error::bad_value;
   w.u8(m.player_number);
   w.u32(m.seconds);
   w.u8(m.flags);
@@ -2548,7 +2548,7 @@ Error decode_body(Reader& r, TimeOfDay& m) {
   if (!valid_player_or_self(m.player_number)) return Error::bad_value;
   COOP_READ(r.u32(m.seconds));
   COOP_READ(r.u8(m.flags));
-  if (m.seconds >= kSecondsPerDay || (m.flags & ~time_of_day::jump) != 0) return Error::bad_value;
+  if (m.seconds >= kSecondsPerDay || (m.flags & ~time_of_day::known) != 0) return Error::bad_value;
   return Error::none;
 }
 

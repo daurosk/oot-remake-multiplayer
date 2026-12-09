@@ -1,0 +1,23 @@
+{
+  "preset": "field-night-adult",
+  "version": 1,
+  "title": "Hyrule Field at night, adult Link on the open grass outside Kakariko",
+  "spec": {
+    "items": [
+      "Weapon_Sword_Master",
+      "Weapon_Shield_Hylian"
+    ],
+    "hearts": 8,
+    "max_hearts": 8,
+    "age": "adult",
+    "warp": {
+      "scene": "HyruleField_Adult",
+      "entrance": "HyruleField_FrontOfKakarikoVillage"
+    },
+    "time": "night"
+  },
+  "notes": [
+    "Same spot and clock as field-night-child (coop_start_points.inc has the entrance for both ages). Not run in the game: whether the adult field raises enemies at night here is not recorded.",
+    "On a guest the host's clock takes over again: run the preset in the host's game, or in both with the host first."
+  ]
+}

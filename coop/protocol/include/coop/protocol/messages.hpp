@@ -51,7 +51,11 @@ namespace coop::protocol {
 // A protocol 20 server's check_group refuses the bit as bad_value and drops the whole message with every entry in it
 // (no group link, no boss fight lock, the parts do not follow), so mixed versions are refused at HELLO. HORSE_HIT
 // (575) and LIFT_PLACE's throw mark (its heading now used) came in the same release and ride on this bump.
-inline constexpr std::uint16_t kProtocolVersion = 21;
+// 24 (issue 385, branch settime-guests): TIME_OF_DAY flag bit 1 (time_of_day::test_gate, the play-test settime's
+// clock gate). A protocol 21 game or server refuses the bit as bad_value and drops the message, so mixed versions are
+// refused at HELLO. 22 and 23 are taken by other branches (hv-real-player, heroes-villains); renumber at merge if
+// needed.
+inline constexpr std::uint16_t kProtocolVersion = 24;
 // A public game (anyone joins without typing a password) lists itself on the relay's room list with this bit
 // on top of kProtocolVersion; the relay repeats the version as given. A listing without it is a private game
 // (or an older kit's): the joiner asks for the host's password and never tries the public one on it.
@@ -1646,6 +1650,10 @@ struct PlayerPose {
 inline constexpr std::uint32_t kSecondsPerDay = 86'400;
 namespace time_of_day {
 inline constexpr std::uint8_t jump = 1u << 0;
+// Tests only (issue 385, the play-test bridge's settime): the sender opened its game's clock gate (docs/time.md
+// "Clock gate") for a test set; a game that hears it opens its own, so its clock moves to the set time and runs.
+inline constexpr std::uint8_t test_gate = 1u << 1;
+inline constexpr std::uint8_t known = jump | test_gate;
 }  // namespace time_of_day
 
 // OCARINA_NOTE (issue 152): a note the sender's Link starts or stops on the

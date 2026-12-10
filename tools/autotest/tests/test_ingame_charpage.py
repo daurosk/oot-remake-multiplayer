@@ -95,15 +95,19 @@ class SeedLayout(unittest.TestCase):
 
     def test_every_start_runs_it_kit_starts_too(self):
         """review-c123-11: a died seed run's mod must be gone at the next boot of ANY kind, a kit start as well: in
-        run()'s launch, the call sits on the same level as `if kits[x]:`, before it (not in either branch)."""
+        run()'s launch, the call sits right before the start's branches (a Longshot 4 home `if v4:`, then
+        `elif kits[x]:`), on their level (not in any branch): a v4 home has no mods list, so it says nothing there, and
+        a seed switch on a v4 home says 'NOT made' (SETUP-FAIL) instead of running without the seed."""
         import inspect
         src = inspect.getsource(hookshot.run).splitlines()
         call = [i for i, ln in enumerate(src) if "seed_layout(g, env" in ln]
-        kit = [i for i, ln in enumerate(src) if ln.strip() == "if kits[x]:" and "the kit's own start" in src[i + 1]]
-        self.assertEqual((len(call), len(kit)), (1, 1), (call, kit))
+        v4 = [i for i, ln in enumerate(src) if ln.strip() == "if v4:" and "v4_start(" in src[i + 1]]
+        kit = [i for i, ln in enumerate(src) if ln.strip() == "elif kits[x]:" and "the kit's own start" in src[i + 1]]
+        self.assertEqual((len(call), len(v4), len(kit)), (1, 1, 1), (call, v4, kit))
         indent = lambda ln: len(ln) - len(ln.lstrip())   # noqa: E731
-        self.assertEqual(call[0] + 1, kit[0])
-        self.assertEqual(indent(src[call[0]]), indent(src[kit[0]]))
+        self.assertEqual(call[0] + 1, v4[0])
+        self.assertLess(v4[0], kit[0])
+        self.assertEqual({indent(src[call[0]]), indent(src[v4[0]]), indent(src[kit[0]])}, {indent(src[call[0]])})
 
     def test_wrong_list_head_says_not_made(self):
         with open(self.lst, "w", encoding="utf-8", newline="\n") as f:

@@ -703,8 +703,11 @@ class BootCommand(unittest.TestCase):
         self.assertIsNone(B.last_json("no json at all"))
 
     def test_refused_start_leaves_no_watchdog_or_lock(self):
+        # (a start with no boot at all now plays live.DEFAULT_BOOT (PR 381), so the refused start is one that gives B's
+        # boot only: A has no script and hookshot.py run --check-args refuses it)
         ses = os.path.join(self.tmp, "s")
-        out = self.live("--session", ses, "--playtest", *self.games())
+        out = self.live("--session", ses, "--playtest", *self.games(),
+                        "--boot-b", os.path.join(AUTOTEST, "scenarios", "live-kakariko-child.B.txt"))
         self.assertFalse(out["ok"])
         self.assertEqual(out["lock"], "not taken")
         self.assertIn("--script-a", out["error"])

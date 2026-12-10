@@ -47,6 +47,7 @@ std::string g_current;            // the last taken request's name: the refusals
 std::uint64_t g_current_refused = 0;
 std::uint64_t g_current_thorough = 0;   // of them, kind 4 (phase 2: the hide-thoroughly cutscenes)
 std::set<std::string> g_said;     // event names logged this session
+std::set<std::string> g_kept_said;   // kept event names logged this session (fix-minimap-0140-3)
 bool g_was_in_force = false;
 std::atomic<std::uint64_t> g_refused_total{0};
 std::atomic<std::uint32_t> g_other_kinds_said{0};   // bit k: "other pause kind k" logged
@@ -98,11 +99,16 @@ void NoteRequest(std::string_view name, bool taken) {
     std::lock_guard lock(g_mutex);
     if (in_force != g_was_in_force) {
         g_was_in_force = in_force;
-        if (!in_force) FlushLocked(), g_said.clear();  // (a session's lines are said again in the next)
+        if (!in_force) FlushLocked(), g_said.clear(), g_kept_said.clear();  // (a session's lines are said again in the next)
     }
     g_latch.Request(name, taken, NowMs());
     g_kept.store(g_latch.On(), std::memory_order_relaxed);
     if (!taken) return;
+    // fix-minimap-0140-3: one line per kept event name per session (DefaultBootEvent: a Continue's boot event).
+    if (in_force && KeptName(name) && g_kept_said.insert(std::string(name)).second) {
+        Log("coop: event run: " + std::string(name) + " keeps the game's pause (kept table) for its own length: the " +
+            "HUD's minimap fades in at its end as in the stock game");
+    }
     FlushLocked();
     g_current.assign(name);
 }

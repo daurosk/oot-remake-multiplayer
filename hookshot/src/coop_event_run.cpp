@@ -56,6 +56,10 @@ const std::array<std::string_view, kKeptCount>& KeptNames() {
         "FaroreWind",                         // FaroreWind
         "FaroreWindArrive",                   // FaroreWindArrive
         "Opening_LoadingKokiriForest",        // ChangeBancInEvent
+        // fix-minimap-0140-3: a save's Continue boot event (the New Game's is Opening_LoadingKokiriForest above). Its
+        // pauses refused left the HUD's minimap hidden all session (owner 0140-14: 2457/4885 refused, no minimap; New
+        // Game, v3 and solo with the game's pause: shown). Kept for its own length, as the stock game does.
+        "DefaultBootEvent",
         "TitleEventBase",                     // Dm_Title
         "Title_Background",
         "Dm_Title_0005",                      // Dm_Title_00x5

@@ -108,9 +108,9 @@ bool IsMember(const ReadFn& read, std::uint64_t actor);
 
 // The kept-pause table (one source; reports/design-pause-run-v2-appendix.md A): the events whose world must stay
 // stopped because a scene is being swapped or there is no session world (Game Over, Farore's Wind, the opening's load,
-// the title, the credits). Matched EXACTLY on the event name of the request the game took (Hookshot's request wrap
+// the title, the credits, a save's boot event). Matched EXACTLY on the event name of the request the game took (Hookshot's request wrap
 // 3). An event that breaks un-paused in play gets one line there.
-inline constexpr std::size_t kKeptCount = 24;
+inline constexpr std::size_t kKeptCount = 25;   // (+ DefaultBootEvent, fix-minimap-0140-3)
 const std::array<std::string_view, kKeptCount>& KeptNames();
 bool KeptName(std::string_view event_name);
 

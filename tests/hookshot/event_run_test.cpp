@@ -130,9 +130,9 @@ TEST_CASE("event run: the member test is the game's walk's (components +0x88 -> 
     CHECK(IsMember(ReadFn{}, actor));
 }
 
-TEST_CASE("event run: the kept table is the appendix's 24 event names, matched exactly") {
+TEST_CASE("event run: the kept table is the appendix's 24 event names + DefaultBootEvent, matched exactly") {
     const auto& names = KeptNames();
-    CHECK(names.size() == 24);
+    CHECK(names.size() == 25);
     std::set<std::string_view> unique(names.begin(), names.end());
     CHECK(unique.size() == names.size());
     for (const std::string_view n : {"DmF_SY_GameOver", "DreamWorld_GameOver", "MiniGame_BombchuBowling_GameOver",
@@ -142,12 +142,13 @@ TEST_CASE("event run: the kept table is the appendix's 24 event names, matched e
                                      "MiniGame_ChoiceTreasure_GameOver", "FaroreWind", "FaroreWindArrive",
                                      "Opening_LoadingKokiriForest", "TitleEventBase", "Title_Background", "Dm_Title_0005",
                                      "Dm_Title_0045", "Dm_Title_0055", "Dm_Title_0065", "Dm_Title_0075", "Dm_Title_0095",
-                                     "Dm_StaffCredit_0000", "Dm_StaffCredit_0005"}) {
+                                     "Dm_StaffCredit_0000", "Dm_StaffCredit_0005", "DefaultBootEvent"}) {
         CHECK_MESSAGE(KeptName(n), n);
     }
     // Exact, never a prefix: entry points and look-alikes are not kept.
     for (const std::string_view n : {"GameOver", "Start", "None", "FaroreWind_Arrive", "Dm_Title", "Dm_Title_00",
-                                     "Dm_StaffCredit_0000x", "Delayed_GameOver", "WarpEvent", "Dm_SY_Get", "", "faroreWind"}) {
+                                     "Dm_StaffCredit_0000x", "Delayed_GameOver", "WarpEvent", "Dm_SY_Get", "", "faroreWind",
+                                     "DefaultBootEvent_", "defaultBootEvent", "DefaultBoot"}) {
         CHECK_FALSE_MESSAGE(KeptName(n), n);
     }
 }

@@ -441,32 +441,80 @@ struct MapInFallbackState {
     CoopMapInFallback::Gate gate;   // this load: when the game's MapIn routine is run (once)
     std::uint64_t check_at = 0;     // ms: the fallback's look a second later (0: none due)
     std::uint64_t inout = 0, inout_from = 0;   // N_InOut_00 and the HUD screen it was found in
+    std::uint64_t after_write_at = 0;          // ms: the look a second after the alpha write (0: none due)
+    std::uint64_t hud_since = 0;               // ms: the HUD came up in this load (for the game's own show line)
 };
 MapInFallbackState g_mapin;   // (Frame's thread only)
 
-// fix-owner8-minimap-8 (0.14.1, read-only): an old save kept the minimap hidden with N_InOut_00 forced to 1 while a
-// new game showed it (owner 12-10), so another of N_MiniMap_00's parents holds it (fix-owner8-minimap-3: N_MiniMap_00 <
-// N_InChallenge_00 (InChallenge +0x330) < N_MenuIn_00 (MenuIn +0x2b8) < N_EventEndIn_00 (EventEndIn +0x348) <
-// N_InOut_00 (MapIn +0x2b0); FadeMiniMap +0x340). One line: each pane's own alpha, alpha with parents, hidden bit.
+// fix-minimap-0140-3 (read-only): the HUD minimap's whole parent chain, as the game's layout resource holds it, from
+// N_MiniMap_00 up to the layout's RootPane: the resource (layout +0xf8) has its panes' table at +0x20 (names +0x20,
+// records +0x28, count +0x38 low 32 bits; Longshot game-core layouts.rs), each record (0x44 bytes) its parent's index
+// at +0x28 (-1: the root); the built panes are layout +0x100's array (0xb0 each) in the same order. Each pane: own
+// alpha (+0x74), alpha with parents (+0x78: set by the game's layout pass, so it is only true a frame after a write),
+// hidden bit (+0xa8 bit 0 clear). Then the screen's five anims of that chain (MapIn +0x2b0, MenuIn +0x2b8,
+// InChallenge +0x330, FadeMiniMap +0x340, EventEndIn +0x348: frame (+0x20 -> +0x18), frame count ([+0x20 -> +0] +0x28),
+// speed (+0x10)) and its IsMiniMap byte (+0x2350). Its own visible/draw flag is not known: RootPane stands for it.
 constexpr std::uint64_t kChainAlphaWithParents = 0x78, kChainFlags = 0xa8;
-void LogMiniChain(void* ctx, const HosCoopApi* api, const Menu& menu) {
-    static constexpr const char* kChain[] = {"N_InOut_00", "N_EventEndIn_00", "N_MenuIn_00", "N_InChallenge_00",
-                                             "N_MiniMap_00"};
-    const std::uint64_t layout = menu.hud_screen != 0 ? Read64(menu.hud_screen + kScreenLayout) : 0;
-    if (layout == 0) return;
+constexpr std::uint64_t kResPanesNames = 0x20, kResPanesRecords = 0x28, kResPanesCount = 0x38, kRecParent = 0x28;
+void LogMiniTree(const Menu& menu, const char* when) {
+    const std::uint64_t root = PaneNow(g_mini_root, menu);   // N_MiniMap_00
+    const std::uint64_t layout = root != 0 ? Read64(root + 0x18) : 0;
+    const std::uint64_t res = layout != 0 ? Read64(layout + 0xf8) : 0;
+    const std::uint64_t names = res != 0 ? Read64(res + kResPanesNames) : 0;
+    const std::uint64_t records = res != 0 ? Read64(res + kResPanesRecords) : 0;
+    const std::uint64_t panes = layout != 0 ? Read64(layout + 0x100) : 0;
+    std::uint32_t count = 0;
+    if (res != 0) CoopRuntime::Read(res + kResPanesCount, &count, sizeof count);
     std::string line;
-    for (const char* name : kChain) {
-        const std::uint64_t p = FindPane(ctx, api, layout, name);
-        float own = -1.0f, with = -1.0f;
-        std::uint8_t flags = 0;
-        if (p != 0) {
+    if (root == 0 || names == 0 || records == 0 || panes == 0 || count == 0 || count > 2000 || root < panes ||
+        (root - panes) % 0xb0 != 0 || (root - panes) / 0xb0 >= count) {
+        line = fmt::format(" (not readable: root {:#x} layout {:#x} res {:#x} panes {:#x} count {})", root, layout, res, panes, count);
+    } else {
+        std::int64_t i = static_cast<std::int64_t>((root - panes) / 0xb0);
+        for (int steps = 0; i >= 0 && i < static_cast<std::int64_t>(count) && steps < 32; ++steps) {
+            const std::uint64_t p = panes + 0xb0 * static_cast<std::uint64_t>(i);
+            float own = -1.0f, with = -1.0f;
+            std::uint8_t flags = 0;
             CoopRuntime::Read(p + kPaneOwnAlpha, &own, sizeof own);
             CoopRuntime::Read(p + kChainAlphaWithParents, &with, sizeof with);
             CoopRuntime::Read(p + kChainFlags, &flags, sizeof flags);
+            char name[33] = {};
+            const std::uint64_t s = Read64(names + 8 * static_cast<std::uint64_t>(i));
+            if (s != 0) CoopRuntime::Read(s, name, 32);
+            line += fmt::format(" {}#{} {:.2f}/{:.2f}{}", name[0] != 0 ? name : "?", i, own, with, (flags & 1) ? "" : " h");
+            const std::uint64_t rec = Read64(records + 8 * static_cast<std::uint64_t>(i));
+            std::int32_t parent = -2;
+            if (rec == 0 || !CoopRuntime::Read(rec + kRecParent, &parent, sizeof parent)) {
+                line += " (parent not readable)";
+                break;
+            }
+            if (parent >= i) {   // (pre-order: a parent comes before its child)
+                line += fmt::format(" (parent #{}?)", parent);
+                break;
+            }
+            i = parent;   // (-1: the root was the last)
         }
-        line += fmt::format(" {} {:.2f}/{:.2f}{}", name, own, with, p == 0 ? " (not found)" : (flags & 1) ? "" : " h");
     }
-    LOG_INFO(Core, "coop: map: minimap MapIn fallback: chain (own/with parents, h hidden):{}", line);
+    std::string anims;
+    static constexpr std::pair<std::uint64_t, const char*> kAnims[] = {
+        {0x2b0, "MapIn"}, {0x2b8, "MenuIn"}, {0x330, "InChallenge"}, {0x340, "FadeMiniMap"}, {0x348, "EventEndIn"}};
+    for (const auto& [off, aname] : kAnims) {
+        const std::uint64_t w = menu.hud_screen != 0 ? Read64(menu.hud_screen + off) : 0;
+        const std::uint64_t inner = w != 0 ? Read64(w + 0x20) : 0;
+        float frame = -1.0f, speed = -1.0f;
+        std::uint32_t frames = 0;
+        if (inner != 0) {
+            CoopRuntime::Read(inner + 0x18, &frame, sizeof frame);
+            CoopRuntime::Read(inner + 0x10, &speed, sizeof speed);
+            const std::uint64_t res_anim = Read64(inner);
+            if (res_anim != 0) CoopRuntime::Read(res_anim + 0x28, &frames, sizeof frames);
+        }
+        anims += inner == 0 ? fmt::format(" {} -", aname) : fmt::format(" {} {:.1f}/{} x{:.2f}", aname, frame, frames, speed);
+    }
+    std::uint8_t mini = 0xff;
+    if (menu.hud_screen != 0) CoopRuntime::Read(menu.hud_screen + 0x2350, &mini, sizeof mini);
+    LOG_INFO(Core, "coop: map: minimap tree ({}): chain to the root (own/with parents, h hidden):{} | anims (frame/count "
+                   "xspeed):{} | IsMiniMap {}", when, line, anims, mini);
 }
 
 std::uint64_t EventSession() {
@@ -476,8 +524,13 @@ std::uint64_t EventSession() {
 
 void MapInFallback(void* ctx, const HosCoopApi* api, const Menu& menu, std::uint64_t now) {
     auto& s = g_mapin;
+    if (s.after_write_at != 0 && now >= s.after_write_at) {   // (a layout pass after the write: "with parents" is true now)
+        s.after_write_at = 0;
+        LogMiniTree(menu, "a second after the alpha write");
+    }
     if (s.check_at != 0 && now >= s.check_at) {   // (the look after the play; the same pane, same HUD screen)
         s.check_at = 0;
+        LogMiniTree(menu, "a second after the game's MapIn routine, before any write");   // fix-minimap-0140-3
         float own = -1.0f;
         if (s.inout != 0 && s.inout_from == menu.hud_screen && CoopRuntime::Read(s.inout + kPaneOwnAlpha, &own, sizeof own) &&
             std::isfinite(own) && own <= 0.0f) {
@@ -485,11 +538,11 @@ void MapInFallback(void* ctx, const HosCoopApi* api, const Menu& menu, std::uint
             const bool wrote = CoopRuntime::Write(s.inout + kPaneOwnAlpha, &one, sizeof one);
             LOG_INFO(Core, "coop: map: minimap MapIn fallback: N_InOut_00 still at own alpha 0 a second after the game's "
                            "MapIn routine: own alpha set to 1 ({})", wrote ? "written" : "not written");
+            s.after_write_at = now + CoopMapInFallback::kLookMs;
         } else {
             LOG_INFO(Core, "coop: map: minimap MapIn fallback: N_InOut_00 own alpha now {:.2f} (a second after the game's "
                            "MapIn routine; above 0: the minimap shows)", own);
         }
-        LogMiniChain(ctx, api, menu);
     }
     if (s.gate.Done() || !CoopPauseWorldMode::InForce()) return;
     CoopMapInFallback::Input in;
@@ -512,7 +565,15 @@ void MapInFallback(void* ctx, const HosCoopApi* api, const Menu& menu, std::uint
     const std::uint64_t session = in.readable && own <= 0.0f ? EventSession() : 0;
     in.event_runs = session != 0;
     const std::uint64_t zero_since = s.gate.ZeroSince();
-    if (s.gate.Step(in) != CoopMapInFallback::Act::play) return;
+    if (in.hud_up && in.hud_class && s.hud_since == 0) s.hud_since = now;
+    const CoopMapInFallback::Act act = s.gate.Step(in);
+    if (act != CoopMapInFallback::Act::play) {
+        if (s.gate.Done()) {   // fix-minimap-0140-3: the game showed it itself this load (the root fix's proof line)
+            LOG_INFO(Core, "coop: map: minimap: the game showed it itself (N_InOut_00 own alpha {:.2f}, {} ms after the HUD "
+                           "came up): no fallback this load", own, s.hud_since != 0 ? now - s.hud_since : 0);
+        }
+        return;
+    }
     if (Read64(menu.hud_screen) != CoopRuntime::MainBase() + kHudVtable) return;   // (checked again just before the call)
     HosCoopCall k{};
     k.function = CoopRuntime::MainBase() + CoopMapInFallback::kPlayMapIn;

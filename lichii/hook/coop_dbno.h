@@ -312,6 +312,8 @@ struct Input {
     // game's own sign that our Link's death was real (out at once). Without it (the emulator, a Game Over
     // left on its screen) no life read for kGoneDeadUs after a death stands in.
     bool game_over = false;
+    // Heroes vs Villains: we are a Villain. A Villain is never down: Infection turned us while down.
+    bool villain = false;
 };
 
 enum class Event : std::uint8_t {

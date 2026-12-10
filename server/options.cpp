@@ -35,17 +35,22 @@ std::optional<protocol::DifficultyChoice> parse_difficulty(const std::string& te
   using protocol::DifficultyPreset;
   protocol::DifficultyChoice c;
   if (text == "auto") return c;
-  c.auto_scale = false;
-  if (text == "easy" || text == "normal" || text == "hard") {
-    c.preset = text == "easy" ? DifficultyPreset::easy : text == "hard" ? DifficultyPreset::hard : DifficultyPreset::normal;
+  // "<level>,fixed": the level does not scale with the players.
+  std::string level = text;
+  if (level.size() > 6 && level.compare(level.size() - 6, 6, ",fixed") == 0) {
+    c.auto_scale = false;
+    level.resize(level.size() - 6);
+  }
+  if (level == "easy" || level == "normal" || level == "hard") {
+    c.preset = level == "easy" ? DifficultyPreset::easy : level == "hard" ? DifficultyPreset::hard : DifficultyPreset::normal;
     return c;
   }
-  if (text.rfind("custom:", 0) != 0) return std::nullopt;
+  if (level.rfind("custom:", 0) != 0) return std::nullopt;
   std::uint16_t v[3] = {};
   std::size_t start = 7;
   for (int k = 0; k < 3; ++k) {
-    const std::size_t comma = k < 2 ? text.find(',', start) : text.size();
-    if (comma == std::string::npos || !parse_number(text.substr(start, comma - start), v[k]) ||
+    const std::size_t comma = k < 2 ? level.find(',', start) : level.size();
+    if (comma == std::string::npos || !parse_number(level.substr(start, comma - start), v[k]) ||
         v[k] % protocol::kDifficultyStep != 0) {
       return std::nullopt;
     }
@@ -422,9 +427,10 @@ const char* usage() {
          "                   room or a big chest (default: on); the host can\n"
          "                   change it in the game with /wait\n"
          "  --difficulty WHICH  auto, easy, normal, hard or custom:LIFE,DAMAGE,\n"
-         "                   ENEMIES (percent, steps of 25; default: auto, more\n"
-         "                   as more players join); the host can change it in\n"
-         "                   the game with /difficulty\n"
+         "                   ENEMIES (percent, steps of 25), scaled with the number\n"
+         "                   of players unless \",fixed\" follows (default: auto,\n"
+         "                   normal scaled); the host can change it in the game\n"
+         "                   with /difficulty\n"
          "  --dbno on|off    down but not out: a player at no hearts crawls and\n"
          "                   can be revived (default: on); the host can change\n"
          "                   it in the game with /dbno\n"

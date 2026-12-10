@@ -378,6 +378,11 @@ Output Machine::Frame(const Input& in) {
         gone_since_us_ = std::max<std::uint64_t>(in.now_us, 1);
     }
 
+    if (in.villain && (state_ == State::downed || state_ == State::spectating)) {
+        Enter(State::up, in.now_us);
+        out.write_life = revive_life;
+    }
+
     switch (state_) {
     case State::up:
         if (active && in.lethal && someone_up && !AnyNearby(in)) {

@@ -1436,6 +1436,28 @@ TEST_CASE("form move P1: the copies hear a locomotion verb once per change, ever
     CHECK(sent.Take(verb::kRun, true));
 }
 
+TEST_CASE("NEXT2-15 row 4: the Moblin's RushAttack runs to a place kRushAheadM off, through a near lock-on foe") {
+    Driver d(Row("CoopForm_Moblin"));
+    Run(d, LinkPad(0.0f), 1, 9);
+    Pad p = LinkPad(0.0f);
+    p.attack = true;
+    auto m = d.Step(p, 10, Slot{verb::kWait, false});
+    REQUIRE(m);
+    CHECK(m->verb == verb::kRushAttack);
+    REQUIRE(m->place);
+    CHECK((*m->place)[2] == doctest::Approx(Driver::kRushAheadM));
+    Driver e(Row("CoopForm_Moblin"));
+    Run(e, LinkPad(0.0f), 1, 9);
+    Pad q = LinkPad(0.0f);
+    q.attack = true;
+    q.lock_at = std::array<float, 3>{2.0f, 0.0f, 0.0f};  // a foe 2 m to the side
+    m = e.Step(q, 10, Slot{verb::kWait, false});
+    REQUIRE(m);
+    REQUIRE(m->place);
+    CHECK((*m->place)[0] == doctest::Approx(Driver::kRushAheadM));
+    CHECK((*m->place)[2] == doctest::Approx(0.0f));
+}
+
 TEST_CASE("form move P1: an ability plays with no locomotion asked, then the want on its end frame") {
     const Kind& k = Row("CoopForm_Wolfos");
     REQUIRE(k.attack_frames == 60);
@@ -1902,6 +1924,33 @@ TEST_CASE("forms-487 P1 + owner5c-u8 (2): an unread flag ends by the plain count
         CHECK(ended->frames == count);
         CHECK(ended->clip_done == done);
     }
+}
+
+TEST_CASE("row 4 2026-12-09: a move whose action still runs (result word 4, its own clip on) is not cut by the plain count") {
+    // NEXT2-19/21: the Moblin's RushAttack ran Wait, Find, Run_St with result word 4 and was cut at its count (92
+    // frames), before the charge. Flag true (unread before), result 4: the bound is kHoldBoundTimes x the count.
+    Driver d = Attacking();
+    const auto pad = [](const char* clip, std::optional<std::uint32_t> word) {
+        Pad p = DonePad(clip, true);
+        p.result_word = word;
+        return p;
+    };
+    for (std::uint64_t f = 11; f < 10 + Driver::kHoldBoundTimes * 60; ++f) {
+        CAPTURE(f);
+        REQUIRE(NoNewAsk(d, pad(f < 40 ? "Find" : "Run_St", 4u), f, Slot{verb::kBasicAttack, false}));
+    }
+    REQUIRE(d.Step(pad("Run_St", 4u), 10 + Driver::kHoldBoundTimes * 60, Slot{verb::kBasicAttack, false}));
+    const auto ended = d.TakeEnded();
+    REQUIRE(ended);
+    CHECK(ended->by == Driver::EndBy::count);
+    CHECK(ended->frames == Driver::kHoldBoundTimes * 60);
+    // Another result word (or none): the plain count, as before.
+    Driver e = Attacking();
+    for (std::uint64_t f = 11; f < 70; ++f) {
+        REQUIRE(NoNewAsk(e, pad("Find", 1u), f, Slot{verb::kBasicAttack, false}));
+    }
+    REQUIRE(e.Step(pad("Find", 1u), 70, Slot{verb::kBasicAttack, false}));
+    CHECK(e.TakeEnded()->frames == 60);
 }
 
 TEST_CASE("forms-487 P1: a flag true early (after a false) does not end the move before 12 frames") {
@@ -2754,6 +2803,44 @@ TEST_CASE("enemy forms: row 510 F2: a Link gone clears every 'in a form' value a
     CHECK(s.form_actor.load() == 0);
     CHECK(s.form_life.load() == 0);
     CHECK(s.form_life_now.load() == -1);
+}
+
+TEST_CASE("Row 4: with no lock-on the rush aims at the nearest other player in reach") {
+    namespace ef = CoopEnemyForms;
+    const std::array<float, 3> form{0.f, 0.f, 0.f};
+    // NearestFoe: the nearest within reach on the ground; none past it.
+    const std::vector<std::array<float, 3>> bodies{{6.f, 0.f, 0.f}, {0.f, 1.f, 3.f}, {20.f, 0.f, 0.f}};
+    const auto foe = ef::NearestFoe(form, bodies, 8.f);
+    REQUIRE(foe.has_value());
+    CHECK((*foe)[2] == doctest::Approx(3.f));
+    CHECK_FALSE(ef::NearestFoe(form, {{{20.f, 0.f, 0.f}}}, 8.f).has_value());
+    // A parked twin 500 m up at the same x, z (nearer on the ground) is skipped.
+    const auto live = ef::NearestFoe(form, {{{0.f, 500.f, 1.f}}, {{0.f, 0.f, 2.f}}}, 8.f);
+    REQUIRE(live.has_value());
+    CHECK((*live)[1] == doctest::Approx(0.f));
+    // NearestFoeIndex names the body (its actor is the charge's target, NEXT2-32): the same pick as NearestFoe.
+    CHECK(ef::NearestFoeIndex(form, bodies, 8.f) == std::optional<std::size_t>(1));
+    CHECK(ef::NearestFoeIndex(form, {{{0.f, 500.f, 1.f}}, {{0.f, 0.f, 2.f}}}, 8.f) == std::optional<std::size_t>(1));
+    CHECK_FALSE(ef::NearestFoeIndex(form, {}, 8.f).has_value());
+    // The Moblin's RushAttack, a foe off Link's facing, no lock-on: the place goes through the foe, 8 m out.
+    const ef::Kind& k = Row("CoopForm_Moblin");
+    ef::Driver d(k);
+    ef::Pad p = LinkPad(0.0f, 1.5707964f);  // (Link faces +x)
+    p.attack = true;
+    p.foe_at = std::array<float, 3>{0.f, 0.f, 3.f};
+    const std::array<float, 3> at = p.link_at;
+    auto m = d.Step(p, 1);
+    REQUIRE(m);
+    REQUIRE(m->place);
+    CHECK((*m->place)[0] == doctest::Approx(at[0]).epsilon(0.001));
+    CHECK((*m->place)[2] - at[2] == doctest::Approx(8.f));
+    // A lock-on wins over the nearest player.
+    ef::Driver e(k);
+    p.lock_at = std::array<float, 3>{at[0] - 4.f, 0.f, at[2]};
+    m = e.Step(p, 1);
+    REQUIRE(m);
+    REQUIRE(m->place);
+    CHECK((*m->place)[0] - at[0] == doctest::Approx(-8.f));
 }
 
 // fix-owner8-form-attacks (owner 12-09: "All jumps/ jump attacks should be mapped to the jump button. jump takes

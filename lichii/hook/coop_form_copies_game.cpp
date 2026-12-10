@@ -26,13 +26,20 @@
 #include "coop/host/session.hpp"
 #include "coop/net/client.hpp"
 #include "coop_caller_orders.h"
+#include "coop_char_colours.h"
 #include "coop_enemy_forms.h"
 #include "coop_enemy_forms_game.h"
 #include "coop_enemy_forms_unlock.h"
 #include "coop_fairy.h"
 #include "coop_form_copies.h"
 #include "coop_move_probe.h"
+#include "coop_brain_state.h"
+#include "coop_navi_pos.h"
+#include "coop_pvp_native.h"
 #include "coop_form_grab.h"
+#include "coop_hv_mode.h"
+#include "coop_hv_side.h"
+#include "coop_hv_side_game.h"
 #include "coop_link_sound.h"
 #include "coop_lift_player.h"
 #include "coop_objects.h"
@@ -54,6 +61,19 @@ namespace bn = CoopBossNative;
 static_assert(fc::kScreamReachM == CoopObjects::kScreamReachM && fc::kScreamHighM == CoopObjects::kScreamHighM &&
               fc::kScreamAngleDeg == CoopObjects::kScreamAngleDeg);
 static_assert(coop::protocol::kStrikeKindWords == CoopObjects::kPvpKindWords);
+// Row 4 (a): the Target slot offsets fc::aim names are the ones row 361 and design-fix-494 read.
+static_assert(fc::aim::kSlots == CoopBrainState::addr::kTargetSlots &&
+              fc::aim::kSlotSize == CoopBrainState::addr::kTargetSlotSize &&
+              fc::aim::kSlotCount == CoopBrainState::addr::kTargetSlotCount &&
+              fc::aim::kSlotPlace == CoopBrainState::addr::kTargetSlotPos &&
+              fc::aim::kSlotFlags == CoopBrainState::addr::kTargetSlotFlags &&
+              fc::aim::kHasPlace == CoopBrainState::addr::kTargetHasPos);
+static_assert(fc::aim::kSlotKind == CoopNaviPos::addr::kSlotKind &&
+              fc::aim::kSlotAffiliation == CoopNaviPos::addr::kSlotAffiliation &&
+              fc::aim::kSlotActorId == CoopNaviPos::addr::kSlotActorId &&
+              fc::aim::kActorKind == CoopNaviPos::kActorSlot && fc::aim::kPlayer == CoopNaviPos::kPlayer);
+static_assert(fc::aim::kSlotLink + CoopPvpNative::kLinkActorId == fc::aim::kSlotActorId);
+static_assert(fc::aim::kRushAttack == CoopEnemyForms::verb::kRushAttack);
 namespace proto = coop::protocol;
 
 constexpr std::uint64_t kActorComponents = bn::addr::kActorComponents;      // 0x270
@@ -202,7 +222,7 @@ std::string Hex(std::uint64_t v) {
     return text;
 }
 
-// The same switch as our own form (coop_enemy_forms.h SwitchOn: the Mods tab's Enemy forms, default off, in co-op the
+// The same switch as our own form, or Heroes vs Villains on (fc::CopiesOn) (coop_enemy_forms.h SwitchOn: the Mods tab's Enemy forms, default off, in co-op the
 // host's; LICHII_COOP_ENEMY_FORMS "0" / "1" over it; always off while CoopEnemyForms::kBuilt is false). Off: a peer's
 // PLAYER_FORM, FORM_MOVES and KILL_CREDIT are dropped unread in OnEvent, and Frame's Stop deletes every copy and shows
 // their Link again (forms-default-off-0140: read live, the switch may change mid-game).
@@ -222,7 +242,8 @@ bool SwitchOnNow() {
         return value == nullptr ? std::nullopt : std::optional<std::string>(value);
 #endif
     }();
-    return CoopEnemyForms::SwitchOn(env ? env->c_str() : nullptr, CoopEnemyForms::TabSwitch());
+    return fc::CopiesOn(CoopEnemyForms::SwitchOn(env ? env->c_str() : nullptr, CoopEnemyForms::TabSwitch()),
+                        CoopHvMode::InForce().on);
 }
 
 std::set<std::string> InstalledCopies() {
@@ -268,6 +289,7 @@ struct Shared {
         bool foe = false;   // A3m: the Foe (its sensors kept)
         bool held = false;  // A3m 1c: its delete is held (our Link rides it): asked Wait once, nothing else
         std::optional<fc::Rows> rows;  // design-form-move P1: the sampled rotation as rows (none: place only)
+        bool bsa = true;    // false: a spirit's fairy (no BSA: live with its actor, placed by the director)
     };
     std::uint64_t main_base = 0;
     std::vector<Target> targets;
@@ -401,12 +423,18 @@ public:
                     return call;
                 }
             }
+            if (st.aim_due) {
+                // Row 4 (a): after the charge's ask, our Link into its Target slots (one ActorLink::Set per slot).
+                if (auto call = Aim(guest, st)) {
+                    return call;
+                }
+            }
         }
         return std::nullopt;
     }
 
 private:
-    enum class Pending : std::uint8_t { none, malloc, setter, layer, move };
+    enum class Pending : std::uint8_t { none, malloc, setter, layer, move, aim };
     struct State {
         std::uint8_t player = 0;
         std::uint32_t epoch = 0;
@@ -443,6 +471,9 @@ private:
         int anim_frames_said = 0;                 // "form copy anim" lines of its first frames
         int anim_said = 0;                        // ... in all
         std::int32_t anim_verb = 0;               // the verb of the last line
+        bool aim_due = false;                     // row 4 (a): our Link goes into its Target slots this frame
+        std::size_t aim_next = 0;                 // ... the next of fc::aim::kAimSlots
+        int aim_said = 0;                         // "charge target" lines of this copy
         std::optional<float> anim_last_frame;     // its AS frame last read
         std::uint64_t gap_sets = 0;               // sets measured since the last gap line
         float gap_sum_m = 0, gap_max_m = 0;
@@ -482,6 +513,7 @@ private:
         }
         case Pending::setter:
         case Pending::layer:
+        case Pending::aim:
         case Pending::none:
             break;
         }
@@ -553,7 +585,7 @@ private:
             std::uint64_t table = 0, bsa = 0;
             if (actor == 0 || !CoopFairy::ActorPresent(guest, actor) ||
                 !guest.Read(actor + kActorComponents, &table, sizeof table) || table == 0 ||
-                !guest.Read(table + bn::addr::kComponentBsa, &bsa, sizeof bsa) || bsa == 0 ||
+                (t.bsa && (!guest.Read(table + bn::addr::kComponentBsa, &bsa, sizeof bsa) || bsa == 0)) ||
                 !guest.Read(actor + kActorPosition, st.at.data(), sizeof st.at)) {
                 actor = 0;
                 bsa = 0;
@@ -579,6 +611,19 @@ private:
                 if (actor != 0) {
                     Say("player " + std::to_string(t.player) + "'s copy is live (actor " + Hex(actor) + ", BSA " +
                         Hex(bsa) + ")");
+                    if (!t.bsa) {
+                        // R6 (2026-12-09): the spirit's fairy was listed at the Villain's place yet not seen. Her
+                        // actor's two visible bits (the ones a parked puppet has cleared, Director::kNativeHideBits):
+                        // said once, and set when the game left them clear (her AI, which may show her, is taken out).
+                        constexpr std::uint32_t kShow = CoopPuppet::Director::kNativeHideBits;
+                        std::uint32_t flags = 0;
+                        const bool read = guest.Read(actor + CoopCharColours::kActorFlags, &flags, sizeof flags);
+                        const bool set = read && (flags & kShow) != kShow &&
+                                         guest.Fetch32(actor + CoopCharColours::kActorFlags, kShow, 0, nullptr);
+                        Say("spirit fairy P" + std::to_string(t.player) + ": visible bits " +
+                            (read ? Hex(flags & kShow) : std::string("unread")) + " of " + Hex(kShow) +
+                            (set ? ", set" : ""));
+                    }
                 }
             }
             st.actor = actor;
@@ -717,6 +762,8 @@ private:
         }
         const proto::FormMove& move = ask->move;
         st.verb_now = move.action.verb;
+        st.aim_due = st.foe && move.action.verb == fc::aim::kRushAttack;
+        st.aim_next = 0;
         if (st.foe) {
             TheShared().foe_verb[st.player].store(move.action.verb, std::memory_order_relaxed);
         }
@@ -747,6 +794,76 @@ private:
         proto::BossAction action = move.action;
         action.changed = ask->changed;
         return Ask(guest, key, st, action, move.seq, move.variant);
+    }
+
+    // Row 4 (a), NEXT2-30: the charge's target on our game. The Foe copy judges the hit here and swings only at a target
+    // its own Target component holds, so when it is asked RushAttack and our Link is in its reach (and, in Heroes vs
+    // Villains, on the side its player aims at), our Link goes into its slots fc::aim::kAimSlots: kind, affiliation,
+    // place and the has-place flag written, then the slot's ActorLink set through the game's own Set (only when it
+    // names another actor). One slot per call; none when nothing is to change.
+    std::optional<CoopPuppet::Call> Aim(CoopPuppet::Guest& guest, State& st) {
+        const auto done = [&st]() -> std::optional<CoopPuppet::Call> {
+            st.aim_due = false;
+            st.aim_next = 0;
+            return std::nullopt;
+        };
+        const auto link = CoopObjects::OurLinkActor();
+        fc::Place link_at{};
+        std::uint32_t link_id = CoopPvpNative::kNoLockId;
+        if (st.actor == 0 || !link || *link == 0 || !guest.Read(*link + kActorPosition, link_at.data(), sizeof link_at) ||
+            !guest.Read(*link + CoopPvpNative::kActorId, &link_id, sizeof link_id) || link_id == CoopPvpNative::kNoLockId) {
+            return done();
+        }
+        if (const proto::HvSettings hv = CoopHvMode::InForce();
+            hv.on && !CoopHvSide::AimAt(hv, CoopHvSideGame::SideOf(st.player), CoopHvSideGame::MySide())) {
+            return done();
+        }
+        if (!fc::AimsAtUs(st.verb_now, st.foe, st.at, link_at)) {
+            return done();
+        }
+        std::uint64_t table = 0, component = 0;
+        if (!guest.Read(st.actor + kActorComponents, &table, sizeof table) || table == 0 ||
+            !guest.Read(table + CoopBrainState::addr::kComponentTarget, &component, sizeof component)) {
+            component = 0;
+        }
+        while (st.aim_next < fc::aim::kAimSlots.size()) {
+            const std::uint32_t n = fc::aim::kAimSlots[st.aim_next++];
+            const auto slot = fc::AimSlotAt(component, n);
+            if (!slot) {
+                if (st.aim_said++ < 4) {
+                    Say("foe copy P" + std::to_string(st.player) + ": no Target component: the charge has no target");
+                }
+                return done();
+            }
+            std::uint32_t id = 0, flags = 0;
+            std::uint8_t kind = 0;
+            if (!guest.Read(slot->actor_id, &id, sizeof id) || !guest.Read(slot->kind, &kind, sizeof kind) ||
+                !guest.Read(slot->flags, &flags, sizeof flags)) {
+                continue;
+            }
+            const std::uint8_t player = fc::aim::kPlayer, actor_kind = fc::aim::kActorKind;
+            flags |= fc::aim::kHasPlace;
+            guest.Write(slot->place, link_at.data(), sizeof link_at);
+            guest.Write(slot->affiliation, &player, sizeof player);
+            guest.Write(slot->flags, &flags, sizeof flags);
+            guest.Write(slot->kind, &actor_kind, sizeof actor_kind);
+            if (!fc::AimLinkStale(id, kind, link_id)) {
+                continue;
+            }
+            if (st.aim_said < 8) {
+                ++st.aim_said;
+                Say("foe copy P" + std::to_string(st.player) + ": its charge targets our Link (Target slot " +
+                    std::to_string(n) + ", it held id " + std::to_string(id) + ")");
+            }
+            CoopPuppet::Call c;
+            c.function = main_ + CoopPvpNative::kActorLinkSet;
+            c.x[0] = slot->link;
+            c.x[1] = *link;
+            c.x[2] = 0;
+            pending_ = Pending::aim;
+            return c;
+        }
+        return done();
     }
 
     // fix-owner5c-u9 (owner5c 8c): a formed player's ReDead / Gibdo scream on its Foe copy. The copy has no AI node, so
@@ -1030,8 +1147,10 @@ void OnEvent(const coop::net::Event& event) {
         return;
     }
     if (const auto* m = std::get_if<proto::PlayerForm>(&event.message)) {
+        // R4 (2026-12-09): a Villain is never shown as Link, so its off holds the Link hidden for the spirit's form.
+        const bool villain = CoopHvMode::InForce().on && CoopHvSideGame::SideOf(m->player_number) == proto::HvSide::villain;
         std::lock_guard lock(s.mutex);
-        s.copies.Form(*m, SteadyMs());
+        s.copies.Form(*m, SteadyMs(), villain ? fc::Copies::kLostHoldMs : fc::Copies::kBridgeOffMs);
     } else if (const auto* moves = std::get_if<proto::FormMoves>(&event.message)) {
         std::lock_guard lock(s.mutex);
         s.copies.Moves(*moves);
@@ -1073,6 +1192,11 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, coo
                             : std::string("on: the others' forms show as the enemy") +
                                   (foes ? " (PvP on: their foe copy, whose swing hits our Link as the enemy's)"
                                         : " (the pack has no foe copy: a form never hits our Link)"));
+        if (!f.pack->contains(std::string(fc::kSpiritActor))) {
+            LOG_INFO(Core, "coop: hv: the puppet pack has no {}: a Villain's spirit shows as their Link (install the "
+                           "pack built with the Heroes vs Villains actors)",
+                     fc::kSpiritActor);
+        }
     }
     const std::uint64_t now_ms = SteadyMs();
 
@@ -1158,10 +1282,11 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, coo
                 c.key = key;
                 c.actor = w.actor;
                 c.position = it->second.first;
-                c.place = false;  // (the caller moves it)
+                c.position[1] += fc::LiftFor(w.actor);  // (a spirit's fairy over their place)
+                c.place = !fc::HasBsa(w.actor);  // (the caller moves it; a spirit's fairy has no BSA: the director does)
                 c.real = true;    // the pack's own actor by its name, never a stand-in
+                targets.push_back({key, w.player, w.epoch, c.position, w.foe, false, it->second.second, fc::HasBsa(w.actor)});
                 copies.push_back(std::move(c));
-                targets.push_back({key, w.player, w.epoch, it->second.first, w.foe, false, it->second.second});
                 if (f.asked.insert(key).second) {
                     Say("player " + std::to_string(w.player) + " is a " + w.actor + ": asked at their place");
                 }
@@ -1273,9 +1398,19 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, coo
     std::lock_guard lock(s.mutex);
     s.main_base = main_base;
     for (const auto& w : wants) {
-        s.copies.Live(w.player, w.epoch, s.live.contains(KeyOf(w.player, w.epoch, w.foe)));
+        s.copies.Live(w.player, w.epoch, s.live.contains(KeyOf(w.player, w.epoch, w.foe)), now_ms);
     }
     s.targets = std::move(targets);
+    // R4 (2026-12-09): each change of who has their Link hidden, with the form, copy and hold state behind it.
+    static std::set<std::uint8_t> hidden_before;
+    const std::set<std::uint8_t> hidden = s.copies.HideLinkOf();
+    for (const std::uint8_t n : hidden_before) {
+        if (!hidden.contains(n)) Say("Link of player " + std::to_string(n) + " shown: " + s.copies.Explain(n, now_ms));
+    }
+    for (const std::uint8_t n : hidden) {
+        if (!hidden_before.contains(n)) Say("Link of player " + std::to_string(n) + " hidden: " + s.copies.Explain(n, now_ms));
+    }
+    hidden_before = hidden;
 }
 
 std::set<std::uint8_t> HideLinkOf() {

@@ -1038,6 +1038,21 @@ TEST_CASE("title menu: approve_joins (the host's) is read from coop-options.ini,
     CHECK(IniGet(options, "approve_joins") == "on");
 }
 
+TEST_CASE("title menu: damage_taken is 100 unless coop-options.ini says one of the steps") {
+    CHECK(Options::Read("", "").damage_taken == 100);
+    CHECK(Options::Read("", "damage_taken = 75\r\n").damage_taken == 75);
+    CHECK(Options::Read("", "damage_taken = 999\r\n").damage_taken == 150);
+    CHECK(Options::Read("", "damage_taken = half\r\n").damage_taken == 100);
+    Options o = Options::Read("", "");
+    o.damage_taken = 50;
+    std::string coop, options;
+    o.Write(coop, options);
+    CHECK(Options::Read(coop, options).damage_taken == 50);
+    o.damage_taken = 100;
+    o.Write(coop, options);
+    CHECK(Options::Read(coop, options).damage_taken == 100);   // (the line is commented out)
+}
+
 TEST_CASE("title menu: auto_rejoin is off unless coop-options.ini turns it on, and the page's row writes it") {
     CHECK_FALSE(Options::Read("", "").auto_rejoin);
     CHECK(Options::Read("", "auto_rejoin = on\r\n").auto_rejoin);

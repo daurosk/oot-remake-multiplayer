@@ -382,6 +382,13 @@ void Anchor::Begin(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t l
     }
 }
 
+void Anchor::BeginHidden(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t link, bool hide) {
+    Begin(guest, main, link, 0, {}, std::nullopt, hide);  // (keep_hidden: a Link hidden last frame is hidden again)
+    if (hide && link_ != 0 && !hidden_) {
+        Hide(guest);  // (the first frame)
+    }
+}
+
 void Anchor::CheckSelfLock(CoopPuppet::Guest& guest, std::optional<std::uint32_t> live_id) {
     // design-fix-493-2 phase 1: only the live lock (Navi LockingOn 1 + her manager's target id, from the caller); the
     // cursor link is never read (it names our own Link by default). No live lock: no target (moves go ahead).

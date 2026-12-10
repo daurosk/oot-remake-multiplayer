@@ -128,6 +128,11 @@ inline constexpr std::uint64_t kHeldCheckMs = 1000;       // a body's started he
 // sends them).
 bool OwnOnly(std::string_view name);
 
+// The Lens of Truth, by the sounds the game starts on our own Link: GlassTruth_On / _MP_On put it on, any _Off one
+// takes it off, other names leave it. LensOn is false again with a new Link (a load).
+std::optional<bool> LensFromSound(std::string_view name);
+bool LensOn();
+
 // Our Link's sound user (0: none, nothing is caught). The calc thread, each walk.
 void SetOurUser(std::uint64_t user);
 std::uint64_t OurUser();

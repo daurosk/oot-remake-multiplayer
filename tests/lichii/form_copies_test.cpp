@@ -161,7 +161,7 @@ TEST_CASE("form copies: a copy is wanted in our scene with our pack, Link hidden
     c.Live(2, 1, true);
     CHECK(c.HideLinkOf() == std::set<std::uint8_t>{2});
     c.Live(2, 1, false);  // the copy went (the game deleted it)
-    CHECK(c.HideLinkOf().empty());
+    CHECK(c.HideLinkOf() == std::set<std::uint8_t>{2});  // (NEXT2-15 R4: a moment for the off and a next form)
     c.Live(2, 1, true);
 
     // Another scene, no scene, an old pack (no copy actor): no copy, Link shown.
@@ -179,6 +179,40 @@ TEST_CASE("form copies: a copy is wanted in our scene with our pack, Link hidden
     CHECK(k.Plan(kField, kPack, 0).empty());
 }
 
+TEST_CASE("form copies NEXT2-15 R4: a copy killed here keeps Link hidden through the off to the spirit's form") {
+    Copies c;
+    c.Form(On(2, 1), 0);
+    REQUIRE(c.Plan(kField, kPack, 0).size() == 1);
+    c.Live(2, 1, true, 0);
+    c.Live(2, 1, false, 5000);  // killed on our screen, before its player says anything
+    CHECK(c.HideLinkOf() == std::set<std::uint8_t>{2});
+    c.Plan(kField, kPack, 5010);  // (the lost copy is given up for its epoch)
+    CHECK(c.HideLinkOf() == std::set<std::uint8_t>{2});
+    c.Plan(kField, kPack, 6000);  // (the owner's form still plays its death: about 1.5 s before the off)
+    CHECK(c.HideLinkOf() == std::set<std::uint8_t>{2});
+    c.Form(Off(2, 1), 6600);
+    c.Plan(kField, kPack, 6600);
+    CHECK(c.HideLinkOf() == std::set<std::uint8_t>{2});
+    c.Form(On(2, 2), 6620);  // the spirit
+    REQUIRE(c.Plan(kField, kPack, 6620).size() == 1);
+    CHECK(c.HideLinkOf() == std::set<std::uint8_t>{2});
+    c.Live(2, 2, true, 6640);
+    CHECK(c.HideLinkOf() == std::set<std::uint8_t>{2});
+
+    // A lost copy with nothing after it: Link shows once the window is out.
+    Copies d;
+    d.Form(On(3, 1), 0);
+    REQUIRE(d.Plan(kField, kPack, 0).size() == 1);
+    d.Live(3, 1, true, 0);
+    d.Live(3, 1, false, 100);
+    d.Plan(kField, kPack, 110);
+    CHECK(d.HideLinkOf() == std::set<std::uint8_t>{3});
+    d.Plan(kField, kPack, 100 + Copies::kLostHoldMs - 1);
+    CHECK(d.HideLinkOf() == std::set<std::uint8_t>{3});
+    d.Plan(kField, kPack, 100 + Copies::kLostHoldMs);
+    CHECK(d.HideLinkOf().empty());
+}
+
 TEST_CASE("form copies: back to Link, a new epoch, a player leaving, silence: the copy goes and Link shows") {
     Copies c;
     c.Form(On(2, 1), 0);
@@ -186,12 +220,14 @@ TEST_CASE("form copies: back to Link, a new epoch, a player leaving, silence: th
     c.Live(2, 1, true);
     c.Form(Off(2, 1), 100);
     CHECK(c.Plan(kField, kPack, 100).empty());
+    CHECK(c.HideLinkOf() == std::set<std::uint8_t>{2});  // (NEXT2-13 R4: kept hidden a moment for a next form)
+    CHECK(c.Plan(kField, kPack, 100 + Copies::kBridgeOffMs).empty());
     CHECK(c.HideLinkOf().empty());
     c.Live(2, 1, true);  // (a late report of the old copy: ignored)
     CHECK(c.HideLinkOf().empty());
 
-    c.Form(On(2, 2), 200);
-    auto wants = c.Plan(kField, kPack, 200);
+    c.Form(On(2, 2), 200 + Copies::kBridgeOffMs);
+    auto wants = c.Plan(kField, kPack, 200 + Copies::kBridgeOffMs);
     REQUIRE(wants.size() == 1);
     CHECK(wants[0].epoch == 2);
     c.Live(2, 1, true);  // the old epoch's copy: not this one
@@ -200,8 +236,8 @@ TEST_CASE("form copies: back to Link, a new epoch, a player leaving, silence: th
     CHECK(c.HideLinkOf() == std::set<std::uint8_t>{2});
 
     // Silence (their game stopped sending: crashed, cable out): off after kStaleMs.
-    CHECK(c.Plan(kField, kPack, 200 + Copies::kStaleMs - 1).size() == 1);
-    CHECK(c.Plan(kField, kPack, 200 + Copies::kStaleMs).empty());
+    CHECK(c.Plan(kField, kPack, 200 + Copies::kBridgeOffMs + Copies::kStaleMs - 1).size() == 1);
+    CHECK(c.Plan(kField, kPack, 200 + Copies::kBridgeOffMs + Copies::kStaleMs).empty());
     CHECK(c.HideLinkOf().empty());
 
     // PLAYER_LEFT.
@@ -991,6 +1027,120 @@ TEST_CASE("owner5c-u10: a Foe miss is downed, guard or no damage, only a guard i
     h.player = 0;
     h.miss = fc::FoeMiss::guard;
     CHECK_FALSE(fc::HurtOf(h));
+}
+
+TEST_CASE("form copies: a shown form that turns straight into a spirit keeps the Link copy hidden until the fairy is made") {
+    // hv-night R4: the Villain's form died into its spirit (a new epoch, same scene): the Link copy was shown again.
+    const std::set<std::string> pack{"CoopFormCopy_Stalchild", "CoopSpiritFairy"};
+    Copies c;
+    c.Form(On(2, 1), 0);
+    REQUIRE(c.Plan(kField, pack, 0).size() == 1);
+    c.Live(2, 1, true);
+    CHECK(c.HideLinkOf() == std::set<std::uint8_t>{2});
+    c.Form(On(2, 2, "HyruleField", std::string(kSpiritKind)), 100);
+    const auto wants = c.Plan(kField, pack, 100);
+    REQUIRE(wants.size() == 1);
+    CHECK(wants[0].actor == "CoopSpiritFairy");
+    CHECK(c.HideLinkOf() == std::set<std::uint8_t>{2});  // not live yet, still hidden
+    c.Live(2, 2, true);
+    CHECK(c.HideLinkOf() == std::set<std::uint8_t>{2});
+    // Given up (never made): the Link copy shows.
+    c.Form(On(2, 3), 200);
+    c.Plan(kField, pack, 200);
+    CHECK(c.HideLinkOf() == std::set<std::uint8_t>{2});
+    c.Plan(kField, pack, 200 + Copies::kMakeMs);
+    CHECK(c.HideLinkOf().empty());
+    // NEXT2-13 R4: the Villain's game says "back to Link" a frame before the spirit's form: still hidden.
+    const std::uint64_t t = 300 + Copies::kMakeMs;
+    c.Form(On(2, 4), t);
+    c.Plan(kField, pack, t);
+    c.Live(2, 4, true);
+    c.Form(Off(2, 4), t + 100);
+    CHECK(c.Plan(kField, pack, t + 100).empty());
+    CHECK(c.HideLinkOf() == std::set<std::uint8_t>{2});
+    c.Form(On(2, 5, "HyruleField", std::string(kSpiritKind)), t + 150);
+    REQUIRE(c.Plan(kField, pack, t + 150).size() == 1);
+    CHECK(c.HideLinkOf() == std::set<std::uint8_t>{2});
+    c.Plan(kField, pack, t + 150 + Copies::kBridgeOffMs);  // (past the off's window: the spirit's own wait now)
+    CHECK(c.HideLinkOf() == std::set<std::uint8_t>{2});
+    c.Live(2, 5, true);
+    CHECK(c.HideLinkOf() == std::set<std::uint8_t>{2});
+    // A form ended (off) with no form after it: shown once kBridgeOffMs is over.
+    const std::uint64_t u = t + 1000;
+    c.Form(Off(2, 5), u);
+    c.Plan(kField, pack, u);
+    CHECK(c.HideLinkOf() == std::set<std::uint8_t>{2});
+    c.Plan(kField, pack, u + Copies::kBridgeOffMs);
+    CHECK(c.HideLinkOf().empty());
+}
+
+TEST_CASE("form copies R4 2026-12-09: an off never cuts a lost copy's hold, and a Villain's off holds kLostHoldMs") {
+    // The off 100 ms after the copy was lost: the hold still runs its kLostHoldMs (it was cut to 750 ms).
+    Copies c;
+    c.Form(On(2, 1), 0);
+    REQUIRE(c.Plan(kField, kPack, 0).size() == 1);
+    c.Live(2, 1, true, 0);
+    c.Live(2, 1, false, 5000);
+    c.Form(Off(2, 1), 5100);
+    c.Plan(kField, kPack, 7000);  // (past the 750 ms an off alone keeps)
+    CHECK(c.HideLinkOf() == std::set<std::uint8_t>{2});
+    CHECK(c.Explain(2, 7000).find("hold") != std::string::npos);
+    c.Plan(kField, kPack, 8000);
+    CHECK(c.HideLinkOf().empty());
+
+    // A Villain's off while its copy is still live here (dying): held kLostHoldMs for the spirit's form.
+    Copies v;
+    v.Form(On(3, 1), 0);
+    REQUIRE(v.Plan(kField, kPack, 0).size() == 1);
+    v.Live(3, 1, true, 0);
+    v.Form(Off(3, 1), 1000, Copies::kLostHoldMs);
+    v.Plan(kField, kPack, 3500);
+    CHECK(v.HideLinkOf() == std::set<std::uint8_t>{3});
+    v.Form(On(3, 2), 3600);  // the spirit, late
+    REQUIRE(v.Plan(kField, kPack, 3600).size() == 1);
+    CHECK(v.HideLinkOf() == std::set<std::uint8_t>{3});
+}
+
+TEST_CASE("R6: a formed player's tag counts their form's copy as live") {
+    using CoopFormCopies::TagLiveMask;
+    // Player 2's Link copy is hidden (their spirit fairy is shown): not in LivePuppets, but their tag stays.
+    CHECK(TagLiveMask(0u, {2}) == (1u << 2));
+    CHECK(TagLiveMask(1u << 3, {2}) == ((1u << 2) | (1u << 3)));
+    CHECK(TagLiveMask(1u << 3, {}) == (1u << 3));
+    CHECK(TagLiveMask(0u, {40}) == 0u);   // past the mask: nothing
+}
+
+TEST_CASE("row 4 (a): a Foe copy's charge targets our Link through its Target slots") {
+    // Slot n of the component at C: C + 0x28 + n * 0x130; link +0x8, id +0x18, affiliation +0xdf, place +0xe0,
+    // flags +0x120, kind +0x12a.
+    const auto s1 = AimSlotAt(0x1000, 1);
+    REQUIRE(s1.has_value());
+    CHECK(s1->slot == 0x1000 + 0x28 + 0x130);
+    CHECK(s1->link == s1->slot + 0x8);
+    CHECK(s1->actor_id == s1->slot + 0x18);
+    CHECK(s1->affiliation == s1->slot + 0xdf);
+    CHECK(s1->place == s1->slot + 0xe0);
+    CHECK(s1->flags == s1->slot + 0x120);
+    CHECK(s1->kind == s1->slot + 0x12a);
+    CHECK_FALSE(AimSlotAt(0, 0).has_value());
+    CHECK_FALSE(AimSlotAt(~std::uint64_t{0}, 0).has_value());
+    CHECK_FALSE(AimSlotAt(0x1000, 16).has_value());
+    CHECK(aim::kAimSlots == std::array<std::uint32_t, 2>{0, 1});
+
+    // Only the charge of a Foe copy, our Link within 8 m on the ground and 5 m in height.
+    const Place copy{0, 0, 0};
+    CHECK(AimsAtUs(116, true, copy, {3, 1, 4}));
+    CHECK_FALSE(AimsAtUs(116, false, copy, {3, 1, 4}));
+    CHECK_FALSE(AimsAtUs(118, true, copy, {3, 1, 4}));
+    CHECK_FALSE(AimsAtUs(116, true, copy, {6, 0, 6}));    // 8.5 m off
+    CHECK_FALSE(AimsAtUs(116, true, copy, {1, 500, 1}));  // a parked body
+    CHECK_FALSE(AimsAtUs(116, true, copy, {std::nanf(""), 0, 0}));
+
+    // The link is set again only when it names another actor or the slot is not an actor slot.
+    CHECK(AimLinkStale(0xffffffffu, 0, 42));
+    CHECK(AimLinkStale(7, 2, 42));
+    CHECK(AimLinkStale(42, 0, 42));
+    CHECK_FALSE(AimLinkStale(42, 2, 42));
 }
 
 TEST_CASE("fix-owner8-form-attacks: a Foe hit's state is the enemy's own AttackParam element") {

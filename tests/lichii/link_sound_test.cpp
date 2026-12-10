@@ -144,6 +144,14 @@ TEST_CASE("link sound: names the protocol refuses are not kept") {
     CHECK(TakeCaught().empty());
 }
 
+TEST_CASE("link sound: the Lens of Truth is on or off by its sounds") {
+    CHECK(CoopLinkSound::LensFromSound("GlassTruth_On") == true);
+    CHECK(CoopLinkSound::LensFromSound("GlassTruth_MP_On") == true);
+    CHECK(CoopLinkSound::LensFromSound("GlassTruth_Off") == false);
+    CHECK(CoopLinkSound::LensFromSound("GlassTruth_MP_Off_UnEquip") == false);
+    CHECK_FALSE(CoopLinkSound::LensFromSound("HeartAlert").has_value());
+}
+
 TEST_CASE("link sound: the player's own system sounds (the low-health beep) are never sent (row 163)") {
     Clean clean;
     FakeGuest g;

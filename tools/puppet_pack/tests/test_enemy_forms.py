@@ -9,7 +9,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from puppet_pack import build, byml, enemy_forms, rstb  # noqa: E402
+from puppet_pack import build, byml, enemy_forms, rstb, spirit_fairy  # noqa: E402
 from puppet_pack.boss_beaten import murmur3  # noqa: E402
 
 LAND = 860217336     # Enemy_Stalchild_LandBattle's brain verb (romfs SchedulerParam)
@@ -848,7 +848,7 @@ class FormSizeTableTest(unittest.TestCase):
             for f in out:
                 with open(os.path.join(romfs, "out", f["pack"]), "rb") as fh:
                     new[f["actor"]] = sarc.read(fh.read())
-        self.assertEqual(sorted(new), ["CoopFormCopy_Stalchild", "CoopFormFoe_Stalchild", "CoopForm_Stalchild"])
+        self.assertEqual(sorted(new), ["CoopFormCopy_Stalchild", "CoopFormFoe_Stalchild", "CoopFormVillain_Stalchild", "CoopForm_Stalchild"])
         # (the form's own files: named after it, as its BSAParam and SchedulerParam and ActorParam)
         own = [p for p in new["CoopForm_Stalchild"] if "/CoopForm_Stalchild." in p]
         self.assertGreaterEqual(len(own), 3, own)
@@ -1187,6 +1187,35 @@ class FoeTest(unittest.TestCase):
         with self.assertRaises(enemy_forms.FormError):
             enemy_forms.foe_name("Enemy_Stalfos")
 
+    def test_the_villain_keeps_the_enemys_affiliation_and_attention_and_the_forms_own_hit(self):
+        from unittest import mock
+        m, files, _, _ = self.foe()
+        name, villain = enemy_forms.make_villain_variant(files, "CoopForm_Stalchild", m, "Enemy_Stalchild",
+                                                         build.flatten_actor_param, build.ref_to_member,
+                                                         build.actor_param_path)
+        self.assertEqual(name, "CoopFormVillain_Stalchild")
+        self.assertEqual(enemy_forms.villain_name("CoopForm_Stalfos"), "CoopFormVillain_Stalfos")
+        comps = byml.loads(villain["Actor/CoopFormVillain_Stalchild.engine__actor__ActorParam.bgyml"])["Components"]
+        form_comps = byml.loads(files["Actor/CoopForm_Stalchild.engine__actor__ActorParam.bgyml"])["Components"]
+        enemy = build.flatten_actor_param(m, "Enemy_Stalchild")
+        for key in ("AffiliationRef", "AttentionSenderRef"):
+            self.assertEqual(comps[key], enemy[key], key)
+        self.assertEqual(comps["SensorHitRef"], form_comps["SensorHitRef"])  # the form's own: a Hero's strike lands
+        self.assertNotEqual(comps["SensorHitRef"], enemy["SensorHitRef"])
+        self.assertEqual({k: v for k, v in comps.items() if k not in ("AffiliationRef", "AttentionSenderRef")},
+                         {k: v for k, v in form_comps.items() if k not in ("AffiliationRef", "AttentionSenderRef")})
+        self.assertEqual({k: v for k, v in villain.items() if "ActorParam" not in k},
+                         {k: v for k, v in files.items() if "ActorParam" not in k})
+        bad = dict(villain)
+        bad[build.ref_to_member(comps["SensorHitRef"])] = byml.dumps({"IsThroughSameAffiliation": True})
+        with self.assertRaisesRegex(enemy_forms.FormError, "passes through"):
+            enemy_forms.check_villain(bad, name, m, "Enemy_Stalchild", build.flatten_actor_param,
+                                      build.actor_param_path, build.ref_to_member)
+        with mock.patch.object(enemy_forms, "FOE_REFUSED", ("Enemy_Stalchild",)):
+            with self.assertRaisesRegex(enemy_forms.FormError, "no Villain"):
+                enemy_forms.make_villain_variant(files, "CoopForm_Stalchild", m, "Enemy_Stalchild",
+                                                 build.flatten_actor_param, build.ref_to_member, build.actor_param_path)
+
     def test_rows_keep_the_enemys_effect_and_sound_users(self):
         src = {"__RowId": "Enemy_Stalchild", "ELinkUserName": "Enemy_Stalchild", "SLinkUserName": "Enemy_Stalchild"}
         rows = [enemy_forms.form_row(src, n, build.INFO_OVERRIDES)
@@ -1390,6 +1419,34 @@ class FormsFromNupTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as romfs:
             build.fetch_from_game(romfs, None, ["Pack/Actor/New.pack.zs"])
             self.assertEqual(os.listdir(romfs), [])
+
+
+FAIRY_AP = "Actor/Obj_Fairy.engine__actor__ActorParam.bgyml"
+FAIRY_MODEL = "Component/ModelInfo/Obj_Fairy.engine__component__ModelInfo.bgyml"
+
+
+def fairy_members(missing=()):
+    comps = {k: "?x/" + k for k in spirit_fairy.SPIRIT_DROP_COMPONENTS if k not in missing}
+    comps.update({"ModelInfoRef": "?" + FAIRY_MODEL, "AnimationInfoRef": "?a", "ELinkRef": "?e", "SLinkRef": "?s"})
+    return {FAIRY_AP: byml.dumps({"Components": comps}), FAIRY_MODEL: byml.dumps({"FmdbName": "fairy"})}
+
+
+class SpiritFairyTest(unittest.TestCase):
+    def test_drops_exactly_the_listed_components_and_keeps_the_rest(self):
+        files = spirit_fairy.make_spirit_fairy(fairy_members(), build.flatten_actor_param, build.actor_param_path)
+        own = "Actor/CoopSpiritFairy.engine__actor__ActorParam.bgyml"
+        self.assertNotIn(FAIRY_AP, files)
+        self.assertEqual(sorted(byml.loads(files[own])["Components"]),
+                         ["AnimationInfoRef", "ELinkRef", "ModelInfoRef", "SLinkRef"])
+        self.assertIn(FAIRY_MODEL, files)
+        spirit_fairy.check_spirit(files, build.actor_param_path)
+        # a source that lacks some of them is fine
+        files = spirit_fairy.make_spirit_fairy(fairy_members(missing=("CaptureRef", "TargetRef")),
+                                               build.flatten_actor_param, build.actor_param_path)
+        spirit_fairy.check_spirit(files, build.actor_param_path)
+        files[own] = byml.dumps({"Components": {"PhysicsRef": "?x"}})
+        with self.assertRaisesRegex(ValueError, "PhysicsRef"):
+            spirit_fairy.check_spirit(files, build.actor_param_path)
 
 
 if __name__ == "__main__":

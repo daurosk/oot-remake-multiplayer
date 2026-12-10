@@ -2394,11 +2394,25 @@ std::string SourceOf(const char* file) {
 }
 }  // namespace
 
+TEST_CASE("lift player: a Heroes vs Villains spirit is not lifted (busy), as a form") {
+    CHECK_FALSE(FormedForLift(false, false));
+    CHECK(FormedForLift(true, false));
+    CHECK(FormedForLift(false, true));
+    const proto::LiftAsk ask{1, 2};
+    const Vec3 close_by{10.5f, 0.0f, 10.0f};
+    Victim v;
+    Local l = Here();
+    l.formed = FormedForLift(false, true);
+    CHECK(v.Ask(ask, l, close_by, 0).refusal == proto::LiftRefusal::busy);
+    CHECK(v.By() == 0);
+}
+
 TEST_CASE("carry-form: a form is not lifted from its start, not only once its copy is live") {
     // Coordinator #257 (designer gap on 7cfc5a1fa): OurFormOn is form_live, false for up to 4 s after the start; the
     // lifted game must say busy from the Session's start (s.on).
     const std::string glue = SourceOf("coop_lift_player_game.cpp");
-    CHECK(glue.find("local.formed = CoopEnemyFormsGame::OurFormStarted();") != std::string::npos);
+    CHECK(glue.find("local.formed = CoopLiftPlayer::FormedForLift(CoopEnemyFormsGame::OurFormStarted(), ") !=
+          std::string::npos);
     CHECK(glue.find("local.formed = CoopEnemyFormsGame::OurFormOn()") == std::string::npos);
     const std::string forms = SourceOf("coop_enemy_forms_game.cpp");
     const auto at = forms.find("bool OurFormStarted() noexcept {");

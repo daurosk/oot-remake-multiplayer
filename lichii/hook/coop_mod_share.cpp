@@ -5,6 +5,7 @@
 #include "coop_mod_share.h"
 
 #include "coop_gold_mode.h"
+#include "coop_hv_mode.h"
 #include "coop_race_mode.h"
 #include "coop_pause_world_mode.h"
 #include "coop_switch_stand_mode.h"
@@ -271,6 +272,7 @@ void OnEvent(const coop::net::Event& event, coop::net::Client& client) {
     case EventKind::disconnected:
         if (event.kind == EventKind::disconnected) {
             CoopPauseWorldMode::OnLeft();  // (a game alone pauses as in solo)
+            CoopHvMode::OnLeft();
         }
         g.Reset();  // each connection starts with nothing; the server gives the rest
         g.connected = event.kind != EventKind::disconnected;
@@ -282,6 +284,7 @@ void OnEvent(const coop::net::Event& event, coop::net::Client& client) {
             CoopRaceMode::OnWelcomed(g.hosting);
             CoopSwitchStandMode::OnWelcomed(g.hosting);
             CoopPauseWorldMode::OnWelcomed(g.hosting);
+            CoopHvMode::OnWelcomed(g.hosting);
         }
         g.host_number = client.host_number();
         for (const auto& p : client.players()) {
@@ -299,6 +302,7 @@ void OnEvent(const coop::net::Event& event, coop::net::Client& client) {
             CoopRaceMode::OnHosting();
             CoopSwitchStandMode::OnHosting();
             CoopPauseWorldMode::OnHosting();
+            CoopHvMode::OnHosting();
         }
         g.differences.clear();
         g.guests_told.clear();
@@ -331,6 +335,7 @@ void OnEvent(const coop::net::Event& event, coop::net::Client& client) {
             CoopRaceMode::OnHostSettings(settings->settings);
             CoopSwitchStandMode::OnHostSettings(settings->settings);
             CoopPauseWorldMode::OnHostSettings(settings->settings);
+            CoopHvMode::OnHostSettings(settings->settings);
         }
     }
 }
@@ -362,6 +367,7 @@ void Frame(coop::host::Session* session) {
                 std::vector<proto::ModSetting> shared{CoopGoldMode::AsSetting(CoopGoldMode::InForce()),
                                                       CoopRaceMode::AsSetting(), CoopSwitchStandMode::AsSetting(),
                                                       CoopPauseWorldMode::AsSetting()};
+                for (proto::ModSetting& s : CoopHvMode::AsSettings()) shared.push_back(std::move(s));
                 if (auto race = CoopGoldMode::RaceSetting()) {
                     race_in_settings = race->value;
                     shared.push_back(std::move(*race));
@@ -371,7 +377,7 @@ void Frame(coop::host::Session* session) {
                         if (s.mod_id != CoopGoldMode::kModId ||
                             (s.key != CoopGoldMode::kKey && s.key != CoopGoldMode::kRaceKey &&
                              s.key != proto::kRaceKey && s.key != CoopSwitchStandMode::kKey &&
-                             s.key != CoopPauseWorldMode::kKey)) {
+                             s.key != CoopPauseWorldMode::kKey && !CoopHvMode::OwnKey(s))) {
                             shared.push_back(std::move(s));
                         }
                     }

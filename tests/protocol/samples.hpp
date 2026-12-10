@@ -123,6 +123,9 @@ inline std::vector<Message> object_messages() {
   all.push_back(PartyWaitMode{1, false});
   all.push_back(Difficulty{});
   all.push_back(Difficulty{3, false, DifficultyPreset::custom, {500, 25, 300}});
+  all.push_back(Difficulty{1, true, DifficultyPreset::custom, {150, 125, 200}, {175, 150, 125, 200, 75}});
+  all.push_back(BossDifficulty{});
+  all.push_back(BossDifficulty{16, 1600, 400});
   all.push_back(PvpHit{0, 2, static_cast<std::uint8_t>(DamageCause::sword), 4, {1.0f, 2.0f, 3.0f}, {0.5f, 2.0f, 3.5f}});
   all.push_back(PvpHit{3, 1, 200, kMaxPvpLife, {0.0f, 0.0f, 0.0f}, {-1.0f, -2.0f, -3.0f}});
   all.push_back(PvpHurt{0, 1, 4, 8, 0});
@@ -204,6 +207,17 @@ inline std::vector<Message> every_message() {
     all.push_back(FormMoves{2, 1, 0, {}});
     all.push_back(KillCredit{0, 2, "Enemy_Stalchild"});
     all.push_back(KillCredit{3, 1, "Enemy_Moblin"});
+    all.push_back(SidePick{kHvSideOther});
+    all.push_back(SideSet{3, 1});
+    all.push_back(HvScore{{{1, 2, 0}, {3, 0, 4}}});
+    all.push_back(SideState{{SideEntry{1, HvSide::hero, SideReason::taken},
+                             SideEntry{2, HvSide::villain, SideReason::taken}}});
+    all.push_back(SideState{});
+    all.push_back(PossessAsk{0, ObjectId{ObjectKind::placed, 0, 0x1234}, "Enemy_Moblin", {1.0f, 2.0f, 3.0f}, 40});
+    all.push_back(PossessState{2, ObjectId{ObjectKind::placed, 0, 0x1234}, 3, PossessStatus::died,
+                               PossessReason::none, 1, 100});
+    all.push_back(RoundState{RoundPhase::running, RoundWinner::none, RoundGoal::survive, 600,
+                             {RoundEntry{1, 3}, RoundEntry{2, kRoundUnlimited}}});
   }
   for (Message& m : object_messages()) all.push_back(std::move(m));
   all.push_back(Refused{RefuseReason::kicked});

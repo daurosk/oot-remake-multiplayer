@@ -78,18 +78,19 @@ Values Now();
 std::uint64_t PackValues(const Values& v) noexcept;
 Values UnpackValues(std::uint64_t word) noexcept;
 
-// The menu's rows. A preset or a moved slider turns the automatic scaler
-// off: what the host sets stays, whoever joins or leaves.
-enum class Slider : std::uint8_t { hp, damage, count };
+// The menu's rows: the level and "Scale with players" are set apart. A moved
+// slider makes the level Custom.
+// The boss life and damage sliders follow the enemy ones while they are equal.
+enum class Slider : std::uint8_t { hp, damage, count, boss_hp, boss_damage };
 std::string_view PresetName(Preset preset);  // "Easy", "Normal", "Hard", "Custom"
 Choice WithAuto(const Choice& now, bool on);
 Choice WithPreset(const Choice& now, Preset preset);
-// `steps` slider steps up (down when negative) from `in_force`, the values
-// shown now, kept within the slider's ends; the preset becomes custom.
-Choice WithSlider(const Choice& now, const Values& in_force, Slider slider, int steps);
+// `steps` slider steps up (down when negative) from the level's own values
+// (not the scaled ones), kept within the slider's ends; the level becomes custom.
+Choice WithSlider(const Choice& now, Slider slider, int steps);
 
-// "Automatic (3 players): life 180%, damage 140%, enemies 150%",
-// "Hard: life 200%, ...". `players` is only shown with the automatic scaler.
+// "Normal (3 players): life 180%, damage 110%, enemies 150%; bosses: ...",
+// "Hard: life 200%, ...". `players` and the bosses are only shown when the level scales with players.
 std::string Describe(const Choice& choice, const Values& values, std::size_t players);
 
 // The host's choice as kept between sessions (coop-difficulty.ini beside
@@ -98,19 +99,20 @@ std::string FormatChoice(const Choice& choice);
 std::optional<Choice> ParseChoice(std::string_view text);
 
 // /difficulty in the chat (docs/play-online.md "Difficulty"): alone, the values
-// in force; the host's /difficulty auto|easy|normal|hard, or /difficulty custom
+// in force; the host's /difficulty auto|easy|normal|hard (auto: Normal, scaled),
+// /difficulty scale on|off, or /difficulty custom
 // <life> <damage> <enemies> (percent, steps of 25 within the sliders' ends).
 // Nothing when the text is not /difficulty ("/difficultyx" is chat).
 struct Command {
     enum class Kind : std::uint8_t { show, change, bad };
     Kind kind = Kind::show;
-    bool auto_scale = false;            // change: the automatic scaler on
-    Preset preset = Preset::normal;     // change, not automatic
+    std::optional<bool> scale;          // change: "Scale with players"
+    std::optional<Preset> preset;       // change: the level
     Values custom;                      // change, Preset::custom
 };
 std::optional<Command> ParseCommand(std::string_view text);
-// The host's choice after the command `change` on `now` (a preset keeps the
-// custom values; the automatic scaler keeps the preset for when it goes off).
+// The host's choice after the command `change` on `now` (a level keeps the
+// custom values and the scaling; scaling keeps the level).
 Choice Applied(const Choice& now, const Command& change);
 
 // ---------------------------------------------------------------------------
@@ -142,6 +144,16 @@ inline constexpr std::int32_t kEnemyFirstCarry = 50;
 // (quarter hearts), the parts of a quarter carried in `carry` (hundredths,
 // below 100) to his next hit from an enemy.
 std::int32_t LinkTakes(std::int32_t sum, std::uint16_t damage_pct, std::int32_t& carry);
+
+// "Damage taken": each player's own setting (coop-options.ini damage_taken), percent of what an enemy's hit would
+// take from their own Link. Only in their own game: nothing of it crosses the wire.
+// The setting at `pct` (the nearest of 50, 75, 100, 125, 150), then `steps` along them, round.
+constexpr int DamageTakenStep(int pct, int steps = 0) {
+    const int at = pct < 63 ? 0 : pct < 88 ? 1 : pct < 113 ? 2 : pct < 138 ? 3 : 4;
+    return 50 + 25 * (((at + steps) % 5 + 5) % 5);
+}
+void SetDamageTaken(int pct);
+int DamageTakenNow();
 // Enemy count, folded: what an enemy that gets no copies (Treatment::fold)
 // has instead, `pct` (its life or damage %) times count_pct / 100 (enemies at
 // 200%: twice the life and twice the damage), at most 65535. Never less than
@@ -225,7 +237,7 @@ public:
     // called only for our Link's component. Counts what it scaled.
     template <class AttackerOf>
     std::int32_t Step(std::uint64_t component, std::int32_t sum, const Values& values, std::uint64_t now_ms,
-                      AttackerOf&& attacker) noexcept {
+                      AttackerOf&& attacker, int damage_taken = 100) noexcept {
         if (sum <= 0) {
             return sum;
         }
@@ -260,7 +272,8 @@ public:
                     : by == Kind::boss ? values.boss_damage_pct
                                        : Folded(values.damage_pct,
                                                 FoldCount(a->fold_key.load(std::memory_order_acquire), values.count_pct));
-                return Scaled(*s, sum, pct, &LinkTakes, 0, link_hits_);  // (100: unchanged)
+                const auto own = static_cast<std::uint16_t>(pct * damage_taken / 100);   // (our "Damage taken")
+                return Scaled(*s, sum, own, &LinkTakes, 0, link_hits_);  // (100: unchanged)
             }
         }
         return sum;
@@ -596,11 +609,11 @@ private:
 // Whether a game that hosts sends its kept choice: once per connection, when
 // it was a choice of its own (not the automatic scaler) and nobody has
 // chosen for this session yet. A host who takes over a session keeps what
-// the host before set. `session_auto`: the session is automatic as the server
+// the host before set. `session`: the choice as the server
 // said it; a lobby made with a difficulty (the Host page, coop_server
-// --difficulty) is not, and is never overridden by a kept file at connect.
+// --difficulty) is not Normal and scaled, and is never overridden by a kept file at connect.
 bool OffersKept(bool hosts, std::uint8_t set_by, const std::optional<Choice>& kept, bool offered,
-                bool session_auto);
+                const Choice& session);
 
 // Network thread, from the session's on_event (the network lock is held):
 // DIFFICULTY; a new connection starts with the game as it is.

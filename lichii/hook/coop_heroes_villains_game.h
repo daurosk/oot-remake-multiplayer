@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Heroes vs Villains step 3 (docs/heroes-villains.md "Possession"): the take in the game. A Villain who touches an
+// enemy asks the server (POSSESS_ASK); on "possessed" the enemy is hidden (brain verb 62) and the Villain form
+// (CoopFormVillain_<X>) is made at its place; the hidden enemy is carried with the form. The form's end puts the
+// enemy back at the form's place (released); the form's death kills it there through the game's hit path (died,
+// with the last Hero who hit it). Every other game hides its copy of that enemy while it is possessed.
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "coop/protocol/messages.hpp"
+
+namespace coop::net {
+class Client;
+struct Event;
+}  // namespace coop::net
+namespace coop::host {
+class Session;
+}  // namespace coop::host
+
+namespace CoopHvGame {
+
+// One live enemy of the objects walk (present thread), with its shared id (none: not shared, never taken).
+struct Seen {
+    std::uint64_t actor = 0;
+    std::string name;
+    std::array<float, 3> at{};
+    std::int32_t life = 0;
+    std::optional<coop::protocol::ObjectId> id;
+};
+
+// The mode is on (any thread): the walk then collects the enemies for NoteEnemies.
+bool On() noexcept;
+// The objects walk, each walk while On: the game's main base, the living enemies and our Link's place.
+void NoteEnemies(std::uint64_t main, std::vector<Seen> enemies, const std::array<float, 3>* link);
+// Network thread (the session's on_event): POSSESS_STATE, the connection's end.
+void OnEvent(const coop::net::Event& event, coop::net::Client& client);
+// Present thread, each frame: our POSSESS_ASK and POSSESS_STATE sent (`session` null: not connected).
+void Frame(coop::host::Session* session);
+// Any thread: player `player` struck our form (the killer if it dies within 5 s).
+void NoteFormHit(std::uint8_t player) noexcept;
+// Any thread: the enemy our form holds hidden (0: none). NEXT2-13 row 6: the form's own swing hit it where it is
+// carried (on the form's place) and killed it, which ended the possession; its Life step takes nothing while held.
+std::uint64_t HeldActor() noexcept;
+
+}  // namespace CoopHvGame

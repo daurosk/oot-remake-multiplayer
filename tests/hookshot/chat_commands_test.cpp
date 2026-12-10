@@ -15,6 +15,7 @@
 #include "coop_dbno.h"
 #include "coop_difficulty.h"
 #include "coop_emote.h"
+#include "coop_hv_side.h"
 #include "coop_lobby.h"
 #include "coop_party_wait.h"
 #include "coop_pause_menu.h"
@@ -68,6 +69,9 @@ bool Taken(const std::string& text) {
     if (const auto c = CoopDifficulty::ParseCommand(text)) {
         return c->kind != CoopDifficulty::Command::Kind::bad;
     }
+    if (const auto c = CoopHvSide::Parse(text)) {
+        return c->kind != CoopHvSide::Command::Kind::side_bad && c->kind != CoopHvSide::Command::Kind::round_bad;
+    }
     if (const auto c = CoopPartyWait::Parse(text)) {
         return *c != CoopPartyWait::Command::bad;
     }
@@ -104,7 +108,7 @@ TEST_CASE("chat commands: every command the game handles is on the Commands page
         {"Teleport", "lichii/hook/coop_teleport.cpp"}, {"Pvp", "lichii/hook/coop_pvp.cpp"},
         {"Dbno", "lichii/hook/coop_dbno.cpp"},         {"Difficulty", "lichii/hook/coop_difficulty.cpp"},
         {"Lobby", "lichii/hook/coop_lobby.cpp"},       {"Emote", "lichii/hook/coop_emote.cpp"},
-        {"PartyWait", "lichii/hook/coop_party_wait.cpp"},
+        {"PartyWait", "lichii/hook/coop_party_wait.cpp"}, {"HvSideGame", "lichii/hook/coop_hv_side.cpp"},
     };
     const std::string hook = Code(ReadSource("lichii/hook/coop_hook.cpp"));
     const auto begin = hook.find("bool SendChat(const std::string& text) {");
@@ -157,8 +161,12 @@ TEST_CASE("chat commands: /difficulty") {
     CHECK(ParseCommand("/difficulty HARD")->preset == Preset::hard);
     CHECK(ParseCommand("/difficulty easy")->kind == Command::Kind::change);
     CHECK(ParseCommand("/difficulty normal")->preset == Preset::normal);
-    CHECK(ParseCommand("/difficulty auto")->auto_scale);
-    CHECK(ParseCommand("/difficulty automatic")->auto_scale);
+    CHECK(ParseCommand("/difficulty auto")->scale == true);
+    CHECK(ParseCommand("/difficulty automatic")->preset == Preset::normal);
+    CHECK(ParseCommand("/difficulty scale off")->scale == false);
+    CHECK_FALSE(ParseCommand("/difficulty scale off")->preset.has_value());
+    CHECK(ParseCommand("/difficulty scale on")->scale == true);
+    CHECK(ParseCommand("/difficulty scale")->kind != Command::Kind::change);
     const auto custom = ParseCommand("/difficulty custom 150 125% 200");
     REQUIRE(custom);
     CHECK(custom->kind == Command::Kind::change);
@@ -185,10 +193,13 @@ TEST_CASE("chat commands: /difficulty") {
     now.custom = {200, 150, 150, 200, 150};
     const auto on = CoopDifficulty::Applied(now, *ParseCommand("/difficulty auto"));
     CHECK(on.auto_scale);
-    CHECK(on.preset == Preset::custom);   // (kept for when it goes off)
+    CHECK(on.preset == Preset::normal);
     const auto hard = CoopDifficulty::Applied(on, *ParseCommand("/difficulty hard"));
-    CHECK_FALSE(hard.auto_scale);
+    CHECK(hard.auto_scale);   // (a level keeps the scaling)
     CHECK(hard.preset == Preset::hard);
+    const auto fixed = CoopDifficulty::Applied(hard, *ParseCommand("/difficulty scale off"));
+    CHECK_FALSE(fixed.auto_scale);
+    CHECK(fixed.preset == Preset::hard);
     const auto mine = CoopDifficulty::Applied(hard, *custom);
     CHECK(mine.preset == Preset::custom);
     CHECK(mine.custom.hp_pct == 150);

@@ -255,10 +255,25 @@ std::optional<CoopPuppet::Call> Emit(Player& player, CoopPuppet::Guest& guest, s
     return c;
 }
 
+std::atomic<bool> g_lens{false};   // our Lens of Truth (LensFromSound)
+
 } // namespace
 
 void SetOurUser(std::uint64_t user) {
-    g_our_user.store(user, std::memory_order_relaxed);
+    if (g_our_user.exchange(user, std::memory_order_relaxed) != user) {
+        g_lens.store(false, std::memory_order_relaxed);
+    }
+}
+
+std::optional<bool> LensFromSound(std::string_view name) {
+    if (!name.starts_with("GlassTruth_")) return std::nullopt;
+    if (name.find("_Off") != std::string_view::npos) return false;
+    if (name.ends_with("_On")) return true;
+    return std::nullopt;
+}
+
+bool LensOn() {
+    return g_lens.load(std::memory_order_relaxed);
 }
 
 std::uint64_t OurUser() {
@@ -455,6 +470,11 @@ bool OnEmit(std::uint64_t user, std::uint64_t asset_cell, const Read& read) {
         OurEnds(piece).Started(name, SteadyMs());
         CaughtEffects().push_back(EffectOut{std::move(name), false, piece});
         return true;
+    }
+    if (user == ours) {
+        if (const auto lens = LensFromSound(name)) {
+            g_lens.store(*lens, std::memory_order_relaxed);
+        }
     }
     if (user != ours || name.empty() || OwnOnly(name)) {
         return false;  // OwnOnly: only this player hears it (row 163)

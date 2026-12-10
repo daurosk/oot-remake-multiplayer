@@ -81,7 +81,8 @@ WEAR_SLOTS = ("weapon", "shield", "head", "armor", "boots", "hand")
 MENU_WORDS = ("customize", "close", "host", "paste", "leave", "main")
 MENU_PAGES = ("main", "host", "join", "local", "settings", "commands", "customize", "find",
               "your-game", "invite", "connection", "rules", "set-you", "set-voice", "set-controls", "set-map", "set-hosting",
-              "set-game", "who-can-join", "down-but-not-out", "shared-items", "difficulty")
+              "set-game", "who-can-join", "down-but-not-out", "shared-items", "difficulty",
+              "custom-difficulty", "game-modes")
 MODULE_ONLY = ("chat", "give", "wear", "dress", "assign", "place", "face", "aim", "kill", "hit", "stun", "drop", "verb", "hurt", "setflag", "setenum", "menu",
                "dump", "event", "autosave")
 

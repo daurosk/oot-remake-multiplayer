@@ -28,6 +28,7 @@ struct Room {
     int difficulty = 0;
     std::string tag{};        // what world it plays (row 281, server/relay_wire.hpp kRoomTags): "Randomizer SEED
                               // (settings)"; empty: the base game, or a relay before 0.12.0
+    bool not_scaled = false;  // the level does not scale with players (coop::protocol::kListingNotScaledBit)
 };
 // The listing's difficulty bits (coop::protocol::kListingDifficultyShift; checked equal in coop_room_list_text.cpp).
 inline constexpr int kListingDifficultyShift = 8;
@@ -51,6 +52,7 @@ inline void ApplyTags(std::vector<Room>& rooms, const std::vector<Tag>& tags) {
 
 // A public listing's version bit (coop::protocol::kPublicListingBit; checked equal in coop_room_list_text.cpp).
 inline constexpr int kPublicListingBit = 0x8000;
+inline constexpr int kListingNotScaledBit = 0x0800;  // (coop::protocol::kListingNotScaledBit, checked there too)
 // A listed room's proof as the relay passed it on (server/relay_wire.hpp kRoomProofs).
 struct Proof {
     std::string room;
@@ -65,8 +67,9 @@ inline bool Proven(const Room& r, const std::vector<Proof>& proofs, std::uint64_
                    const std::string& kits_relay,
                    const coop::protocol::OfficialPublicKey& key = coop::protocol::kOfficialPublicKey) {
     if (!r.is_public || relay.empty() || relay != kits_relay) return false;
-    const auto version =
-        static_cast<std::uint16_t>(r.protocol | kPublicListingBit | (r.difficulty << kListingDifficultyShift));
+    const auto version = static_cast<std::uint16_t>(r.protocol | kPublicListingBit |
+                                                    (r.difficulty << kListingDifficultyShift) |
+                                                    (r.not_scaled ? kListingNotScaledBit : 0));
     const auto lower = [](std::string s) {
         for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         return s;
@@ -99,8 +102,8 @@ std::string CellText(const Room& r, int my_protocol);
 std::string DetailText(const Room& r, int my_protocol);
 // Whether it can be joined from here (same protocol, room for one more).
 bool Joinable(const Room& r, int my_protocol);
-// A listed difficulty's word ("Automatic", "Easy", "Normal", "Hard", "Custom", as the host's Difficulty row names
-// them); "" for none.
+// A listed difficulty's word ("Automatic": Normal scaled with players; "Easy", "Normal", "Hard", "Custom": the
+// Level row's names); "" for none.
 const char* DifficultyWord(int listed);
 
 struct Snapshot {

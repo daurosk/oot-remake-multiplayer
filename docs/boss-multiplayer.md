@@ -44,7 +44,8 @@ the plan; [dungeons-boss.md](dungeons-boss.md) says how the sync works today.
   a ball sent back into a copy Phantom Ganon or Ganondorf) asks the boss over at most every 8 s
   (`boss_hitter_cooldown_us`), counted from the last change that was no turn (`Object::hitter_changed_at`): with a
   turn at every attack, a count from every change refused nearly every stun.
-- The difficulty scales by the number of players (2 players: boss life 200%, damage 120%).
+- The difficulty scales by the number of players (2 players: boss life 160%, damage 105%), fixed at the boss's first hit
+  for the players then in the boss room ([protocol.md](protocol.md), `BOSS_DIFFICULTY`).
 
 What that does not give yet: **an attack aimed at more than one player at once**. The game's AI picks one target,
 and a shot or a grab is real only in the owner's game (a copy's own shots are refused, the owner's come as copies),

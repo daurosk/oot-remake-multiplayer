@@ -58,10 +58,10 @@ using Private = List<FlagSet, FlagState, FlagSnapshot, FlagReset, FlagOrigin, Sa
 using Public = List<Hello, Welcome, Refused, PlayerJoined, PlayerLeft, Ping, Pong, PlayerStatus, Chat, PlayerSample,
                     TestPayload, Host, PlayerEquip, PlayerPose, JoinChallenge, JoinProof, PlayerLife, PvpMode, PvpHit,
                     PvpHurt, RejoinToken, RejoinClaim, PlayerRide, OcarinaNote, DbnoMode, DbnoStatus, DbnoRevive,
-                    DbnoThreat, Difficulty, VoiceFrame, ModList, ModSettings, ModData, LobbyAction, LobbyMutes, LobbyResult,
+                    DbnoThreat, Difficulty, BossDifficulty, VoiceFrame, ModList, ModSettings, ModData, LobbyAction, LobbyMutes, LobbyResult,
                     LocalJoin, LocalJoined, LocalLeave, LinkSound, LinkEffect, PlayerLook, JoinKnock, JoinAllow, PvpStrike,
                     PvpResult, PvpNative, Emote, PartyWaitMode, NaviSample, NaviState, PlayerInput, PlayerForm, FormMoves, KillCredit,
-                    HorseHit>;
+                    HorseHit, SidePick, SideState, PossessAsk, PossessState, RoundState, SideSet, HvScore>;
 using Envelope = List<LocalSample, LocalMessage>;   // judged by what they carry
 
 template <std::size_t I>

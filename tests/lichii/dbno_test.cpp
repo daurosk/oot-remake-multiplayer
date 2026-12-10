@@ -74,6 +74,7 @@ struct Game {
     bool bottled_fairy = false;
     bool give_up = false;  // row 330: A held (downed)
     bool game_over = false;       // row 350: the game's Game Over saved (one frame: Step clears it)
+    bool villain = false;         // Heroes vs Villains
     // Teammate::here as the glue's ShownHere gives it outside a dungeon (in
     // the game, our place, a position); false: the test sets it itself.
     bool auto_here = true;
@@ -103,6 +104,7 @@ struct Game {
         in.bottled_fairy = bottled_fairy;
         in.give_up = give_up;
         in.game_over = std::exchange(game_over, false);
+        in.villain = villain;
         Output out = machine.Frame(in);
         if (out.move_beside != 0) {
             ++beside_asks;
@@ -1923,4 +1925,14 @@ TEST_CASE("dbno P4 ring: let go or another target shows the downed value, a new 
     CHECK(ring.Frame(t += kFrame, 2, true, hold, 0.05f, 1) == doctest::Approx(0.05f));   // pressed again: from there
     CHECK(ring.Frame(t += kFrame, 3, true, hold, 0.0f, 4) == doctest::Approx(0.0f));     // another downed player
     CHECK(ring.Frame(t += kFrame, 3, true, 0, 0.0f, 4) == doctest::Approx(0.0f));        // no hold time: told only
+}
+
+TEST_CASE("dbno: a downed player turned Villain gets up") {
+    Game g;
+    g.Down();
+    g.villain = true;
+    const Output o = g.Step();
+    CHECK(o.state == State::up);
+    CHECK(g.life == 12);
+    CHECK(g.sent.back() == proto::DbnoStatus{});
 }

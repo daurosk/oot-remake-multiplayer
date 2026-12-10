@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Heroes vs Villains in the server (docs/heroes-villains.md, "Rules"): sides,
+// the take rules, cooldowns, Hero respawns and Villain lives, rounds and the
+// PvP side filter. Pure: the Session feeds it players, messages and the clock
+// and sends what it returns. Players are their numbers (1 to kMaxPlayers).
+#pragma once
+
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "coop/protocol/heroes_villains.hpp"
+#include "coop/protocol/messages.hpp"
+
+namespace coop::server {
+
+struct HvOut {
+  std::uint8_t to = 0;  // 0: every player
+  protocol::Message message;
+};
+
+struct HvResult {
+  std::vector<HvOut> out;
+  std::vector<protocol::ObjectId> unlock;  // possessions that ended: the owner lock goes
+};
+
+// What the Session knows of the enemy a Villain asks to take.
+struct HvTarget {
+  bool known = false;          // the server has it (present in the asker's game)
+  bool dead = false;           // removed or dead
+  bool boss_or_group = false;  // a boss, a group's member or root
+  bool in_reach = false;          // same scene as the asker and within reach of its Link
+  bool busy = false;           // the asker is paused, loading, down or in an event
+  bool boss_room = false;  // the asker is in a boss room whose fight runs: nothing is takeable
+  std::optional<double> hero_m{};  // metres from it to the nearest Hero there (none known: nothing)
+  std::optional<double> shielded_m{};  // the same to the nearest shielded Hero (shielded())
+  bool engaged = false;  // by the host's Ambush protection rules (Session::on_possess_ask)
+  bool outside = false;  // not in the running round's area
+};
+
+class HeroesVillains {
+ public:
+  static constexpr std::uint64_t kRoundTellUs = 10'000'000;  // ROUND_STATE every 10 s while a round runs
+  static constexpr std::uint64_t kLeaveHitUs = 3'000'000;    // no leave this soon after a hit on the enemy
+  static constexpr std::uint64_t kLeftDeathUs = 10'000'000;  // a left enemy that dies this soon costs the life
+  static constexpr std::uint64_t kAwayUs = 30'000'000;       // a Hero this long outside the round's area is out of it
+  static constexpr double kShieldTakeM = 6.0;  // no take this near a shielded Hero, whatever the host's metres
+
+  bool on() const { return settings_.on; }
+  const protocol::HvSettings& settings() const { return settings_; }
+  protocol::HvSide side(std::uint8_t player) const;
+  bool possessing(std::uint8_t player) const;
+  std::optional<protocol::ObjectId> possession(std::uint8_t player) const;
+  protocol::RoundPhase phase() const { return phase_; }
+  // PLAYER_STATUS bits of a player.
+  void status(std::uint8_t player, std::uint8_t bits, std::uint64_t now_us);
+  // Downed, away (a text box, an event, a menu, a load, dead) or just back: no Villain hits them.
+  bool shielded(std::uint8_t player, std::uint64_t now_us) const;
+  // The enemy a Villain is in took a hit.
+  void hit(std::uint8_t player, std::uint64_t now_us);
+  // A hit landed between this player and another: a Villain in an enemy is revealed (POSSESS_STATE to all, once).
+  HvResult reveal(std::uint8_t player);
+  // An enemy died for the server: one left a moment ago costs its leaver a life.
+  HvResult removed(const protocol::ObjectId& id, std::uint64_t now_us);
+  std::uint8_t left(std::uint8_t player) const;  // respawns or lives left, kHvUnlimited
+
+  // Malice (kHvMaliceRaise points a raise, at most kHvMaliceMax): a Villain's meter now; 0 for a Hero or with it off.
+  std::uint16_t malice(std::uint8_t player, std::uint64_t now_us) const;
+  // A Villain's hit landed on a Hero. Counts at most once a second, so a stream of hits farms nothing.
+  void hurt(std::uint8_t attacker, std::uint8_t victim, std::uint64_t now_us);
+  // Pays for one raise; false: not enough.
+  bool spend_malice(std::uint8_t player, std::uint64_t now_us);
+
+  // The host's MOD_SETTINGS. Off: every Villain a Hero, every possession released, the round over.
+  HvResult set_settings(const protocol::HvSettings& s, std::uint64_t now_us);
+  HvResult join(std::uint8_t player, std::uint64_t now_us);  // a Hero; SIDE_STATE and ROUND_STATE to it
+  HvResult leave(std::uint8_t player, std::uint64_t now_us);
+  HvResult pick(std::uint8_t player, std::uint8_t side, std::uint64_t now_us);  // SIDE_PICK
+  // SIDE_SET, the host's (the session checks that): only while the host assigns; past the Villain number and in a
+  // running round too. A downed Hero switches once up.
+  HvResult assign(std::uint8_t player, std::uint8_t side, std::uint64_t now_us);
+  HvResult dbno(std::uint8_t player, protocol::DbnoState state, std::uint64_t now_us);
+
+  // POSSESS_ASK: none when it may be taken (then the Session gives the owner and calls took), else the reason.
+  protocol::PossessReason check_take(std::uint8_t player, const protocol::ObjectId& id, std::string_view kind,
+                                     const HvTarget& t, std::uint64_t now_us) const;
+  HvResult took(std::uint8_t player, const protocol::ObjectId& id, std::uint16_t epoch, std::uint64_t now_us);
+  HvResult refused(std::uint8_t player, const protocol::ObjectId& id, protocol::PossessReason why,
+                   std::uint64_t now_us) const;
+  // POSSESS_STATE from a Villain's game: released or died. False: not its possession (dropped).
+  bool from_owner(std::uint8_t player, const protocol::PossessState& m, std::uint64_t now_us, HvResult& r);
+  // The possessed enemy left the server (unloaded): released, as the Villain's game would.
+  HvResult gone(std::uint8_t player, std::uint64_t now_us);
+
+  // ROUND_STATE from a player: the host's start (1) or stop (0); false: dropped.
+  // `scene`: the host's, which a round with "area" is bound to.
+  bool round_from(bool host, std::uint8_t phase, std::uint64_t now_us, HvResult& r, const std::string& scene = {});
+  // The scene a player's game is in.
+  void place(std::uint8_t player, const std::string& scene);
+  // The running round's scene; empty: anywhere.
+  const std::string& area() const { return area_; }
+  HvResult tick(std::uint64_t now_us);
+
+  // PVP_STRIKE / PVP_HIT between two players: dropped when false (mode on only; off, the Session's PvP rules).
+  bool hit_allowed(std::uint8_t attacker, std::uint8_t victim, std::uint64_t now_us) const;
+
+  void reset() { *this = HeroesVillains{}; }
+
+  // The rules in force: a running round's frozen ones, else the host's now.
+  const protocol::HvSettings& rules() const;
+
+ private:
+  struct Player {
+    protocol::HvSide side = protocol::HvSide::hero;
+    protocol::SideReason reason = protocol::SideReason::taken;
+    std::uint64_t villain_since = 0;  // order of becoming a Villain (newest go first when the host lowers the number)
+    std::optional<protocol::HvSide> wants;  // a switch for later: once a downed Hero is up, or the round ends
+    protocol::DbnoState dbno = protocol::DbnoState::up;
+    bool out = false;  // a Hero spectating with no respawn left
+    bool infected = false;  // Infection: a Hero again when the round ends
+    std::optional<protocol::ObjectId> taken;
+    std::uint16_t epoch = 0;
+    bool revealed = false;  // this take: a hit has landed either way
+    std::uint64_t cooldown_until = 0;
+    std::uint64_t hit_until = 0;   // no leave before this
+    std::optional<protocol::ObjectId> left;  // the enemy last left, and when
+    std::uint64_t left_at = 0;
+    std::uint8_t status = 0;       // PLAYER_STATUS
+    std::uint64_t grace_until = 0;
+    std::uint8_t hero_left = protocol::kHvUnlimited;
+    std::uint8_t villain_left = protocol::kHvUnlimited;
+    double malice = 0;             // points at malice_at; time adds to it
+    std::uint64_t malice_at = 0;
+    std::optional<std::uint64_t> hurt_at;  // the last hit that earned Malice
+    std::string scene;
+    std::optional<std::uint64_t> away_since;  // a Hero outside the round's area
+    bool forfeit = false;                     // stayed away: out of this round
+    std::uint8_t banished = 0;                // this round's score
+    std::uint8_t taken_out = 0;
+  };
+
+  protocol::SideState side_state() const;
+  protocol::RoundState round_state(std::uint64_t now_us) const;
+  void tell_sides(HvResult& r) const;
+  void tell_round(HvResult& r, std::uint64_t now_us);
+  void refill();
+  // Swap sides: the round's number of Villain places goes to who was a Villain least recently.
+  bool swap_sides(std::uint64_t now_us);
+  std::string area_;
+  double malice_points(const Player& p, std::uint64_t now_us) const;
+  void add_malice(Player& p, double points, std::uint64_t now_us);  // (0: only settles the time passed)
+  void start_malice(Player& p, std::uint64_t now_us) const;
+  void become(std::uint8_t player, protocol::HvSide side, protocol::SideReason why, std::uint64_t now_us);
+  void release(std::uint8_t player, protocol::PossessReason why, std::uint8_t cooldown_s, std::uint64_t now_us,
+               HvResult& r);
+  // The newest Villains past the host's number become Heroes; true if any did.
+  bool lower_villains(std::uint64_t now_us, HvResult& r);
+  // The switches asked for during a round; true if any took effect.
+  bool apply_wants(std::uint64_t now_us);
+  void end_round(protocol::RoundWinner w, std::uint64_t now_us, HvResult& r);
+  void check_end(std::uint64_t now_us, HvResult& r);
+  std::uint8_t villains() const;
+  // How many may be Villains: the host's number, or (auto) one for every two Heroes, at least one.
+  std::size_t villain_cap() const;
+  std::uint16_t cooldown_tenths(const Player& p, std::uint64_t now_us) const;
+
+  protocol::HvSettings settings_;
+  protocol::HvSettings round_settings_;  // frozen at a round's start
+  std::map<std::uint8_t, Player> players_;
+  std::uint64_t order_ = 0;
+  protocol::RoundPhase phase_ = protocol::RoundPhase::none;
+  protocol::RoundWinner winner_ = protocol::RoundWinner::none;
+  std::uint64_t round_end_us_ = 0;
+  std::uint64_t round_told_us_ = 0;
+};
+
+}  // namespace coop::server

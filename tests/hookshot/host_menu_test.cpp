@@ -559,13 +559,14 @@ TEST_CASE("host menu: Host takes up to 16 players by default, as coop_server") {
 }
 
 // HosCoopHostOptions::difficulty (the lobby's, picked as it was made) as the server's start choice.
-TEST_CASE("host menu: the lobby's difficulty from the host options, automatic for an older caller") {
+TEST_CASE("host menu: the lobby's difficulty from the host options, scaled for an older caller") {
     using coop::protocol::DifficultyPreset;
     CHECK(CoopHostMenu::HostDifficulty(0, 0, 0, 0) == coop::protocol::DifficultyChoice{});   // (older caller: 0)
     CHECK(CoopHostMenu::HostDifficulty(9, 100, 100, 100) == coop::protocol::DifficultyChoice{});
     const auto easy = CoopHostMenu::HostDifficulty(1, 0, 0, 0);
-    CHECK_FALSE(easy.auto_scale);
+    CHECK(easy.auto_scale);   // (scaled unless the host turned it off)
     CHECK(easy.preset == DifficultyPreset::easy);
+    CHECK_FALSE(CoopHostMenu::HostDifficulty(3, 0, 0, 0, true).auto_scale);
     CHECK(CoopHostMenu::HostDifficulty(2, 0, 0, 0).preset == DifficultyPreset::normal);
     CHECK(CoopHostMenu::HostDifficulty(3, 0, 0, 0).preset == DifficultyPreset::hard);
     const auto custom = CoopHostMenu::HostDifficulty(4, 150, 900, 100);

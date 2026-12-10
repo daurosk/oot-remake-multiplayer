@@ -34,6 +34,7 @@
 #include "coop/presence/presence.hpp"
 #include "coop_dbno_game.h"
 #include "coop_enemy_forms_game.h"
+#include "coop_hv_spirit_game.h"
 #include "coop_lift_prompt.h"
 #include "coop_lift_player.h"
 #include "coop_native_player_game.h"
@@ -105,6 +106,7 @@ struct Glue {
     bool cannot_hold_said = false;             // row 438: the "cannot be carried here" line, once a session
     // Our Link is lifted (Victim::Carried): Read() gives its samples the carried pose (CarriedPose).
     std::atomic<bool> carried{false};
+    std::atomic<bool> lifting{false};  // our Link holds another player (Lifting)
     // fix-carry-hookshot-pull: SetOurHookState's last answer (-1 none) and its stamp (SteadyUs, 0 none).
     std::atomic<std::int32_t> hook_state{-1};
     std::atomic<std::uint64_t> hook_state_us{0};
@@ -174,6 +176,10 @@ void CarriedPose(const std::optional<coop::host::PlayerReading>& reading) {
 
 bool Carried() {
     return On() && TheGlue().carried.load(std::memory_order_relaxed);
+}
+
+bool Lifting() {
+    return On() && TheGlue().lifting.load(std::memory_order_relaxed);
 }
 
 void SetOurHookState(std::optional<std::int32_t> state) {
@@ -379,6 +385,7 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
             LOG_INFO(Core, "coop: lift: not connected: the lift ends");
         }
         g.lifter.Reset();
+        g.lifting.store(false, std::memory_order_relaxed);
         g.victim.Reset();
         g.watcher.Reset();
         g.watch_let_go.clear();
@@ -626,11 +633,13 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
     // carry-edge-0121: lifting a player, or our Link's own lift going on (a pot, a rock, a cucco: picking, carrying or
     // letting go by its verbs): busy. A Liftable held while it holds something is no state the game has.
     local.lifting = g.lifter.Held() != 0 || g.lifter.LiftGoesOn();
+    g.lifting.store(g.lifter.Held() != 0, std::memory_order_relaxed);
     local.lifter_holds = CoopPuppet::OurLinkLifterHeld();  // carry-edge-0121: the carrier copy's Lifter holds us
     local.young = reading && reading->age == proto::Age::child;
     // carry-form: a formed player is not lifted (Victim::Ask busy), from the form's start (s.on), not only once its
     // copy is live (form_live, up to 4 s later).
-    local.formed = CoopEnemyFormsGame::OurFormStarted();
+    // Heroes vs Villains: a spirit is not lifted either (FormedForLift).
+    local.formed = CoopLiftPlayer::FormedForLift(CoopEnemyFormsGame::OurFormStarted(), CoopHvSpiritGame::Active());
     local.main_verb = CoopPuppet::OurLinkMainVerb();  // row 419: the game's own landing ends a throw (Victim)
     // fix-carry-hookshot-pull: the hook state the game thread read this frame (HookStateCaller); stale: none.
     if (const std::int32_t hs = g.hook_state.load(std::memory_order_relaxed);

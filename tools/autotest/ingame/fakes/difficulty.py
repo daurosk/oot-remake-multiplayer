@@ -2,7 +2,7 @@
 BT_FAKE_DIFFICULTY set (the selftests, tests/test_ingame_difficulty.py), so no other row sees any of it (B #149):
   hard      the lobby made with Hard: 'coop: difficulty: Hard: ...' (lichii/hook/coop_difficulty_game.cpp:205, Describe
             coop_difficulty.cpp:109), the title's own menu and the Host page's kept lines
-  auto      the bug: the lobby's choice lost, the game says 'Automatic (2 players): ...'
+  auto      the bug: the lobby's choice lost, the game says 'Normal (2 players): ...'
   refused   Hard, but the idle Host page refuses each change (coop_pause.cpp:1230 'difficulty refused')
 BT_FAKE_DIFFICULTY_BEFORE=TEXT: A's coop-difficulty.ini holds TEXT before the run (the restore check).
 BT_FAKE_DIFFICULTY_LEFT=A: game A starts in play but out of the session (no connected players), as a test run after
@@ -20,7 +20,7 @@ refused, B leaves the page ('the page left: Multiplayer's rows again', coop_titl
 import os
 
 KEPT_FILE = "coop-difficulty.ini"
-PRESETS = ["Automatic", "Easy", "Normal", "Hard", "Custom"]
+PRESETS = ["Easy", "Normal", "Hard", "Custom"]
 TITLE_MULTIPLAYER, SUB_HOST = 3, 1
 
 
@@ -31,21 +31,21 @@ def _mode():
 def setup(game):
     if not _mode():
         return
-    game.dl_index, game.dl_title, game.dl_sub, game.dl_host, game.dl_focus, game.dl_row = 0, False, False, False, 0, 0
+    game.dl_index, game.dl_title, game.dl_sub, game.dl_host, game.dl_focus, game.dl_row = 1, False, False, False, 0, 0
     game.dl_left = game.tag in (os.environ.get("BT_FAKE_DIFFICULTY_LEFT") or "").split(",")
     before = os.environ.get("BT_FAKE_DIFFICULTY_BEFORE")
     if game.tag == "A" and before is not None:
         with open(os.path.join(game.folder, KEPT_FILE), "w", encoding="utf-8") as f:
             f.write(before)
     if _mode() == "auto":
-        game.say("coop: difficulty: Automatic (2 players): life 140%, damage 120%, enemies 125%; bosses: life 200%, "
+        game.say("coop: difficulty: Normal (2 players): life 140%, damage 120%, enemies 125%; bosses: life 200%, "
                  "damage 120% (set by 0)")
     else:
         game.say("coop: difficulty: Hard: life 150%, damage 150%, enemies 150% (set by 0)")
 
 
 def _host_rows(game):
-    out = ["Who can join", "Players", "Difficulty"]
+    out = ["Who can join", "Players", "Level", "Scale with players"]
     if PRESETS[game.dl_index] == "Custom":
         out += ["Enemy life", "Enemy damage", "Enemies"]
     return out + ["Start hosting"]
@@ -94,7 +94,7 @@ def press(game, buttons):
             game.dl_row = min(len(rows) - 1, game.dl_row + 1)
         if "UP" in buttons:
             game.dl_row = max(0, game.dl_row - 1)
-        if "RIGHT" in buttons and rows[game.dl_row] == "Difficulty" and game.dl_index < len(PRESETS) - 1:
+        if "RIGHT" in buttons and rows[game.dl_row] == "Level" and game.dl_index < len(PRESETS) - 1:
             if _mode() == "refused":
                 game.later(2, lambda: game.say("coop: multiplayer tab: difficulty refused"))
             else:

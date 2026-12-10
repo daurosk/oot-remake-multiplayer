@@ -26,6 +26,8 @@
 #include "coop_difficulty.h"
 #include "coop_gold_mode.h"
 #include "coop_race_mode.h"
+#include "coop_hv_mode.h"
+#include "coop_hv_side_game.h"
 #include "coop_pause_world_mode.h"
 #include "coop_switch_stand_mode.h"
 #include "coop_hook.h"
@@ -439,6 +441,14 @@ CoopPauseMenu::Session SessionNow() {
         s.race = CoopRaceMode::InForce();
         s.floor_switches = CoopSwitchStandMode::InForce();
         s.pause_world = CoopPauseWorldMode::InForce();
+        s.hv = CoopHvMode::InForce();
+        s.side = CoopHvSideGame::MySide();
+        if (s.hv.on && s.hv.host_sides && s.hosting) {   // (the host's player rows)
+            for (const auto& row : Players()) {
+                s.sides.push_back({row.number, row.name, CoopHvSideGame::SideOf(row.number)});
+            }
+        }
+        s.round_running = CoopHvSideGame::RoundRunning();
         s.dbno = rules.on;
         s.dbno_bleed_s = rules.bleed_s;
         s.dbno_revive_tenths = rules.revive_tenths;
@@ -488,7 +498,7 @@ void RefreshSession(bool now) {
         g_menu.SetSession(SessionNow());
         const CoopDifficulty::State d = Difficulty();
         g_menu.SetDifficulty({d.connected, d.can_edit, d.choice, d.values, NextLobby()},
-                             static_cast<int>(Players().size()));
+                             static_cast<int>(CoopHvSideGame::Heroes(Players().size())));
         g_menu.SetCharacter(Character() != 0);   // (#308's Customize page: Link's colours wait)
         // (one home for Link's look: Character Select's Customize screen when his code is in the game)
         g_menu.SetSnailHome(CoopPauseTab::CharselCodeBuiltIn(ExefsList()));
@@ -698,6 +708,7 @@ void Follow(const HosCoopStatus& st) {
         const auto code = CoopTitleMenu::IniGet(*g_outside->ini, "last_invite");
         g_last_game = code && !code->empty();
         g_auto_rejoin_on = g_outside->options->auto_rejoin;
+        CoopDifficulty::SetDamageTaken(g_outside->options->damage_taken);
         g_reconnect_on = g_outside->options->reconnect;
     }
     // (once, from what Gather read, with last_invite; cleared at once, as Joined writes: a later start does not join
@@ -830,6 +841,7 @@ bool Host(const CoopTitleMenu::Options& o, bool test) {
     CoopRaceMode::SetChoice(o.race);
     CoopSwitchStandMode::SetChoice(o.floor_switches);
     CoopPauseWorldMode::SetChoice(o.pause_world);
+    CoopHvMode::SetChoice(o.hv);
     HosCoopHostOptions h{};
     h.size = sizeof h;
     h.name = o.name.c_str();
@@ -840,12 +852,16 @@ bool Host(const CoopTitleMenu::Options& o, bool test) {
     h.pvp = o.pvp ? 1 : 0;
     h.party_wait = o.party_wait ? 1 : 0;
     // The lobby's difficulty, picked on the Host page (or Host settings) as it is made: the server starts with it, and
-    // the game lists show it (CoopDifficulty::NextLobby: automatic when none was picked).
+    // the game lists show it (CoopDifficulty::NextLobby: Normal, scaled, when none was picked).
     const CoopDifficulty::Choice lobby = CoopDifficulty::NextLobby();
-    h.difficulty = lobby.auto_scale ? 0 : static_cast<std::uint8_t>(static_cast<int>(lobby.preset) + 1);
+    const bool plain = lobby.auto_scale && lobby.preset == CoopDifficulty::Preset::normal;
+    h.difficulty = plain ? 0 : static_cast<std::uint8_t>(static_cast<int>(lobby.preset) + 1);
+    h.difficulty_no_scale = lobby.auto_scale ? 0 : 1;
     h.difficulty_life = lobby.custom.hp_pct;
     h.difficulty_damage = lobby.custom.damage_pct;
     h.difficulty_enemies = lobby.custom.count_pct;
+    h.difficulty_boss_life = lobby.custom.boss_hp_pct;
+    h.difficulty_boss_damage = lobby.custom.boss_damage_pct;
     h.approve_joins = o.approve_joins ? 1 : 0;
     h.same_network_open = o.same_network_open ? 1 : 0;   // (on, the default: this network's players need no password)
     h.max_players = static_cast<std::uint8_t>(o.max_players);
@@ -1049,8 +1065,10 @@ void Save() {
     CoopVoice::SetMicrophone(g_menu.options().voice_mic);   // and its microphone
     MicRows();   // (voice just turned on: the Microphone row's list)
     CoopHookshot::SetChatKey(g_menu.options().chat_key);   // the chat key too
+    CoopHvMode::SetChoice(g_menu.options().hv);   // Heroes vs Villains: a host's change counts at once
     CoopHookshot::SetMapOptions(g_menu.options().map_players, g_menu.options().map_names);   // at once too
     g_auto_rejoin_on = g_menu.options().auto_rejoin;   // (the Auto-rejoin row: counts at once, as the files have it now)
+    CoopDifficulty::SetDamageTaken(g_menu.options().damage_taken);
     g_reconnect_on = g_menu.options().reconnect;
     {   // Original game (coop_original.h): the mods list follows the switch now; the rest counts from the next start
         std::string why;
@@ -3150,7 +3168,9 @@ bool TestMenu(const std::string& page) {
             {"set-controls", CoopPauseMenu::Page::kSetControls}, {"set-map", CoopPauseMenu::Page::kSetMap},
             {"set-hosting", CoopPauseMenu::Page::kSetHosting}, {"set-game", CoopPauseMenu::Page::kSetGame},
             {"who-can-join", CoopPauseMenu::Page::kWhoCanJoin}, {"down-but-not-out", CoopPauseMenu::Page::kDownButNotOut},
-            {"shared-items", CoopPauseMenu::Page::kSharedItems}, {"difficulty", CoopPauseMenu::Page::kDifficulty}};
+            {"shared-items", CoopPauseMenu::Page::kSharedItems}, {"difficulty", CoopPauseMenu::Page::kDifficulty},
+            {"custom-difficulty", CoopPauseMenu::Page::kCustomDifficulty},
+            {"game-modes", CoopPauseMenu::Page::kGameModes}};
         const std::string_view which = std::string_view(page).substr(5);
         for (const auto& [word, at] : kPages) {
             if (which == word) {

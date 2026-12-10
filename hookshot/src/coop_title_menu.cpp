@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "coop_title_menu.h"
 
+#include "coop_difficulty.h"
+
 #include "hos_coop_host.h"
 #include "session.hpp"   // (coop::server::is_same_network: the server's own rule for a line without the password)
 
@@ -416,11 +418,22 @@ Options Options::Read(std::string_view coop_ini, std::string_view options_ini, b
     o.race = On(IniGet(options_ini, "race"));
     o.floor_switches = IniGet(options_ini, "floor_switches").value_or("") != "off";
     o.pause_world = !Off(IniGet(options_ini, "pause_world"));   // (on unless turned off: owner 2026-11-29)
+    {   // Heroes vs Villains: the same keys and values as the host's MOD_SETTINGS (coop/protocol/heroes_villains.hpp)
+        std::vector<coop::protocol::ModSetting> hv;
+        for (const auto& e : coop::protocol::hv_setting_entries(coop::protocol::HvSettings{.hero_respawns = 0})) {
+            if (auto v = IniGet(options_ini, e.key)) hv.push_back({e.mod_id, e.key, *v});
+        }
+        o.hv = coop::protocol::hv_settings_of(hv);
+    }
     // The password on this network (row 251, dauro 2026-11-22: LAN joins need none): not needed unless the kit's
     // documented line says so (same_network_password = on, as Host.bat reads it) or an older build's line was
     // hand-set to off (same_network_open = off). The host still lets only a private source address in that way.
     o.same_network_open = !On(IniGet(options_ini, "same_network_password")) && !Off(IniGet(options_ini, "same_network_open"));
     o.auto_rejoin = On(IniGet(options_ini, "auto_rejoin"));
+    if (const std::string pct = IniGet(options_ini, "damage_taken").value_or("");
+        !pct.empty() && pct.size() <= 4 && pct.find_first_not_of("0123456789") == std::string::npos) {
+        o.damage_taken = CoopDifficulty::DamageTakenStep(std::stoi(pct));
+    }
     o.reconnect = !Off(IniGet(options_ini, "reconnect"));   // (on unless turned off: defaults-0130)
     o.original_game = On(IniGet(options_ini, "original_game"));
     o.list_room = On(IniGet(options_ini, "list_room"));
@@ -529,7 +542,21 @@ void Options::Write(std::string& coop_ini, std::string& options_ini) const {
     o = race ? IniSet(o, "race", "on", true) : IniUnset(o, "race");
     o = floor_switches ? IniUnset(o, "floor_switches") : IniSet(o, "floor_switches", "off", true);
     o = pause_world ? IniUnset(o, "pause_world") : IniSet(o, "pause_world", "off", true);   // (on, the default: no line)
+    {   // Heroes vs Villains: a line for each value that is not the default
+        const auto defaults = coop::protocol::hv_setting_entries(coop::protocol::HvSettings{});
+        const auto mine = coop::protocol::hv_setting_entries(hv);
+        for (const auto& e : coop::protocol::hv_setting_entries(coop::protocol::HvSettings{.hero_respawns = 0})) {
+            const auto find = [&](const auto& list) -> const coop::protocol::ModSetting* {
+                for (const auto& s : list) if (s.key == e.key) return &s;
+                return nullptr;
+            };
+            const auto* now = find(mine);
+            const auto* usual = find(defaults);
+            o = now && !(usual && usual->value == now->value) ? IniSet(o, now->key, now->value, true) : IniUnset(o, e.key);
+        }
+    }
     o = auto_rejoin ? IniSet(o, "auto_rejoin", "on", true) : IniUnset(o, "auto_rejoin");
+    o = damage_taken == 100 ? IniUnset(o, "damage_taken") : IniSet(o, "damage_taken", std::to_string(damage_taken), true);
     o = original_game ? IniSet(o, "original_game", "on", true) : IniUnset(o, "original_game");
     // (one line for it, the kit's own: same_network_password = on while this network needs the password; the older
     // same_network_open line goes)

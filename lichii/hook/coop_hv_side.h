@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Heroes vs Villains (docs/heroes-villains.md "Sides" and "Winning and losing"), the pure part of the side pick and
+// the rounds: the `/side` and `/round` chat commands, and the session's sides and round as SIDE_STATE (581) and
+// ROUND_STATE (584) tell them, with the chat lines each change gives. No game, no network: coop_hv_side_game.cpp
+// sends SIDE_PICK (580) and the host's ROUND_STATE and feeds the server's answers in.
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "coop/protocol/heroes_villains.hpp"
+#include "coop/protocol/messages.hpp"
+
+namespace CoopHvSide {
+
+struct Command {
+    enum class Kind {
+        side_show,    // "/side": this player's side
+        side,         // "/side hero", "/side villain", "/side switch": `side` (0, 1 or kHvSideOther)
+        side_bad,
+        side_set,     // "/side <name> hero|villain" or "/side #3 villain" (the host): `target`, `side`
+        round_show,   // "/round": the round
+        round_start,  // "/round start" (the host)
+        round_stop,   // "/round stop" (the host)
+        round_bad,
+    };
+    Kind kind = Kind::side_show;
+    std::uint8_t side = 0;
+    std::string target{};  // side_set: the name (lowercased) or "#<player number>"
+    bool operator==(const Command&) const = default;
+};
+
+// "/side ..." or "/round ..." (case and spaces as the other commands: "/sidex" is not ours, it goes as chat).
+std::optional<Command> Parse(std::string_view text);
+
+// The session's sides and round, as the server last said. One per game (the glue keeps it under its mutex).
+class Book {
+public:
+    using Names = std::function<std::string(std::uint8_t)>;   // a player number's name ("P3" when none)
+
+    // A new connection: every player a Hero, no round.
+    void Reset();
+    // SIDE_STATE: the lines to show (`self` this game's player number). The first after a Reset says nothing of
+    // the others, only this player's own side when it is not a Hero.
+    std::vector<std::string> OnSides(const coop::protocol::SideState& s, std::uint8_t self, const Names& name);
+    // ROUND_STATE: the lines to show (a start, an end, a stop, and the last minute).
+    std::vector<std::string> OnRound(const coop::protocol::RoundState& r, std::uint8_t self);
+
+    // HV_SCORE: the lines under a round's end.
+    static std::vector<std::string> OnScore(const coop::protocol::HvScore& s, const Names& name);
+
+    coop::protocol::HvSide SideOf(std::uint8_t player) const;
+    const coop::protocol::RoundState& Round() const { return round_; }
+    // POSSESS_STATE: who is in an enemy.
+    void OnPossess(const coop::protocol::PossessState& p);
+    bool Possessing(std::uint8_t player) const;
+    bool Revealed(std::uint8_t player) const;   // in an enemy a hit has landed on or from
+    bool AnyVillain() const;   // (a round needs one to start)
+    // Of `players`, those who are not Villains (at least 1): what the automatic difficulty counts.
+    std::size_t Heroes(std::size_t players) const;
+    bool Running() const { return round_.phase == coop::protocol::RoundPhase::running; }
+
+    // The answer to "/side" and "/round" alone (`mode_on`: the host has Heroes vs Villains on).
+    std::string SideLine(std::uint8_t self, bool mode_on) const;
+    std::string RoundLine(bool rounds_on) const;
+
+private:
+    std::array<coop::protocol::HvSide, coop::protocol::kMaxPlayers + 1> sides_{};   // [player], 0 unused
+    std::array<bool, coop::protocol::kMaxPlayers + 1> possessing_{};
+    std::array<bool, coop::protocol::kMaxPlayers + 1> revealed_{};
+    bool told_ = false;   // a SIDE_STATE came since the Reset
+    coop::protocol::RoundState round_{};
+};
+
+// Whether `viewer` sees the name tag of `other`. Tags are drawn over everything (no wall test), so a Villain who sees
+// Heroes' tags sees them through walls.
+bool TagShown(const coop::protocol::HvSettings& s, coop::protocol::HvSide viewer, coop::protocol::HvSide other,
+              bool other_possessing = false, bool viewer_lens = false, bool other_revealed = false);
+// Whether `viewer` sees `other` on the maps: a Villain in an enemy is not marked for a Hero who may not know of it.
+bool MapShown(const coop::protocol::HvSettings& s, coop::protocol::HvSide viewer, coop::protocol::HvSide other,
+              bool other_possessing, bool viewer_lens, bool other_revealed = false);
+
+// Whether PvP runs between this game (`mine`) and `other` because of the mode (server HeroesVillains::hit_allowed):
+// Hero and Villain always, Hero and Hero with friendly fire, Villain and Villain never. The mode does not send
+// PVP_MODE, so without this a Villain's form copy on a Hero's game is the plain one and its attack never hurts.
+bool PvpWith(const coop::protocol::HvSettings& s, coop::protocol::HvSide mine, coop::protocol::HvSide other);
+
+// PvP with `other` on this game: the session's PVP_MODE or the mode's sides (PvpWith). Every PvP gate for one
+// player uses this: the copy choice, our strikes on their copy, their copy's sword gate and the strike decision
+// (Row 4 R4 2026-12-09: with /pvp off a Hero's sword on a Villain's form copy was dropped as "PvP off").
+bool PvpFor(bool pvp_on, const coop::protocol::HvSettings& s, coop::protocol::HvSide mine, coop::protocol::HvSide other);
+
+// Whether an enemy form played on this game (`mine`) aims its moves at `other`'s body with no lock-on (Row 4
+// 2026-12-09, ef::NearestFoe): with the mode on, only at the other side (never a teammate); off, at any player.
+bool AimAt(const coop::protocol::HvSettings& s, coop::protocol::HvSide mine, coop::protocol::HvSide other);
+
+// "3:05" for 185 seconds.
+std::string Clock(std::uint16_t seconds);
+
+}  // namespace CoopHvSide

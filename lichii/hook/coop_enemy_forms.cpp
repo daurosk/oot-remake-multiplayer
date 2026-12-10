@@ -320,6 +320,9 @@ std::optional<Driver::EndBy> Driver::AnimEnd(Play& now, const Pad& pad, std::uin
     }
     // review-0140-l B2: shown to be stepped by a clip change or a result word other than 4 (log only since
     // design-owner5c-u8 (2): a one-clip move never shows it, so it no longer sets the bound).
+    if (pad.result_word) {
+        now.result_last = pad.result_word;
+    }
     if (changed || (pad.result_word && *pad.result_word != 4)) {
         now.stepped = true;
     }
@@ -372,7 +375,23 @@ std::optional<Move> Driver::Ability(const Ask& a, std::uint64_t frames, const Pa
     m.start_over = (last_ability_ == a.verb && last_variant_ == a.variant) || VariantSwitch(a.verb, a.variant);
     if (kind_->places) {
         // At Link's lock-on target (ZL), as the enemy's own AI puts its foe there, else just ahead of his facing.
-        m.place = pad.lock_at ? *pad.lock_at : Ahead(pad, kAbilityAheadM);
+        // (row 4: with no lock-on, the nearest other player in reach, as a lock)
+        const std::optional<std::array<float, 3>>& aim = pad.lock_at ? pad.lock_at : pad.foe_at;
+        m.place = aim ? *aim : Ahead(pad, kAbilityAheadM);
+        if (a.verb == verb::kRushAttack) {
+            m.place = Ahead(pad, kRushAheadM);
+            if (aim) {
+                // (through the lock-on target, kRushAheadM from Link at least: the charge runs on past the foe)
+                const auto& t = *aim;
+                const float dx = t[0] - pad.link_at[0];
+                const float dz = t[2] - pad.link_at[2];
+                const float d = std::sqrt(dx * dx + dz * dz);
+                const float far = std::max(d, kRushAheadM);
+                m.place = d > 0.01f ? std::array<float, 3>{pad.link_at[0] + dx / d * far, t[1],
+                                                            pad.link_at[2] + dz / d * far}
+                                    : t;
+            }
+        }
     }
     asked_ = m;
     asked_frames_ = std::max<std::uint64_t>(frames, 1);

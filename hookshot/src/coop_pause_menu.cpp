@@ -268,6 +268,15 @@ const std::vector<Command>& Commands() {
          "you move. Nothing happens when you play alone."},
         {"/pvp", "Says whether players can hurt each other (PvP) in this game."},
         {"/pvp on, /pvp off", "The host only: lets players hurt each other, or stops it, for everyone."},
+        // Heroes vs Villains (docs/heroes-villains.md; lichii/hook/coop_hv_side.cpp Parse).
+        {"/side", "Says your side in Heroes vs Villains: Hero or Villain."},
+        {"/side hero, /side villain, /side switch",
+         "Picks your side when the host has Heroes vs Villains on. A Villain is a spirit who takes over an enemy by "
+         "running into it."},
+        {"/side <name> hero or villain",
+         "Host only, with Sides: Host assigns. Two with one name: the first; /side #2 villain picks by number."},
+        {"/round", "Says the Heroes vs Villains round: the time left, or who won."},
+        {"/round start, /round stop", "The host only: starts a round for everyone, or ends it with no winner."},
         {"/wait", "Says whether players are told to wait for the party in this game."},
         {"/wait on, /wait off", "The host only: tells players to wait for the party before a boss door, or stops it."},
         // Down but not out (docs/play-online.md "Down but not out"; lichii/hook/coop_dbno.cpp Parse).
@@ -282,8 +291,8 @@ const std::vector<Command>& Commands() {
         // Difficulty (docs/play-online.md "Difficulty"; lichii/hook/coop_difficulty.cpp ParseCommand).
         {"/difficulty", "Says the difficulty in this game: enemies' life, the damage they deal and how many there are."},
         {"/difficulty hard",
-         "The host only: auto, easy, normal or hard, for everyone. Auto: more as more players join. The same as "
-         "Difficulty in Co-op settings while you host."},
+         "The host only: easy, normal or hard, for everyone; /difficulty scale on or off: whether it grows with the "
+         "players. The same as Difficulty in Co-op settings while you host."},
         {"/difficulty custom 150 125 200",
          "The host only: your own values in percent: life 25 to 500, damage 25 to 400, enemies 100 to 300, in steps "
          "of 25."},
@@ -322,21 +331,14 @@ std::vector<std::string> MicChoices(const std::vector<std::string>& listed, cons
 }
 
 int DifficultyIndex(const CoopDifficulty::Choice& choice) {
-    if (choice.auto_scale) {
-        return 0;
-    }
-    return 1 + std::clamp(static_cast<int>(choice.preset), 0, kDifficultyRows - 2);   // (easy 0 ... custom 3)
+    return std::clamp(static_cast<int>(choice.preset), 0, kDifficultyRows - 1);   // (easy 0 ... custom 3)
 }
 
-CoopDifficulty::Choice DifficultyAt(const CoopDifficulty::Choice& now, const CoopDifficulty::Values& in_force,
-                                    int index) {
+CoopDifficulty::Choice DifficultyAt(const CoopDifficulty::Choice& now, int index) {
     index = ((index % kDifficultyRows) + kDifficultyRows) % kDifficultyRows;
-    if (index == 0) {
-        return CoopDifficulty::WithAuto(now, true);
-    }
-    const auto preset = static_cast<CoopDifficulty::Preset>(index - 1);
+    const auto preset = static_cast<CoopDifficulty::Preset>(index);
     if (preset == CoopDifficulty::Preset::custom && DifficultyIndex(now) != index) {
-        return CoopDifficulty::WithSlider(now, in_force, CoopDifficulty::Slider::hp, 0);   // (custom: where it is now)
+        return CoopDifficulty::WithSlider(now, CoopDifficulty::Slider::hp, 0);   // (custom: from the level before)
     }
     return CoopDifficulty::WithPreset(now, preset);
 }
@@ -400,6 +402,8 @@ const char* PageWord(Page page) {
     case Page::kDownButNotOut: return "down-but-not-out";
     case Page::kSharedItems: return "shared-items";
     case Page::kDifficulty: return "difficulty";
+    case Page::kCustomDifficulty: return "custom-difficulty";
+    case Page::kGameModes: return "game-modes";
     }
     return "unknown";
 }
@@ -483,8 +487,14 @@ void Menu::HostRuleLines(std::vector<Line>& out, bool guest) const {
                                                   "counts once for everyone. Applies at your next Host.")});
     // Race mode (coop_race_mode.h), as Gold Skulltulas: the choice for the next Host; a session keeps its mode.
     const std::string race_now = live ? std::string(session_.race ? "This game: On." : "This game: Off.") : std::string();
-    out.push_back({Toggle("Race mode", options_.race), Act::kRace,
-                   guest ? std::string(kYourNextHost) + " " + race_now
+    // (Race mode and Heroes vs Villains are never both on: the one that is on is turned off first)
+    const bool hv_blocks_race = options_.hv.on && !options_.race;
+    Row race_row = Toggle("Race mode", options_.race);
+    race_row.fixed = hv_blocks_race;
+    out.push_back({race_row, Act::kRace,
+                   hv_blocks_race ? std::string("Heroes vs Villains is on: turn it off first. The two cannot both be "
+                                                "on.")
+                   : guest ? std::string(kYourNextHost) + " " + race_now
                    : live && options_.race != session_.race
                        ? "Applies at your next Host: stop hosting, then start again. " + race_now
                        : std::string(options_.race
@@ -564,6 +574,227 @@ void Menu::HostRuleLines(std::vector<Line>& out, bool guest) const {
     out.push_back({hearts, Act::kDbnoHearts,
                    mine ? std::string("The hearts a revived player gets back (0.5 to 20, as /dbno hearts).")
                         : dbno_help});
+}
+
+constexpr int kHvPages = 8;   // Game modes' pages while Heroes vs Villains is on (the last: Sides)
+
+namespace {
+// The Preset row: Casual (the defaults), Hunt (free play, tougher Villains), Match (rounds). A preset sets every
+// value but the mode itself and who picks the sides. No wire key: the row reads which one the values are.
+constexpr const char* kHvPresets[] = {"Casual", "Hunt", "Match"};
+coop::protocol::HvSettings HvPreset(int which, const coop::protocol::HvSettings& keep) {
+    coop::protocol::HvSettings s;
+    s.on = keep.on;
+    s.host_sides = keep.host_sides;
+    if (which == 1) {
+        s.bonus_pct = 150;
+        s.eject_s = 5;
+        s.hero_respawns = 5;
+        s.malice_start = 2;
+        s.malice_s = 60;
+    } else if (which == 2) {
+        s.rounds = true;
+        s.villain_lives = 5;
+    }
+    return s;
+}
+int HvPresetOf(const coop::protocol::HvSettings& s) {
+    for (int i = 0; i < 3; ++i) {
+        if (s == HvPreset(i, s)) return i;
+    }
+    return -1;
+}
+}  // namespace
+
+bool Menu::RaceBlocksHv() const { return options_.race || (InSession() && session_.race); }
+
+namespace {
+constexpr int kHvPlayerRows = 5;   // player rows on a Sides page, under Page and Sides
+}
+
+int Menu::HvPages() const {
+    const bool rows = InSession() && session_.hosting && options_.hv.host_sides;
+    const int players = rows ? static_cast<int>(session_.sides.size()) : 0;
+    return kHvPages + std::max(0, (players - 1) / kHvPlayerRows);
+}
+
+void Menu::HvLines(std::vector<Line>& out, bool guest, const Line* race) const {
+    // Heroes vs Villains (docs/heroes-villains.md "Host options"): the host's own values count at once (the server
+    // takes them; a change in a round at the next round); a guest sees the host's, fixed.
+    namespace proto = coop::protocol;
+    const proto::HvSettings& s = guest ? session_.hv : options_.hv;
+    const char* const kHostOnly = "Only the host changes this; it shows what the host chose.";
+    const auto help = [&](const char* mine) { return std::string(guest ? kHostOnly : mine); };
+    const auto count = [](int v) { return v == proto::kHvUnlimited ? std::string("Unlimited") : std::to_string(v); };
+    Row on = Toggle("Heroes vs Villains", s.on);
+    const bool race_blocks = !s.on && RaceBlocksHv();
+    on.fixed = guest || race_blocks;
+    const auto choice = [&](const char* name, std::string value, Act act, const char* what) {
+        Row r = Choice(name, std::move(value));
+        r.fixed = guest;
+        r.left = r.right = !guest;
+        out.push_back({r, act, help(what)});
+    };
+    const auto toggle = [&](const char* name, bool v, Act act, const char* what) {
+        Row r = Toggle(name, v);
+        r.fixed = guest;
+        out.push_back({r, act, help(what)});
+    };
+    if (race != nullptr) out.push_back(*race);
+    out.push_back({on, Act::kHv,
+                   help(race_blocks
+                            ? "Race mode is on: turn it off first (in a race you host, stop hosting too). The two "
+                              "cannot both be on."
+                            : "On: a player may pick the Villains (/side villain): a spirit no enemy sees, who takes "
+                              "over an enemy by touching it and fights the Heroes. Counts at once in a game you "
+                              "host.")});
+    if (!s.on) return;   // (its values only while it is on, so a dimmed list never runs on)
+    // Pages of at most 7 rows, the Page row first (Find a game's): the page turns with Left, Right or A.
+    std::vector<Line> first(out.end() - (race != nullptr ? 2 : 1), out.end());
+    out.erase(out.end() - static_cast<std::ptrdiff_t>(first.size()), out.end());
+    const int page = std::clamp(hv_page_, 0, HvPages() - 1);
+    out.push_back({Choice("Page", std::to_string(page + 1) + "/" + std::to_string(HvPages())), Act::kHvPage,
+                   "Left and Right (or A) turn the page of Heroes vs Villains values."});
+    if (page == 0) {
+        out.insert(out.end(), first.begin(), first.end());
+        const int preset = HvPresetOf(s);
+        choice("Preset", preset < 0 ? "Custom" : kHvPresets[preset], Act::kHvPreset,
+               "Sets the values at once. Casual: the usual. Hunt: tougher Villains. Match: rounds.");
+        if (InSession()) {   // (every player's own pick, the host's too: SIDE_PICK, /side)
+            Row side = Choice("Your side", session_.side == proto::HvSide::villain ? "Villain" : "Hero");
+            side.fixed = s.host_sides;
+            side.left = side.right = !s.host_sides;
+            out.push_back({side, Act::kHvSide,
+                           s.host_sides ? "Sides: Host assigns. The host picks the sides."
+                                        : "Hero: you play Link. Villain: a spirit no enemy sees, who takes over an "
+                                          "enemy by running into it (as /side villain). The host sets how many may "
+                                          "be Villains."});
+        }
+        choice("Villains", s.villains == 0 ? std::string("Automatic") : std::to_string(s.villains), Act::kHvVillains,
+               "How many may be Villains at once (1 to 15). Automatic: one for every two Heroes. Lowered: the newest "
+               "Villains become Heroes.");
+        choice("Villain lives", count(s.villain_lives), Act::kHvLives,
+               "How many taken enemies a Villain may lose (1 to 20, or Unlimited).");
+        return;
+    }
+    if (page == 1) {
+        choice("Hero respawns",
+               s.hero_respawns == proto::kHvByMode ? std::string("Automatic") : count(s.hero_respawns),
+               Act::kHvRespawns,
+               "How often a Hero may come back after being taken out (0 to 20, or Unlimited). Automatic: unlimited "
+               "in free play, 3 in rounds.");
+        toggle("Friendly fire", s.friendly_fire, Act::kHvFriendlyFire,
+               "On: Heroes can hurt each other. Villains never hurt each other.");
+        choice("Bonus life", std::to_string(s.bonus_pct) + "%", Act::kHvBonus,
+               "Extra life a taken enemy gets, as a part of its own (0 to 400%).");
+        const auto seconds = [](int n) { return std::to_string(n) + (n == 1 ? " second" : " seconds"); };
+        choice("Respawn time", seconds(s.eject_s), Act::kHvEject,
+               "How long a Villain waits to take another enemy after theirs was beaten (0 to 60 seconds).");
+        choice("Wait after leaving", seconds(s.leave_s), Act::kHvLeave,
+               "How long a Villain waits to take another enemy after leaving one (0 to 30 seconds).");
+        choice("Wait between hops", seconds(s.hop_s), Act::kHvHop,
+               "How long a Villain's spirit waits to hop to the next Hero again (0 to 30 seconds).");
+        return;
+    }
+    if (page == 5) {   // Ambush protection: how fair a take is to the Heroes
+        toggle("Ambush protection", s.ambush, Act::kHvAmbush,
+               "On: no take of an enemy that is fighting or watching a Hero. Off: such an enemy may be taken.");
+        if (s.ambush) {
+            choice("Fight lock time", std::to_string(s.lock_s) + " s", Act::kHvLock,
+                   "How long after its fight an enemy still cannot be taken (0 to 30 seconds).");
+            choice("Counts as engaged",
+                   s.engaged == proto::HvEngaged::chasing ? "Chasing a Hero" : "Noticed any player",
+                   Act::kHvEngaged,
+                   "Noticed any player: any fight, or a Hero it watches. Chasing a Hero: only one going after a Hero.");
+        }
+        choice("No takes near a Hero", s.near_m == 0 ? std::string("Off") : std::to_string(s.near_m) + " m",
+               Act::kHvNear, "No takes this near a Hero (0 to 30 m).");
+        toggle("Protect weak Heroes", s.protect, Act::kHvProtect,
+               "On: no takes within 6 m or more of a Hero who is downed, talking, away or just back.");
+        choice("Respawn grace", std::to_string(s.grace_s) + " s", Act::kHvGrace,
+               "How long a Hero just back up is safe from Villain hits and counts as weak (0 to 10 seconds).");
+        return;
+    }
+    if (page == 6) {   // Malice: what a Villain spends to raise an enemy
+        toggle("Malice spawns", s.malice, Act::kHvMalice,
+               "On: a Villain earns Malice and spends it to raise one more enemy of a kind in the room.");
+        if (!s.malice) return;
+        choice("Starting raises", std::to_string(s.malice_start), Act::kHvMaliceStart,
+               "How many raises a new Villain has (0 to 3; a Villain holds at most 3).");
+        choice("A raise by time", s.malice_s == 0 ? std::string("Off") : std::to_string(s.malice_s) + " s",
+               Act::kHvMaliceTime, "How many seconds earn a Villain one raise on their own.");
+        choice("Malice for a loss", std::to_string(s.malice_loss_pct) + "%", Act::kHvMaliceLoss,
+               "How much of a raise a Villain gets when their enemy is beaten.");
+        choice("Malice for a hit", std::to_string(s.malice_hit_pct) + "%", Act::kHvMaliceHit,
+               "How much of a raise a Villain gets for a hit on a Hero.");
+        return;
+    }
+    if (page >= kHvPages - 1) {   // who picks the sides, and the host's pick for each player
+        choice("Sides", s.host_sides ? "Host assigns" : "Players pick", Act::kHvSides,
+               "Players pick: each player picks Hero or Villain. Host assigns: the host sets every side, here or "
+               "with /side <name> villain, past the Villains number too.");
+        if (guest || !s.host_sides || !InSession()) return;
+        const std::size_t from = static_cast<std::size_t>(page - (kHvPages - 1)) * kHvPlayerRows;
+        for (std::size_t i = 0; i < kHvPlayerRows && from + i < session_.sides.size(); ++i) {
+            const auto& p = session_.sides[from + i];
+            const auto act = static_cast<Act>(static_cast<int>(Act::kHvAssign1) + static_cast<int>(i));
+            out.push_back({Choice(p.name, p.side == proto::HvSide::villain ? "Villain" : "Hero"), act,
+                           "This player's side: Left, Right or A switches it."});
+        }
+        return;
+    }
+    if (page == 3) {   // more of how a round goes
+        if (s.rounds) {
+            toggle("Infection", s.infection, Act::kHvInfection,
+                   "Rounds: a Hero taken out joins the Villains until the round ends. With none left, the Villains win.");
+            toggle("Bound to one area", s.round_area, Act::kHvArea,
+                   "Rounds: bound to the area or dungeon the host starts in. A Hero away for 30 seconds is out.");
+            toggle("Swap sides", s.swap_sides, Act::kHvSwap,
+                   "Rounds: after a round with a winner, others get to be the Villains (not with Host assigns).");
+        }
+        toggle("Hearts for a banish", s.banish_hearts, Act::kHvHearts,
+               "Heroes near a beaten Villain's enemy get some hearts back.");
+        toggle("Round score", s.score, Act::kHvScore,
+               "At a round's end, who banished Villains and who was taken out.");
+        toggle("Banners and fanfares", s.fanfare, Act::kHvFanfare,
+               "The game's own banner and sound for a banish and a round's end.");
+        return;
+    }
+    if (page == 4) {   // what the sides can do to, and see of, each other
+        choice("Spirit look", s.navi_look ? "Navi" : "Fairy", Act::kHvLook,
+               "What a Villain with no enemy looks like: a healing fairy, or their Navi in a Villain colour.");
+        toggle("Villains see Hero names", s.see_heroes, Act::kHvSeeHeroes,
+               "On: Villains see the Heroes' name tags, through walls too. Off: Villains see no Hero name tags.");
+        choice("Show Villain names",
+               s.show_names == proto::HvNames::always  ? "Always"
+               : s.show_names == proto::HvNames::never ? "Never"
+                                                       : "After first hit",
+               Act::kHvShowNames,
+               "When Heroes see who is in an enemy. After first hit: once a hit lands either way. The Lens always "
+               "shows it.");
+        choice("Takeover warning",
+               s.warn == proto::HvWarn::off    ? "Off"
+               : s.warn == proto::HvWarn::glow ? "Sound + glow"
+                                               : "Sound",
+               Act::kHvWarn, "What Heroes get when an enemy is taken: nothing, a sound, or a sound and a glow.");
+        choice("Takeover wind-up", std::to_string(s.windup_s) + " s", Act::kHvWindup,
+               "How long a taken enemy holds still before the Villain can move it (0 to 3 seconds).");
+        return;
+    }
+    toggle("Rounds", s.rounds, Act::kHvRounds,
+           "Off: free play, no score. On: the host starts a round (/round start); the Heroes or the Villains win it.");
+    if (!s.rounds) return;
+    choice("Round goal", s.goal == proto::RoundGoal::banish ? "Banish" : "Survive", Act::kHvGoal,
+           "Survive: the Heroes win if one is up when the time runs out. Banish: the Heroes win when every Villain "
+           "has lost every life.");
+    choice("Round length", std::to_string(s.round_min) + " min", Act::kHvRoundMin,
+           "How long a round lasts (2 to 60 minutes).");
+    if (InSession() && session_.hosting) {   // (the host only: as /round start and /round stop)
+        out.push_back({Action(session_.round_running ? "Stop round" : "Start round", ""), Act::kHvRoundGo,
+                       session_.round_running ? "Ends the round now, with no winner (as /round stop)."
+                                              : "Starts a round for everyone, with the values above (as /round "
+                                                "start)."});
+    }
 }
 
 std::size_t Menu::HostRulesRow() const {
@@ -756,6 +987,9 @@ std::vector<Menu::Line> Menu::Lines() const {
         for (const Command& c : Commands()) {
             out.push_back({Action(c.typed), Act::kCommand, c.help});
         }
+        out.push_back({Action("Villain: left stick", "Leave, hop"), Act::kCommand,
+                       "Heroes vs Villains. Press the left stick in: in an enemy you leave it at once; as a spirit you "
+                       "hop to the next Hero. Keep it held while leaving to go to the nearest Hero."});
         break;
     }
     case Page::kSetYou: case Page::kSetVoice: case Page::kSetControls: case Page::kSetMap: case Page::kSetHosting:
@@ -797,6 +1031,8 @@ std::vector<Menu::Line> Menu::Lines() const {
         out.push_back({Toggle("Auto-rejoin", options_.auto_rejoin), Act::kAutoRejoin,
                        "Joins your last friend's game again by itself: a few seconds after the game starts, and when "
                        "the connection drops without you leaving. Off: you join again yourself."});
+        out.push_back({Choice("Damage taken", std::to_string(options_.damage_taken) + "%"), Act::kDamageTaken,
+                       "How much of an enemy's hit your own Link takes. Only yours: nobody else changes."});
         out.push_back({Choice("Password on this network", options_.same_network_open ? "Not needed" : "Needed"),
                        Act::kSameNetwork,
                        "Not needed: when you host, players from a private address join without the join password. "
@@ -909,7 +1145,7 @@ std::vector<Menu::Line> Menu::Lines() const {
         out.push_back({PageRow("Map", options_.map_players ? "On" : "Off"), Act::kOpenSetMap, "Players and their names on the map."});
         out.push_back({PageRow("Hosting", std::to_string(options_.max_players) + " players"), Act::kOpenSetHosting,
                        "What your next game uses when you host: players, room name, port, relay, the network password."});
-        out.push_back({PageRow("Game", ""), Act::kOpenSetGame, "Saves, New Game+, the original game and Auto-rejoin."});
+        out.push_back({PageRow("Game", ""), Act::kOpenSetGame, "Saves, New Game+, the original game, Auto-rejoin and Damage taken."});
         break;
     case Page::kYourGame:
         YourGameLines(out, host || (session_.by_launcher && session_.hosting));
@@ -949,7 +1185,11 @@ std::vector<Menu::Line> Menu::Lines() const {
         out.push_back({Action("Relay", options_.relay.empty() ? Ph("None") : options_.relay, true), Act::kRelay,
                        "The relay your next game uses: Settings > Hosting changes it."});
         break;
-    case Page::kRules: case Page::kDownButNotOut: case Page::kSharedItems: case Page::kDifficulty: {
+    case Page::kCustomDifficulty:
+        CustomDifficultyLines(out);
+        break;
+    case Page::kRules: case Page::kDownButNotOut: case Page::kSharedItems: case Page::kDifficulty:
+    case Page::kGameModes: {
         // design-menu-ux 3.1 (DESIGN QUESTION 12-07): today's rule rows and Acts, regrouped: Game rules is 7 rows in
         // the design's order; Down but not out, Shared items and Difficulty are its child pages
         std::vector<Line> all;
@@ -969,6 +1209,12 @@ std::vector<Menu::Line> Menu::Lines() const {
             take({Act::kGoldSkulltulas, Act::kFloorSwitches});
             break;
         }
+        const bool hv_on = guest ? session_.hv.on : options_.hv.on;
+        if (page_ == Page::kGameModes) {
+            const auto race = std::find_if(all.begin(), all.end(), [](const Line& l) { return l.act == Act::kRace; });
+            HvLines(out, guest, race != all.end() ? &*race : nullptr);
+            break;
+        }
         std::vector<Line> difficulty;
         DifficultyLines(difficulty);
         if (page_ == Page::kDifficulty) {
@@ -982,8 +1228,14 @@ std::vector<Menu::Line> Menu::Lines() const {
                        "A downed player waits for a revive instead of falling: on or off, the bleed-out time, the "
                        "revive hold and the hearts a revive gives."});
         out.push_back({PageRow("Difficulty", difficulty.empty() ? std::string() : difficulty.front().row.value),
-                       Act::kOpenDifficulty, "How tough the enemies are: Automatic, Easy, Normal, Hard or Custom."});
-        take({Act::kRace, Act::kPartyWait, Act::kPauseWorld});
+                       Act::kOpenDifficulty, "How tough the enemies are: Easy, Normal, Hard or Custom, scaled with the players or not."});
+        {
+            const auto race = std::find_if(all.begin(), all.end(), [](const Line& l) { return l.act == Act::kRace; });
+            const bool race_on = race != all.end() && race->row.on;
+            out.push_back({PageRow("Game modes", race_on ? "Race" : hv_on ? "Heroes vs Villains" : "Off"),
+                           Act::kOpenGameModes, "Race mode, and Heroes vs Villains."});
+        }
+        take({Act::kPartyWait, Act::kPauseWorld});
         out.push_back({PageRow("Shared items", ""), Act::kOpenSharedItems,
                        "What the players share: Gold Skulltulas and floor switches."});
         break;
@@ -1251,7 +1503,9 @@ bool Menu::BackLeaves() const {
     case Page::kYourGame: case Page::kInvite: case Page::kConnection: case Page::kRules: case Page::kQuestion:
     case Page::kSetYou: case Page::kSetVoice: case Page::kSetControls: case Page::kSetMap: case Page::kSetHosting:
     case Page::kSetGame:
-    case Page::kWhoCanJoin: case Page::kDownButNotOut: case Page::kSharedItems: case Page::kDifficulty: return true;
+    case Page::kWhoCanJoin: case Page::kDownButNotOut: case Page::kSharedItems: case Page::kDifficulty:
+    case Page::kCustomDifficulty: return true;
+    case Page::kGameModes: return true;
     }
     return true;
 }
@@ -1369,6 +1623,8 @@ void Menu::Open(Page page) {
     case Page::kDownButNotOut: Open(Page::kRules); Decide(Act::kOpenDownButNotOut); return;
     case Page::kSharedItems: Open(Page::kRules); Decide(Act::kOpenSharedItems); return;
     case Page::kDifficulty: Open(Page::kRules); Decide(Act::kOpenDifficulty); return;
+    case Page::kCustomDifficulty: Open(Page::kDifficulty); Decide(Act::kOpenCustomDifficulty); return;
+    case Page::kGameModes: Open(Page::kRules); Decide(Act::kOpenGameModes); return;
     case Page::kQuestion: break;   // (only a row asks a question: Ask)
     }
     Go(Page::kMain, act);
@@ -1965,6 +2221,8 @@ bool Menu::Press(Input input) {
         case Page::kDownButNotOut: Go(Page::kRules, Act::kOpenDownButNotOut); break;
         case Page::kSharedItems: Go(Page::kRules, Act::kOpenSharedItems); break;
         case Page::kDifficulty: Go(Page::kRules, Act::kOpenDifficulty); break;
+        case Page::kCustomDifficulty: Go(custom_from_, Act::kOpenCustomDifficulty); break;
+        case Page::kGameModes: Go(Page::kRules, Act::kOpenGameModes); break;
         case Page::kCustomize:   // (Press gave it to the page)
             break;
         case Page::kFind:
@@ -2121,6 +2379,15 @@ void Menu::Decide(Act act) {
     case Act::kOpenDownButNotOut: Go(Page::kDownButNotOut); break;
     case Act::kOpenSharedItems: Go(Page::kSharedItems); break;
     case Act::kOpenDifficulty: Go(Page::kDifficulty); break;
+    case Act::kDifficultyNow: break;   // (read only: the values in force)
+    case Act::kOpenCustomDifficulty:   // (from Game rules > Difficulty, or the Host page)
+        custom_from_ = page_;
+        Go(Page::kCustomDifficulty);
+        break;
+    case Act::kOpenGameModes:
+        hv_page_ = 0;
+        Go(Page::kGameModes);
+        break;
     case Act::kResync: request_ = Request{Request::Kind::kResync, {}}; break;
     case Act::kPasteJoin:   // (the clipboard; Paste joins at once when it held a code or an address)
         paste_join_ = true;
@@ -2190,6 +2457,10 @@ void Menu::Decide(Act act) {
     case Act::kFindFilter:
     case Act::kFindSort:
     case Act::kFindPage:
+    case Act::kHvPage:
+    case Act::kHvSide:
+    case Act::kHvRoundGo:
+    case Act::kHvAssign1: case Act::kHvAssign2: case Act::kHvAssign3: case Act::kHvAssign4: case Act::kHvAssign5:
         Change(act, 1);
         break;
     case Act::kFindRefresh:   // (the list empties; the module asks again and hands the new one, SetFound)
@@ -2302,14 +2573,18 @@ void Menu::Decide(Act act) {
     case Act::kNgPlus:
     case Act::kSaveSet:
     case Act::kDifficulty:
+    case Act::kDifficultyScale:
     case Act::kDifficultyLife:
     case Act::kDifficultyDamage:
     case Act::kDifficultyCount:
+    case Act::kDifficultyBossLife:
+    case Act::kDifficultyBossDamage:
     case Act::kCharChild:
     case Act::kCharAdult:
     case Act::kLocalLayout:
     case Act::kLocalFit:
     case Act::kLocalGames:
+    case Act::kDamageTaken:
         Change(act, 1);
         break;
     case Act::kVoice:
@@ -2329,7 +2604,45 @@ void Menu::Decide(Act act) {
     case Act::kPvp:
     case Act::kPartyWait:
     case Act::kDbno:
+    case Act::kHv:
+    case Act::kHvFriendlyFire:
+    case Act::kHvRounds:
+    case Act::kHvGoal:
+    case Act::kHvInfection:
+    case Act::kHvAmbush:
+    case Act::kHvProtect:
+    case Act::kHvMalice:
         Change(act, 0);   // (a toggle: A flips it)
+        break;
+    case Act::kHvPreset:
+    case Act::kHvLook:
+    case Act::kHvArea:
+    case Act::kHvSwap:
+    case Act::kHvHearts:
+    case Act::kHvScore:
+    case Act::kHvFanfare:
+    case Act::kHvVillains:
+    case Act::kHvLives:
+    case Act::kHvRespawns:
+    case Act::kHvBonus:
+    case Act::kHvRoundMin:
+    case Act::kHvEject:
+    case Act::kHvLeave:
+    case Act::kHvHop:
+    case Act::kHvNear:
+    case Act::kHvSeeHeroes:
+    case Act::kHvShowNames:
+    case Act::kHvSides:
+    case Act::kHvLock:
+    case Act::kHvEngaged:
+    case Act::kHvGrace:
+    case Act::kHvWarn:
+    case Act::kHvWindup:
+    case Act::kHvMaliceStart:
+    case Act::kHvMaliceTime:
+    case Act::kHvMaliceLoss:
+    case Act::kHvMaliceHit:
+        Change(act, 1);
         break;
     case Act::kDbnoTime:
     case Act::kDbnoHold:
@@ -2414,6 +2727,26 @@ void Menu::Change(Act act, int step) {
         find_page_ = 0;
         Clamp();
         break;
+    case Act::kHvPage:   // (round at both ends, as Find a game's)
+        hv_page_ = (std::clamp(hv_page_, 0, HvPages() - 1) + (step < 0 ? HvPages() - 1 : 1)) % HvPages();
+        Clamp();
+        break;
+    case Act::kHvSide:   // (two sides: either way switches; the server's SIDE_STATE shows it)
+        request_ = Request{Request::Kind::kChat, "/side switch"};
+        break;
+    case Act::kHvAssign1: case Act::kHvAssign2: case Act::kHvAssign3: case Act::kHvAssign4: case Act::kHvAssign5: {
+        const std::size_t i = static_cast<std::size_t>(std::clamp(hv_page_, 0, HvPages() - 1) - (kHvPages - 1)) * kHvPlayerRows +
+                              static_cast<std::size_t>(static_cast<int>(act) - static_cast<int>(Act::kHvAssign1));
+        if (i >= session_.sides.size()) break;
+        const auto& p = session_.sides[i];
+        request_ = Request{Request::Kind::kChat,
+                           "/side #" + std::to_string(p.number) +
+                               (p.side == coop::protocol::HvSide::villain ? " hero" : " villain")};
+        break;
+    }
+    case Act::kHvRoundGo:
+        request_ = Request{Request::Kind::kChat, session_.round_running ? "/round stop" : "/round start"};
+        break;
     case Act::kFindPage: {   // (round at both ends: ZR's rule, coop_list_pages.h)
         const std::size_t games = FoundShown().size();
         find_page_ = CoopListPages::Step(FindPage(games), CoopListPages::Pages(static_cast<int>(games), kFindPerPage),
@@ -2481,6 +2814,10 @@ void Menu::Change(Act act, int step) {
         options_.auto_rejoin = step > 0 ? true : step < 0 ? false : !options_.auto_rejoin;
         request_ = Request{Request::Kind::kSave, {}};
         break;
+    case Act::kDamageTaken:
+        options_.damage_taken = CoopDifficulty::DamageTakenStep(options_.damage_taken, step < 0 ? -1 : 1);
+        request_ = Request{Request::Kind::kSave, {}};
+        break;
     case Act::kOriginal:
         options_.original_game = step > 0 ? true : step < 0 ? false : !options_.original_game;
         request_ = Request{Request::Kind::kSave, {}};
@@ -2493,10 +2830,13 @@ void Menu::Change(Act act, int step) {
         options_.gold_own = !options_.gold_own;   // (two choices: either way flips it)
         request_ = Request{Request::Kind::kSave, {}};
         break;
-    case Act::kRace:
-        options_.race = step > 0 ? true : step < 0 ? false : !options_.race;
+    case Act::kRace: {
+        const bool want = step > 0 ? true : step < 0 ? false : !options_.race;
+        if (want && !options_.race && options_.hv.on) break;   // (its row says why)
+        options_.race = want;
         request_ = Request{Request::Kind::kSave, {}};
         break;
+    }
     case Act::kFloorSwitches:
         options_.floor_switches = step > 0 ? true : step < 0 ? false : !options_.floor_switches;
         request_ = Request{Request::Kind::kSave, {}};
@@ -2505,6 +2845,98 @@ void Menu::Change(Act act, int step) {
         options_.pause_world = step > 0 ? true : step < 0 ? false : !options_.pause_world;
         request_ = Request{Request::Kind::kSave, {}};
         break;
+    case Act::kHv: case Act::kHvHearts: case Act::kHvScore: case Act::kHvFanfare: case Act::kHvArea: case Act::kHvSwap: case Act::kHvLook: case Act::kHvPreset: case Act::kHvVillains: case Act::kHvLives: case Act::kHvRespawns: case Act::kHvBonus:
+    case Act::kHvFriendlyFire: case Act::kHvRounds: case Act::kHvGoal: case Act::kHvRoundMin: case Act::kHvEject:
+    case Act::kHvLeave:
+    case Act::kHvHop: case Act::kHvNear: case Act::kHvSeeHeroes: case Act::kHvShowNames:
+    case Act::kHvSides: case Act::kHvInfection: case Act::kHvAmbush: case Act::kHvLock: case Act::kHvEngaged:
+    case Act::kHvProtect: case Act::kHvGrace: case Act::kHvWarn: case Act::kHvWindup:
+    case Act::kHvMalice: case Act::kHvMaliceStart: case Act::kHvMaliceTime: case Act::kHvMaliceLoss:
+    case Act::kHvMaliceHit: {
+        if (InSession() && !session_.by_launcher && !session_.hosting) break;   // (a guest sees the host's)
+        if (act == Act::kHv && !options_.hv.on && step >= 0 && RaceBlocksHv()) break;   // (its row says why)
+        coop::protocol::HvSettings& s = options_.hv;
+        const auto flip = [&](bool& b) { b = step > 0 ? true : step < 0 ? false : !b; };
+        // The next value in `list` from `at` (wrapping; a value not in the list starts from the first).
+        const auto next = [&](std::initializer_list<int> list, int at) {
+            const std::vector<int> v(list);
+            auto i = std::find(v.begin(), v.end(), at);
+            const std::size_t n = v.size();
+            std::size_t k = i == v.end() ? 0 : std::size_t(i - v.begin());
+            k = step < 0 ? (k + n - 1) % n : (k + 1) % n;
+            return v[k];
+        };
+        constexpr int kU = coop::protocol::kHvUnlimited, kAuto = coop::protocol::kHvByMode;
+        switch (act) {
+        case Act::kHv: flip(s.on); break;
+        case Act::kHvFriendlyFire: flip(s.friendly_fire); break;
+        case Act::kHvRounds: flip(s.rounds); break;
+        case Act::kHvInfection: flip(s.infection); break;
+        case Act::kHvGoal:
+            s.goal = s.goal == coop::protocol::RoundGoal::survive ? coop::protocol::RoundGoal::banish
+                                                                  : coop::protocol::RoundGoal::survive;
+            break;
+        case Act::kHvLook: flip(s.navi_look); break;
+        case Act::kHvArea: flip(s.round_area); break;
+        case Act::kHvSwap: flip(s.swap_sides); break;
+        case Act::kHvHearts: flip(s.banish_hearts); break;
+        case Act::kHvScore: flip(s.score); break;
+        case Act::kHvFanfare: flip(s.fanfare); break;
+        case Act::kHvPreset: {
+            const int at = HvPresetOf(s);   // (Custom: Right and A to Casual, Left to Match)
+            s = HvPreset(at < 0 ? (step < 0 ? 2 : 0) : (at + (step < 0 ? 2 : 1)) % 3, s);
+            break;
+        }
+        case Act::kHvVillains:
+            s.villains = std::uint8_t(next({0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}, s.villains));
+            break;
+        case Act::kHvLives:
+            s.villain_lives = std::uint8_t(next({kU, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20}, s.villain_lives));
+            break;
+        case Act::kHvRespawns:
+            s.hero_respawns = std::uint8_t(next({kAuto, kU, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20}, s.hero_respawns));
+            break;
+        case Act::kHvBonus:
+            s.bonus_pct = std::uint16_t(next({0, 25, 50, 75, 100, 150, 200, 300, 400}, s.bonus_pct));
+            break;
+        case Act::kHvRoundMin:
+            s.round_min = std::uint8_t(next({2, 3, 5, 10, 15, 20, 30, 45, 60}, s.round_min));
+            break;
+        case Act::kHvEject: s.eject_s = std::uint8_t(next({0, 3, 5, 10, 15, 20, 30, 45, 60}, s.eject_s)); break;
+        case Act::kHvLeave: s.leave_s = std::uint8_t(next({0, 1, 2, 3, 5, 10, 15, 20, 30}, s.leave_s)); break;
+        case Act::kHvHop: s.hop_s = std::uint8_t(next({0, 1, 2, 3, 5, 10, 15, 20, 30}, s.hop_s)); break;
+        case Act::kHvSides: s.host_sides = !s.host_sides; break;
+        case Act::kHvShowNames:
+            s.show_names = coop::protocol::HvNames(next({0, 1, 2}, int(s.show_names)));
+            break;
+        case Act::kHvSeeHeroes: flip(s.see_heroes); break;
+        case Act::kHvAmbush: flip(s.ambush); break;
+        case Act::kHvProtect: flip(s.protect); break;
+        case Act::kHvEngaged:
+            s.engaged = s.engaged == coop::protocol::HvEngaged::noticed ? coop::protocol::HvEngaged::chasing
+                                                                        : coop::protocol::HvEngaged::noticed;
+            break;
+        case Act::kHvLock: s.lock_s = std::uint8_t(next({0, 3, 5, 8, 10, 12, 15, 20, 25, 30}, s.lock_s)); break;
+        case Act::kHvGrace: s.grace_s = std::uint8_t(next({0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10}, s.grace_s)); break;
+        case Act::kHvWarn: s.warn = coop::protocol::HvWarn(next({0, 1, 2}, int(s.warn))); break;
+        case Act::kHvWindup: s.windup_s = std::uint8_t(next({0, 1, 2, 3}, s.windup_s)); break;
+        case Act::kHvMalice: flip(s.malice); break;
+        case Act::kHvMaliceStart: s.malice_start = std::uint8_t(next({0, 1, 2, 3}, s.malice_start)); break;
+        case Act::kHvMaliceTime:
+            s.malice_s = std::uint16_t(next({0, 30, 60, 90, 120, 180, 300, 600}, s.malice_s));
+            break;
+        case Act::kHvMaliceLoss:
+            s.malice_loss_pct = std::uint8_t(next({0, 25, 50, 75, 100, 150, 200}, s.malice_loss_pct));
+            break;
+        case Act::kHvMaliceHit:
+            s.malice_hit_pct = std::uint8_t(next({0, 10, 25, 50, 100}, s.malice_hit_pct));
+            break;
+        case Act::kHvNear: s.near_m = std::uint8_t(next({0, 3, 4, 5, 6, 8, 10, 15, 20, 30}, s.near_m)); break;
+        default: break;
+        }
+        request_ = Request{Request::Kind::kSave, {}};
+        break;
+    }
     case Act::kPvp: {
         const bool now = session_.rules ? session_.pvp : options_.pvp;
         const bool want = step > 0 ? true : step < 0 ? false : !now;
@@ -2546,23 +2978,30 @@ void Menu::Change(Act act, int step) {
         request_ = Request{Request::Kind::kSaveSet, mp_saves_ ? "multiplayer" : "solo"};
         break;
     case Act::kDifficulty:
+    case Act::kDifficultyScale:
     case Act::kDifficultyLife:
     case Act::kDifficultyDamage:
-    case Act::kDifficultyCount: {   // (the host's: the server says it to everyone, the chat says it then; with no
+    case Act::kDifficultyCount:
+    case Act::kDifficultyBossLife:
+    case Act::kDifficultyBossDamage: {   // (the host's: the server says it to everyone, the chat says it then; with no
                                     // session the next lobby's, kept at once)
         if (!DifficultyEditable()) {
             break;
         }
         const CoopDifficulty::Choice now = DifficultyShown();
-        const CoopDifficulty::Values in_force = DifficultyValuesShown();
         const int way = step < 0 ? -1 : 1;
         const CoopDifficulty::Choice next =
-            act == Act::kDifficulty ? DifficultyAt(now, in_force, DifficultyIndex(now) + way)
-            : CoopDifficulty::WithSlider(now, in_force,
-                                         act == Act::kDifficultyLife     ? CoopDifficulty::Slider::hp
-                                         : act == Act::kDifficultyDamage ? CoopDifficulty::Slider::damage
-                                                                         : CoopDifficulty::Slider::count,
-                                         way);
+            act == Act::kDifficulty ? DifficultyAt(now, DifficultyIndex(now) + way)
+            : act == Act::kDifficultyScale
+                ? CoopDifficulty::WithAuto(now, step > 0 ? true : step < 0 ? false : !now.auto_scale)
+            : CoopDifficulty::WithSlider(
+                  now,
+                  act == Act::kDifficultyLife         ? CoopDifficulty::Slider::hp
+                  : act == Act::kDifficultyDamage     ? CoopDifficulty::Slider::damage
+                  : act == Act::kDifficultyBossLife   ? CoopDifficulty::Slider::boss_hp
+                  : act == Act::kDifficultyBossDamage ? CoopDifficulty::Slider::boss_damage
+                                                      : CoopDifficulty::Slider::count,
+                  way);
         if (!(next == now)) {
             difficulty_wish_ = next;
             request_ = Request{Request::Kind::kDifficulty, CoopDifficulty::FormatChoice(next)};
@@ -2963,6 +3402,8 @@ View Menu::view() const {
     case Page::kDownButNotOut: v.help_title = CoopI18n::Tr("Down but not out"); break;
     case Page::kSharedItems: v.help_title = CoopI18n::Tr("Shared items"); break;
     case Page::kDifficulty: v.help_title = CoopI18n::Tr("Difficulty"); break;
+    case Page::kCustomDifficulty: v.help_title = CoopI18n::Tr("Custom values"); break;
+    case Page::kGameModes: v.help_title = CoopI18n::Tr("Game modes"); break;
     case Page::kCustomize:   // (above)
         break;
     case Page::kFind:
@@ -3059,10 +3500,9 @@ void Menu::SetDifficulty(const DifficultyState& state, int players) {
     // (the host's change stays shown until the server says it, or the session is no longer the host's)
     if (difficulty_wish_) {
         const CoopDifficulty::Choice& w = *difficulty_wish_;
-        const bool said = state.choice.auto_scale == w.auto_scale &&
-                          (w.auto_scale || (state.choice.preset == w.preset &&
-                                            (w.preset != CoopDifficulty::Preset::custom ||
-                                             state.values == coop::protocol::clamp_difficulty(w.custom))));
+        const bool said = state.choice.auto_scale == w.auto_scale && state.choice.preset == w.preset &&
+                          (w.preset != CoopDifficulty::Preset::custom ||
+                           state.choice.custom == coop::protocol::clamp_difficulty(w.custom));
         // (not in a session: the next lobby's, kept by the module at once; a host's wish is kept the same way, so
         // one that the session's end overtook is said there too)
         const bool lobby_said = !state.connected && state.next == w;
@@ -3088,11 +3528,11 @@ bool Menu::DifficultyEditable() const {
     return difficulty_.connected ? difficulty_.can_edit : !InSession();
 }
 
-// The Difficulty rows: the host's choice with its arrows (and Custom's three sliders), or the guest's, read only.
+// The Difficulty rows: the host's choice with its arrows (and Custom's own page), or the guest's, read only.
 void Menu::DifficultyLines(std::vector<Line>& out) const {
-    static const char* const kNames[kDifficultyRows] = {"Automatic", "Easy", "Normal", "Hard", "Custom"};
+    static const char* const kNames[kDifficultyRows] = {"Easy", "Normal", "Hard", "Custom"};
     if (!difficulty_.connected && InSession()) {   // (joining, or a server that says none: the game as it is)
-        Row r = Choice("Difficulty", "Normal");
+        Row r = Choice("Level", "Normal");
         r.left = r.right = false;
         r.fixed = true;
         out.push_back({r, Act::kDifficulty, "This game's server does not say a difficulty: enemies as in the game."});
@@ -3108,33 +3548,67 @@ void Menu::DifficultyLines(std::vector<Line>& out) const {
         const std::string first = CoopI18n::Tr(now);
         return first + (first == now ? ". " : "。") + CoopI18n::Tr(rest);
     };
-    Row r = Choice("Difficulty", kNames[DifficultyIndex(shown)]);
+    Row r = Choice("Level", kNames[DifficultyIndex(shown)]);
+    Row scale = Choice("Scale with players", shown.auto_scale ? "On" : "Off");
+    scale.on = shown.auto_scale;
+    const char* scale_help =
+        "On: the level grows as more players join. Off: the level's own values, whoever joins or leaves.";
+    const bool guest = difficulty_.connected && !difficulty_.can_edit;
     if (!difficulty_.connected) {   // (no session: the lobby this player makes next starts with it)
         out.push_back({r, Act::kDifficulty,
                        help("For the game you host: everyone plays with it from the start, and the game lists show "
-                            "it. Automatic: more as more players join. Custom: your values on the rows below. "
-                            "Playing alone, enemies are as in the game.")});
-    } else if (!difficulty_.can_edit) {
+                            "it. Easy, Normal, Hard or Custom (your own values). Playing alone, enemies are as in "
+                            "the game.")});
+    } else if (guest) {
         r.left = r.right = false;
         r.fixed = true;
+        scale.left = scale.right = false;
+        scale.fixed = true;
+        scale_help = "Only the host can change it.";
         out.push_back({r, Act::kDifficulty, help("Only the host can change it.")});
-        return;
     } else {
         out.push_back({r, Act::kDifficulty,
                        help("For everyone in your game: enemies' life, the damage they deal and how many there are. "
-                            "Automatic: more as more players join. Custom: your own values on the rows below. Also "
-                            "/difficulty in the chat.")});
+                            "Easy, Normal, Hard or Custom (your own values). Also /difficulty in the chat.")});
     }
-    if (shown.auto_scale || shown.preset != CoopDifficulty::Preset::custom) {
-        return;
+    out.push_back({scale, Act::kDifficultyScale, scale_help});
+    const auto pair = [](std::uint16_t life, std::uint16_t damage) {
+        return std::to_string(life) + "% / " + std::to_string(damage) + "%";
+    };
+    if (difficulty_.connected) {   // (read only: what the game plays with now)
+        out.push_back({Action("In force: enemies", pair(values.hp_pct, values.damage_pct), true), Act::kDifficultyNow,
+                       help("Enemy life / damage now.")});
+        out.push_back({Action("In force: bosses", pair(values.boss_hp_pct, values.boss_damage_pct), true),
+                       Act::kDifficultyNow,
+                       "Boss life / damage now. A boss fight keeps the values it had at the boss's first hit."});
     }
-    const auto percent = [](std::uint16_t v) { return std::to_string(v) + "%"; };
-    out.push_back({Choice("Enemy life", percent(values.hp_pct)), Act::kDifficultyLife,
-                   "How much life enemies and bosses have: 25% to 500% of the game's, in steps of 25."});
-    out.push_back({Choice("Enemy damage", percent(values.damage_pct)), Act::kDifficultyDamage,
-                   "How much damage enemies and bosses deal to players: 25% to 400% of the game's, in steps of 25."});
-    out.push_back({Choice("Enemies", percent(values.count_pct)), Act::kDifficultyCount,
-                   "How many enemies: 100% is the game's, 200% one more beside each, up to 300%, in steps of 25."});
+    if (shown.preset == CoopDifficulty::Preset::custom && !guest) {
+        out.push_back({PageRow("Custom values", ""), Act::kOpenCustomDifficulty,
+                       "Your own values: enemy life, damage and number, and boss life and damage."});
+    }
+}
+
+// The Custom values page: the level's own values (before the scaling).
+void Menu::CustomDifficultyLines(std::vector<Line>& out) const {
+    const CoopDifficulty::Values level = coop::protocol::level_difficulty(DifficultyShown());
+    const auto row = [this, &out](const char* name, std::uint16_t v, Act act, const char* help) {
+        Row r = Choice(name, std::to_string(v) + "%");
+        if (!DifficultyEditable()) {
+            r.left = r.right = false;
+            r.fixed = true;
+        }
+        out.push_back({r, act, help});
+    };
+    row("Enemy life", level.hp_pct, Act::kDifficultyLife,
+        "How much life enemies have: 25% to 500% of the game's, in steps of 25.");
+    row("Enemy damage", level.damage_pct, Act::kDifficultyDamage,
+        "How much damage enemies deal to players: 25% to 400% of the game's, in steps of 25.");
+    row("Enemies", level.count_pct, Act::kDifficultyCount,
+        "How many enemies: 100% is the game's, 200% one more beside each, up to 300%, in steps of 25.");
+    row("Boss life", level.boss_hp_pct, Act::kDifficultyBossLife,
+        "How much life bosses have: 25% to 500%. It follows Enemy life while the two are the same.");
+    row("Boss damage", level.boss_damage_pct, Act::kDifficultyBossDamage,
+        "How much damage bosses deal: 25% to 400%. It follows Enemy damage while the two are the same.");
 }
 
 void Menu::SetCharacterAges(bool shown, bool on, int child, int adult,
@@ -3294,7 +3768,7 @@ Page Menu::SettingsGroup(Act act) {
         return Page::kSetMap;
     case Act::kPlayers: case Act::kRoom: case Act::kListRoom: case Act::kSameNetwork: case Act::kHostPort: case Act::kRelay:
         return Page::kSetHosting;
-    case Act::kSaveSet: case Act::kNgPlus: case Act::kOriginal: case Act::kAutoRejoin:
+    case Act::kSaveSet: case Act::kNgPlus: case Act::kOriginal: case Act::kAutoRejoin: case Act::kDamageTaken:
         return Page::kSetGame;
     default:   // (Proximity voice chat, Microphone, Voice mode and the voice note)
         return Page::kSetVoice;
@@ -3324,6 +3798,8 @@ std::optional<Page> Menu::Opens(Act act) {
     case Act::kOpenDownButNotOut: return Page::kDownButNotOut;
     case Act::kOpenSharedItems: return Page::kSharedItems;
     case Act::kOpenDifficulty: return Page::kDifficulty;
+    case Act::kOpenCustomDifficulty: return Page::kCustomDifficulty;
+    case Act::kOpenGameModes: return Page::kGameModes;
     default: return std::nullopt;
     }
 }

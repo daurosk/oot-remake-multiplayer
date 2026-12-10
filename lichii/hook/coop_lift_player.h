@@ -1819,12 +1819,19 @@ struct Local {
     // No: refused at once (not_sharing). Not known (tests that do not model it): no check.
     std::optional<bool> can_hold;
     // carry-form (owner 12-04: "the carry prompt should go away when you're a form"): our player is an enemy form
-    // (CoopEnemyFormsGame::OurFormOn): never lifted (busy).
+    // (CoopEnemyFormsGame::OurFormOn): never lifted (busy). A Heroes vs Villains spirit too (FormedForLift).
     bool formed = false;
     // fix-carry-hookshot-pull (design-carry-free-actions N6 b): our Link's hook state as the game's own query gives it
     // (hook_state::kTryGet), read only while carried with HookshotShoot as the main verb; not read: none.
     std::optional<std::int32_t> hook_state;
 };
+
+// Local::formed: our player is an enemy form from its start, or a Heroes vs Villains spirit (CoopHvSpiritGame::Active:
+// our Link hidden, no-hit and flying with gravity 0; on the others' games their copy of him is parked as for a form,
+// CoopPuppet::HideFormed). Neither is lifted nor lifts: a carrier's hold would fight the flight.
+inline bool FormedForLift(bool form_started, bool hv_spirit) {
+    return form_started || hv_spirit;
+}
 
 // Row 511 G1 (design-fix-511 E4): what this game has of ONE asking carrier, as the puppet director last saw it
 // (CoopPuppet::CarrierHere): no live real Player of theirs (only a look donor, or none: bodies held, its create

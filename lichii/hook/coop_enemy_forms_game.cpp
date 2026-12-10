@@ -41,10 +41,15 @@
 #include "coop_fairy.h"
 #include "coop_form_anchor.h"
 #include "coop_form_camera.h"
+#include "coop_form_copies.h"  // row 4: the Target slot helpers (fc::AimSlotAt)
 #include "coop_form_copies_game.h"
 #include "coop_form_grab.h"
+#include "coop_pvp_native.h"  // row 4: ActorLink::Set, the actor id
 #include "coop_hit_replay.h"  // design-form-damage D1: who hit the form (ResolveLifeAttacker)
 #include "coop_life_gauge.h"
+#include "coop_hv_mode.h"
+#include "coop_hv_side.h"
+#include "coop_hv_side_game.h"
 #include "coop_lift_player.h"
 #include "coop_lift_player_game.h"
 #include "coop_lift_prompt.h"
@@ -163,6 +168,7 @@ struct Shared {
     std::atomic<bool> armed{false};     // the frame's StickArmed: the stick press is watched (else the game's as it comes)
     std::mutex pad_mutex;
     ef::StickButton stick;              // (pad_mutex) P1's hold toggle: only while the banner cannot show the strip
+    ef::PossessLeave possess_leave;     // (pad_mutex) Heroes vs Villains: one press leaves a possession
     // The swap strip (coop_enemy_forms_ui.h), while the game's banner can show it (`can_show`, from DrawScene).
     std::atomic<bool> can_show{false};
     // The strip's own arming (review-a105-4 d): the frame's StickArmed without its "a form is on" pass through menus
@@ -245,6 +251,19 @@ struct Shared {
     std::atomic<std::int32_t> form_life_now{-1};
     std::atomic<std::int32_t> form_life_max{0};
     std::atomic<bool> form_died{false};
+    // Heroes vs Villains (docs/heroes-villains.md): a possession's form skips the kill gate (StartFor).
+    std::atomic<bool> skip_gate{false};
+    // Heroes vs Villains: EndForm asked the end (not the player's press); a hit on the form (HoldPress), which the
+    // frame turns into: the player's press waits until this frame time; the last end's ef::Leave (LastLeave).
+    std::atomic<bool> end_asked{false};
+    std::atomic<bool> press_hit{false};
+    std::atomic<std::uint64_t> press_held_until{0};
+    std::atomic<std::uint8_t> last_leave{0};
+    // Heroes vs Villains step 3: the possession's form is the Villain variant (CoopFormVillain_<X>, one team with the
+    // real enemies) made at the taken enemy's place, not at our Link's (StartFor's `at`).
+    std::atomic<bool> villain{false};
+    std::atomic<bool> start_at_set{false};
+    std::array<std::atomic<float>, 3> start_at{};
     std::atomic<bool> form_die_done{false};
     // The frame to the caller: the form left with Leave::form_dead, Link's lethal loss is due (ef::LethalLoss).
     std::atomic<bool> dead_loss{false};
@@ -260,6 +279,13 @@ struct Shared {
 Shared& TheShared() {
     static Shared s;
     return s;
+}
+
+void EndPossession(Shared& s) noexcept {
+    s.skip_gate.store(false, std::memory_order_release);
+    s.villain.store(false, std::memory_order_release);
+    s.start_at_set.store(false, std::memory_order_release);
+    s.press_held_until.store(0, std::memory_order_release);
 }
 
 // What the pad, the strip, the camera and the kill gate go by: the switch (Wanted), or our form not back to Link yet
@@ -313,6 +339,20 @@ public:
                 break;
             case Pending::move: {
                 const bool taken = result == bn::addr::kActionTaken;
+                if (hv_press_verb_ && *hv_press_verb_ == asked_verb_ && !asked_carry_) {
+                    LOG_INFO(Core, "coop: hv: {}",
+                             "possession press answer: verb " + std::to_string(asked_verb_) +
+                                 (taken ? std::string(" taken")
+                                  : result == bn::addr::kActionSlotBusy
+                                      ? std::string(" busy (asked again next frame)")
+                                      : " refused " + std::to_string(result) +
+                                            (result == bn::addr::kActionNoSlot ? " (no slot record now)" : " (lasting)")) +
+                                 ", result word " + ResultText(result_word_));
+                    if (result != bn::addr::kActionSlotBusy) {
+                        hv_press_end_due_ = taken;
+                        hv_press_verb_.reset();
+                    }
+                }
                 if (taken || result == bn::addr::kActionSlotBusy) {
                     driver_.Answer(taken, frame_no_);  // (busy: asked again next frame)
                 } else {
@@ -368,9 +408,15 @@ public:
                 } else if (taken && taken_noted_++ < 4) {
                     Say("verb " + std::to_string(asked_verb_) + " asked and taken");
                 }
+                aim_next_ = 0;
+                aim_due_ = taken && asked_verb_ == ef::verb::kRushAttack && aim_actor_ != 0;
+                if (auto c = AimNext(guest, main)) return c;
                 // (one move a frame; owner8 form control P1: then this frame's controller call, if any)
                 return DriveNext(guest, main);
             }
+            case Pending::aim:
+                if (auto c = AimNext(guest, main)) return c;
+                return DriveNext(guest, main);
             case Pending::drive:
                 return std::nullopt;  // (the drive's call is the frame's last of this caller)
             case Pending::none:
@@ -415,7 +461,7 @@ public:
     }
 
 private:
-    enum class Pending : std::uint8_t { none, malloc, anchor, move, drive };
+    enum class Pending : std::uint8_t { none, malloc, anchor, move, aim, drive };
     struct Frame {
         bool malloc_tried = false;
         bool move_done = false;
@@ -1167,6 +1213,123 @@ private:
     }
     // Step 2 (runtime gate, row 361's own rule): write `place` into slot kAimSlot ONLY when it already holds a place;
     // a slot is never turned on by us (no flag written, no actor). True: the place is in.
+    // Row 4: the other players' bodies on our game, their places. Heroes vs Villains on: only the other side's
+    // (CoopHvSide::AimAt), each player's drawn body (Director::LivePvpAimActor, else LiveSeenActor). Off: every
+    // other player's puppet (CoopPuppet_*, CoopNative_*).
+    static constexpr float kFoeReachM = 8.0f;  // (ef::Driver's kRushAheadM: the charge's own length)
+    static constexpr std::uint64_t kFoeEveryFrames = 10;
+    struct Bodies {
+        std::vector<std::array<float, 3>> at;
+        std::vector<std::uint64_t> actor;  // (the same order as `at`)
+        void Add(std::uint64_t a, const std::array<float, 3>& p) {
+            at.push_back(p);
+            actor.push_back(a);
+        }
+    };
+    static Bodies OtherBodies(CoopPuppet::Guest& guest, std::uint64_t main) {
+        Bodies out;
+        const coop::protocol::HvSettings hv = CoopHvMode::InForce();
+        if (hv.on) {
+            const coop::protocol::HvSide mine = CoopHvSideGame::MySide();
+            const auto& director = CoopPuppet::TheDirector();
+            for (std::uint8_t n = 1; n <= coop::protocol::kMaxPlayers; ++n) {
+                if (!CoopHvSide::AimAt(hv, mine, CoopHvSideGame::SideOf(n))) continue;
+                std::uint64_t a = director.LivePvpAimActor(n);
+                if (a == 0) a = director.LiveSeenActor(n);
+                std::array<float, 3> at{};
+                if (a != 0 && CoopFairy::ActorPresent(guest, a) &&
+                    guest.Read(a + CoopPuppet::addr::kActorPosition, at.data(), sizeof at)) {
+                    out.Add(a, at);
+                }
+            }
+            return out;
+        }
+        CoopFairy::WalkActors(guest, main, [&](std::uint64_t a) {
+            std::uint64_t text = 0;
+            std::array<char, 12> name{};
+            if (CoopFairy::ActorPresent(guest, a) && guest.Read(a + CoopFairy::addr::kActorName, &text, sizeof text) &&
+                text != 0 && guest.Read(text, name.data(), 11)) {
+                const std::string_view n(name.data());
+                std::array<float, 3> at{};
+                if ((n.starts_with("CoopPuppet_") || n.starts_with("CoopNative_")) &&
+                    guest.Read(a + CoopPuppet::addr::kActorPosition, at.data(), sizeof at)) {
+                    out.Add(a, at);
+                }
+            }
+            return out.at.size() >= 64;
+        });
+        return out;
+    }
+
+    // Row 4 (NEXT2-32): after the charge (verb 116) is taken with no lock-on, the form's Target slots 0 and 1 (the
+    // Moblin's RushAttack reads slot 1) hold the nearest player's body, as the A side's Foe copy holds A's Link
+    // (CoopFormCopies Aim): its place, affiliation Player, kind actor, and the slot's ActorLink set by the game's own
+    // Set (it keeps the actor's ref count). One call per slot that names another actor.
+    std::optional<CoopPuppet::Call> AimNext(CoopPuppet::Guest& guest, std::uint64_t main) {
+        namespace fc = CoopFormCopies;
+        if (!aim_due_ || form_ == 0 || aim_actor_ == 0 || !CoopFairy::ActorPresent(guest, aim_actor_)) {
+            aim_due_ = false;
+            return std::nullopt;
+        }
+        std::uint32_t actor_id = CoopPvpNative::kNoLockId;
+        std::uint64_t table = 0, component = 0;
+        std::array<float, 3> aim_at{};
+        if (!guest.Read(aim_actor_ + CoopPvpNative::kActorId, &actor_id, sizeof actor_id) ||
+            actor_id == CoopPvpNative::kNoLockId || (aim_id_ != CoopPvpNative::kNoLockId && actor_id != aim_id_)) {
+            aim_actor_ = 0;  // (gone, or its address now holds another actor)
+            aim_due_ = false;
+            return std::nullopt;
+        }
+        aim_id_ = actor_id;
+        if (!guest.Read(aim_actor_ + CoopPuppet::addr::kActorPosition, aim_at.data(), sizeof aim_at) ||
+            !guest.Read(form_ + kActorComponents, &table, sizeof table) ||
+            table == 0 || table == ~std::uint64_t{0} ||
+            !guest.Read(table + CoopBrainState::addr::kComponentTarget, &component, sizeof component)) {
+            aim_due_ = false;
+            return std::nullopt;
+        }
+        while (aim_next_ < fc::aim::kAimSlots.size()) {
+            const std::uint32_t n = fc::aim::kAimSlots[aim_next_++];
+            const auto slot = fc::AimSlotAt(component, n);
+            if (!slot) {
+                if (aim_said_ < 8) {
+                    ++aim_said_;
+                    Say("form aim: no Target component: the charge has no target");
+                }
+                break;
+            }
+            std::uint32_t id = 0, flags = 0;
+            std::uint8_t kind = 0;
+            if (!guest.Read(slot->actor_id, &id, sizeof id) || !guest.Read(slot->kind, &kind, sizeof kind) ||
+                !guest.Read(slot->flags, &flags, sizeof flags)) {
+                continue;
+            }
+            const std::uint8_t player = fc::aim::kPlayer, actor_kind = fc::aim::kActorKind;
+            flags |= fc::aim::kHasPlace;
+            guest.Write(slot->place, aim_at.data(), sizeof aim_at);
+            guest.Write(slot->affiliation, &player, sizeof player);
+            guest.Write(slot->flags, &flags, sizeof flags);
+            guest.Write(slot->kind, &actor_kind, sizeof actor_kind);
+            if (!fc::AimLinkStale(id, kind, actor_id)) {
+                continue;
+            }
+            if (aim_said_ < 8) {
+                ++aim_said_;
+                Say("form aim: the charge targets the nearest player's body (Target slot " + std::to_string(n) +
+                    ", it held id " + std::to_string(id) + ")");
+            }
+            CoopPuppet::Call c;
+            c.function = main + CoopPvpNative::kActorLinkSet;
+            c.x[0] = slot->link;
+            c.x[1] = aim_actor_;
+            c.x[2] = 0;
+            pending_ = Pending::aim;
+            return c;
+        }
+        aim_due_ = false;
+        return std::nullopt;
+    }
+
     bool PutAimPlace(CoopPuppet::Guest& guest, const TargetSlot& t, const std::array<float, 3>& place) {
         return t.HoldsPlace() && guest.Write(t.place_at, place.data(), sizeof place);
     }
@@ -1202,6 +1365,26 @@ private:
             look = s.look_stick;
             strip_open = s.strip_open;
         }
+        // Row 4: with no lock-on, the moves aim at the nearest other player in reach (ef::NearestFoe), found again on a
+        // press and every kFoeEveryFrames (a press the Driver keeps for a move's end is asked on a later frame).
+        if (lock_at_ || form_ == 0) {
+            foe_at_.reset();
+            foe_actor_ = 0;
+            aim_actor_ = 0;  // (a lock-on or no form: the charge's carry-on asks no longer aim at the body)
+        } else if (p.attack || p.attack2 || p.special || frames_ % kFoeEveryFrames == 0) {
+            const auto was = foe_at_;
+            const Bodies bodies = OtherBodies(guest, main);
+            const auto i = ef::NearestFoeIndex(form_at_, bodies.at, kFoeReachM);
+            foe_at_ = i ? std::optional<std::array<float, 3>>(bodies.at[*i]) : std::nullopt;
+            foe_actor_ = i ? bodies.actor[*i] : 0;
+            if (foe_at_.has_value() != was.has_value() && foe_noted_ < 8) {
+                ++foe_noted_;
+                Say(foe_at_ ? "form aim: no lock-on, moves aim at the nearest player (" + Fixed((*foe_at_)[0]) + ", " +
+                                  Fixed((*foe_at_)[1]) + ", " + Fixed((*foe_at_)[2]) + ")"
+                            : std::string("form aim: no player in reach, moves go ahead"));
+            }
+        }
+        p.foe_at = foe_at_;
         LookLine(look, p.stick);  // owner8 form control N6
         if (!ef::FormMayMove(life_)) {
             // design-form-damage D1 (G1): the form is dying: nothing asked, the presses above and any PvP flinch dropped.
@@ -1294,7 +1477,28 @@ private:
                 VerbText(kind_->special.verb, kind_->special.variant) + " slot " + std::to_string(kAimSlot) + " " +
                 (lock_at_ ? SlotText(aim) : std::string("no lock-on target")) + "): the press does nothing");
         }
+        const bool pressed = p.attack || p.attack2 || p.special;
         const auto move = driver_.Step(p, frame_no_, slot_);
+        // Heroes vs Villains row 4 (hv-night): a possession's B/Y/X/ZR press left the form in Wait; what the press met.
+        if (pressed && hv_press_noted_ < 8 && s.villain.load(std::memory_order_acquire)) {
+            ++hv_press_noted_;
+            LOG_INFO(Core, "coop: hv: {}", std::string("possession press (") + (p.attack ? "B/Y" : p.attack2 ? "X" : "ZR") +
+                          ") kind " + std::string(kind_->actor) + ": " +
+                          (move ? "verb " + std::to_string(move->verb) + " asked" : std::string("nothing asked")) +
+                          (driver_.Playing() ? ", a move plays" : "") + (p.no_input ? ", no input" : "") +
+                          (strip_open ? " (strip open)" : "") +
+                          (slot_ ? ", slot verb " + std::to_string(slot_->verb) + (slot_->world ? " (world)" : "")
+                                 : std::string(", slot unread")) +
+                          // NEXT2-15 row 4: how far the move's place is from the body (a rush stops at its place).
+                          (move && move->place && p.body_at
+                               ? ", place " + Fixed(std::hypot((*move->place)[0] - (*p.body_at)[0],
+                                                               (*move->place)[2] - (*p.body_at)[2])) +
+                                     " m off" + (p.facing_yaw ? "" : " (no facing)") + (p.lock_at ? " (lock-on)" : "")
+                               : std::string(", no place")));
+            // R4 row 4 (2026-12-09): the game's answer to that ask and how the move ended, whatever the other notes'
+            // counts (the trace ended at the press line: "form move ... asked and taken" stops after 12 asks).
+            hv_press_verb_ = move ? std::optional<std::int32_t>(move->verb) : std::nullopt;
+        }
         drive_out_ = driver_.Drive();  // owner8 form control P1: called after this frame's ask (DriveNext)
         // design-forms-487 P1 step 8: each change of slot 0's command during a move (at most kClipNotesMove a move,
         // kClipNotesForm a form).
@@ -1325,6 +1529,16 @@ private:
                 "; bound " + (ended->held_bound ? "4x" : "1x") + " (flag now " +
                 (ended->clip_done ? std::string(*ended->clip_done ? "true" : "false") : std::string("unread")) +
                 "), stepped " + (ended->stepped ? "yes" : "no");
+            if (hv_press_end_due_ && ended->verb != ef::verb::kInterruptSmallHit) {
+                hv_press_end_due_ = false;
+                LOG_INFO(Core, "coop: hv: {}",
+                         "possession move ended: verb " + std::to_string(ended->verb) + " after " +
+                             std::to_string(ended->frames) + " frames by " + EndName(ended->by) +
+                             (ended->seen ? "" : ", never seen in the slot") + ", command " +
+                             ended->command.value_or(std::string("none")) + ", slot verb now " +
+                             (slot_ ? std::to_string(slot_->verb) : std::string("unread")) + ", result word " +
+                             ResultText(result_word_) + flag);
+            }
             move_end_at_ = frame_no_;  // (F1 (2): no rest clip learned within kRestLearnFrames of a move's end)
             // An ability's end (design-form-move P1 (5), N2's check: its animation; else the kind's count, a row), with
             // the slot record's result word (design-form-actions-all F7 / N1: +0x78, 2 or 3 = finished, read each frame).
@@ -1389,6 +1603,10 @@ private:
             // target's, else ahead) put into slot 0 when it already holds one. A NEEDS TARGET ask whose write did not
             // land is dropped (momentary: the button stays live), never asked blind.
             NoteSlots(guest, a.verb, move->variant);
+            // Row 4 (NEXT2-32): the charge with no lock-on runs at the nearest player's body: its Target slots get
+            // that body (AimNext, after the ask is taken). With a place only it plays Find -> Run on the spot.
+            aim_actor_ = a.verb == ef::verb::kRushAttack && !lock_at_ && foe_at_ ? foe_actor_ : 0;
+            aim_id_ = CoopPvpNative::kNoLockId;  // (read at its first AimNext; later ones need the same actor)
             const TargetSlot now = ReadTargetSlot(guest, form_, kAimSlot);
             const bool put = move->place && PutAimPlace(guest, now, *move->place);
             if (driver_.AskedNeedsTarget() && (!put || !lock_at_)) {
@@ -1624,6 +1842,14 @@ private:
     CoopFormAnchor::FirstAnchor first_{anchor_};
     std::uint64_t key_ = 0;
     std::uint64_t form_ = 0;
+    std::optional<std::array<float, 3>> foe_at_;  // row 4: the nearest other player in reach (no lock-on)
+    std::uint64_t foe_actor_ = 0;                 // (its body, the actor)
+    std::uint64_t aim_actor_ = 0;                 // row 4: the charge's target body (AimNext)
+    std::uint32_t aim_id_ = 0xffffffffu;          // (its actor id, kept from the first AimNext)
+    bool aim_due_ = false;
+    std::size_t aim_next_ = 0;
+    std::uint32_t aim_said_ = 0;
+    std::uint32_t foe_noted_ = 0;
     std::uint64_t bsa_ = 0;
     // owner8 form control P1 (DriveNext / DriveLines)
     fd::Out drive_out_;                         // this frame's want (Driver::Drive after Step)
@@ -1817,6 +2043,9 @@ private:
                " m";
     }
     int hit_noted_ = 0;          // design-forms-pvp-hit P2: the reaction lines
+    int hv_press_noted_ = 0;     // Heroes vs Villains row 4: a possession's attack presses
+    std::optional<std::int32_t> hv_press_verb_;  // R4 row 4: the noted press's verb, until the game answers it
+    bool hv_press_end_due_ = false;              // R4 row 4: that move was taken: its end is logged
     int hit_refused_noted_ = 0;
     std::optional<std::array<float, 3>> lock_at_;  // Link's lock-on target's place this frame (P3)
     std::uint64_t lock_actor_ = 0;
@@ -1880,6 +2109,50 @@ bool ChooseKind(std::string_view actor) noexcept {
         }
     }
     return false;
+}
+
+bool StartFor(std::string_view enemy, bool villain, const std::array<float, 3>* at) noexcept {
+    Shared& s = TheShared();
+    if (s.on.load(std::memory_order_acquire)) {
+        return false;
+    }
+    s.villain.store(villain, std::memory_order_release);
+    s.last_leave.store(static_cast<std::uint8_t>(ef::Leave::none), std::memory_order_release);
+    if (at != nullptr) {
+        for (std::size_t i = 0; i < 3; ++i) s.start_at[i].store((*at)[i], std::memory_order_release);
+    }
+    s.start_at_set.store(at != nullptr, std::memory_order_release);
+    for (const ef::Kind& k : ef::kKinds) {
+        if (k.enemy == enemy) {
+            if (!ChooseKind(k.actor)) {
+                return false;
+            }
+            s.skip_gate.store(true, std::memory_order_release);
+            s.toggle.store(true, std::memory_order_release);
+            return true;
+        }
+    }
+    return false;
+}
+
+void EndForm() noexcept {
+    Shared& s = TheShared();
+    if (s.on.load(std::memory_order_acquire)) {
+        s.end_asked.store(true, std::memory_order_release);
+        s.toggle.store(true, std::memory_order_release);
+    }
+}
+
+void HoldPress() noexcept {
+    TheShared().press_hit.store(true, std::memory_order_release);
+}
+
+CoopEnemyForms::Leave LastLeave() noexcept {
+    return static_cast<ef::Leave>(TheShared().last_leave.load(std::memory_order_acquire));
+}
+
+bool OurFormDied() noexcept {
+    return TheShared().form_died.load(std::memory_order_acquire);
 }
 
 std::string_view ChosenKind() noexcept {
@@ -2016,7 +2289,21 @@ std::uint64_t OnPad(std::uint64_t buttons, std::int32_t stick[4], std::uint64_t 
     p.stick_x = static_cast<float>(stick[0]) / pad::kStickMax;
     p.stick_rx = static_cast<float>(stick[2]) / pad::kStickMax;  // (row 467; nn_hid.c host_stick[2] = right x)
     p.stick_ry = static_cast<float>(stick[3]) / pad::kStickMax;
-    if (s.can_show.load(std::memory_order_acquire)) {
+    const auto leave = s.possess_leave.Step(held, s.in_form && s.villain.load(std::memory_order_acquire));
+    if (leave.leave) {
+        s.toggle.store(true, std::memory_order_release);
+        LOG_INFO(Core, "coop: hv: left stick press: leave the possession");
+    }
+    if (leave.eat) {
+        // (the press is the possession's: no strip, no hold toggle, not the game's; both idle as when unarmed)
+        to_game = false;
+        p.opener = false;
+        const auto o = s.strip.Step(p, now_ms, false, s.entries.size(), s.in_form, s.current);
+        SayStrip(o);
+        buttons &= ~o.eat_mask;
+        s.strip_open = false;
+        s.stick.Step(held, now_ms, false);
+    } else if (s.can_show.load(std::memory_order_acquire)) {
         const auto o = s.strip.Step(p, now_ms, s.strip_armed.load(std::memory_order_acquire), s.entries.size(),
                                     s.in_form, s.current, s.open_on, s.locked);
         if (o.pick && *o.pick < s.entries.size()) {
@@ -2174,6 +2461,11 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, boo
     }
     ef::Session::In in;
     in.toggle = s.toggle.exchange(false, std::memory_order_acq_rel);
+    // (read only with a toggle: an EndForm between the two reads keeps its flag for the toggle it sets)
+    const bool asked_end = in.toggle && s.end_asked.exchange(false, std::memory_order_acq_rel);
+    if (s.press_hit.exchange(false, std::memory_order_acq_rel)) {
+        s.press_held_until.store(now_ms + ef::kPossessNoLeaveMs, std::memory_order_release);
+    }
     {
         // The strip's pick: Link ends the form; a kind is chosen (ChooseKind) and started, after the current form
         // ended when one is on (the next frame, f.restart).
@@ -2210,6 +2502,15 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, boo
             in.toggle = true;
         }
     }
+    if (in.toggle && f.session.On() &&
+        ef::PressHeld(s.skip_gate.load(std::memory_order_acquire), asked_end, now_ms,
+                      s.press_held_until.load(std::memory_order_acquire))) {
+        // Heroes vs Villains (docs/heroes-villains.md): no leaving a possession to dodge a loss (the server keeps it 3 s).
+        in.toggle = false;
+        f.restart = false;
+        f.switching = false;
+        Say("the possession stays: hit under 3 s ago");
+    }
     if (in.toggle && !f.caller) {
         // The calc caller (and the copy director) only once a player holds the forms button: nobody else runs any of it.
         f.caller = true;
@@ -2233,7 +2534,8 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, boo
     const ef::Kind& kind = ef::kKinds[kind_at];
     in.start.form_in_pack = ef::FormActorFor(kind.enemy, *f.pack).has_value();
     in.start.adult_ok = kind.age == ef::Age::any;
-    in.start.killed = CoopEnemyFormsUnlock::Unlocked(kind.enemy);  // (forms-gate-342: killed on this save)
+    in.start.killed = CoopEnemyFormsUnlock::Unlocked(kind.enemy) ||  // (forms-gate-342: killed on this save)
+                      s.skip_gate.load(std::memory_order_acquire);   // (a possession: no gate)
     in.start.event = event;
     in.start.menu = menu;
     in.start.on_ground = true;  // (not read yet: a form made in the air falls, as any actor)
@@ -2372,6 +2674,7 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, boo
         if (f.drawing) {
             // Row 479 (design-forms-0433 F3): the real base with an empty list, so the director deletes the body
             CoopSpawn::TheDirector().SetForms(main_base, {});
+            EndPossession(s);  // (the next form is a plain one unless StartFor asks again)
             f.drawing = false;
         }
         s.key.store(0, std::memory_order_release);
@@ -2386,7 +2689,10 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, boo
     if (out.left != ef::Leave::none) {
         Say("back to Link: " + std::string(ef::LeaveName(out.left)));
     }
-    if (out.left == ef::Leave::form_dead) {
+    if (out.left != ef::Leave::none) {
+        s.last_leave.store(static_cast<std::uint8_t>(out.left), std::memory_order_release);
+    }
+    if (ef::OwesLethalLoss(out.left, s.skip_gate.load(std::memory_order_acquire))) {
         s.dead_loss.store(true);  // design-form-damage D1: the caller's lethal loss (seq_cst: Shared::loss_owed)
     }
     if (ef::DeathEndsRestart(out.left)) {
@@ -2411,6 +2717,7 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, boo
     }
     if (!out.want) {
         CoopSpawn::TheDirector().SetForms(main_base, {});  // row 479 F3: the body is deleted, not forgotten
+        EndPossession(s);  // (the next form is a plain one unless StartFor asks again)
         f.drawing = false;
         s.key.store(0, std::memory_order_release);
         s.on.store(false, std::memory_order_release);
@@ -2421,6 +2728,14 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, boo
     c.key = CoopSpawn::Director::kFormKeyBit | out.epoch;
     c.actor = std::string(kind.actor);
     c.position = {out.at[0], out.at[1], out.at[2]};
+    if (s.skip_gate.load(std::memory_order_acquire)) {  // (a possession, StartFor)
+        if (s.villain.load(std::memory_order_acquire)) {
+            c.actor = CoopEnemyForms::VillainActor(kind.actor);
+        }
+        if (s.start_at_set.load(std::memory_order_acquire)) {
+            for (std::size_t i = 0; i < 3; ++i) c.position[i] = s.start_at[i].load(std::memory_order_acquire);
+        }
+    }
     c.place = false;  // (the driver moves it: the director only makes and deletes it)
     c.real = true;    // the pack's own actor by its name, never a stand-in
     if (!f.drawing || c.key != s.key.load(std::memory_order_relaxed)) {

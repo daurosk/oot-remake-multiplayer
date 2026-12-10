@@ -824,7 +824,15 @@ TEST_CASE("room list: a listing's difficulty is read from its version and shown 
         proto::with_listed_difficulty(proto::kProtocolVersion, {false, proto::DifficultyPreset::hard, {}}));
     CHECK_FALSE(hard_room.is_public);
     CHECK(hard_room.protocol == proto::kProtocolVersion);
-    CHECK(CoopRoomList::DetailText(hard_room, proto::kProtocolVersion) == "Needs the host's password, Players 2/4, Hard");
+    CHECK(hard_room.not_scaled);
+    CHECK(CoopRoomList::DetailText(hard_room, proto::kProtocolVersion) ==
+          "Needs the host's password, Players 2/4, Hard (not scaled)");
+    // A Hard that scales with players says only its name.
+    const auto scaled_hard = CoopRoomList::FromListing(
+        "kokiri", "Saria", 2, 4,
+        proto::with_listed_difficulty(proto::kProtocolVersion, {true, proto::DifficultyPreset::hard, {}}));
+    CHECK_FALSE(scaled_hard.not_scaled);
+    CHECK(CoopRoomList::DetailText(scaled_hard, proto::kProtocolVersion) == "Needs the host's password, Players 2/4, Hard");
     CHECK(CoopRoomList::Joinable(hard_room, proto::kProtocolVersion));
     const auto auto_room = CoopRoomList::FromListing("zora", "Ruto", 1, 4,
                                                      proto::with_listed_difficulty(proto::public_listing_version(), {}));
@@ -836,10 +844,10 @@ TEST_CASE("room list: a listing's difficulty is read from its version and shown 
     auto seeded = hard_room;
     seeded.tag = "Randomizer KOKIRI (keysanity)";
     CHECK(CoopRoomList::DetailText(seeded, proto::kProtocolVersion) ==
-          "Needs the host's password, Players 2/4, Hard, Randomizer KOKIRI (keysanity)");
+          "Needs the host's password, Players 2/4, Hard (not scaled), Randomizer KOKIRI (keysanity)");
     seeded.tag = "Other world";
     CHECK(CoopRoomList::DetailText(seeded, proto::kProtocolVersion) ==
-          "Needs the host's password, Players 2/4, Hard, Other world");
+          "Needs the host's password, Players 2/4, Hard (not scaled), Other world");
     // An older host (0.11.12: no bits) says none; a code past custom (a later kit's) is none too.
     const auto older = CoopRoomList::FromListing("goron", "Darunia", 1, 4, proto::kProtocolVersion);
     CHECK(older.difficulty == 0);

@@ -23,6 +23,7 @@
 
 #include "coop/protocol/codec.hpp"
 #include "coop/protocol/messages.hpp"
+#include "heroes_villains.hpp"
 #include "world.hpp"
 
 namespace coop::protocol {
@@ -625,6 +626,12 @@ struct Stats {
   std::uint64_t pvp_strikes_relayed = 0;  // PVP_STRIKE passed on to its victim
   std::uint64_t pvp_strikes_dropped = 0;  // PvP off, not native, other scene, no fresh place, not its object
   std::uint64_t pvp_strikes_flood = 0;    // past kPvpStrikesPerSecond from one attacker
+  // Heroes vs Villains (docs/heroes-villains.md).
+  std::uint64_t hv_hits_dropped = 0;      // PVP_STRIKE / PVP_HIT between one side, or from or to a spirit
+  std::uint64_t hv_dropped = 0;           // POSSESS_STATE not the sender's possession; ROUND_STATE not the host's
+  std::uint64_t hv_takes = 0;
+  std::uint64_t hv_take_refused = 0;
+  std::uint64_t kept_by_possession = 0;   // a hand-over refused: a Villain holds the enemy
   std::uint64_t horse_hits_relayed = 0;   // HORSE_HIT passed on to the horse's player
   std::uint64_t horse_hits_dropped = 0;   // no fresh ride, other scene, ridden with PvP off, to itself
   std::uint64_t horse_hits_flood = 0;     // past kHorseHitsPerSecond from one hitter
@@ -890,6 +897,8 @@ class Session {
     std::uint64_t paused_since = 0;
     std::uint64_t dead_since = 0;
     std::uint64_t cutscene_since = 0;  // in_cutscene since (0: not)
+    std::string boss_room_scene;       // Heroes vs Villains: its last BOSS_ROOM's dungeon ("": left or beaten)
+    std::uint64_t boss_room_us = 0;
     // DBNO_STATE as the player last said it: a downed player owns no enemy.
     protocol::DbnoState dbno = protocol::DbnoState::up;
     // It entered a scene and has not been sent that scene's spawns yet.
@@ -905,6 +914,10 @@ class Session {
     // comes back to it or to its siblings.
     std::optional<ConnectionId> parent;
     std::uint8_t seat = 0;
+    // The boss room its game says it is in (BOSS_ROOM; coop_boss.h's index),
+    // and the BOSS_DIFFICULTY it was last told.
+    std::optional<std::uint8_t> boss_room;
+    protocol::BossDifficulty boss_told;
     // The Lobby: the player key its HELLO had (none: an old build). While
     // held: the one it came with.
     std::optional<protocol::PlayerKey> player_key;
@@ -945,6 +958,11 @@ class Session {
     std::optional<protocol::ObjectId> root;  // the group it follows
     std::set<protocol::ObjectId> members;    // the objects that follow it
     std::uint64_t fight_until = 0;           // kept on the root for a group
+    // Ambush protection (Heroes vs Villains), timed by the host's own seconds: the last fight, the last time it
+    // chased a Hero, and the owner that last said its enemy targets its Link.
+    std::uint64_t fought_at = 0;
+    std::uint64_t hero_chase_at = 0;
+    std::optional<ConnectionId> owner_targets;
     // The player the distance rule would give it to, and since when.
     std::optional<ConnectionId> candidate;
     std::uint64_t candidate_since = 0;
@@ -958,6 +976,9 @@ class Session {
     // one of them (ask_handover refuses the others; run_ownership asks it back; its owner leaving gives it to
     // another of them, or removes it when none is left).
     std::set<ConnectionId> own_logic;
+    // Heroes vs Villains: the Villain's game that took it. Owned only by that game until it is released
+    // (ask_handover refuses every other; run_ownership leaves it alone).
+    std::optional<ConnectionId> possessed_by;
     // A HANDOVER_ASK the owner has not answered yet.
     struct Ask {
       ConnectionId to = 0;
@@ -982,6 +1003,7 @@ class Session {
     std::optional<std::int32_t> hit_base;
     std::int64_t hit_sum = 0;
     std::uint64_t hit_at = 0;
+    std::uint64_t hero_hit_at = 0;  // a Hero's DAMAGE on it while a Villain is in it; 0: none
     std::uint64_t owner_hit_at = 0;  // the owner's own hit (its samples' life fell); 0: none
     std::uint64_t orphan_since = 0;  // a made enemy its owner stopped listing
     std::uint64_t first_at = 0;      // when it was first listed or spawned (part_fresh_us)
@@ -1083,8 +1105,16 @@ class Session {
   // but `except` (the joiner, told already; the leaver). Nothing when the
   // values in force are the ones told before, as with the host's own choice.
   void tell_difficulty_change(ConnectionId except);
+  void tell_difficulty_all();  // the same to every player
+  // The players the automatic difficulty counts: in Heroes vs Villains the Heroes only (at least 1).
+  std::size_t scaled_players() const;
   // SessionConfig::difficulty with its custom values kept within the sliders' ends.
   protocol::DifficultyChoice lobby_difficulty() const;
+  // Boss values fixed at fight start (docs/protocol.md, "Difficulty").
+  bool in_boss_room(const Connection& c, std::uint8_t boss_room) const;  // its game's, for a split-screen player
+  std::size_t counted_players(std::uint8_t boss_room) const;
+  void on_boss_hit(const Connection& c);
+  void tell_boss_difficulty();
   void on_mods(ConnectionId id, Connection& c, protocol::Message& message, std::uint64_t now_us);
   // Seed gate (SessionConfig::seed_gate): the gate for a joiner against the host now; what REFUSED wrong_world says of
   // the host; the joiners who wait for the host's seed check, admitted or refused again (after the host's MOD_LIST,
@@ -1116,7 +1146,12 @@ class Session {
   // holds for that name whatever key comes with it.
   bool lobby_banned(const std::string& id, const std::string& nickname,
                     std::optional<std::uint32_t> address) const;
-  void on_pvp_hit(ConnectionId id, Connection& c, protocol::Message& message);
+  void on_pvp_hit(ConnectionId id, Connection& c, protocol::Message& message, std::uint64_t now_us);
+  // Heroes vs Villains (docs/heroes-villains.md): sides, takes and rounds in hv_.
+  void on_possess_ask(ConnectionId id, Connection& c, const protocol::PossessAsk& m, std::uint64_t now_us);
+  void hv_send(const HvResult& r);
+  // PvP between two players: the side rules with the mode on, else PvP on.
+  bool pvp_between(std::uint8_t attacker, std::uint8_t victim, std::uint64_t now_us) const;
   void on_dbno_mode(ConnectionId id, Connection& c, const protocol::DbnoMode& m);
   void on_dbno_revive(ConnectionId id, Connection& c, protocol::Message& message);
   void on_boss_heart(ConnectionId id, Connection& c, const protocol::BossHeart& m);
@@ -1386,12 +1421,16 @@ class Session {
   protocol::DifficultyChoice difficulty_;
   std::uint8_t difficulty_set_by_ = 0;
   protocol::DifficultyValues difficulty_told_;
+  // The boss fights on now: boss room -> the players counted at its first hit.
+  std::map<std::uint8_t, std::size_t> boss_fights_;
   std::uint8_t ngplus_ = 0;  // (Navi) New Game+ level (set_ngplus)
   // The host's last MOD_SETTINGS (docs/protocol.md, "Mods"): kept when the
   // host leaves until the new host sends its own; forgotten when the session
   // empties.
   std::optional<protocol::ModSettings> mod_settings_;
   bool race_ = false;  // race mode (coop/protocol/race.hpp): on until the session empties
+  HeroesVillains hv_;  // Heroes vs Villains: the host's settings from MOD_SETTINGS; reset when the session empties
+  std::size_t hv_villains_ = 0;  // the Villains the difficulty was last counted without
   // Every shared flag value the host has sent, by key. Kept when
   // the host leaves; forgotten when the session empties.
   std::map<protocol::FlagKey, protocol::FlagEntry> flags_;

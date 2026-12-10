@@ -6,6 +6,7 @@ add_library(coop_protocol STATIC
   protocol/src/mod_world.cpp
   protocol/src/official_mark.cpp
   protocol/src/race.cpp
+  protocol/src/heroes_villains.cpp
   protocol/src/traffic_crypto.cpp
 )
 target_include_directories(coop_protocol PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/protocol/include")

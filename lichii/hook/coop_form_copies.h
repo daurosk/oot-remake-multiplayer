@@ -21,6 +21,7 @@
 #pragma once
 
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -55,6 +56,33 @@ std::optional<std::string> CopyActorFor(std::string_view kind);
 // (CoopFormFoe_<X>) when PvP is on and `pack` has it; else the plain copy when `pack` has it; else none (their Link
 // copy stays). A kind with no Foe in the pack (Enemy_LikeLike: enemy_forms FOE_REFUSED) shows its plain copy.
 std::optional<std::string> CopyActorFor(std::string_view kind, bool pvp_on, const std::set<std::string>& pack);
+// Heroes vs Villains (docs/heroes-villains.md "The spirit"): a spirit's PLAYER_FORM kind and the fairy shown for it
+// (tools/puppet_pack/spirit_fairy.py). CopyActorFor gives the fairy for that kind when the pack lists it (no Foe, no
+// FORM_MOVES); a pack without it shows the player's Link. Placed LiftFor metres over the player's place.
+inline constexpr std::string_view kSpiritKind = "Obj_Fairy";
+inline constexpr std::string_view kSpiritActor = "CoopSpiritFairy";
+inline std::optional<std::string> SpiritActorFor(std::string_view kind) {
+    if (kind != kSpiritKind) return std::nullopt;
+    return std::string(kSpiritActor);
+}
+inline float LiftFor(std::string_view actor) { return actor == kSpiritActor ? 1.0f : 0.0f; }
+// An enemy's copy has a BSA (its brain): live once that is read, and the caller moves it. The spirit's fairy is
+// stripped of it (docs/heroes-villains.md "The spirit": BSARef out): live once its actor is there, and the copy
+// director puts it at the Villain's place each frame (Copy::place), as it does our own fairy.
+inline bool HasBsa(std::string_view actor) { return actor != kSpiritActor; }
+// Whether the others' form copies are shown: the host's Enemy forms switch, or Heroes vs Villains (its spirits are sent as
+// forms and are drawn as copies, whatever the switch: with it off, which is the default, the Villain's Link stayed
+// drawn under the fairy).
+inline constexpr bool CopiesOn(bool forms_switch, bool hv_on) { return forms_switch || hv_on; }
+// R6 (2026-12-09): the players whose tag and map mark count their copy as live. A player in HideLinkOf (`formed`) has
+// their Link copy hidden, so it is not in CoopPuppet::LivePuppets (`live`), yet they are shown here as their form's copy
+// (an enemy, or a Villain's spirit fairy): without this their name tag was dropped as "no live copy" (row 352).
+inline std::uint32_t TagLiveMask(std::uint32_t live, const std::set<std::uint8_t>& formed) {
+    for (const std::uint8_t n : formed) {
+        if (n < 32) live |= 1u << n;
+    }
+    return live;
+}
 bool IsFoeActor(std::string_view actor);
 // The copy actors the installed pack has, from its manifest (coop_puppet.json "forms": tools/puppet_pack/build.py
 // lists each form's copy beside it, and its Foe from phase A3p): only the copies of kinds the hook knows
@@ -278,7 +306,14 @@ class Copies {
 public:
     static constexpr std::uint64_t kStaleMs = 12000;  // no PLAYER_FORM this long: off (two repeats lost, and some)
     static constexpr std::uint64_t kMakeMs = 4000;    // a wanted copy not live this long: given up for its epoch
-    void Form(const proto::PlayerForm& m, std::uint64_t now_ms);
+    static constexpr std::uint64_t kBridgeOffMs = 750;  // a shown form's off: Link kept hidden this long for a next form
+    // A live copy lost here while its form is on (killed on our screen): Link kept hidden this long for the off.
+    // The owner's form plays its whole death first (about 1.5 s), so the off comes late (R4, 2026-12-09).
+    static constexpr std::uint64_t kLostHoldMs = 3000;
+    // `off_hold_ms`: how long a shown form's off keeps the Link hidden for a next form. A Heroes vs Villains Villain
+    // is never shown as Link (a form or its spirit), so its game passes kLostHoldMs (R4, 2026-12-09); a running hold
+    // is never shortened by an off.
+    void Form(const proto::PlayerForm& m, std::uint64_t now_ms, std::uint64_t off_hold_ms = kBridgeOffMs);
     void Moves(const proto::FormMoves& m);
     void Forget(std::uint8_t player);  // PLAYER_LEFT
     void Clear();
@@ -298,7 +333,7 @@ public:
                            std::uint64_t now_ms, std::vector<Want>* gave_up = nullptr,
                            const std::set<std::uint8_t>& pvp = {});
     // The game's side: whether `player`'s copy of `epoch` is on our actor list now.
-    void Live(std::uint8_t player, std::uint32_t epoch, bool live);
+    void Live(std::uint8_t player, std::uint32_t epoch, bool live, std::uint64_t now_ms = 0);
     // A3m step 1c: `player`'s new copy waits for their held Foe copy's delete (HoldDelete): its make time starts
     // again each frame of the hold, so a hold is never taken for a copy the game failed to make.
     void Delay(std::uint8_t player, std::uint64_t now_ms);
@@ -310,6 +345,8 @@ public:
     bool Held(std::uint8_t player) const;
     // The players whose Link copy is hidden now: their form's copy is wanted and live.
     std::set<std::uint8_t> HideLinkOf() const;
+    // One line on why `player`'s Link is (not) hidden now: form, copy and hold state (the "shown again" reason).
+    std::string Explain(std::uint8_t player, std::uint64_t now_ms) const;
     // design-forms-native-463 P1 (c, review A1): the enemy kind (PLAYER_FORM's `kind`, "Enemy_Wolfos") `player` is in
     // now by their latest PLAYER_FORM; nothing when they are their Link (off, or never heard).
     std::optional<std::string> FormKindOf(std::uint8_t player) const;
@@ -357,11 +394,68 @@ private:
         std::uint64_t wanted_ms = 0;  // since when (this epoch, this scene, this actor)
         std::uint32_t given_up = 0;   // the epoch given up (0 none)
         bool live = false;
+        bool bridge = false;          // a shown form went straight to another: Link kept hidden until it is made
+        std::uint64_t bridge_until = 0;  // (an off's bridge ends here unless a new form comes first)
         bool held = false;            // HoldBack on: no ask, no place
         std::uint32_t held_newest = 0;  // the newest move's seq when the hold ended (After restarts below it)
         std::uint32_t held_epoch = 0;
     };
     std::map<std::uint8_t, Player> players_;
 };
+
+// Row 4 (a), NEXT2-30: on the victim's game a Foe copy swings only at a target its own Target component holds. When
+// the copy is asked the charge (RushAttack, verb 116), our own Link goes into its Target slots, as the game's own AI
+// fills them: the slot's ActorLink (slot+8: unit +0x10, id +0x18) through the game's ActorLink::Set (main+0x2bc440,
+// which keeps the actor's ref count), then its kind (+0x12a: 2 = an actor), its affiliation (+0xdf: 3 = Player), its
+// place (+0xe0) and its flags (+0x120, bit 0x2: it holds a place). Component [[actor+0x270]+0x418], 16 slots of 0x130
+// from +0x28 (CoopBrainState::addr, row 361); kind / affiliation / id as CoopNaviPos::addr reads them (design-fix-494).
+// The Moblin's RushAttack AI reads TargetSlot 1, 0, 0 (puppet_pack ainb int_params): slots 0 and 1 both get it.
+namespace aim {
+inline constexpr std::uint64_t kSlots = 0x28;
+inline constexpr std::uint64_t kSlotSize = 0x130;
+inline constexpr std::uint32_t kSlotCount = 16;
+inline constexpr std::uint64_t kSlotLink = 0x8;
+inline constexpr std::uint64_t kSlotActorId = 0x18;  // = kSlotLink + the link's id (+0x10)
+inline constexpr std::uint64_t kSlotAffiliation = 0xdf;
+inline constexpr std::uint64_t kSlotPlace = 0xe0;
+inline constexpr std::uint64_t kSlotFlags = 0x120;
+inline constexpr std::uint64_t kSlotKind = 0x12a;
+inline constexpr std::uint32_t kHasPlace = 0x2;
+inline constexpr std::uint8_t kActorKind = 2;
+inline constexpr std::uint8_t kPlayer = 3;
+inline constexpr std::array<std::uint32_t, 2> kAimSlots{0, 1};
+inline constexpr std::int32_t kRushAttack = 116;  // (CoopEnemyForms::verb::kRushAttack, checked equal in the glue)
+inline constexpr float kReachM = 8.0f;            // (the form's own aim reach, CoopEnemyFormsGame kFoeReachM)
+inline constexpr float kMaxDyM = 5.0f;            // (ef::NearestFoe's: a parked body 500 m up is not aimed at)
+}  // namespace aim
+
+// The addresses of slot `n` of a Target component at `component` (none: no component or no such slot).
+struct AimSlot {
+    std::uint64_t slot = 0, link = 0, actor_id = 0, affiliation = 0, place = 0, flags = 0, kind = 0;
+};
+inline std::optional<AimSlot> AimSlotAt(std::uint64_t component, std::uint32_t n) {
+    if (component == 0 || component == ~std::uint64_t{0} || n >= aim::kSlotCount) return std::nullopt;
+    AimSlot a;
+    a.slot = component + aim::kSlots + n * aim::kSlotSize;
+    a.link = a.slot + aim::kSlotLink;
+    a.actor_id = a.slot + aim::kSlotActorId;
+    a.affiliation = a.slot + aim::kSlotAffiliation;
+    a.place = a.slot + aim::kSlotPlace;
+    a.flags = a.slot + aim::kSlotFlags;
+    a.kind = a.slot + aim::kSlotKind;
+    return a;
+}
+// Whether a Foe copy asked `verb` aims at our Link: the charge, and our Link within the form's reach of the copy (the
+// ground distance; not more than kMaxDyM above or below).
+inline bool AimsAtUs(std::int32_t verb, bool foe, const Place& copy_at, const Place& link_at) {
+    if (!foe || verb != aim::kRushAttack) return false;
+    const float dx = link_at[0] - copy_at[0], dy = link_at[1] - copy_at[1], dz = link_at[2] - copy_at[2];
+    return std::isfinite(dx + dy + dz) && dy * dy <= aim::kMaxDyM * aim::kMaxDyM &&
+           dx * dx + dz * dz <= aim::kReachM * aim::kReachM;
+}
+// Whether the slot's link must be set again: it names another actor (or none) or is not an actor slot.
+inline bool AimLinkStale(std::uint32_t slot_id, std::uint8_t slot_kind, std::uint32_t link_id) {
+    return slot_id != link_id || slot_kind != aim::kActorKind;
+}
 
 }  // namespace CoopFormCopies

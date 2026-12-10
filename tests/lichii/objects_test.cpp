@@ -22,6 +22,7 @@
 #include "coop_copy_gate.h"
 #include "coop_enemy_shots.h"
 #include "coop_boss_native.h"  // (row 178: Table::kFallBelowStart)
+#include "coop_gold_mode.h"
 #include "coop_guard.h"
 #include "coop_kill_gate.h"
 #include "coop_hold.h"
@@ -11027,4 +11028,199 @@ TEST_CASE("objects: fix-discord-u16-b1-3: only a part that died here names its b
     Tick(b, 4000 * kMs, walk(1));
     Tick(b, 4100 * kMs, walk(0));
     CHECK(b.BossesWithPartsDying() == std::vector<std::uint64_t>{0x300});
+}
+
+// fix-skulltula-ceiling-turn: a ceiling Skulltula's turn, owner and copy.
+namespace {
+
+// Upside down on a ceiling (turned 180 degrees about x), then turned `deg` about the world's up: rows of 3.
+CoopObjects::Mat3 CeilingTurned(float deg) {
+    const float a = deg / 57.29578f;
+    const float c = std::cos(a), s = std::sin(a);
+    return {c, 0.0f, -s, 0.0f, -1.0f, 0.0f, -s, 0.0f, -c};
+}
+
+Seen Skulltula(std::uint64_t address, float deg, std::string name = "Enemy_Skulltula_Gold") {
+    Seen s = Enemy(address, 0x51, 2, 0.0f, std::move(name));
+    s.position = {0.0f, 10.0f, 0.0f};
+    s.rotation = CeilingTurned(deg);
+    s.animation = proto::Animation{"CeilingWait", 0.0f, 1.0f};
+    return s;
+}
+
+std::vector<std::string> TurnLines(Sync& sync) {
+    std::vector<std::string> out;
+    for (const auto& n : sync.TakeNotes()) {
+        if (n.find("enemy: skulltula turn") != std::string::npos) out.push_back(n);
+    }
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("objects: a ceiling Skulltula copy's 3x3 follows its owner's through CeilingWait and its turn") {
+    for (const char* name : {"Enemy_Skulltula_Gold", "Enemy_Skulltula"}) {
+        for (const char* wait : {"CeilingWait", "CeilingWait_ModelOnlyLOD"}) {
+            CAPTURE(name);
+            CAPTURE(wait);
+            Sync sync;
+            Tick(sync, 0, {Skulltula(0x100, 0.0f, name)});
+            const proto::ObjectId id = *sync.IdOf(0x100);
+            Own(sync, id, 2);
+            const auto sample = [&](std::uint64_t t, float deg, const char* anim) {
+                proto::ObjectSample s;
+                s.player_number = 2;
+                s.id = id;
+                s.state.time = {t, 0};
+                s.state.position = proto::Vec3{0.0f, 10.0f, 0.0f};
+                s.state.rotation = CoopObjects::QuatOf(CeilingTurned(deg));
+                s.state.animation = proto::Animation{anim, 0.0f, 1.0f};
+                sync.Receive(s);
+            };
+            sample(1000 * kMs, 0.0f, wait);
+            sample(1050 * kMs, 45.0f, "Move_L");  // the turn command: halfway
+            sample(1100 * kMs, 90.0f, wait);      // turned, waiting again
+            Tick(sync, 1100 * kMs, {Skulltula(0x100, 0.0f, name)});
+            std::vector<CoopObjects::PoseWrite> poses;
+            sync.Poses(1150 * kMs, poses);  // shows 1050: the turn's middle
+            REQUIRE(poses.size() == 1);
+            REQUIRE(poses[0].rotation);
+            CHECK(CoopObjects::YawDegrees(*poses[0].rotation) ==
+                  doctest::Approx(CoopObjects::YawDegrees(CeilingTurned(45.0f))).epsilon(0.01));
+            CHECK((*poses[0].rotation)[4] == doctest::Approx(-1.0f).epsilon(0.01));  // still upside down
+            poses.clear();
+            sync.Poses(1300 * kMs, poses);  // shows 1200: past the last, held turned
+            REQUIRE(poses.size() == 1);
+            REQUIRE(poses[0].rotation);
+            CHECK(CoopObjects::YawDegrees(*poses[0].rotation) ==
+                  doctest::Approx(CoopObjects::YawDegrees(CeilingTurned(90.0f))).epsilon(0.01));
+            // And a still owner's one sample a second keeps it there (no stale drop under kPoseStaleUs).
+            sample(2100 * kMs, 90.0f, wait);
+            poses.clear();
+            sync.Poses(3000 * kMs, poses);
+            REQUIRE(poses.size() == 1);
+            CHECK(CoopObjects::YawDegrees(*poses[0].rotation) ==
+                  doctest::Approx(CoopObjects::YawDegrees(CeilingTurned(90.0f))).epsilon(0.01));
+        }
+    }
+}
+
+TEST_CASE("objects: the owner's ceiling Skulltula sends its turn at once, and a hand-over keeps the turn") {
+    Sync sync;
+    Tick(sync, 0, {Skulltula(0x100, 0.0f)});
+    const proto::ObjectId id = *sync.IdOf(0x100);
+    Own(sync, id, 1);
+    auto step = Tick(sync, 100 * kMs, {Skulltula(0x100, 0.0f)});
+    REQUIRE(All<proto::ObjectSample>(step).size() == 1);
+    // Still: nothing until a second has gone.
+    CHECK(All<proto::ObjectSample>(Tick(sync, 200 * kMs, {Skulltula(0x100, 0.0f)})).empty());
+    // Turned 10 degrees: at the next sample time, with its 3x3.
+    step = Tick(sync, 300 * kMs, {Skulltula(0x100, 10.0f)});
+    auto samples = All<proto::ObjectSample>(step);
+    REQUIRE(samples.size() == 1);
+    REQUIRE(samples[0].state.rotation);
+    CHECK(CoopObjects::YawDegrees(CoopObjects::MatOf(*samples[0].state.rotation)) ==
+          doctest::Approx(CoopObjects::YawDegrees(CeilingTurned(10.0f))).epsilon(0.01));
+
+    // Handed to player 2 while turned: player 2's samples turn it on; handed back to us, our game's 3x3 (where the
+    // copy was written last) is what we send: the turn is kept across both hand-overs.
+    Own(sync, id, 2, 1);
+    proto::ObjectSample s;
+    s.player_number = 2;
+    s.id = id;
+    s.epoch = 1;
+    s.state.time = {400 * kMs, 0};
+    s.state.position = proto::Vec3{0.0f, 10.0f, 0.0f};
+    s.state.rotation = CoopObjects::QuatOf(CeilingTurned(10.0f));
+    s.state.animation = proto::Animation{"CeilingWait", 0.0f, 1.0f};
+    sync.Receive(s);
+    Tick(sync, 450 * kMs, {Skulltula(0x100, 10.0f)});
+    std::vector<CoopObjects::PoseWrite> poses;
+    sync.Poses(600 * kMs, poses);
+    REQUIRE(poses.size() == 1);
+    REQUIRE(poses[0].rotation);
+    CHECK(CoopObjects::YawDegrees(*poses[0].rotation) ==
+          doctest::Approx(CoopObjects::YawDegrees(CeilingTurned(10.0f))).epsilon(0.01));
+    Own(sync, id, 1, 2);
+    step = Tick(sync, 700 * kMs, {Skulltula(0x100, 10.0f)});
+    poses.clear();
+    sync.Poses(710 * kMs, poses);
+    CHECK(poses.empty());  // ours: nothing written over our game's turn
+    samples = All<proto::ObjectSample>(step);
+    REQUIRE(samples.size() == 1);
+    CHECK(samples[0].epoch == 2);
+    REQUIRE(samples[0].state.rotation);
+    CHECK(CoopObjects::YawDegrees(CoopObjects::MatOf(*samples[0].state.rotation)) ==
+          doctest::Approx(CoopObjects::YawDegrees(CeilingTurned(10.0f))).epsilon(0.01));
+}
+
+TEST_CASE("objects: Gold Skulltulas Not shared send nothing, turned or not, a plain Skulltula still does") {
+    CoopGoldMode::ResetForTest();
+    CoopGoldMode::SetChoice(CoopGoldMode::Mode::own);
+    CoopGoldMode::OnConnection();
+    CoopGoldMode::OnHosting();
+    REQUIRE(CoopGoldMode::NotShared());
+    Sync sync;
+    auto step = Tick(sync, 0, {Skulltula(0x100, 0.0f), Skulltula(0x200, 0.0f, "Enemy_Skulltula")});
+    CHECK_FALSE(sync.IdOf(0x100));
+    CHECK(sync.IdOf(0x200));
+    std::size_t gold = 0;
+    for (std::uint64_t t = 100; t <= 1500; t += 100) {
+        step = Tick(sync, t * kMs, {Skulltula(0x100, static_cast<float>(t) / 10.0f)});
+        gold += step.send.size();
+    }
+    CHECK(gold == 0);
+    CHECK(TurnLines(sync).empty());
+    CoopGoldMode::ResetForTest();
+}
+
+TEST_CASE("objects: the Skulltula turn probe line, on each turn start, owner and copy, never solo") {
+    CHECK(CoopObjects::IsSkulltula("Enemy_Skulltula_Gold"));
+    CHECK(CoopObjects::IsSkulltula("Enemy_Skulltula"));
+    CHECK(CoopObjects::IsSkulltula("Enemy_Skullwalltula"));
+    CHECK_FALSE(CoopObjects::IsSkulltula("Enemy_Stalchild"));
+    CHECK_FALSE(CoopObjects::IsSkulltula("Npc_Skulltula"));
+
+    // Solo (no owner known): no line.
+    {
+        Sync sync;
+        Tick(sync, 0, {Skulltula(0x100, 0.0f)});
+        Tick(sync, 100 * kMs, {Skulltula(0x100, 40.0f)});
+        CHECK(TurnLines(sync).empty());
+    }
+    // The owner's.
+    {
+        Sync sync;
+        Tick(sync, 0, {Skulltula(0x100, 0.0f), Enemy(0x300, 0x77, 2)});
+        Own(sync, *sync.IdOf(0x100), 1);
+        Own(sync, *sync.IdOf(0x300), 1);
+        Tick(sync, 50 * kMs, {Skulltula(0x100, 0.0f), Enemy(0x300, 0x77, 2)});
+        CHECK(TurnLines(sync).empty());  // first sight: its rest
+        Tick(sync, 100 * kMs, {Skulltula(0x100, 0.5f)});
+        CHECK(TurnLines(sync).empty());  // under 1 degree
+        Tick(sync, 150 * kMs, {Skulltula(0x100, 30.0f)});
+        auto lines = TurnLines(sync);
+        REQUIRE(lines.size() == 1);
+        char want[64];
+        std::snprintf(want, sizeof want, "enemy: skulltula turn owner=1 yaw=%.1f side=owner",
+                      CoopObjects::YawDegrees(CeilingTurned(30.0f)));
+        CHECK(lines[0] == want);
+        Tick(sync, 200 * kMs, {Skulltula(0x100, 50.0f)});  // the same turn going on
+        Tick(sync, 300 * kMs, {Skulltula(0x100, 50.0f)});
+        CHECK(TurnLines(sync).empty());
+        Tick(sync, 900 * kMs, {Skulltula(0x100, 80.0f)});  // a new turn, 700 ms after the last move
+        CHECK(TurnLines(sync).size() == 1);
+    }
+    // A copy's (its 3x3 as read back here after our writes), owner player 3.
+    {
+        Sync sync;
+        Tick(sync, 0, {Skulltula(0x100, 0.0f, "Enemy_Skullwalltula")});
+        Own(sync, *sync.IdOf(0x100), 3);
+        Tick(sync, 50 * kMs, {Skulltula(0x100, 0.0f, "Enemy_Skullwalltula")});
+        Tick(sync, 100 * kMs, {Skulltula(0x100, -20.0f, "Enemy_Skullwalltula")});
+        const auto lines = TurnLines(sync);
+        REQUIRE(lines.size() == 1);
+        CHECK(lines[0].find("owner=3 ") != std::string::npos);
+        CHECK(lines[0].ends_with(" side=copy"));
+    }
 }

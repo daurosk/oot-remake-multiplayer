@@ -678,6 +678,27 @@ inline constexpr float kCeilingUnderM = 4.0f;
 inline constexpr float kCeilingDropM = 30.0f;
 bool UnderCeilingEnemy(const coop::protocol::Vec3& enemy, const coop::protocol::Vec3& link);
 
+// fix-skulltula-ceiling-turn (known issue: a ceiling Gold Skulltula that turns to a player stays still on the other
+// screen). The module path is whole: the owner sends its actor's 3x3 (+0x328) when it turns 1 degree or more, and a
+// copy's 3x3 is written from it every frame through the game's set-matrix call. What is not known is whether the
+// game's turn is the actor's 3x3 at all (it may be a bone or a look IK). The probe line, in every game, on each turn
+// start of the actor's 3x3 of a Skulltula (plain, Gold, wall; any animation):
+//   `enemy: skulltula turn owner=<slot> yaw=<deg> side=<owner|copy>`
+// The owner's line with no copy line: the copy's write does not land. No line at all while it visibly turns: the turn
+// is not the actor's 3x3. Only with an owner known (never solo); a Not shared Gold Skulltula is not in the sync.
+bool IsSkulltula(std::string_view actor);  // Enemy_Skulltula*, Enemy_Skullwalltula*
+// The heading of the 3x3's third column (as the Forest Temple floor's turn note): degrees, -180..180.
+float YawDegrees(const Mat3& m);
+// A turn starts when the 3x3 has moved 1 degree or more from the last one taken, after kTurnRestUs with none.
+inline constexpr std::uint64_t kTurnRestUs = 500'000;
+struct TurnProbe {
+    std::optional<Mat3> taken;     // the 3x3 last taken (moved 1 degree or more from the one before)
+    std::uint64_t moved_at = 0;    // when it was taken (0: never moved)
+    // This walk's 3x3: true on a turn start.
+    bool Step(const Mat3& now_m, std::uint64_t now_us);
+};
+std::string TurnLine(std::uint8_t owner, const Mat3& m, bool ours);
+
 // Issue 150: a boss animation that plays while it is stunned or knocked down
 // ("Stun_Lp", "Down_Start", "Fall_St" when Gohma drops from the ceiling): the
 // first word, LOD suffix off, is Stun, Down, Fall, Faint or Chance, or starts
@@ -1687,6 +1708,7 @@ private:
         coop::protocol::Vec3 velocity{};
         std::uint64_t seen_at = 0;
         std::string name;
+        TurnProbe turn;  // fix-skulltula-ceiling-turn: a Skulltula's 3x3 turn starts (probe line)
         std::uint64_t fight_until = 0;
         bool late = false;       // to announce: a placed IsAnnounced actor first seen after kLateUs, or any IsLateEncounter
         bool announced = false;  // its OBJECT_SPAWN went out

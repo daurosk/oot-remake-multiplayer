@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "coop_objects_sync.h"
+
+#include <cstdio>  // std::snprintf (TurnLine)
 #include "coop/protocol/animation_words.hpp"
 #include "coop_core_switches.h"
 #include "coop_sensor_claim.h"
@@ -1111,6 +1113,34 @@ bool UnderCeilingEnemy(const proto::Vec3& enemy, const proto::Vec3& link) {
     const float dz = enemy[2] - link[2];
     const float above = enemy[1] - link[1];
     return dx * dx + dz * dz <= kCeilingUnderM * kCeilingUnderM && above > 0.0f && above <= kCeilingDropM;
+}
+
+bool IsSkulltula(std::string_view actor) {
+    return actor.starts_with("Enemy_Skulltula") || actor.starts_with("Enemy_Skullwalltula");
+}
+
+float YawDegrees(const Mat3& m) {
+    return std::atan2(m[2], m[8]) * 57.29578f;
+}
+
+bool TurnProbe::Step(const Mat3& now_m, std::uint64_t now_us) {
+    if (!taken) {
+        taken = now_m;  // first sight: the rest it turns from
+        return false;
+    }
+    if (!Turned(QuatOf(*taken), QuatOf(now_m))) {
+        return false;  // under 1 degree from the last taken (a slow turn adds up here)
+    }
+    const bool start = moved_at == 0 || now_us < moved_at || now_us - moved_at >= kTurnRestUs;
+    taken = now_m;
+    moved_at = now_us;
+    return start;
+}
+
+std::string TurnLine(std::uint8_t owner, const Mat3& m, bool ours) {
+    char yaw[16];
+    std::snprintf(yaw, sizeof yaw, "%.1f", YawDegrees(m));
+    return "enemy: skulltula turn owner=" + std::to_string(owner) + " yaw=" + yaw + " side=" + (ours ? "owner" : "copy");
 }
 
 bool IsStunAnimation(std::string_view name) {
@@ -3610,6 +3640,12 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         }
         const auto owner = owners_.find(o.id);
         const bool known = owner != owners_.end() && owner->second.player != 0;
+        // fix-skulltula-ceiling-turn: the probe line on each turn start of a Skulltula's 3x3, owner and copy alike
+        // (the copy's as read back after our writes). Never solo (no owner known).
+        if (known && o.rotation && IsSkulltula(o.name) && now_seen.contains(address) &&
+            o.turn.Step(*o.rotation, now_us)) {
+            notes_.push_back(TurnLine(owner->second.player, *o.rotation, owner->second.player == self));
+        }
         // Our hits on a copy, summed over 100 ms, go to the owner.
         if (o.hit_sum > 0 && now_us - o.hit_since >= kDamageSumUs &&
             (known || now_us - o.hit_since >= kHitKeepUs)) {

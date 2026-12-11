@@ -438,8 +438,8 @@ DEADLINE_TESTS = """
 import time, pytest
 
 @pytest.mark.smoke
-def test_first(pair):
-    time.sleep(2.0)          # (wall clock on purpose: it carries the run past --deadline-min)
+def test_first(pair, request):
+    request.config._bt_started -= 3600          # (the run is now past --deadline-min, however slow its start was)
 
 def test_second(pair):
     pass
@@ -466,14 +466,14 @@ class DeadlineMin(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def test_rest_not_run_lane_closed_summary_written(self):
-        p = pytest_run([".", "--fake", "--out", self.out, "-q", "--deadline-min", "0.02"], cwd=self.dir)
+        p = pytest_run([".", "--fake", "--out", self.out, "-q", "--deadline-min", "30"], cwd=self.dir)
         s = summary(self.out)
         self.assertEqual(results(s), {"test_first": "PASS", "test_second": "NOT-RUN", "test_third": "NOT-RUN"},
                          p.stdout[-2000:])
         self.assertEqual(s["counts"]["NOT-RUN"], 2)
         self.assertEqual(s["verdict"], "NOT PASS")
         self.assertNotEqual(p.returncode, 0)
-        self.assertIn("--deadline-min 0.02", s["stopped"])
+        self.assertIn("--deadline-min 30", s["stopped"])
         self.assertTrue(s["lane_closed"])          # (the lane's fixture ran its teardown before the summary)
         self.assertIn("NOT-RUN", [r for r in s["tests"] if r["test"].endswith("test_third")][0]["why"])
 

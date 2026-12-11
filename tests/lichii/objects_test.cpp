@@ -7244,7 +7244,7 @@ TEST_CASE("objects: townspeople near our Link in an event are flagged targeting 
 TEST_CASE("objects: an event's townsperson is let go kEventKeepUs after the event (issue 200)") {
     Sync sync;
     sync.SetPlayer(proto::Vec3{0.0f, 0.0f, 0.0f});
-    const Seen npc = Acting(0x100, 0x11, 100, 3.0f, "Wait", "Npc_Kokiri_Saria");
+    const Seen npc = Acting(0x100, 0x11, 100, 5.0f, "Wait", "Npc_Kokiri_Saria");  // (beyond Sync::kTalkClaimM)
     Tick(sync, 0, {npc});
     const proto::ObjectId id = *sync.IdOf(0x100);
     Own(sync, id, 2);
@@ -9060,6 +9060,96 @@ TEST_CASE("sensor claim: our Link at another player's Jabu claims him, and his o
     CHECK_FALSE(sync.AreaClaim(0x100, (3066 + Sync::kSensorKeepUs / 1000 + 200) * kMs));
 }
 
+// Row 711 (rca-npc-no-talk-guest-0142): a sitting Goron another player owns, whose own AI here sits in its threat
+// reaction under the owner's 'Rest' (the Mover's alias), gave our Link no Talk prompt. Our Link at it claims it.
+namespace {
+
+// The presence flags last sent (OBJECT_PRESENT goes on a change or every kPresentEveryUs: they carry over).
+std::map<const Sync*, std::uint8_t> goron_flags;
+std::optional<std::uint8_t> RunGoron(Sync& sync, std::uint64_t from, std::uint64_t to, float x,
+                                     std::optional<std::uint8_t> owner = std::nullopt, bool owner_event = false,
+                                     const std::string& owner_anim = "Rest") {
+    for (std::uint64_t t = from; t <= to; t += 66) {
+        if (owner) {
+            auto sample = OwnerSample(*sync.IdOf(0x100), *owner, t * kMs, x, 100, owner_anim);
+            if (owner_event) sample.state.state = proto::object_state::in_event;
+            sync.Receive(sample);
+        }
+        for (const auto& p :
+             All<proto::ObjectPresent>(Tick(sync, t * kMs, {Acting(0x100, 0x11, 100, x, "GuardHitWait",
+                                                                   "Npc_Goron_003_Child")}))) {
+            goron_flags[&sync] = p.objects[0].flags;
+        }
+    }
+    const auto it = goron_flags.find(&sync);
+    return it == goron_flags.end() ? std::nullopt : std::optional<std::uint8_t>(it->second);
+}
+
+}  // namespace
+
+TEST_CASE("talk claim: our Link at another player's townsperson claims it for our own AI (row 711)") {
+    Sync sync;
+    sync.SetPlayer(proto::Vec3{0.0f, 0.0f, 0.0f});
+    goron_flags.erase(&sync);
+    RunGoron(sync, 0, 0, 6.0f);
+    const proto::ObjectId id = *sync.IdOf(0x100);
+    Own(sync, id, 2);
+    (void)sync.TakeTalkNotes();
+
+    // Beyond kTalkClaimM: P2's Goron is put on ours as before, nothing claimed.
+    RunGoron(sync, 10, 700, 6.0f, 2);
+    CHECK_FALSE(sync.TalkClaim(0x100, 700 * kMs));
+    CHECK_FALSE(sync.EventPartner(0x100, 700 * kMs));
+    CHECK(sync.TakeTalkNotes().empty());
+
+    // P2 talks to it (its event binds it): never claimed away from that talk.
+    RunGoron(sync, 766, 1500, 2.0f, 2, true);
+    CHECK_FALSE(sync.TalkClaim(0x100, 1500 * kMs));
+    CHECK(sync.TakeTalkNotes().empty());
+
+    // P2 carries it (its own carry, 'Lifted' in its samples) past our Link: never taken from its hands.
+    RunGoron(sync, 1566, 1566 + Sync::kEventKeepUs / 1000 + 200, 2.0f, 2, false, "Lifted");
+    CHECK_FALSE(sync.TalkClaim(0x100, (1566 + Sync::kEventKeepUs / 1000 + 200) * kMs));
+    CHECK(sync.TakeTalkNotes().empty());
+
+    // Our Link walks up to it (P2's talk over): claimed, the owner's 'Rest' is not put on it, one note for the log.
+    const std::uint64_t free_at = 1566 + Sync::kEventKeepUs / 1000 + 266;
+    auto flags = RunGoron(sync, free_at, free_at + 700, 2.0f, 2);
+    REQUIRE(flags);
+    CHECK((*flags & kTargeting) != 0);
+    CHECK(sync.TalkClaim(0x100, (free_at + 700) * kMs));
+    CHECK(sync.EventPartner(0x100, (free_at + 700) * kMs));
+    const auto notes = sync.TakeTalkNotes();
+    REQUIRE(notes.size() == 1);
+    CHECK(notes[0].name == "Npc_Goron_003_Child");
+    CHECK(notes[0].owner == 2);
+    CHECK(notes[0].own == "GuardHitWait");
+    CHECK(notes[0].shown == "Rest");
+
+    // Handed to us: held while we stay (a fight to the server), no new note.
+    Own(sync, id, 1, 1);
+    flags = RunGoron(sync, free_at + 766, free_at + 2000, 2.0f);
+    REQUIRE(flags);
+    CHECK((*flags & kTargeting) != 0);
+    CHECK(sync.TakeTalkNotes().empty());
+
+    // Our Link walks away: kTalkKeepUs later the claim drops.
+    const std::uint64_t gone = free_at + 2066 + Sync::kTalkKeepUs / 1000 + 700;
+    flags = RunGoron(sync, free_at + 2066, gone, 6.0f);
+    REQUIRE(flags);
+    CHECK((*flags & kTargeting) == 0);
+    CHECK_FALSE(sync.TalkClaim(0x100, gone * kMs));
+}
+
+TEST_CASE("talk claim: a guard or an enemy is not a townsperson (row 711)") {
+    Sync sync;
+    sync.SetPlayer(proto::Vec3{0.0f, 0.0f, 0.0f});
+    for (std::uint64_t t = 0; t <= 700; t += 66) {
+        Tick(sync, t * kMs, {Acting(0x100, 0x11, 1, 1.0f, "Wait", "Enemy_Dekubaba")});
+    }
+    CHECK_FALSE(sync.TalkClaim(0x100, 700 * kMs));
+}
+
 TEST_CASE("sensor claim: no claim without the input, for a walk that missed him, or when it never read 1 (row 138(8))") {
     {
         // A townsperson with none of the inputs (nullopt) is never claimed by area.
@@ -9130,14 +9220,15 @@ TEST_CASE("carry claim: child Ruto our Link carries is ours, the owner's Crouch 
     auto run = [](const std::string& ours, const std::string& theirs) {
         Sync sync;
         sync.SetPlayer(proto::Vec3{0.0f, 0.0f, 0.0f});
-        Tick(sync, 0, {Acting(0x300, 0x33, 1, 1.0f, "Wait", "Npc_Zora_Ruto_Child_001")});
+        // 5 m: beyond Sync::kTalkClaimM (row 711's talk claim has its own test); the carry is read from the AS alone.
+        Tick(sync, 0, {Acting(0x300, 0x33, 1, 5.0f, "Wait", "Npc_Zora_Ruto_Child_001")});
         const proto::ObjectId id = *sync.IdOf(0x300);
         Own(sync, id, 2);
         std::optional<std::uint8_t> flags;
         for (std::uint64_t t = 10; t <= 1000; t += 66) {
-            sync.Receive(OwnerSample(id, 2, t * kMs, 1.0f, 1, theirs));
+            sync.Receive(OwnerSample(id, 2, t * kMs, 5.0f, 1, theirs));
             for (const auto& p : All<proto::ObjectPresent>(
-                     Tick(sync, t * kMs, {Acting(0x300, 0x33, 1, 1.0f, ours, "Npc_Zora_Ruto_Child_001")}))) {
+                     Tick(sync, t * kMs, {Acting(0x300, 0x33, 1, 5.0f, ours, "Npc_Zora_Ruto_Child_001")}))) {
                 flags = p.objects[0].flags;
             }
         }

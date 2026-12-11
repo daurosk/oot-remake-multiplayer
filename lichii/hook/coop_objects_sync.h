@@ -1340,6 +1340,30 @@ public:
     // How many actors our Link's area claims now (for the log).
     std::size_t AreaClaims(std::uint64_t now_us) const;
     static constexpr std::uint64_t kSensorKeepUs = 1'000'000;
+    // Row 711 (rca-npc-no-talk-guest-0142): a townsperson (Npc_, not a guard) within kTalkClaimM of our Link is
+    // claimed as an area claim is: flagged targeting (the server hands another player's copy to us; ours it holds
+    // as a fight while we stay, so two players at it never pull it to and fro), and the owner's place, animation
+    // and remove are not put on our copy meanwhile (EventPartner), so our game's own AI runs it for our Link.
+    // Before, a copy kept its owner's animation (the Mover's alias) while its own AI sat in a node of its own
+    // (the Goron's threat reaction to the other player's real-Player copy, G:11120 'Notice'/'GuardHitWait') or
+    // ran its near-player event for that copy (G:8490 _D_N): its attention sender stayed off and our Link got no
+    // Talk prompt; the event claim (the hand-over) only came once a talk had begun, and the near rule never did
+    // (it wants us 10 m nearer than the owner). Not while its owner's event binds it (the owner talks to it).
+    // kTalkClaimM: the talk fan's 2 m (NpcStandard_*_Talk AreaFan) from our Link plus a big NPC's body.
+    static constexpr float kTalkClaimM = 3.0f;
+    static constexpr std::uint64_t kTalkKeepUs = 1'000'000;
+    bool TalkClaim(std::uint64_t address, std::uint64_t now_us) const;
+    // Each talk claim on another player's copy, once as it starts (the log's 'npc-talk' line: what the copy's own
+    // AI asked and what it showed, to tell the two causes of row 711 apart in the next player's log).
+    struct TalkNote {
+        std::uint64_t address = 0;
+        std::string name;
+        std::uint8_t owner = 0;
+        float metres = 0.0f;
+        std::string own;    // our copy's slot: its own AI's ask (the Mover's alias keeps that name)
+        std::string shown;  // the owner's animation, played on it until now
+    };
+    std::vector<TalkNote> TakeTalkNotes() { return std::exchange(talk_notes_, {}); }
     // Who owns the object at `address` (0: not known, or not on our list).
     std::uint8_t OwnerAt(std::uint64_t address) const;
     // How many actors our event flags now (for the log).
@@ -1880,6 +1904,7 @@ private:
         bool refused = false;                   // Seen::refused, the last walk (design-pause-run-v2 phase 3)
         std::optional<bool> sensor_in_area;     // Seen::sensor_in_area, the last walk (row 138(8))
         std::uint64_t sensor_until = 0;         // claimed by our Link in its area until then (row 138(8))
+        std::uint64_t talk_until = 0;           // claimed by our Link within kTalkClaimM until then (row 711)
         std::uint64_t own_ai_at = 0;            // its own AI's play put back last (NoteTakeover, any kind)
         coop::protocol::Vec3 first_position{};  // where it was first seen
         std::uint64_t spawned_us = 0;           // row 348: when we shared it as our run-time spawn (0: never)
@@ -2137,6 +2162,7 @@ private:
     std::vector<LinkStrike> strikes_;
     std::optional<std::array<std::uint32_t, coop::protocol::kStrikeKindWords>> scream_kind_;  // (ScreamKindSeen)
     bool in_event_ = false;  // issue 200: SetEvent
+    std::vector<TalkNote> talk_notes_;  // row 711: TakeTalkNotes
     std::uint64_t event_end_ = 0;  // when the last event here ended (SetEvent)
     bool event_ours_ = false;  // G1: our Link is in it (SetEvent's ours)
     int our_room_ = -1;  // fix-527-boss K2: SetOurRoom (-1: not known)

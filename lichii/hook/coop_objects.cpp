@@ -7944,6 +7944,16 @@ private:
                      area);
             area_claimed_ = area;
         }
+        // Row 711 (Sync::kTalkClaimM): each townsperson copy our Link came to, as it is claimed. 'own AI asks' is
+        // its own AI's animation under the owner's (a threat or notice reaction: 'Notice', 'GuardHitWait'); with
+        // an 'event without our Link' line on it before, its AI ran its near-player event for the other Link.
+        for (const auto& n : sync_.TakeTalkNotes()) {
+            LOG_INFO(Core,
+                     "coop: npc-talk: {} {:#x} copy of P{} {:.1f} m from our Link: claimed for our own AI (own AI asks "
+                     "'{}', shown '{}')",
+                     n.name, n.address, n.owner, n.metres, n.own.empty() ? "-" : n.own,
+                     n.shown.empty() ? "-" : n.shown);
+        }
         static const bool debug_npc = EnvFlag("LICHII_COOP_DEBUG_NPC");  // opt-in debug lines
         const bool every = debug_npc && now_us - npc_log_at_ >= 1'000'000;
         if (every) {

@@ -401,15 +401,10 @@ std::vector<Tab::Line> Tab::Lines() const {
         return out;
     }
     if (mod_.empty()) {
-        const CoopMods::Restart restart = src_.loader->RestartNeeded();
-        for (const std::string& why : restart.why) {
-            for (const std::string& line : NoteLines("Restart needed: " + why)) note(line);
-        }
-        if (src_.coop) {
-            for (const std::string& line : src_.coop()) {
-                for (const std::string& part : NoteLines(line)) note(part);
-            }
-        }
+        // fix-rc-mods-tab-0141 (owner 12-11 on the 0.14.1 rc: "it's flooded with incoherent messages. It should only
+        // have the mods"): the list is the mods alone. What needs a restart and co-op's word on the mods were note rows
+        // here, each sentence broken into rows over the list (7 of them pushed the mods to page 2 of 3); they are one
+        // short line at the top of the help box now (ListNotice, view()), never rows.
         if (rows.empty()) {
             for (const std::string& line : NoteLines("No mods in " + CoopMods::ToUtf8(src_.loader->Root()) +
                                                      ". Put each mod in its own folder there.")) {
@@ -1052,6 +1047,18 @@ std::string Tab::PageTitle() const {
     return {};
 }
 
+std::string Tab::ListNotice() const {
+    if (src_.loader == nullptr || !mod_.empty() || asking_) return {};
+    // (one line: the restart first, as Reset game is the answer; the reasons stay in the log and on the mod's page)
+    if (src_.loader->RestartNeeded().needed) return CoopI18n::Tr("Reset the game to use the changes.");
+    if (src_.coop) {
+        for (const std::string& line : src_.coop()) {
+            if (!line.empty()) return CoopI18n::Tr(line);
+        }
+    }
+    return {};
+}
+
 CoopPauseMenu::View Tab::view() const {
     CoopPauseMenu::View v;
     const std::vector<Line> lines = Lines();
@@ -1072,6 +1079,14 @@ CoopPauseMenu::View Tab::view() const {
             v.hint = CoopI18n::Tr(std::to_string(CharStarts(typed_).size()) + " characters (" +
                                   std::to_string(typed_.size()) + " of " + std::to_string(MaxLength(l.name)) +
                                   " bytes)");
+        }
+    }
+    if (!typing_) {
+        // (fix-rc-mods-tab-0141: the list's notice heads the help box; the box shows one page, so the row's own help
+        // follows as far as it fits)
+        if (const std::string notice = ListNotice(); !notice.empty()) {
+            const std::vector<std::string> pages = HelpPages(v.help.empty() ? notice : notice + "\n" + v.help);
+            v.help = pages.empty() ? notice : pages.front();
         }
     }
     if (!note_.empty()) {

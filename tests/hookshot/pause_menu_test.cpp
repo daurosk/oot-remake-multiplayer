@@ -3646,7 +3646,8 @@ TEST_CASE("pause tab: fix-host-migration-page-0141: the other players keep the g
     m.Show(CoopTitleMenu::Options{});
     m.SetSession(Joined());
     m.Open(Page::kYourGame);
-    CHECK(Names(m) == std::vector<std::string>{"In your friend's game", "Resync from host", "Auto-rejoin", "Leave the game"});
+    CHECK(Names(m) ==
+          std::vector<std::string>{"In your friend's game", "Resync from host", "Auto-rejoin", "Game rules", "Leave the game"});
     Session again;
     again.state = State::kJoining;   // (the host number is 0 or stale while it reconnects)
     again.host_now = true;

@@ -4042,6 +4042,17 @@ std::uint64_t OnPad(std::uint64_t buttons, std::int32_t stick[4]) noexcept {
             const bool minus_ours = g_page.MinusTab() >= 0;   // (before the pad: an L off our first tab is the game's)
             out = g_page.OnPad(in, NowMs());
             minus_tab = g_page.MinusTab();
+            {   // design-host-approval-unanswered P2: the - menu opened while a player asks to join (only the host's game
+                // has open knocks, CoopLobby::Asking): it shows the Lobby tab's Let in page, at once when the menu opens on
+                // one of our tabs, else when L / R first reaches one (the want, as Your game's row's, kWantMs)
+                static bool strip_was = false;
+                const bool strip_now = g_page.MinusStripOpen();
+                if (strip_now && !strip_was && !CoopLobby::Asking().empty()) {
+                    WantLobby(2, NowMs());
+                    LOG_INFO(Core, "coop: pause tab: the - menu opened with a player asking to join: the Lobby's Let in page");
+                }
+                strip_was = strip_now;
+            }
             if (CharactersHeld()) {   // (row 288: no L of the game's on Key Items, where it opens the Characters page)
                 bool held = false;
                 out = CoopPauseTab::CharactersHoldPad(g_characters_hold, g_page.MinusStripOpen(),
@@ -4061,6 +4072,7 @@ std::uint64_t OnPad(std::uint64_t buttons, std::int32_t stick[4]) noexcept {
                     std::lock_guard want_lock(g_lobby_want_mutex);
                     want = g_lobby_want.Take(true, NowMs());
                 }
+                if (want == 2 && CoopLobby::Asking().empty()) want = 0;   // (answered meanwhile: no empty Let in page)
                 if (want != 0) {
                     g_lobby_open = want;   // (LobbyFollow opens its page once the tab shows)
                     if (minus_tab != static_cast<int>(MinusPage::kLobby)) {

@@ -225,7 +225,13 @@ struct Waiting {
     bool operator==(const Waiting&) const = default;
 };
 inline constexpr std::uint64_t kNoAnswerMs = 10000;   // joining this long with no session: the host has not answered
+// `held`: our join waits for the host's answer (approve_joins); `waited_ms` is then how long it has waited (the clock).
 Waiting WaitingText(int state, const std::string& answer, bool held, std::uint64_t waited_ms);
+
+// design-host-approval-unanswered P2: the host's held banner line while players ask to join (`asking` oldest first,
+// CoopLobby::Asking): "NAME asks to join. Open the menu (-) to answer.", "NAME and 2 more ask to join. ..."; `short_form`
+// leaves the hint out (a long name: the line must fit the banner). "" when nobody asks.
+std::string KnockBanner(const std::vector<std::string>& asking, bool short_form = false);
 
 // The module's part (coop_lobby_tab_module.cpp, only in hookshot_coop.dll): the one Tab, handed to Hookshot
 // right after Multiplayer through coop_pause.cpp's exports (hos_coop_menu.h). Thread-safe, but MenuView and MenuInput

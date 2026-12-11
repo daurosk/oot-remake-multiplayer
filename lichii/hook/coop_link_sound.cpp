@@ -1701,7 +1701,9 @@ void Frame(coop::host::Session* session, std::uint64_t now_ms) {
     // design-fix-coop-sfx-dropout phase 1: the count line while co-op is live (a copy listed in the window).
     static bool live = false;  // the frame's thread only
     if (session != nullptr) {
-        live = true;
+        // A session's start: the copies' refusals noted before it (an earlier session's last partial window) are
+        // not this session's A.
+        if (!std::exchange(live, true)) CoopNativeGuard::TakeRefusedWindow();
         if (const auto line = SoundCountDue(now_ms, CoopPauseWorldMode::InForce(), [] {
                 return CoopNativeGuard::TakeRefusedWindow();
             })) {

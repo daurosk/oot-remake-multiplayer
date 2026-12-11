@@ -1181,6 +1181,28 @@ public:
     // Planner shows the plain copies again (a carried Link plays Link's own Eaten, as 0.13.0 rc2). One log line.
     void SetCarryActors(std::vector<std::string> actors) { carry_actors_ = std::move(actors); }
     bool CarryOff() const { return carry_off_.load(); }
+    // fix-fairy-no-pack-0142: the pack's look copies (`<actor>_Look<k>`, LookItemName: the fairies' Dm_Npc_Navi copies)
+    // the game keeps refusing (kRefusedTunicFallback in a row) while none was ever made: the copies are not in the
+    // actor table it reads (no pack where it reads it, an older pack). LookCopiesOff() then stays true for the session
+    // and whoever names the actor (CoopFairy::FairyActorFor) asks for the game's own actor instead. One log line.
+    bool LookCopiesOff() const { return look_off_.load(); }
+    static bool IsLookCopy(std::string_view name) {
+        const auto at = name.rfind("_Look");
+        if (at == std::string_view::npos || at + 5 == name.size()) return false;
+        return name.find_first_not_of("0123456789", at + 5) == std::string_view::npos;
+    }
+    // A pack's own actor (the puppets CoopPuppet_*, the real Players CoopNative_*, their _Pvp twins, the look copies
+    // and `_Blade<n>` copies): one the game cannot make when the pack is not where it reads it.
+    static bool IsPackActor(std::string_view name) {
+        return name.rfind("CoopPuppet_", 0) == 0 || name.rfind("CoopNative_", 0) == 0 || IsLookCopy(name) ||
+               name.find("_Blade") != std::string_view::npos;
+    }
+    // fix-fairy-no-pack-0142: the known reason a pack actor's create is refused (CoopPackDir::PackMissingWhy: no pack
+    // where the game reads it), said in place of the guess; "" none known. Any thread.
+    void SetRefusedWhy(std::string why) {
+        std::lock_guard lock(tunic_mutex_);
+        refused_why_ = std::move(why);
+    }
     static constexpr int kCarryTimeouts = 2;
     static_assert(coop::protocol::kMaxPlayers < 32, "LiveMask has one bit per player number");
     std::uint64_t Frames() const { return frames_; }
@@ -1927,6 +1949,10 @@ private:
     bool carry_made_ = false;                      // a carry twin was taken once: the game makes them
     std::map<std::string, int> carry_timeouts_;    // by actor name: create timeouts before one was made
     void CarryFails(const std::string& actor, const std::string& who, const std::string& why);
+    std::atomic<bool> look_off_{false};            // LookCopiesOff
+    bool look_made_ = false;                       // a look copy spawned once: the game makes them
+    std::string refused_why_;                      // SetRefusedWhy; guarded by tunic_mutex_
+    std::set<std::pair<unsigned, std::string>> refused_said_;  // (slot number, actor): its refusal line said
 
     mutable std::mutex input_mutex_;
     Input next_input_;  // guarded

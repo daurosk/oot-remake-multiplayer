@@ -95,6 +95,17 @@ fs::path Home(const fs::path& game) {
     return g;
 }
 
+fs::path SquadalaHome(const fs::path& game) {
+    fs::path g = game;
+    if (!g.has_filename()) g = g.parent_path();   // (a last separator)
+    // (the module home itself, api.game_dir since patch-v4 0027, or a game folder <version>/builds/<name> before it)
+    const fs::path home = Home(g);
+    if (home.filename() != "squadala") return {};
+    const fs::path version = home.parent_path();
+    if (version.empty() || version.parent_path().empty() || version.parent_path() == version) return {};
+    return version.parent_path();
+}
+
 std::vector<std::string> ParseSaved(std::string_view text) {
     std::vector<std::string> ids;
     std::size_t i = 0;

@@ -396,9 +396,8 @@ void Start() {
     // Longshot 4: Squadala home, two folders above the module home (<version>\squadala; design-v4-kit-mods P2). v3 (the
     // module home is the game folder itself): none.
     if (!Profile().empty()) {
-        if (const std::filesystem::path home = CoopStartMerge::Home(rando.game_dir); home != rando.game_dir) {
-            rando.squadala_home = home.parent_path().parent_path();
-        }
+        // (api.game_dir is the module home <version>/squadala itself since patch-v4 0027: Home() of it is itself)
+        rando.squadala_home = CoopStartMerge::SquadalaHome(rando.game_dir);
         // Longshot 4: the player's game (profile.json "game", the .nup) is what ootrr build reads (design-v4-kit-mods-p2b);
         // there is no romfs folder. v3: none.
         rando.game_file = CoopProfileMods::GameFile(Profile());

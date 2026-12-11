@@ -89,8 +89,10 @@ TEST_CASE("mods tab: the list shows each mod with its switch, and Left / Right s
     v = tab.view();
     CHECK_FALSE(v.rows[RowNamed(v, "Big HUD 2")].on);
     CHECK(v.gold == "Reset the game to use the changes.");
-    CHECK(v.rows[0].kind == RowKind::kNote);  // "Restart needed: ..." on top
-    CHECK(v.rows[0].name.rfind("Restart needed: ", 0) == 0);
+    // fix-rc-mods-tab-0141: no note rows on the list; the notice heads the help box, the row's help after it
+    for (const auto& r : v.rows) CHECK(r.kind != RowKind::kNote);
+    CHECK(v.help.rfind("Reset the game to use the changes.", 0) == 0);
+    CHECK(v.help.find("Bigger hearts.") != std::string::npos);
     tab.Press(Input::kRight);
     CHECK(tab.view().rows[RowNamed(tab.view(), "Big HUD 2")].on);
     // native-tabs P4 (D4, N10): an On/Off box flips on either side: Right turns it off, Left on again
@@ -164,13 +166,11 @@ TEST_CASE("mods tab: a mod's page moves it and changes each kind of setting") {
     CHECK(tab.Press(Input::kBack));
     CHECK_FALSE(tab.on_mod_page());
     CHECK_FALSE(tab.BackTaken());
-    // back on Big HUD's row, the first under the restart note's rows (the note breaks at the list's width: 1 or more)
+    // back on Big HUD's row; the restart is the help's first line, no note rows (fix-rc-mods-tab-0141)
     v = tab.view();
-    int notes = 0;
-    while (notes < static_cast<int>(v.rows.size()) && v.rows[static_cast<std::size_t>(notes)].kind == RowKind::kNote) ++notes;
-    CHECK(notes >= 1);
-    CHECK(v.rows[0].name.rfind("Restart needed: ", 0) == 0);
-    CHECK(v.selected == notes);
+    for (const auto& r : v.rows) CHECK(r.kind != RowKind::kNote);
+    CHECK(v.selected == RowNamed(v, "Big HUD 2"));
+    CHECK(v.help.rfind("Reset the game to use the changes.", 0) == 0);
 }
 
 
@@ -270,7 +270,8 @@ TEST_CASE("mods tab: the host's value is locked, and co-op has its line") {
              [] { return std::string("seed AB is ready"); }});
     tab.Show();
     auto v = tab.view();
-    CHECK(RowNamed(v, "Co-op: missing x (the host has it)") >= 0);
+    CHECK(RowNamed(v, "Co-op: missing x (the host has it)") < 0);   // (no row: the help's first line)
+    CHECK(v.help.rfind("Co-op: missing x (the host has it)", 0) == 0);
     CHECK(RowNamed(v, "Randomizer: seed AB is ready") < 0);  // on the randomizer's page, not the list
     tab.Click(static_cast<std::size_t>(RowNamed(v, "Big HUD 2")), 0);  // the name: its page
     v = tab.view();
@@ -691,7 +692,7 @@ TEST_CASE("mods tab (row 355 d, review): a press that brings a note above the ro
     REQUIRE(v.selected == RowNamed(v, "Big HUD 2"));
     CHECK(tab.Press(Input::kLeft));   // switched off: a restart is needed now
     v = tab.view();
-    REQUIRE(v.rows[0].kind == RowKind::kNote);
+    for (const auto& r : v.rows) CHECK(r.kind != RowKind::kNote);   // (fix-rc-mods-tab-0141: the notice is in the help)
     CHECK(v.selected == RowNamed(v, "Big HUD 2"));
     CHECK_FALSE(v.rows[RowNamed(v, "Big HUD 2")].on);
     CHECK(tab.Press(Input::kRight));   // the same row switched back on, not the one under it
@@ -1171,4 +1172,39 @@ TEST_CASE("mods tab: page fit: Reset game's question page is its question and tw
     CHECK(v.rows[1].name == "No, stay");
     CHECK(v.rows[2].name == "Yes");
     CHECK(v.title.empty());
+}
+
+TEST_CASE("mods tab (fix-rc-mods-tab-0141): restart and co-op notices never become rows, Up / Down reach every mod") {
+    // rc 0.14.1 (owner 12-11): "Restart needed: ..." x3 and co-op lines broke into 7 note rows above the mods, the
+    // mods on page 2 of 3. Now the list is the mods alone, the notice one line at the top of the help box.
+    Mods m;
+    Tab tab({m.loader.get(),
+             [] {
+                 return std::vector<std::string>{"Co-op: Player 2 (B): 1 mod differs from the host's",
+                                                 "Co-op: waiting for the host's list of mods."};
+             },
+             [] { return std::string("seed AB is ready"); }});
+    tab.Show();
+    auto v = tab.view();
+    const std::size_t mods = v.rows.size();
+    REQUIRE(mods >= 2);
+    for (const auto& r : v.rows) CHECK(r.kind != RowKind::kNote);
+    CHECK(v.help.rfind("Co-op: Player 2 (B): 1 mod differs from the host's", 0) == 0);
+    CHECK(tab.Press(Input::kLeft));   // a switch flipped: a restart is needed, still no row
+    v = tab.view();
+    CHECK(v.rows.size() == mods);
+    for (const auto& r : v.rows) CHECK(r.kind != RowKind::kNote);
+    CHECK(v.help.rfind("Reset the game to use the changes.", 0) == 0);
+    CHECK(v.help.find("Co-op:") == std::string::npos);   // (one notice line, not every message)
+    // Up to the top, then Down through every row and back up
+    for (std::size_t i = 0; i < mods; ++i) tab.Press(Input::kUp);
+    CHECK(tab.view().selected == 0);
+    for (std::size_t i = 1; i < mods; ++i) {
+        tab.Press(Input::kDown);
+        CHECK(tab.view().selected == static_cast<int>(i));
+    }
+    for (std::size_t i = mods - 1; i-- > 0;) {
+        tab.Press(Input::kUp);
+        CHECK(tab.view().selected == static_cast<int>(i));
+    }
 }

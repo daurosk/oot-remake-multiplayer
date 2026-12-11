@@ -92,6 +92,9 @@ private:
         bool own_help = false;   // the help is a mod author's own text: never looked up in the translation table
     };
     std::vector<Line> Lines() const;
+    // The list page's one notice for the help box (a restart is needed, else co-op's first word on the mods); "" none
+    // or not the list. Never a row (fix-rc-mods-tab-0141).
+    std::string ListNotice() const;
     const std::vector<std::string>& AboutPages(const std::string& text) const;
     static bool Selectable(const Line& l);
     // Row 355 (d): the row picked, by what it is (its act, name and caption), not only by its place: the rows above it

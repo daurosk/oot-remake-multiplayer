@@ -49,6 +49,7 @@
 #include "coop_lan_net.h"
 #include "coop_mod_screens.h"
 #include "coop_pause.h"
+#include "coop_pause_world.h"
 #include "coop_room_list.h"
 #include "coop_runtime.h"
 #include "coop_lobby_game.h"
@@ -2854,6 +2855,56 @@ bool FreePlayNow() {
                          CoopFresh::Presents()) &&
            !EventNow();
 }
+
+// fix-emerald-menu-stuck-0141: the Key Items "open performance" an event opens the - menu for (coop_pause_tab.h
+// PerformanceWatch). Each change logged (one line per guess: the step it stopped at, whether the strip's reveal began,
+// whether the world ran under it, whether an event ran, Key Items' screen running it), and the backstop: a step stuck
+// below 6 for kPerformanceStuckMs while B or A is pressed is set to 6, the game's own end of it, so the game's own
+// close takes the next press and the event goes on.
+CoopPauseTab::PerformanceWatch g_perf;           // (the strip's update)
+std::atomic<std::uint64_t> g_perf_presses{0};    // B or A pressed (OnPad: a count of presses)
+std::uint64_t g_perf_presses_seen = 0;           // (the strip's update)
+std::atomic<std::uint64_t> g_perf_pad_last{0};   // (OnPad: the buttons at its last read)
+
+void NotePerformancePress(std::uint64_t buttons) {
+    const std::uint64_t down = buttons & ~g_perf_pad_last.exchange(buttons);
+    if ((down & (kPadA | kPadB)) != 0) g_perf_presses.fetch_add(1);
+}
+
+void WatchOpenPerformance(std::uint64_t screen, int state) {
+    const bool on = (state == 1 || state == 2) && Read<std::uint8_t>(screen + CoopPauseTab::kStripPerformance) == 1;
+    if (!on && !g_perf.on) return;   // (most updates: no performance, nothing read)
+    const std::uint64_t manager = Read<std::uint64_t>(CoopRuntime::MainBase() + kMenuManager);
+    const std::uint64_t pouch = manager != 0 ? Read<std::uint64_t>(manager + kPouchObject) : 0;
+    const int step = on && pouch != 0 ? Read<std::int32_t>(pouch + CoopPauseTab::kPouchStep) : -1;
+    const std::uint64_t presses = g_perf_presses.load();
+    const bool pressed = presses != g_perf_presses_seen;
+    g_perf_presses_seen = presses;
+    switch (CoopPauseTab::PerformanceNext(g_perf, on, step, pressed, NowMs())) {
+    case CoopPauseTab::PerformanceAct::kSay:
+        if (!on) {
+            LOG_INFO(Core, "coop: pause tab: the Key Items open performance (an event's menu, #emerald): ended");
+        } else {
+            LOG_INFO(Core, "coop: pause tab: the Key Items open performance (an event's menu, #emerald): step {} of {} "
+                           "(strip reveal {}, Key Items running it {}, world runs {}, event {})",
+                     step, CoopPauseTab::kPerformanceDone,
+                     Read<std::uint8_t>(screen + CoopPauseTab::kStripRevealBegun) != 0 ? "begun" : "not begun",
+                     pouch != 0 && Read<std::uint8_t>(pouch + CoopPauseTab::kPouchReady) == 1 ? "yes" : "no",
+                     CoopPauseWorld::WorldRuns() ? "yes" : "no", EventNow() ? "yes" : "no");
+        }
+        break;
+    case CoopPauseTab::PerformanceAct::kUnstick: {
+        const std::int32_t done = CoopPauseTab::kPerformanceDone;
+        const bool wrote = pouch != 0 && CoopRuntime::Write(pouch + CoopPauseTab::kPouchStep, &done, sizeof done);
+        LOG_INFO(Core, "coop: pause tab: the Key Items open performance (#emerald): step {} unchanged for {} s and B or "
+                       "A pressed: {}",
+                 step, CoopPauseTab::kPerformanceStuckMs / 1000,
+                 wrote ? "set to 6, the game's own end of it (B or A closes the menu now)" : "not written");
+        break;
+    }
+    case CoopPauseTab::PerformanceAct::kNone: break;
+    }
+}
 // Customize Link with Character Select in the game: its screen is the home of Link's look, so on to the Characters tab
 // (row 288: its layouts not in the game: no hop, the chat says why). Not under g_mutex.
 void HopToCharacters() {
@@ -3519,6 +3570,7 @@ void OnScreen(void* ctx, std::uint64_t screen) noexcept {
         }   // (most updates: the HUD's and the other screens', once a frame each)
         if (f.kind == Kind::kStrip) {   // (row 199: any thread may ask whether the menu is up, GameMenuUp)
             g_strip_state = Read<std::uint8_t>(screen + kScreenState);
+            WatchOpenPerformance(screen, g_strip_state.load());   // (fix-emerald-menu-stuck-0141)
             g_strip_seen_ms = NowMs();
             g_strip_seen_present = CoopFresh::Presents();
         }
@@ -3731,6 +3783,7 @@ constexpr CoopMenuNav::StickBits kDpadDirBits{kPadUp, kPadDown, kPadLeft, kPadRi
 
 std::uint64_t OnPad(std::uint64_t buttons, std::int32_t stick[4]) noexcept {
     try {
+        NotePerformancePress(buttons);   // (fix-emerald-menu-stuck-0141: the pad as read, before any of ours)
         std::uint64_t in = buttons;
         if (stick != nullptr) {   // (the left stick as our rows' directions; nn::hid: y up)
             in |= g_stick_dirs.Bits(stick[0], stick[1], kStickDirBits);

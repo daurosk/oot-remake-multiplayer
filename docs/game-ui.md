@@ -655,6 +655,24 @@ keyboard of its own. These layouts of `Common` can frame one (pane names, kind 1
 - `f_802ecf60`: on, it stops `CurrentOut` (`f_802f0fe0`) and plays `CurrentIn` (`f_802eda70(anim, 0, 1.0)`, or
   `f_802f0f00` when instant); off, the reverse; nothing when the animation is already at its end. (checked)
 
+### The Key Items open performance (an event's - menu)
+
+- The Kokiri Emerald's event (`Dm_Kokiri_0130`, flow node `EventOpenPerformanceImportantMenu`) sets the GameData Bool
+  `UI_IsImportantMenuOpenPerformance` (0xbb7b4967) and opens the - menu on Key Items itself (`Sequence/Event.module`,
+  `SeqOneShotSetCurrentMinusMenuCategory`). The strip keeps the flag at `+0x35d` from its opening (`f_80a88a40`),
+  and `!UI_IsOpenChallengeMenuOnce` at `+0x35e` (Threads of Time's own). (checked, main 1.1.1)
+- The performance's step is the menu manager's pouch object (`+0x4e8`) `+0x314`: the stone flies onto the page and
+  step 2 is set once it arrives (`f_8289f820`); at step 3 the strip's slot 96 (`f_83406560`) plays its animation
+  `+0x2f0`, names tab object 0 Key Items (`f_80a8ab50(tab, 6, 1)`, `+0x35f` set) and sets 4 at its last frame; Key
+  Items' screen (`f_833fdaa0`, from step 5) waits its own animation, shows `Pa_ABtn_00` and sets 6. (checked)
+- `SeqQueryIsClosableMinusMenuByBbutton` (`f_8331b980`) on Key Items with the flag set: closable only when that step
+  is 6 (else: when no item detail is open). `ImportantMenu.module` in the performance takes only that query's B or A,
+  and its close goes back to the event (`TransitionCommand=Event`). So a step that never moves keeps the menu up for
+  good: the Discord report on 0.14.0 co-op (fix-emerald-menu-stuck-0141; the strip still read Characters, ???, ???:
+  the reveal at step 3 never ran). Threads of Time's (category 1) is `[manager + 0x4f8] + 0x10 == 0`. (checked)
+- Co-op: "World runs in menus" keeps the game's pause under a menu an event opened (`CoopPauseWorld::EventMenuNow`),
+  and the pause tab logs each step and, after 10 s on one step below 6 with B or A pressed, sets 6 (`PerformanceNext`).
+
 ### The Map page
 
 - An area's map shows only once `IsVisitLocation.<location>` is 1, else "Unavailable right now." (`MapMenu_00`

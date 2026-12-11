@@ -2824,3 +2824,42 @@ TEST_CASE("pause tab: the tree is up only while the pad's last read showed it (L
     CHECK_FALSE(TreeSeenUp(stamp, 1100));
     CHECK(TreeSeenStamp(true, 0) != 0);                    // (a clock at 0 still stamps "shown")
 }
+
+// fix-emerald-menu-stuck-0141: the Key Items open performance an event opens the - menu for closes only at step 6
+// (SeqQueryIsClosableMinusMenuByBbutton). Each change is said once; a step stuck below 6 for kPerformanceStuckMs is set
+// to 6 only when B or A is pressed, at most once per stuck spell.
+TEST_CASE("pause tab: the Key Items open performance: said per step, unstuck only when stuck and pressed (#emerald)") {
+    using CoopPauseTab::PerformanceAct;
+    CoopPauseTab::PerformanceWatch w;
+    CHECK(CoopPauseTab::PerformanceNext(w, false, -1, true, 1000) == PerformanceAct::kNone);   // (no performance)
+    CHECK(CoopPauseTab::PerformanceNext(w, true, 0, false, 1000) == PerformanceAct::kSay);     // it began
+    CHECK(CoopPauseTab::PerformanceNext(w, true, 1, false, 1500) == PerformanceAct::kSay);     // each step said
+    CHECK(CoopPauseTab::PerformanceNext(w, true, 1, false, 1600) == PerformanceAct::kNone);    // once
+    // A press before the step is stuck long enough: nothing (the original game's performance takes a few seconds).
+    CHECK(CoopPauseTab::PerformanceNext(w, true, 1, true, 1500 + CoopPauseTab::kPerformanceStuckMs - 1) ==
+          PerformanceAct::kNone);
+    // Stuck long enough but no press: nothing (the player's B or A asks for it).
+    CHECK(CoopPauseTab::PerformanceNext(w, true, 1, false, 1500 + CoopPauseTab::kPerformanceStuckMs) ==
+          PerformanceAct::kNone);
+    CHECK(CoopPauseTab::PerformanceNext(w, true, 1, true, 1500 + CoopPauseTab::kPerformanceStuckMs) ==
+          PerformanceAct::kUnstick);
+    // Once per stuck spell: the next press right after does nothing.
+    CHECK(CoopPauseTab::PerformanceNext(w, true, 1, true, 1501 + CoopPauseTab::kPerformanceStuckMs) ==
+          PerformanceAct::kNone);
+    // The written 6 is read back: said; at 6 nothing more is done (B or A closes it in the game's own way).
+    CHECK(CoopPauseTab::PerformanceNext(w, true, CoopPauseTab::kPerformanceDone, false, 20000) == PerformanceAct::kSay);
+    CHECK(CoopPauseTab::PerformanceNext(w, true, CoopPauseTab::kPerformanceDone, true, 99000) == PerformanceAct::kNone);
+    // Its end said once, then nothing.
+    CHECK(CoopPauseTab::PerformanceNext(w, false, -1, false, 99100) == PerformanceAct::kSay);
+    CHECK(CoopPauseTab::PerformanceNext(w, false, -1, true, 99200) == PerformanceAct::kNone);
+    // An unreadable step (-1) is never written, however long.
+    CoopPauseTab::PerformanceWatch u;
+    CHECK(CoopPauseTab::PerformanceNext(u, true, -1, false, 0) == PerformanceAct::kSay);
+    CHECK(CoopPauseTab::PerformanceNext(u, true, -1, true, 60000) == PerformanceAct::kNone);
+    // A step that keeps moving is never written.
+    CoopPauseTab::PerformanceWatch g;
+    std::uint64_t t = 0;
+    for (int step = 0; step <= CoopPauseTab::kPerformanceDone; ++step, t += 1500) {
+        CHECK(CoopPauseTab::PerformanceNext(g, true, step, true, t) == PerformanceAct::kSay);
+    }
+}

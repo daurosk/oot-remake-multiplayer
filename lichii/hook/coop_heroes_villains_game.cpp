@@ -302,18 +302,20 @@ private:
         }
         if (asked_ && now - asked_->since_ms > kAskWaitMs) asked_.reset();
         if (asked_) return std::nullopt;
-        const Seen* touching = nullptr;
-        for (const Seen& e : enemies) {
-            const ef::Kind* kind = nullptr;
-            for (const ef::Kind& k : ef::kKinds) {
-                if (k.enemy == e.name) kind = &k;
-            }
-            if (kind != nullptr && e.id && e.life > 0 && hv::Touching(*link, e.at, kind->camera_radius_m)) {
-                touching = &e;
-                break;
-            }
-        }
-        const auto fired = touch_.Step(touching ? std::optional<std::uint64_t>(touching->actor) : std::nullopt, now);
+        // (fix-pr-433-on-top: another touched enemy goes before the one a form just gave back, hv::PickTouched)
+        bool spared_touched = false;
+        const Seen* touching = hv::PickTouched(
+            enemies, touch_.Spared(),
+            [&](const Seen& e) {
+                const ef::Kind* kind = nullptr;
+                for (const ef::Kind& k : ef::kKinds) {
+                    if (k.enemy == e.name) kind = &k;
+                }
+                return kind != nullptr && e.id && e.life > 0 && hv::Touching(*link, e.at, kind->camera_radius_m);
+            },
+            [](const Seen& e) { return e.actor; }, &spared_touched);
+        const auto fired = touch_.Step(touching ? std::optional<std::uint64_t>(touching->actor) : std::nullopt, now,
+                                       spared_touched);
         if (!fired) {
             return std::nullopt;
         }

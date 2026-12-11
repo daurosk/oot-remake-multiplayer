@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdint>
 #include <optional>
+#include <vector>
 
 namespace CoopHeroesVillains {
 
@@ -67,10 +68,33 @@ constexpr bool PlaceEnds(bool new_scene, bool event, bool dungeon, bool new_room
 // gave back stands where the spirit starts, so its touch fired again once the take wait was over and the Villain was
 // in it again unasked. Spare(key) keeps that key from firing until a step without it; Reset (the quiet time after an
 // end or a refusal) keeps the spare.
+// The touched enemy to give TouchHold::Step: the first touched one that is not `spared`, else the spared one (so its
+// hold still sees it touched and keeps the spare). Two enemies under the spirit after a leave: the other one is taken
+// as usual while the spirit still sits on the one given back. `touched`: per candidate, whether it is touched.
+// `spared_touched` (when given): whether the spared one is touched too (TouchHold::Step keeps the spare then).
+template <class T, class Touched, class KeyOf>
+const T* PickTouched(const std::vector<T>& all, std::uint64_t spared, Touched touched, KeyOf key_of,
+                     bool* spared_touched = nullptr) {
+    const T* pick = nullptr;
+    const T* fallback = nullptr;
+    for (const T& e : all) {
+        if (!touched(e)) continue;
+        if (spared != 0 && key_of(e) == spared) {
+            if (!fallback) fallback = &e;
+        } else if (!pick) {
+            pick = &e;
+        }
+    }
+    if (spared_touched) *spared_touched = fallback != nullptr;
+    return pick ? pick : fallback;
+}
+
 class TouchHold {
 public:
-    std::optional<std::uint64_t> Step(std::optional<std::uint64_t> touching, std::uint64_t now_ms) {
-        if (spared_ != 0 && (!touching || *touching != spared_)) {
+    // `spared_touched`: the spared enemy is touched too, though another one was picked (PickTouched): the spare stays.
+    std::optional<std::uint64_t> Step(std::optional<std::uint64_t> touching, std::uint64_t now_ms,
+                                      bool spared_touched = false) {
+        if (spared_ != 0 && !spared_touched && (!touching || *touching != spared_)) {
             spared_ = 0;  // (left it once: it may be taken again)
         }
         if (!touching || *touching == 0 || *touching == spared_) {
@@ -97,6 +121,8 @@ public:
         Reset();
         spared_ = key;
     }
+    // The spared key (0: none). The touch pick prefers any other touched enemy over it (Pick).
+    std::uint64_t Spared() const { return spared_; }
 
 private:
     std::uint64_t spared_ = 0;

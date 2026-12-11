@@ -8471,6 +8471,28 @@ TEST_CASE("approval: a second knock from the same address replaces the first") {
   CHECK(all_to<Welcome>(h, 3).size() == 1);
 }
 
+TEST_CASE("approval: relayed knocks (all at 127.0.0.1) replace each other only with the same player key") {
+  Harness h(approving());
+  h.join(1, "Link", 0x0100007F);
+  const JoinKnock riley = knock(h, 2, "Riley", 2, 1, 0x7F000001u);
+  // Another relayed stranger: both wait.
+  knock(h, 3, "Saria", 3, 1, 0x7F000001u);
+  CHECK_FALSE(was_dropped(h, 2));
+  CHECK(h.session.stats().joins_replaced == 0);
+  // Riley's game restarted through the relay (same key): its old knock is over.
+  h.clear();
+  h.connect(4, 0x7F000001u);
+  h.player_keys[4] = key_of(2);
+  h.receive(4, hello_from("Riley"), kChannelSession);
+  CHECK(all_to<Refused>(h, 2) == std::vector<Refused>{Refused{RefuseReason::not_let_in}});
+  CHECK(was_dropped(h, 2));
+  const auto to_host = all_to<JoinKnock>(h, 1);
+  REQUIRE(to_host.size() == 2);
+  CHECK(to_host[0] == JoinKnock{riley.knock, 0, 0, "Riley"});
+  CHECK(h.session.stats().joins_replaced == 1);
+  CHECK(h.session.stats().joins_held == 3);
+}
+
 // Rows 676/685: a restarted game (no rejoin token) takes its old place by its player key.
 TEST_CASE("a restarted game takes its old place by its player key: same address, quiet 3 s") {
   Harness h;

@@ -622,10 +622,14 @@ std::uint16_t Session::knock_wait_s() const {
 void Session::hold(ConnectionId id, Connection& c, const Hello& hello,
                    const std::optional<PlayerKey>& player_key, std::uint64_t now_us) {
   // One knock waits per address: a new one from there replaces the old (a joiner that restarted while it waited, or
-  // one stranger filling the queue for the whole wait). Players behind one router knock one at a time.
+  // one stranger filling the queue for the whole wait). Players behind one router knock one at a time. Through a
+  // relay every guest is this PC (127.0.0.1, relay_link.hpp): there only the same player key replaces, so relayed
+  // strangers do not push out each other's knocks.
   if (c.address) {
+    const bool relayed = *c.address == 0x7F000001u;
     const auto old = std::find_if(connections_.begin(), connections_.end(), [&](const auto& e) {
-      return e.first != id && e.second.state == State::held && e.second.address == c.address;
+      return e.first != id && e.second.state == State::held && e.second.address == c.address &&
+             (!relayed || (player_key && e.second.player_key == player_key));
     });
     if (old != connections_.end()) {
       Connection& o = old->second;

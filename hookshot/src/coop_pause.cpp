@@ -419,6 +419,9 @@ CoopPauseMenu::Session SessionNow() {
     s.public_game = s.hosting && g_hosted_public;
     s.by_launcher = LauncherLive();
     if (s.state == State::kJoined) s.resync_held = CoopSave::ResyncHeld();   // (row 620: the save's own answer)
+    // fix-host-migration-page-0141: the server's host now (its HOST message), so a migrated host's pages are a host's.
+    // Joined only (a reconnect is joining; its host number 0 for a moment is no host), never a local seat (seats never host).
+    s.host_now = !s.hosting && s.state == State::kJoined && seen.connected && seen.host != 0 && seen.host == seen.self;
     if (s.hosting) {
         s.players = st.players;
         s.code = ShareCode(st, false);   // (shown: never with the join password)
@@ -430,6 +433,7 @@ CoopPauseMenu::Session SessionNow() {
         if (st.state == HOS_COOP_HOSTING) s.password.assign(st.password, strnlen(st.password, sizeof st.password));
         s.asking = Asking();
     } else {
+        if (s.host_now) s.asking = Asking();   // (the server asks the host now about a join: JoinKnock to its host_)
         s.players = static_cast<int>(Players().size());
         s.code = st.state == HOS_COOP_WAIT_HOST ? st.answer : "";
     }

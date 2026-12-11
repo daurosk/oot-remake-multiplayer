@@ -32,6 +32,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <algorithm>
 #include <array>
 #include <deque>
 #include <functional>
@@ -339,9 +340,6 @@ struct Player {
     // kMissingRetryMs, so one refused search (a body made a moment ago) does not mute a held key on that body for good.
     std::map<std::string, std::uint64_t, std::less<>> missing_ms;
     std::uint64_t search_ms = 0;  // when the search call waiting (Step::search) was asked
-    // Row 707 phase 2: the body steps by itself (a native copy with its own footstep param, set by the caller:
-    // HeardCall): Next drops the relayed step names (OwnStep) instead of starting them twice.
-    bool own_steps = false;
     // owner5c U2: the Link effect Player's receiver outcomes, said ungated once per key and outcome (ReportEffect),
     // and the name of its effect user (set by the caller: HeardCall), for those lines.
     std::set<std::string, std::less<>> reported;
@@ -520,8 +518,13 @@ void Finish(Player& player, std::uint64_t result, CoopPuppet::Guest& guest, std:
 bool AlreadyPlaying(std::string_view playing, std::string_view name);
 // Row 707 phase 2: the step names our Link's footstep component emits and the sender relays (host log
 // tributoo-20261211-202024: 'FootStep', 'EquipmentNoise_FootStep'); a body that steps by itself plays its own.
+inline constexpr std::array<std::string_view, 2> kOwnSteps{"FootStep", "EquipmentNoise_FootStep"};
 inline bool OwnStep(std::string_view name) {
-    return name == "FootStep" || name == "EquipmentNoise_FootStep";
+    return std::find(kOwnSteps.begin(), kOwnSteps.end(), name) != kOwnSteps.end();
+}
+// The caller (Director::HeardCall), before Next on a body that steps by itself: its waiting step names go.
+inline void DropOwnSteps(Heard& heard) {
+    for (const auto name : kOwnSteps) heard.Remove(name);
 }
 
 // --- Row 316: her Navi's red (Status_Red) ----------------------------------------------------------------------

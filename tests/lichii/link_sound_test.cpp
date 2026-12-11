@@ -350,13 +350,16 @@ TEST_CASE("link sound: a body that steps by itself gets no relayed step names (r
     p.assets["EquipmentNoise_FootStep"] = 0xf08;
     p.assets["Pl_Voice"] = 0xf10;
     // A native copy with its own footstep param: its player's relayed steps are dropped, their voice still starts.
-    p.own_steps = true;
     p.heard.Push("FootStep", 1000);
     p.heard.Push("EquipmentNoise_FootStep", 1000);
+    DropOwnSteps(p.heard);
+    CHECK(p.heard.Empty());
     CHECK_FALSE(Next(p, b, g, kMain, kActor, kUser, kBlock, 1000, none, "P2", say, false));
     CHECK(p.heard.Empty());
     p.heard.Push("FootStep", 1100);
     p.heard.Push("Pl_Voice", 1100);
+    DropOwnSteps(p.heard);
+    CHECK(p.heard.Size() == 1);
     auto c = Next(p, b, g, kMain, kActor, kUser, kBlock, 1100, none, "P2", say, false);
     REQUIRE(c);
     CHECK(p.name == "Pl_Voice");

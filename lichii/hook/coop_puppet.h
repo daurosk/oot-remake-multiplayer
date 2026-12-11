@@ -2523,7 +2523,7 @@ void SetNativePvpCopies(bool on);
 bool NativePvpCopies();
 // Row 707 phase 2: the pack's native copies have their own footstep param (CoopNativePlayer::PackNativeOwnSteps), so
 // a shown copy steps by itself and Director::HeardCall starts none of its player's relayed step names on it
-// (CoopLinkSound::Player::own_steps). False (the default, --player-footsteps, an older pack): relayed, as before.
+// (CoopLinkSound::DropOwnSteps). False (the default, --player-footsteps, an older pack): relayed, as before.
 // Set once by CoopPuppetConfig::Configure. Any thread.
 void SetNativeOwnSteps(bool on);
 bool NativeOwnSteps();

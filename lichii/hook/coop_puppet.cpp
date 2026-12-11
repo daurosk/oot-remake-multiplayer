@@ -2932,7 +2932,7 @@ std::optional<Call> Director::HeardCall(Slot& slot, const Target& t, Guest& gues
         const std::uint64_t user = CoopPuppetSound::SoundUser(guest, slot.actor);
         // Row 707 phase 2: a shown real Player with the pack's own footstep param steps by itself; its player's
         // relayed steps are not started on it too (one source per step). A puppet or look donor: relayed, as before.
-        slot.link_sound.own_steps = slot.native && NativeOwnSteps();
+        if (slot.native && NativeOwnSteps()) CoopLinkSound::DropOwnSteps(slot.link_sound.heard);
         if (auto c = CoopLinkSound::Next(
                 slot.link_sound, sound_budget_, guest, input_.main_base, slot.actor, user,
                 slot.block, now_ms,

@@ -857,9 +857,6 @@ std::optional<CoopPuppet::Call> Next(Player& player, Budget& budget, CoopPuppet:
     }
     std::optional<Sound> sound;
     while ((sound = player.heard.Pop(now_ms))) {
-        if (player.own_steps && OwnStep(sound->name)) {
-            continue;  // row 707 phase 2: the body's own footstep component plays this step
-        }
         const auto known = player.assets.find(sound->name);
         if (known == player.assets.end() || known->second != 0) {
             break;  // not looked for yet, or found

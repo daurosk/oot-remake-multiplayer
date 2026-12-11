@@ -435,9 +435,11 @@ void Session::admit(ConnectionId id, Connection& c, const Hello& hello,
   // A build that lost its connection finds its old self still in until the
   // silence timeout. It takes that place when the old one is quiet, from the
   // same address, and the new connection showed the old one's rejoin token
-  // (REJOIN_CLAIM); a live player's name, one from another address, or one
-  // without the token stays refused, so nobody can push a player out by name
-  // (two players behind one router share an address).
+  // (REJOIN_CLAIM), or (a restarted game: the token was lost with it) the same
+  // player key as the old one and the old one quiet for rejoin_key_stale_us; a
+  // live player's name, one from another address, or one without the token or
+  // its key stays refused, so nobody can push a player out by name (two
+  // players behind one router share an address, not a key).
   std::uint8_t preferred = 0;
   if (auto holder = holder_of(hello.nickname)) {
     const Connection& old = connections_.at(*holder);
@@ -448,13 +450,18 @@ void Session::admit(ConnectionId id, Connection& c, const Hello& hello,
     const bool quiet = config_.rejoin_stale_us != 0 && c.address && old.address == c.address &&
                        now_us - old.last_heard >= config_.rejoin_stale_us;
     const bool token = c.rejoin_claim && same_proof(*c.rejoin_claim, old.rejoin_token);
-    if (quiet && !token) ++stats_.rejoin_no_token;
-    if (!quiet || !token) {
+    // A copied kit on another PC has the key too, so the address test stays; the same-PC twin (a second game with
+    // the same coop.ini) shares key and address but is never quiet that long, while a restart takes far longer.
+    const bool own_key = quiet && player_key && old.player_key == player_key && config_.rejoin_key_stale_us != 0 &&
+                         now_us - old.last_heard >= config_.rejoin_key_stale_us;
+    if (quiet && !token && !own_key) ++stats_.rejoin_no_token;
+    if (!quiet || (!token && !own_key)) {
       refuse(id, c, RefuseReason::name_taken, now_us);
       return;
     }
     preferred = old.number;
     ++stats_.rejoined;
+    if (!token) ++stats_.rejoined_by_key;
     log("player " + std::to_string(old.number) + " rejoins: " + old.nickname);
     actions_.push_back(DisconnectAction{*holder});
     remove_player(*holder, LeaveReason::timed_out, now_us,
@@ -466,17 +473,24 @@ void Session::admit(ConnectionId id, Connection& c, const Hello& hello,
   }
   // Host approval (docs/protocol.md "Host approval"): the host is asked
   // first. Never for the first player in (it hosts: there is nobody to ask),
-  // a rejoin that showed its token (preferred is set: that player was let in
-  // already), or a player key the host said to remember while no player in
-  // has that key too (a copied kit).
+  // a rejoin that took its old place (preferred is set: that player was let
+  // in already), or a player key the host let in before in this hosting
+  // (allowed_ids_; remembered_ids_ is the same that also survives a kick)
+  // while no player in has that key too (a copied kit).
   if (config_.approve_joins && !approved && preferred == 0 && host_) {
-    if (!player_key || key_in_use(player_key) ||
-        !remembered_ids_.contains(lobby_id(hello.nickname, player_key, std::nullopt, 0))) {
+    const std::string who = player_key ? lobby_id(hello.nickname, player_key, std::nullopt, 0) : std::string();
+    const bool remembered = player_key && remembered_ids_.contains(who);
+    if (!player_key || key_in_use(player_key) || (!remembered && !allowed_ids_.contains(who))) {
       hold(id, c, hello, player_key, now_us);
       return;
     }
-    ++stats_.joins_remembered;
-    log(hello.nickname + " joins without asking the host: the host said to remember this player");
+    if (remembered) {
+      ++stats_.joins_remembered;
+      log(hello.nickname + " joins without asking the host: the host said to remember this player");
+    } else {
+      ++stats_.joins_let_in_before;
+      log(hello.nickname + " joins without asking the host: the host let this player in before");
+    }
   }
   // A game coming back to a restarted server (protocol 10): its old number
   // when free, so the numbers (colours, objects' owners) do not swap with
@@ -607,6 +621,24 @@ std::uint16_t Session::knock_wait_s() const {
 // counted), with its connection already encrypted; the host is asked.
 void Session::hold(ConnectionId id, Connection& c, const Hello& hello,
                    const std::optional<PlayerKey>& player_key, std::uint64_t now_us) {
+  // One knock waits per address: a new one from there replaces the old (a joiner that restarted while it waited, or
+  // one stranger filling the queue for the whole wait). Players behind one router knock one at a time. Through a
+  // relay every guest is this PC (127.0.0.1, relay_link.hpp): there only the same player key replaces, so relayed
+  // strangers do not push out each other's knocks.
+  if (c.address) {
+    const bool relayed = *c.address == 0x7F000001u;
+    const auto old = std::find_if(connections_.begin(), connections_.end(), [&](const auto& e) {
+      return e.first != id && e.second.state == State::held && e.second.address == c.address &&
+             (!relayed || (player_key && e.second.player_key == player_key));
+    });
+    if (old != connections_.end()) {
+      Connection& o = old->second;
+      knock_over(o);
+      ++stats_.joins_replaced;
+      refuse(old->first, o, RefuseReason::not_let_in, now_us,
+             o.pending_hello->nickname + "'s knock was replaced by a new one from the same address");
+    }
+  }
   const auto held = static_cast<std::size_t>(std::count_if(
       connections_.begin(), connections_.end(), [](const auto& e) { return e.second.state == State::held; }));
   if (config_.max_held_joins != 0 && held >= config_.max_held_joins) {
@@ -4306,6 +4338,8 @@ std::optional<LobbyResultCode> Session::apply_lobby(const LobbyAction& a, std::o
   const std::string who = "player " + std::to_string(t.number) + " (" + t.nickname + ")";
   if (a.action == LobbyActionKind::kick || a.action == LobbyActionKind::ban) {
     const bool ban = a.action == LobbyActionKind::ban;
+    // A kicked player is asked about again (a let-in holds for the hosting, not past a kick); "always" stays.
+    allowed_ids_.erase(key);
     if (ban) {
       banned_ids_.insert(key);
       // Without a key (and so by name): the address too, as a last resort.

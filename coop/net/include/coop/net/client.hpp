@@ -147,10 +147,13 @@ struct ClientConfig {
   // first one when it drops; a shorter one keeps doubling it.
   std::uint32_t stable_after_ms = 10000;
   // REFUSED "name taken" is tried again every name_taken_retry_ms for
-  // name_taken_retry_for_ms before the client gives up and reports it: a
-  // build restarted after a crash finds its old self still in, until the
-  // server lets it take that place (1 s of silence from the same address)
-  // or times the old one out (10 s). Either one 0: no retry, the name taken
+  // name_taken_retry_for_ms before the client gives up and reports it, but
+  // only by a client welcomed before or holding a rejoin token: its lost
+  // connection finds its old self still in, until the server lets it take
+  // that place (1 s of silence from the same address) or times the old one
+  // out (10 s). A client never welcomed reports it at once (the holder is
+  // someone else; a restarted game takes its place by its player key, server
+  // rejoin_key_stale_us). Either one 0: no retry, the name taken
   // is reported at once. The interval is at least 100 ms. While it retries,
   // the state is waiting_retry, retrying_name_taken() is true and no refused
   // event is pushed. An attempt that ends another way (timeout, lost

@@ -148,7 +148,9 @@ struct SessionConfig {
   // (protocol::kSameNetworkPassword) is taken from a private address only
   // (is_same_network). Off: everyone needs the join password, as before.
   bool same_network_open = false;
-  std::uint64_t approve_wait_us = 60'000'000;
+  // How long a held joiner waits for the host's answer: 10 min (kMaxKnockWaitSeconds), so a host in a cutscene, the
+  // opening or a load still gets to answer (it was 60 s; design-host-approval-unanswered).
+  std::uint64_t approve_wait_us = 600'000'000;
   std::size_t max_held_joins = 8;
   // Seed gate (docs/seed-gate.md): a joiner is let in only when the randomizer seeds its HELLO names
   // are the host's exactly (coop/protocol/mod_world.hpp join_check); any other is refused with wrong_world and what
@@ -226,6 +228,13 @@ struct SessionConfig {
   // two players behind one address cannot push each other out by name.
   // 0: never take over.
   std::uint64_t rejoin_stale_us = 1'000'000;
+  // A restarted game has lost its rejoin token. It takes its old place without
+  // one when it shows the old player's player key, from the same address, and
+  // the old one has been quiet this long (more than rejoin_stale_us: a second
+  // game on the same PC with the same coop.ini shares key and address, but a
+  // live game is never this quiet, while a restart takes far longer).
+  // 0: only the token takes over.
+  std::uint64_t rejoin_key_stale_us = 3'000'000;
   // Most shared objects (enemies, projectiles) the server keeps track of.
   // Objects past it are not owned by anyone and nothing about them is
   // relayed; each one turned away is counted in object_table_full.
@@ -517,6 +526,8 @@ struct Stats {
   std::uint64_t joins_denied = 0;      // ... the host turned away
   std::uint64_t joins_unanswered = 0;  // ... turned away: no answer in approve_wait_us, or the host left
   std::uint64_t joins_remembered = 0;  // let in without asking: a player key the host said to remember
+  std::uint64_t joins_let_in_before = 0;  // let in without asking: a player key the host let in before in this hosting
+  std::uint64_t joins_replaced = 0;   // held joiners turned away: a new knock came from the same address
   std::uint64_t join_answers_stray = 0;  // JOIN_ALLOW not from the host, or for no open knock
   std::uint64_t chat_muted = 0;      // CHAT from a player the host muted: dropped
   std::uint64_t voice_muted = 0;     // VOICE_FRAME from a player the host muted: dropped
@@ -539,6 +550,8 @@ struct Stats {
   // HELLOs for a quiet player's name from its address refused because the
   // connection showed no rejoin token, or a wrong one.
   std::uint64_t rejoin_no_token = 0;
+  // ... of rejoined: took the place without the token, by the old player's key (rejoin_key_stale_us).
+  std::uint64_t rejoined_by_key = 0;
   // REJOIN_CLAIMs after HELLO (a joined player's, or a second one): dropped.
   std::uint64_t stray_rejoin_claim = 0;
   // JOIN_PROOFs that did not match the join password (each one refused).

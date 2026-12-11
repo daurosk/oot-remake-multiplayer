@@ -506,7 +506,8 @@ void HostService::stop() {
   if (config_.session.approve_joins) {
     say("host approval: asked " + count(stats.joins_held) + ", let in " + count(stats.joins_allowed) +
         ", turned away " + count(stats.joins_denied) + ", no answer " + count(stats.joins_unanswered) +
-        ", in without asking " + count(stats.joins_remembered));
+        ", in without asking " + count(stats.joins_remembered + stats.joins_let_in_before) + ", replaced " +
+        count(stats.joins_replaced));
   }
   // The host's own stop (its Leave; a dedicated server's Ctrl+C): its games are told, so they stop and say "the host
   // ended the session" instead of trying again (defaults-0130). After the totals above (a held joiner dropped here is

@@ -2097,6 +2097,12 @@ void EndForm() noexcept {
     if (s.on.load(std::memory_order_acquire)) {
         s.end_asked.store(true, std::memory_order_release);
         s.toggle.store(true, std::memory_order_release);
+    } else if (s.skip_gate.load(std::memory_order_acquire)) {
+        // fix-pr-430-on-top: a possession's ask (StartFor) that never became a form (refused, or ended first) is
+        // taken back. Left set, it kept the frame running with Enemy forms off (ef::FormRuns) and made the player's
+        // next own form a Villain form at the old take place with no kill gate.
+        s.toggle.store(false, std::memory_order_release);
+        EndPossession(s);
     }
 }
 

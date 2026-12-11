@@ -382,6 +382,7 @@ private:
         }
         if (!t.form_seen && now - t.since_ms > kFormWaitMs) {
             Say("the Villain form did not start in 5 s: " + t.name + " is put back");
+            CoopEnemyFormsGame::EndForm();  // (its start ask taken back: no late form after the put-back)
         } else if (started || !t.form_seen) {
             return std::nullopt;
         } else {

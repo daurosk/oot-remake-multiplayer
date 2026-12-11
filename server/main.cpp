@@ -28,6 +28,7 @@
 #include <sys/stat.h>
 #endif
 
+#include "coop/version.hpp"
 #include "coop/protocol/join_password.hpp"
 #include "coop/protocol/official_mark.hpp"
 #include "coop/protocol/messages.hpp"
@@ -257,6 +258,11 @@ int main(int argc, char** argv) {
   using namespace coop::server;
 
   std::vector<std::string> args(argv + 1, argv + argc);
+  // The co-op version this server was built (or a release kit stamped) with: coop/version.hpp.
+  if (args.size() == 1 && args[0] == "--version") {
+    std::printf("coop_server %s\n", coop::version_text());
+    return 0;
+  }
   std::string error;
   auto line = parse_command_line(args, error);
   if (!line) {

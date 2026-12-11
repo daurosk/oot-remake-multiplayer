@@ -150,19 +150,10 @@ if(COOP_ENEMY_FORMS_BUILT)
   target_compile_definitions(core PUBLIC COOP_ENEMY_FORMS_BUILT=1)
 endif()
 target_link_libraries(core PRIVATE coop coop_net coop_host coop_presence coop_overlay coop_voice)
-# Which co-op commit is built in, for the log ("coop: build ..."). git describe runs on
-# every build (cmake/coop_version.cmake), not once at configure: a cached configure-time
-# string made 0.11.3 say v0.11.2-18-gab129f5b. The header changes only with the string.
-set(_coop_version_dir "${CMAKE_CURRENT_BINARY_DIR}/coop_version")
-add_custom_target(coop_version_emu ALL
-    COMMAND "${CMAKE_COMMAND}" "-DCOOP_GIT_DIR=${LICHII_COOP_DIR}" "-DCOOP_VERSION_PREFIX="
-            "-DCOOP_VERSION_OUT=${_coop_version_dir}/coop_version.h"
-            -P "${LICHII_COOP_DIR}/cmake/coop_version.cmake"
-    BYPRODUCTS "${_coop_version_dir}/coop_version.h"
-    COMMENT "co-op version (git describe)"
-    VERBATIM)
-add_dependencies(core coop_version_emu)
-target_include_directories(core PRIVATE "${_coop_version_dir}")
+# Which co-op version is built in, for the log ("coop: build ..."): coop/version.hpp version_text(), library
+# coop_version (git describe on every build, cmake/coop_version.cmake; a cached configure-time string made 0.11.3
+# say v0.11.2-18-gab129f5b).
+target_link_libraries(core PRIVATE coop_version)
 # GCC and Clang (the Linux build, issue 127): Fritchii's src/CMakeLists.txt makes -Wall,
 # -Wextra, -Wmissing-declarations, -Wshadow and -Wunused errors for everything in core. The
 # hook is built with MSVC on Windows, which never sees them, so here they stay warnings for

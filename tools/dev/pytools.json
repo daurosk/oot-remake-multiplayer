@@ -121,6 +121,7 @@
   {"name": "Content guard tests (test names with ';')", "area": "tests", "run": ["python", "tools/tests/test_check_content.py", "-v"], "cost": 8.9},
   {"name": "Build scope (python-only runs) tests", "area": "tests", "run": ["python", "tools/tests/test_ci_scope.py", "-v"], "xdist": 8, "cost": 83.2},
   {"name": "Code tree hash and local gate helper tests (tools/dev/code_tree.py, dev-speed-4)", "area": "tests", "run": ["python", "tools/dev/tests/test_code_tree.py", "-v"], "cost": 16.0},
+  {"name": "Co-op version slot and version.cpp tests (tools/dev/version_slot.py, dev-speed-11)", "area": "tests", "run": ["python", "tools/dev/tests/test_version_slot.py", "-v"], "cost": 18.5},
   {"name": "One run per code tree (ci_dedup.py) tests", "area": "tests", "run": ["python", "tools/tests/test_ci_dedup.py", "-v"], "cost": 36.5},
   {"name": "Build tiers (FAST dev push, Build full) tests", "area": "tests", "run": ["python", "tools/tests/test_ci_tiers.py", "-v"], "cost": 0.5},
   {"name": "Crash privacy log families (every log family decided) tests", "area": "tests", "run": ["python", "tools/tests/test_log_families.py", "-v"]},

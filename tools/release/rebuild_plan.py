@@ -27,7 +27,7 @@ GAME_FILES = ("hookshot/PIN", "tools/release/kit/hookshot/TOOLS.txt")
 PATCH_DIR = "hookshot/patches/"
 PACK_DIR = "tools/puppet_pack/"
 # Every source folder of the hookshot_coop and coop_server targets (hookshot/CMakeLists.txt:19 _coop_hook = ../lichii/hook,
-# :60 compat + ../server, :107 ../cmake/coop_version.cmake; CMakeLists.txt:81-95 cmake/*.cmake, coop/, server/).
+# :60 compat + ../server, ../coop's coop_version library (cmake/coop_version.cmake); CMakeLists.txt:81-95 cmake/*.cmake, coop/, server/).
 # Not inputs: tests/ (COOP_BUILD_TESTS only), tools/coop_test (configured, never built for the module), hookshot/dropin.
 MODULE_INPUTS = ("hookshot/src/", "hookshot/compat/", "hookshot/CMakeLists.txt", "lichii/hook/", "coop/", "server/",
                  "cmake/", "CMakeLists.txt")

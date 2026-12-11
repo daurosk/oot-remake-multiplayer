@@ -522,6 +522,8 @@ jobs:
         run: python tools/puppet_pack/tests/test_shared_anchors.py -v
       - name: Code tree hash and local gate helper tests (tools/dev/code_tree.py, dev-speed-4)
         run: python tools/dev/tests/test_code_tree.py -v
+      - name: Co-op version slot and version.cpp tests (tools/dev/version_slot.py, dev-speed-11)
+        run: python tools/dev/tests/test_version_slot.py -v
       # The Windows kit's puppet pack tool staged as make_kit_hookshot.ps1 stages it (kit_pack.ps1) and run from that
       # copy alone: a module, data folder or strings file the pack needs and the kit misses fails here (the 0.11.12
       # integrate-01110 kit lacked charsel\data and coopmenu\data). Here, not in the windows job: that one may run on the

@@ -16,7 +16,6 @@
 #include "coop_fresh.h"
 #include "coop/protocol/scene_place.hpp"
 #include "coop_caller_orders.h"
-#include "coop_version.h" // LICHII_COOP_VERSION, written on each build (cmake/coop_version.cmake)
 
 #include <algorithm>
 #include <array>
@@ -199,12 +198,18 @@ constexpr std::string_view kGameVersion = CoopGameBuild::kPrimary.version;
 // The client this game runs the module in, for HELLO's build_id (docs/crossplay.md): the server writes it beside the
 // player's name in its log, so a problem between two clients can be told apart. Nothing is decided by it. The Fritchii
 // emulator (stage 1): "coop fritchii-v5 <version>"; the Hookshot/Longshot module (COOP_HOOKSHOT, whose
-// LICHII_COOP_VERSION starts with "hookshot "): "coop hookshot <version>".
+// version for the log is "hookshot <version>"): "coop hookshot <version>". <version> = coop::version_text() (coop/version.hpp:
+// read at run time from one generated file, so a release kit's tag is re-stamped there with no compile).
 #ifdef COOP_HOOKSHOT
-constexpr const char* kBuildId = "coop " LICHII_COOP_VERSION;
+constexpr std::string_view kVersionName = "hookshot ";
+constexpr std::string_view kBuildIdName = "coop hookshot ";
 #else
-constexpr const char* kBuildId = "coop fritchii-v5 " LICHII_COOP_VERSION;
+constexpr std::string_view kVersionName = "";
+constexpr std::string_view kBuildIdName = "coop fritchii-v5 ";
 #endif
+std::string OwnBuildId() {
+    return std::string(kBuildIdName) + coop::version_text();
+}
 
 // A frame older than this means the game is not running (stopped, paused).
 constexpr auto kFrameStale = std::chrono::seconds(1);
@@ -623,7 +628,7 @@ public:
         coop::net::ClientConfig config;
         config.host = settings_.server;
         config.port = settings_.port;
-        config.hello.build_id = coop::protocol::clamp_build_id(kBuildId);   // (a long version text: cut, never unsendable)
+        config.hello.build_id = coop::protocol::clamp_build_id(OwnBuildId());   // (a long version text: cut, never unsendable)
         config.hello.game_build_id = std::string(kGameBuildId);
         config.hello.game_version = std::string(kGameVersion);
         config.hello.nickname = settings_.name;
@@ -4488,7 +4493,7 @@ void Start() {
     g_started = true;
     const auto v = coop::enet_linked_version();
     LOG_INFO(Core, "coop: loaded (ENet {}.{}.{})", (v >> 16) & 0xff, (v >> 8) & 0xff, v & 0xff);
-    LOG_INFO(Core, "coop: build {}, protocol {}", LICHII_COOP_VERSION, coop::protocol::kProtocolVersion);
+    LOG_INFO(Core, "coop: build {}{}, protocol {}", kVersionName, coop::version_text(), coop::protocol::kProtocolVersion);
 
     // A game mod patches the game where co-op does (CoopSvc::Refusal, issue
     // 136): co-op stays off for this run, and the overlay says why.
@@ -5208,7 +5213,7 @@ void Shutdown() {
 }
 
 std::string OwnRelease() {
-    return coop::protocol::coop_release(kBuildId);
+    return coop::protocol::coop_release(OwnBuildId());
 }
 
 bool Begin(Settings settings) {

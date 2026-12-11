@@ -14,6 +14,8 @@
 # --licenses: the CMake build folder that fetched ENet and fmt (_deps/enet-src, _deps/fmt-src): their
 # licence texts go in data/licenses/.
 # --layout clean|old: default linux-longshot/LAYOUT.txt (old = the Linux bridge, flat as up to 0.14.0).
+# --commit: the co-op commit for VERSION.txt and SOURCE.txt (default: this checkout's HEAD; tools/dev/kit.ps1 runs this
+# script from an export of the candidate, which has no .git).
 # Out: <out>/Squadala-<release>-linux/ and, unless --no-zip, <out>/Squadala-<release>-linux.zip and its checksum, -linux.sha256 (clean) or .zip.sha256 (old) (the
 # names scripts/update.sh looks for). No oot-coop-<release>-linux.zip copy from v0.11.4 on: the update.sh of the kits
 # up to v0.11.2 knows only that name, so it takes v0.11.3 (the last release with it), whose update.sh takes this one. The zip keeps the scripts' executable bit;
@@ -29,7 +31,7 @@
 #                 tools/puppet_pack/, docs/ (SETUP-LINUX.md, KNOWN-ISSUES.md), licenses/
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/../.." && pwd)
-module='' server='' licenses='' release='' builders='' out=$repo/dist zip=1 layout=''
+module='' server='' licenses='' release='' builders='' out=$repo/dist zip=1 layout='' commit=''
 while (($#)); do
     case $1 in
         --module) module=$2; shift ;;
@@ -40,6 +42,7 @@ while (($#)); do
         --out) out=$2; shift ;;
         --no-zip) zip=0 ;;
         --layout) layout=$2; shift ;;
+        --commit) commit=$2; shift ;;
         *) echo "make_kit_linux: unknown option $1" >&2; exit 2 ;;
     esac
     shift
@@ -200,7 +203,13 @@ text "$repo/THIRD_PARTY_NOTICES.md" "$kit/data/licenses/THIRD_PARTY_NOTICES.md"
 cp -- "$enet_licence" "$kit/data/licenses/ENet-MIT.txt"
 cp -- "$fmt_licence" "$kit/data/licenses/fmt-MIT.txt"
 
-commit=$(git -C "$repo" rev-parse HEAD)
+[[ -z $commit || $commit =~ ^[0-9a-f]{40}$ ]] || die "--commit: a full commit sha, not '$commit'"
+branch=export dirty=''
+if [[ -z $commit ]]; then
+    commit=$(git -C "$repo" rev-parse HEAD)
+    branch=$(git -C "$repo" rev-parse --abbrev-ref HEAD)
+    if [[ -n $(git -C "$repo" status --porcelain --untracked-files=no) ]]; then dirty=' with uncommitted changes'; fi
+fi
 ls_commit=$(sed -n 's/^commit=//p' "$pin")
 ls_tag=$(sed -n 's/^tag=//p' "$pin")
 cat >"$kit/data/licenses/SOURCE.txt" <<EOF
@@ -222,7 +231,7 @@ cat >"$kit/VERSION.txt" <<EOF
 kit: $name${release:+ (release $release)}
 kind: longshot-linux
 built: $(date '+%Y-%m-%d %H:%M:%S %z')
-co-op repo: $commit ($(git -C "$repo" rev-parse --abbrev-ref HEAD))$( [[ -n $(git -C "$repo" status --porcelain --untracked-files=no) ]] && echo ' with uncommitted changes')
+co-op repo: $commit ($branch)$dirty
 longshot pin: $ls_commit ($ls_tag)
 hookshot_coop.so: $(sha16 "$module") (sha256, first 16)
 coop_server: $(sha16 "$server") (sha256, first 16)

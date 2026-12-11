@@ -4268,5 +4268,20 @@ class ProfileGameNupTest(unittest.TestCase):
         self.assertIn("pack ", read(os.path.join(self.cs, mt.MARK)).decode())
 
 
+
+class MenusFirstTest(unittest.TestCase):
+    """fix-rc-menu-tabs-0141: a start merge cut at its time limit has merged the menus' layouts and category table."""
+
+    def test_ui_files_first_order_kept(self):
+        files = ["Mals/CNzh.Product.110.sarc.zs", "Mals/USen.Product.110.sarc.zs",
+                 "UI/Layout2Archive/Title.Product.100.Nin_Ounce_NVN2.blarc.zs",
+                 "UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2.blarc.zs",
+                 "Pack/Actor/Player_Child.pack.zs", mt.CATEGORY_FILE]
+        self.assertEqual(mt.menus_first(files), [
+            "UI/Layout2Archive/Title.Product.100.Nin_Ounce_NVN2.blarc.zs",
+            "UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2.blarc.zs", mt.CATEGORY_FILE,
+            "Mals/CNzh.Product.110.sarc.zs", "Mals/USen.Product.110.sarc.zs", "Pack/Actor/Player_Child.pack.zs"])
+
+
 if __name__ == "__main__":
     unittest.main()

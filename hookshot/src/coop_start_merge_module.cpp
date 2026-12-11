@@ -196,7 +196,13 @@ void BeforeMods(const fs::path& game, const fs::path& profile_given) {
         Say("coop: merge: the kit has no Python for " + Utf8(tool) + ": the mods' shared files are not merged again");
         return;
     }
-    std::vector<std::string> args{"-I", "-B", Utf8(tool), "--in-game", "--profile", Utf8(profile)};
+    // (HOS_COOP_MODS_START_MERGE_MS, fix-rc-menu-tabs-0141: 180 s cut the owner's first 0.14.1 starts (the whole merge
+    // again, ~115 s for one game, his two games at once about twice that); a cut merge left the menus unmerged: the
+    // pack's MenuOverlay_00 without Character Select's header (no Map tab) and no Common stamp (the Characters page
+    // held). 600 s now; only a first start after an update takes long, later starts find their stamps.)
+    // (-u: unbuffered, so a merge cut at its time limit still left its lines in the out file for the log; fix-rc-menu-tabs-0141:
+    // the owner's cut merges left it empty)
+    std::vector<std::string> args{"-I", "-B", "-u", Utf8(tool), "--in-game", "--profile", Utf8(profile)};
     for (const fs::path& r : {game, game.parent_path()}) {   // (the game's files, as the kit's start finds them)
         if (Exists(r / "romfs" / "Pack")) {
             args.push_back("--romfs");

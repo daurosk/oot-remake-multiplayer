@@ -972,6 +972,15 @@ def _members(data):
     return out, entries
 
 
+def menus_first(files):
+    """fix-rc-menu-tabs-0141 (owner, 0.14.1 rc: the - menu opened on the Map with no Map tab, and L never reached
+    Characters): the game's start merge (coop_start_merge_module.cpp) is cut at its time limit, and the layout archives
+    and the layout category table came after all seventeen Mals archives, so a cut start left the pack's MenuOverlay_00
+    (no Character Select header: the strip's slot 3, the Map, hidden) and no Common stamp (the Characters page held).
+    The UI files go first, in their own order; the rest keep theirs."""
+    return sorted(files, key=lambda rel: 0 if rel.startswith("UI/") else 1)
+
+
 def merge_members(root, romfs, say=print):
     """The pack's menu archives (build.py --title-rows / --pause-tab: each language's Mals archive, the Title and Common
     layout archives) where another mod ships the same file and wins it (the Character Select mod: Mals/USen, Mals/EUen,
@@ -1000,6 +1009,7 @@ def merge_members(root, romfs, say=print):
     if CATEGORY_FILE not in files and any(os.path.isfile(os.path.join(p, "romfs", *CATEGORY_FILE.split("/")))
                                           for _, p in order):
         files.append(CATEGORY_FILE)
+    files = menus_first(files)
     codec = Codec(romfs)
     failed, fit = 0, {}
     touched = set()

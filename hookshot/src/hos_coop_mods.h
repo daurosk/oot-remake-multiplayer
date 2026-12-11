@@ -238,7 +238,7 @@ static inline int hos_coop_mods_as_built(int on, int built, int patch_files, con
 #define HOS_COOP_MODS_RESTART_ENV "OOT_COOP_RESTART"
 #define HOS_COOP_MODS_START_MERGE_ENV "OOT_COOP_START_MERGE"
 #define HOS_COOP_MODS_START_MERGE_DEFAULT 1      /* (on, row 345: a Restart now after a seed lost the co-op menus) */
-#define HOS_COOP_MODS_START_MERGE_MS 180000UL    /* the merge's time limit: then it is ended and the game starts */
+#define HOS_COOP_MODS_START_MERGE_MS 600000UL    /* the merge's time limit: then it is ended and the game starts */
 #define HOS_COOP_MODS_START_MERGE_OUT "coop-start-merge.txt"   /* beside the game: what the merge said (then logged) */
 #define HOS_COOP_MODS_KIT_UP 5                   /* how many folders above the game's the kit is looked for */
 #ifdef _WIN32

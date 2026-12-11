@@ -117,7 +117,13 @@ public:
     void WantMove(std::uint64_t main, std::uint64_t actor, Vec to) {
         std::lock_guard lock(mutex_);
         main_ = main;
-        move_ = Move{actor, to};
+        move_ = Move{actor, to, false};
+    }
+    // fix-hv-barrier2: the height alone (CoopBoss::MoveLinkHeight), x and z as they are when written.
+    void WantHeight(std::uint64_t main, std::uint64_t actor, float y) {
+        std::lock_guard lock(mutex_);
+        main_ = main;
+        move_ = Move{actor, Vec{0.0f, y, 0.0f}, true};
     }
     // Test only (`face X Z`, row 175): our Link turned to face the world point (x, z), its rotation (actor
     // +0x328, rows of 3; column 2 is the way it faces, as CoopObjects reads it) written as a plain turn about
@@ -145,14 +151,20 @@ public:
             if (!guest.Read(m.actor + kActorState, &state, 4) || state != kActorStatePresent) {
                 LOG_WARNING(Core, "coop: boss: Link's actor is gone; not moved");
             } else {
-                const float place[3] = {m.to.x, m.to.y, m.to.z};
-                if (guest.Write(m.actor + kActorPosition, place, sizeof(place))) {
+                Vec to = m.to;
+                float now[3] = {};
+                const bool read = !m.height_only || guest.Read(m.actor + kActorPosition, now, sizeof(now));
+                if (m.height_only) to = HeightMove(Vec{now[0], now[1], now[2]}, m.to.y);
+                const float place[3] = {to.x, to.y, to.z};
+                if (read && guest.Write(m.actor + kActorPosition, place, sizeof(place))) {
                     CoopPuppet::Call c;
                     c.function = main_ + kSetMatrix;
                     c.x[0] = m.actor;
                     c.x[1] = 0;
-                    LOG_INFO(Core, "coop: boss: moved Link to {:.1f} {:.1f} {:.1f}", m.to.x, m.to.y, m.to.z);
-                    NoteMove(MoveKind::matrix);
+                    if (!m.height_only) {
+                        LOG_INFO(Core, "coop: boss: moved Link to {:.1f} {:.1f} {:.1f}", to.x, to.y, to.z);
+                        NoteMove(MoveKind::matrix);
+                    }
                     return c;
                 }
             }
@@ -210,6 +222,7 @@ private:
     struct Move {
         std::uint64_t actor = 0;
         Vec to;
+        bool height_only = false;  // to.y alone (WantHeight)
     };
     struct Face {
         std::uint64_t actor = 0;
@@ -308,6 +321,15 @@ struct Glue {
             return false;
         }
         mover.WantMove(main, *actor, to);
+        return true;
+    }
+
+    bool AskHeight(Core::System& system, std::uint64_t main, float y) {
+        CoopHook::EmulatorMemory memory(system.ApplicationMemory(), main);
+        coop::host::PlayerReader reader(memory);
+        const auto actor = reader.find_player_actor();
+        if (!actor) return false;
+        mover.WantHeight(main, *actor, y);
         return true;
     }
 
@@ -765,6 +787,10 @@ bool AskSceneChange(Core::System& system, std::uint64_t main_base, std::string_v
 
 bool MoveLink(Core::System& system, std::uint64_t main_base, const Vec& to) {
     return main_base != 0 && TheGlue().on && TheGlue().AskMove(system, main_base, to);
+}
+
+bool MoveLinkHeight(Core::System& system, std::uint64_t main_base, float y) {
+    return main_base != 0 && TheGlue().on && TheGlue().AskHeight(system, main_base, y);
 }
 
 bool FaceLink(Core::System& system, std::uint64_t main_base, float x, float z) {

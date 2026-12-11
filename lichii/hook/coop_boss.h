@@ -407,6 +407,14 @@ bool AskSceneChange(Core::System& system, std::uint64_t main_base, std::string_v
                     std::string_view start);
 // - our Link moved to `to` in this scene, the boss pull's free-play move.
 bool MoveLink(Core::System& system, std::uint64_t main_base, const Vec& to);
+// - our Link's height alone set to `y` (the Heroes vs Villains spirit's held height): x and z are read when the move
+//   is written (HeightMove), so a move asked a frame before never takes back the way he flew since (fix-hv-barrier2).
+//   Not logged: the spirit asks it every frame its height is off.
+bool MoveLinkHeight(Core::System& system, std::uint64_t main_base, float y);
+// The place a height move writes: `now` (our Link's place as the move is written) at height `y`.
+inline Vec HeightMove(const Vec& now, float y) {
+    return Vec{now.x, y, now.z};
+}
 // - test only (`face X Z`): our Link turned on the spot to face the world point (x, z).
 bool FaceLink(Core::System& system, std::uint64_t main_base, float x, float z);
 

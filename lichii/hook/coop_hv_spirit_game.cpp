@@ -326,14 +326,9 @@ struct Game {
     std::uint64_t height_ms = 0;  // the last height step (0: none yet)
     bool rising = false;          // X or B held (said once a press, with the height reached)
     // fix-hv-barrier (lane NEXT2-110: the spirit held at every height by something unseen): the stick or X/B asks to
-    // move and our Link has not moved for kStuckMs: said once with what the lane needs, until he moves again.
-    std::optional<proto::Vec3> still_at;
-    std::uint64_t still_since_ms = 0;
-    bool stuck_said = false;
+    // move and our Link makes little of that way (sp::Stuck): said once with what the lane needs.
+    sp::Stuck stuck;
 };
-
-constexpr std::uint64_t kStuckMs = 1500;
-constexpr float kStuckNearM = 0.1f;
 
 Game& TheGame() {
     static Game g;
@@ -482,7 +477,8 @@ void Frame(Core::System& system, std::uint64_t main_base, const std::optional<st
         g.height_ms = now;
         const auto y = g.height.Step(*position, asks.up, asks.down, dt);
         if (y && !moved) {
-            CoopBoss::MoveLink(system, main_base, CoopBoss::Vec{(*position)[0], *y, (*position)[2]});
+            // (fix-hv-barrier2: the height alone; x and z stay where the stick has taken him by then)
+            CoopBoss::MoveLinkHeight(system, main_base, *y);
         }
         const bool rising = asks.up != asks.down;
         if (rising != g.rising) {
@@ -496,29 +492,21 @@ void Frame(Core::System& system, std::uint64_t main_base, const std::optional<st
         g.rising = false;
     }
 
-    // Held where we are while asking to move (fix-hv-barrier): one line, with what holds the spirit there.
-    const bool asking = asks.up != asks.down || velocity[0] != 0.0f || velocity[2] != 0.0f;
-    if (active && asking && position) {
-        const auto& p = *position;
-        const bool same = g.still_at && std::abs(p[0] - (*g.still_at)[0]) < kStuckNearM &&
-                          std::abs(p[1] - (*g.still_at)[1]) < kStuckNearM &&
-                          std::abs(p[2] - (*g.still_at)[2]) < kStuckNearM;
-        if (!same) {
-            g.still_at = p;
-            g.still_since_ms = now;
-            g.stuck_said = false;
-        } else if (!g.stuck_said && now - g.still_since_ms >= kStuckMs) {
-            g.stuck_said = true;
-            Say(fmt::format("stuck at ({:.2f}, {:.2f}, {:.2f}) for {} ms: stick asks ({:.1f}, {:.1f}) m/s, {}, free {}, "
+    // Held while asking to move (fix-hv-barrier, fix-hv-barrier2): one line, with what holds the spirit there.
+    const proto::Vec3 asked{velocity[0], asks.up == asks.down ? 0.0f : asks.up ? sp::kRiseMps : -sp::kRiseMps,
+                            velocity[2]};
+    if (active && position) {
+        if (const auto held_ms = g.stuck.Step(now, *position, asked)) {
+            const auto& p = *position;
+            Say(fmt::format("stuck at ({:.2f}, {:.2f}, {:.2f}) for {} ms: asks ({:.1f}, {:.1f}, {:.1f}) m/s, {}, free {}, "
                             "hop under way {}, teleport under way {}, held height {}",
-                            p[0], p[1], p[2], now - g.still_since_ms, velocity[0], velocity[2],
+                            p[0], p[1], p[2], *held_ms, asked[0], asked[1], asked[2],
                             asks.up ? "X held" : asks.down ? "B held" : "no X/B", free ? "yes" : "no",
                             g.hop_asked ? "yes" : "no", CoopTeleport::Underway() ? "yes" : "no",
                             g.height.Held() ? fmt::format("{:.2f}", *g.height.Held()) : std::string("none")));
         }
     } else {
-        g.still_at.reset();
-        g.stuck_said = false;
+        g.stuck.Reset();
     }
 
     // The fairy: ours for the others (PLAYER_FORM) and on our own game.

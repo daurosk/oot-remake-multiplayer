@@ -133,4 +133,27 @@ std::optional<CoopDbno::Vec3> PassDoor(const Door& door, const CoopDbno::Vec3& a
 // roll (no prompt), so a spirit uses no key and breaks nothing.
 bool AReachesGame(std::uint32_t do_action);
 
+// fix-hv-barrier2 (lane NEXT2-114: held at the z -85 wall with no "stuck at" line). Held is judged by the way made along
+// the ask, not by standing still: pushed into a wall, our Link slides along it (x -3 to 4 there), so his place never
+// stayed within 0.1 m and the old test never said anything. A window of kStuckMs that made less than kStuckShare of
+// the asked way is said once, until a window makes its way again or the ask turns.
+inline constexpr std::uint64_t kStuckMs = 1500;
+inline constexpr float kStuckShare = 0.25f;
+inline constexpr float kStuckTurn = 0.9f;  // the ask's way changed more than this (cosine): a new window
+class Stuck {
+public:
+    // Each frame while a spirit: our Link's place and the speed asked (m/s: the stick along the ground, X or B as y).
+    // The window's length in ms, the first time a window is held; nothing otherwise.
+    std::optional<std::uint64_t> Step(std::uint64_t now_ms, const CoopDbno::Vec3& at, const CoopDbno::Vec3& asked);
+    // No ask, not a spirit: the next ask starts a new window.
+    void Reset() { from_.reset(), said_ = false; }
+
+private:
+    std::optional<CoopDbno::Vec3> from_;
+    CoopDbno::Vec3 way_{};  // the ask's way, length 1
+    float speed_ = 0.0f;
+    std::uint64_t since_ms_ = 0;
+    bool said_ = false;
+};
+
 }  // namespace CoopHvSpirit

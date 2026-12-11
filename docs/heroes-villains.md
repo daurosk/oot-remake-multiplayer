@@ -179,7 +179,11 @@ feeds them is MVP step 3.
    the speed's: Link's own walk sets his speed again every frame, so a speed's y never moved him (lane run, X and B
    held: the height stayed). X and B move his place up or down at 4 m/s through the game's setter (the door pass's
    move), and the height reached is held while a spirit (put back when the walk drops him, taken again after a hop,
-   a door or a load) **[game]**. Gravity is the game's again in an enemy, on a ladder or crawl, and as a Hero.
+   a door or a load) **[game]**. The held height's move sets the height alone: x and z are read as the move is
+   written, so it never takes back the way the stick flew him (fix-hv-barrier2: it wrote the x and z of the frame it
+   was asked in, every frame, and the spirit crept at about 1 m/s). Asking to move (stick, X or B) while making less
+   than a quarter of that way for 1.5 s logs one "hv spirit: stuck at" line, sliding along a wall included.
+   Gravity is the game's again in an enemy, on a ladder or crawl, and as a Hero.
 4. **Falls cost nothing**: flying into a void, lava or deep water never takes life from a spirit (its life is put
    back) or a Villain life (the server counts only beaten enemies), and it goes back to a Hero **[game, U11]**.
 5. **Through doors, not walls**: a fairy that flies into any door (plain, locked, barred, a shutter, a cleared-room

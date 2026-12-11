@@ -223,4 +223,35 @@ bool AReachesGame(std::uint32_t do_action) {
     return do_action == action::kCrawl || do_action == action::kClimb;
 }
 
+std::optional<std::uint64_t> Stuck::Step(std::uint64_t now_ms, const CoopDbno::Vec3& at, const CoopDbno::Vec3& asked) {
+    const float speed = std::sqrt(asked[0] * asked[0] + asked[1] * asked[1] + asked[2] * asked[2]);
+    if (speed < 0.01f) {
+        Reset();
+        return std::nullopt;
+    }
+    const CoopDbno::Vec3 way{asked[0] / speed, asked[1] / speed, asked[2] / speed};
+    if (!from_ || way[0] * way_[0] + way[1] * way_[1] + way[2] * way_[2] < kStuckTurn) {
+        if (from_) said_ = false;  // (another way: a new question)
+        from_ = at;
+        way_ = way;
+        speed_ = speed;
+        since_ms_ = now_ms;
+        return std::nullopt;
+    }
+    const std::uint64_t held = now_ms - std::min(now_ms, since_ms_);
+    if (held < kStuckMs) return std::nullopt;
+    const float made = (at[0] - (*from_)[0]) * way_[0] + (at[1] - (*from_)[1]) * way_[1] + (at[2] - (*from_)[2]) * way_[2];
+    const bool stuck = made < kStuckShare * speed_ * static_cast<float>(held) / 1000.0f;
+    from_ = at;
+    speed_ = speed;
+    since_ms_ = now_ms;
+    if (!stuck) {
+        said_ = false;
+        return std::nullopt;
+    }
+    if (said_) return std::nullopt;
+    said_ = true;
+    return held;
+}
+
 }  // namespace CoopHvSpirit

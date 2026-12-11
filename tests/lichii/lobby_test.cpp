@@ -135,10 +135,10 @@ TEST_CASE("lobby: /allow and /deny are parsed, with or without a name, and alway
 TEST_CASE("lobby: the players who ask to join are kept until answered or over, with a line each") {
     Knocks k;
     CHECK_FALSE(k.Find(""));
-    CHECK(k.Take(JoinKnock{7, 60, 0, "Riley"}) == "Riley wants to join: /allow or /deny (60 s)");
+    CHECK(k.Take(JoinKnock{7, 60, 0, "Riley"}) == "Riley wants to join: /allow or /deny");
     // A second one: the commands name the player.
     CHECK(k.Take(JoinKnock{8, 60, coop::protocol::join_knock::known, "Big Goron"}) ==
-          "Big Goron wants to join (you let this player in before): /allow Big Goron or /deny Big Goron (60 s)");
+          "Big Goron wants to join (you let this player in before): /allow Big Goron or /deny Big Goron");
     REQUIRE(k.open().size() == 2);
     CHECK(k.Find("")->knock == 7);           // the oldest
     CHECK(k.Find("big goron")->knock == 8);  // any case
@@ -167,7 +167,7 @@ TEST_CASE("lobby: the host's answer and its lines") {
     CHECK(AnswerLine("Riley", false, true) == "you turned Riley away; they are kept out until you stop hosting");
     CHECK(NoKnockLine("allow", "") == "allow: nobody is asking to join");
     CHECK(NoKnockLine("deny", "Saria") == "deny: nobody called Saria is asking to join");
-    CHECK(WaitingLine(60) == "the host is asked to let you in: waiting up to 60 s");
+    CHECK(WaitingLine() == "the host is asked to let you in: waiting for their answer (the Lobby tab shows how long)");
 }
 
 TEST_CASE("lobby: who hosts, in the chat and on the title") {

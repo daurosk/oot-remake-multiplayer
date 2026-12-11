@@ -867,6 +867,12 @@ std::vector<Menu::Line> Menu::Lines() const {
         // (every row says where it stands in its value cell, and the arrow after it says it opens a page: the cell is
         // never left empty, owner photo 2026-11-19)
         // (design-menu-ux 3.1: five rows that keep their place; only rows 1 and 2 change with a game)
+        // design-host-approval-unanswered P2: on the title (no - menu there) a player asking to join this host comes
+        // first, the answer itself as the title's Host page's row (the five rows below keep their order)
+        if (title_ && session_.state == State::kHosting && !session_.asking.empty()) {
+            const std::string& who = session_.asking.front();
+            out.push_back({NamedAction("Let in ", who, "", ""), Act::kLetIn, CoopI18n::TrAround("", who, " asks to join your game."), true});
+        }
         if (InSession()) {
             out.push_back({PageRow("Your game", session_.hosting ? (session_.state == State::kHosting ? "Hosting" : "Starting...")
                                                 : host_now                         ? "Hosting"

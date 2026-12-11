@@ -114,11 +114,19 @@ Lobby Read(int max_players) {
         } else if (since == 0) {
             since_ms.store(since = now);
         }
+        // (design-host-approval-unanswered P2: the held join's clock, from the first look at it held)
+        static std::atomic<std::uint64_t> held_ms{0};
+        std::uint64_t held_since = held_ms.load();
+        if (!seen.held) {
+            held_ms.store(0);
+        } else if (held_since == 0) {
+            held_ms.store(held_since = now);
+        }
         if (!seen.refused.empty()) {
             l.waiting = CoopTitleMenu::RefusedLine(seen.refused);   // the full reason: the chat and the log
         } else if (starting) {
             st.answer[sizeof st.answer - 1] = '\0';
-            const Waiting w = WaitingText(st.state, st.answer, seen.held, now - since);
+            const Waiting w = WaitingText(st.state, st.answer, seen.held, now - (seen.held ? held_since : since));
             l.waiting = w.line;
             l.waiting_next = w.next;
         }

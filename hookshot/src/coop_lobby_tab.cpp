@@ -915,9 +915,11 @@ Waiting WaitingText(int state, const std::string& answer, bool held, std::uint64
     constexpr int kIdle = 0, kJoining = 3, kWaitHost = 4, kConnected = 5, kFailed = 6;   // (1 starting, 2 hosting)
     Waiting w;
     if (state == kIdle || state == kFailed) return w;
-    if (held) {
-        w.line = "The host has to let you in.";
-        w.next = "They answer with /allow in their chat. This page joins by itself once they do.";
+    if (held) {   // (design-host-approval-unanswered P2: a clock; the host may be in a cutscene, the wait is 10 min)
+        const std::uint64_t s = waited_ms / 1000;
+        const std::string sec = std::to_string(s % 60);
+        w.line = "The host has not answered yet (" + std::to_string(s / 60) + ":" + (sec.size() < 2 ? "0" : "") + sec + ").";
+        w.next = "They may be in a cutscene. Message them, or keep this page open: you get in when they answer.";
         return w;
     }
     const bool joining = state == kJoining || state == kWaitHost || state == kConnected;
@@ -935,6 +937,15 @@ Waiting WaitingText(int state, const std::string& answer, bool held, std::uint64
     }
     w.line = state == kConnected ? "Joining the host's game..." : "Looking for the host's game...";
     return w;
+}
+
+std::string KnockBanner(const std::vector<std::string>& asking, bool short_form) {
+    if (asking.empty()) return {};
+    const std::string who = asking.size() == 1
+                                ? asking.front()
+                                : asking.front() + " and " + std::to_string(asking.size() - 1) + " more";
+    const char* verb = asking.size() == 1 ? " asks to join" : " ask to join";
+    return who + verb + (short_form ? "." : ". Open the menu (-) to answer.");
 }
 
 }  // namespace CoopLobbyTab

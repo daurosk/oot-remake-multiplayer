@@ -2528,20 +2528,45 @@ static CoopDraw::Scene BuildScene() {
                                                            std::chrono::steady_clock::now().time_since_epoch())
                                                            .count());
         CoopEnemyFormsGame::StripCanShow(true);   // (row 342: the form strip is shown on this banner)
+        // design-host-approval-unanswered P2: a knock (a player asks to join this host: only the host's game has open
+        // knocks, CoopLobby::Asking; Solo and guests none) is held on the banner until it is answered or over, under down
+        // but not out and over the forms strip (CoopNativeUi::PickHeld), let go a few seconds each half minute so chat
+        // that waited still shows (KnockHoldOn).
+        static std::uint64_t knock_since = 0;
+        static std::string knock_said;
+        const std::vector<std::string> asking = CoopLobby::Asking();
+        if (asking.empty()) knock_since = 0;
+        else if (knock_since == 0) knock_since = now_ms;
+        const bool knock = !asking.empty() && CoopNativeUi::KnockHoldOn(knock_since, now_ms);
         // (row 342: each kind by the game's own name in its language; a line too wide drops the strip's neighbours)
-        if (const auto strip = CoopEnemyFormsGame::StripLine(
-                +[](std::string_view w) { return CoopI18n::Tr(w); }, CoopI18n::GameLanguage(),
-                +[](std::string_view l) { return CoopNativeUi::Width(l) <= CoopNativeUi::kBannerWidth; })) {
-            CoopNativeUi::HoldBanner(*strip);
-        } else if (s.dbno && hold.Want(*s.dbno, now_ms)) {
+        const auto strip = CoopEnemyFormsGame::StripLine(
+            +[](std::string_view w) { return CoopI18n::Tr(w); }, CoopI18n::GameLanguage(),
+            +[](std::string_view l) { return CoopNativeUi::Width(l) <= CoopNativeUi::kBannerWidth; });
+        const bool dbno_wants = s.dbno && hold.Want(*s.dbno, now_ms);
+        switch (CoopNativeUi::PickHeld(dbno_wants, knock, strip.has_value())) {
+        case CoopNativeUi::HeldSource::kDbno:
             CoopNativeUi::HoldBanner(
                 pace.Text(*s.dbno, CoopDbnoDraw::BannerLine(*s.dbno, CoopNativeUi::kBannerWidth), now_ms));
             if (pace.CaptionChanged()) {   // (which line the banner holds: the open / close lines do not say)
                 LOG_INFO(Core, "coop: dbno: banner line: {}", CoopDbnoDraw::Caption(*s.dbno));
             }
-        } else if (CoopNativeUi::HeldBanner()) {
-            CoopNativeUi::EndBanner();
+            break;
+        case CoopNativeUi::HeldSource::kKnock: {
+            std::string line = CoopLobbyTab::KnockBanner(asking);
+            if (CoopNativeUi::Width(line) > CoopNativeUi::kBannerWidth) line = CoopLobbyTab::KnockBanner(asking, true);
+            CoopNativeUi::HoldBanner(line);
+            if (line != knock_said) {
+                knock_said = line;
+                LOG_INFO(Core, "coop: lobby: banner holds the knock: {} asking", asking.size());
+            }
+            break;
         }
+        case CoopNativeUi::HeldSource::kStrip: CoopNativeUi::HoldBanner(*strip); break;
+        case CoopNativeUi::HeldSource::kNone:
+            if (CoopNativeUi::HeldBanner()) CoopNativeUi::EndBanner();
+            break;
+        }
+        if (!knock) knock_said.clear();
         if (!s.dbno) {
             hold.Reset();
             pace.Reset();

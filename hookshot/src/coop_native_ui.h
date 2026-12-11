@@ -368,6 +368,19 @@ private:
 void HoldBanner(std::string_view text);   // held, or its text changed
 void EndBanner();                         // let go: the banner closes, chat goes on
 std::optional<std::string> HeldBanner();  // the held text, if any
+// design-host-approval-unanswered P2: which line holds the banner this frame. Down but not out first (when its
+// BannerHold wants it), then a knock (a player asks to join this host), then the enemy-forms strip; none: let go.
+enum class HeldSource { kNone, kDbno, kKnock, kStrip };
+constexpr HeldSource PickHeld(bool dbno_wants, bool knock, bool strip) {
+    return dbno_wants ? HeldSource::kDbno : knock ? HeldSource::kKnock : strip ? HeldSource::kStrip : HeldSource::kNone;
+}
+// A knock waits up to 10 min (the server's approve_wait_us): its line is held kKnockHoldMs, then the banner is let go
+// kKnockFreeMs so chat and notices that waited (dropped after 20 s, kStaleMs) still show; then held again. `since_ms`:
+// when the knock line was first wanted.
+inline constexpr std::uint64_t kKnockHoldMs = 24000, kKnockFreeMs = 6000;
+constexpr bool KnockHoldOn(std::uint64_t since_ms, std::uint64_t now_ms) {
+    return now_ms < since_ms || (now_ms - since_ms) % (kKnockHoldMs + kKnockFreeMs) < kKnockHoldMs;
+}
 
 // typing-blink-0121: what our banner did, for the play-test bridge's state ("banner") and the log. The game's open
 // (slot 5) with mode 2 plays the banner's "open" animation from its start EVEN WHEN IT IS UP ALREADY (its update

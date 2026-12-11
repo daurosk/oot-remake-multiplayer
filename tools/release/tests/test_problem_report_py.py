@@ -477,6 +477,35 @@ class Kit(unittest.TestCase):
         self.assertIn("2x ", rep[2].split("coop: seen: p2 hidden")[0].splitlines()[-1] + "2x ")
         self.assertEqual(rep[1], 2)
 
+    def test_context_pair_routine_filter13(self):
+        ctx = "[hos sead::MainThread] warning: coop: the game was not started with Start Squadala (the kit's start file): the title and the chat say so"
+        pair = "[hos host] coop: puppet: P2: request 0x1a in handle slot 0x3 timed out before it gave an actor (90 game frames): watched, kept or deleted if it still lands"
+        abandon = "[hos host] coop: puppet: P2: its create timed out (300 game frames): abandoned"
+        save = "[hos host] warning: coop: save: player 2 asked for our save again within 10 s: ignored"
+        near = "[hos host] warning: coop: save: player 2 asked for our save again: could not answer"
+        self.assertFalse(pr.is_problem(ctx))
+        self.assertFalse(pr.is_problem(pair))
+        self.assertFalse(pr.is_problem(save))
+        self.assertTrue(pr.is_problem(near))
+        self.assertTrue(pr.is_problem(abandon))
+        self.assertEqual(pr.line_kind(ctx), "context")
+        self.assertEqual(pr.line_kind(pair), "pair")
+        def report(n, lines):
+            log = self.log("longshot_log.f13%s.txt" % n, str(n) * 32, lines)
+            return pr.new_report([log], pr.read_report_state(self.root / ("none%s.json" % n)), self.kit.logs, "", USER, PC)
+        self.assertIsNone(report(1, [ctx, ctx, ctx]))                 # the context alone: no report
+        self.assertIsNone(report(2, [pair, save]))                    # a pair line alone and the save ask: routine
+        rep = report(3, [ctx, ctx, near])                             # beside a problem: in the text, not counted
+        self.assertEqual(rep[1], 1)
+        self.assertIn("2x ", rep[2])
+        self.assertIn("Start Squadala", rep[2])
+        rep = report(4, [pair, abandon])                              # beside its abandon line: a problem
+        self.assertEqual(rep[1], 2)
+        self.assertIn("timed out before it gave an actor", rep[2])
+        rep = report(5, [pair, near])                                 # beside another problem: dropped
+        self.assertEqual(rep[1], 1)
+        self.assertNotIn("timed out before it gave an actor", rep[2])
+
     def test_older_sessions_not_read_filter10(self):
         old = self.log("longshot_log.8.txt", "8" * 32, ["[hos host] coop: net: CRASH: exception 0xc0000005 at longshot.exe+0xf9f3dae"])
         new = self.log("longshot_log.9.txt", "9" * 32, ["[hos host] coop: flags: could not apply a flag of this kit"])

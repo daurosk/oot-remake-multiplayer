@@ -316,6 +316,14 @@ foreach ($c in @(
     @{ l = '[hos host] warning: coop: server refused: the version differs'; r = $false }
 )) { Check ((Test-ProblemLine $c.l) -eq (-not $c.r)) "filter-14 routine=$($c.r): $($c.l)" }
 
+# filter-15 (0142): the own-saves line is quiet; the near lines still count
+foreach ($c in @(
+    @{ l = '[hos host] coop: save: the host''s save not written: this game uses its own saves (C:/x/save.bin)'; r = $true }
+    @{ l = '[hos host] warning: coop: save: the host''s save not written: the file is locked (C:/x/save.bin)'; r = $false }
+    @{ l = '[hos host] warning: coop: puppet: P2: create refused (most often the game does not know Octorok: no row); trying again each second'; r = $false }
+    @{ l = '[hos host] coop: net: lost the link, no packets from the server for 3000 ms'; r = $false }
+)) { Check ((Test-ProblemLine $c.l) -eq (-not $c.r)) "filter-15 routine=$($c.r): $($c.l)" }
+
 # filter-10: a session last written before the kit's install time is an earlier kit's game: not read, known from now on
 $oldLog = New-Log 'older_log.txt' 'aaaa0000aaaa0000aaaa0000aaaa0000' @('[hos host] coop: net: CRASH: exception 0xc0000005 at longshot.exe+0xf9f3dae')
 $newLog = New-Log 'newer_log.txt' 'bbbb0000bbbb0000bbbb0000bbbb0000' @('[hos host] coop: flags: could not apply a flag of this kit')

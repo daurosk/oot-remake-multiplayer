@@ -2336,8 +2336,14 @@ void Sync::ChaseStep(Object& o, std::uint64_t now_us) {
 bool Sync::EventPartner(std::uint64_t address, std::uint64_t now_us) const {
     const auto it = objects_.find(address);
     // Row 138(8): an actor our Link is in the area of (sensor_until) waits the same way.
+    // Row 711: so does a townsperson our Link stands at (talk_until).
     return it != objects_.end() && (it->second.event_until > now_us || it->second.sensor_until > now_us ||
-                                    OwnerEventKeeps(it->second, now_us));
+                                    it->second.talk_until > now_us || OwnerEventKeeps(it->second, now_us));
+}
+
+bool Sync::TalkClaim(std::uint64_t address, std::uint64_t now_us) const {
+    const auto it = objects_.find(address);
+    return it != objects_.end() && it->second.talk_until > now_us;
 }
 
 bool Sync::OwnerEventHolds(std::uint64_t address, std::uint64_t now_us) const {
@@ -4329,6 +4335,30 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
             !o.fish) {
             o.sensor_until = now_us + kSensorKeepUs;
             o.chase_until = std::max(o.chase_until, o.sensor_until);
+        }
+        // Row 711 (Sync::kTalkClaimM): a townsperson our Link stands at is claimed so our own AI runs it.
+        // Not one its owner carries (owner_lifts: its Lifted stays on our copy, as the carry claim's).
+        if (o.npc && !o.guard && !o.reacts && !o.fish && !IsBossOrPart(o.name) && player_ && !owner_lifts &&
+            now_seen.contains(address) && o.owner_event_until <= now_us) {
+            const float d = Distance(o.position, *player_);
+            if (d <= kTalkClaimM) {
+                const auto owner = owners_.find(o.id);
+                const std::uint8_t by = owner == owners_.end() ? 0 : owner->second.player;
+                if (o.talk_until <= now_us && by != 0 && by != self) {
+                    TalkNote note;
+                    note.address = address;
+                    note.name = o.name;
+                    note.owner = by;
+                    note.metres = d;
+                    note.own = o.animation ? o.animation->name : std::string();
+                    if (!o.received.empty() && o.received.back().animation) {
+                        note.shown = o.received.back().animation->name;
+                    }
+                    if (talk_notes_.size() < 32) talk_notes_.push_back(std::move(note));
+                }
+                o.talk_until = now_us + kTalkKeepUs;
+                o.chase_until = std::max(o.chase_until, o.talk_until);
+            }
         }
         if (o.chase_until > now_us && !o.fish) {
             flags |= proto::object_presence::targeting;

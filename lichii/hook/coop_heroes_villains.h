@@ -63,10 +63,17 @@ constexpr bool PlaceEnds(bool new_scene, bool event, bool dungeon, bool new_room
 // The touch hold: the same enemy (its key: the actor, or the object id's hash) touched every step for kTouchHoldMs.
 // Step answers the key once when the hold is done; a step touching another enemy or none starts again. After a take
 // the same key never fires again until a step without it.
+// fix-spirit-flight (lane NEXT2-126: after a leave the spirit sat on the ground, "flight off"): the enemy a form just
+// gave back stands where the spirit starts, so its touch fired again once the take wait was over and the Villain was
+// in it again unasked. Spare(key) keeps that key from firing until a step without it; Reset (the quiet time after an
+// end or a refusal) keeps the spare.
 class TouchHold {
 public:
     std::optional<std::uint64_t> Step(std::optional<std::uint64_t> touching, std::uint64_t now_ms) {
-        if (!touching || *touching == 0) {
+        if (spared_ != 0 && (!touching || *touching != spared_)) {
+            spared_ = 0;  // (left it once: it may be taken again)
+        }
+        if (!touching || *touching == 0 || *touching == spared_) {
             key_ = 0;
             fired_ = false;
             return std::nullopt;
@@ -86,8 +93,13 @@ public:
         key_ = 0;
         fired_ = false;
     }
+    void Spare(std::uint64_t key) {
+        Reset();
+        spared_ = key;
+    }
 
 private:
+    std::uint64_t spared_ = 0;
     std::uint64_t key_ = 0;
     std::uint64_t since_ms_ = 0;
     bool fired_ = false;

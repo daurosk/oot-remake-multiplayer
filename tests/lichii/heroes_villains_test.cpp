@@ -32,6 +32,22 @@ TEST_CASE("heroes villains: only a change of place ends a possession") {
     CHECK_FALSE(hv::PlaceEnds(false, false, false, true));  // (the overworld's areas are not rooms)
 }
 
+TEST_CASE("heroes villains: the enemy a form gave back is not taken again until the spirit leaves it") {
+    // fix-spirit-flight (lane NEXT2-126): released under the spirit, the quiet time over, the touch held on.
+    hv::TouchHold t;
+    t.Spare(7u);
+    t.Reset();  // (the quiet time after the end resets every step)
+    CHECK_FALSE(t.Step(7u, 1000));
+    CHECK_FALSE(t.Step(7u, 5000));
+    CHECK_FALSE(t.Step(7u, 9000));
+    CHECK(t.Step(8u, 9100) == std::nullopt);  // another enemy: its own hold
+    CHECK(t.Step(8u, 9300) == 8u);
+    t.Spare(7u);
+    CHECK_FALSE(t.Step(std::nullopt, 9400));  // left once
+    CHECK_FALSE(t.Step(7u, 9500));
+    CHECK(t.Step(7u, 9700) == 7u);            // touched again: a take as any other
+}
+
 TEST_CASE("heroes villains: the touch fires once after 0.2 s on the same enemy") {
     hv::TouchHold t;
     CHECK_FALSE(t.Step(7u, 1000));

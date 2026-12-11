@@ -715,6 +715,63 @@ print(c + ": " + t if c else "")
     return 0
 }
 
+# squadala_mod_id MODS FOLDER: Longshot 4's id for MODS/FOLDER: its mod.toml's id (OOTRR 0.9.1's seeds: local/randomizer-
+# <seed in lower case>), else local/FOLDER (kit-paths.ps1 Get-KitModId).
+squadala_mod_id() {
+    local id=
+    [[ -f $1/$2/mod.toml ]] && id=$(sed -n 's/^[[:space:]]*id[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$1/$2/mod.toml" | head -n 1)
+    printf '%s\n' "${id:-local/$2}"
+}
+
+# squadala_remove_mod PROGRAM PROFILE CACHE FOLDER: <profile>/mods/FOLDER out with Longshot's own `mod remove` (its entry and
+# folder together; deleting the folder by hand would leave a stale entry), as longshot-install.ps1 Remove-SquadalaModFolder.
+# Prints '' when it is gone, else why not.
+squadala_remove_mod() {
+    local program=$1 profile=$2 cache=$3 f=$4 id out code=0
+    id=$(squadala_mod_id "$profile/mods" "$f")
+    out=$( (cd "${program%/*}" && LONGSHOT_CACHE=$cache "$program" mod --profile "$profile" --output json remove "$id") </dev/null 2>/dev/null 9>&-) || code=$?
+    if ((code != 0)); then
+        # (no entry in Longshot's list at all: the folder alone goes)
+        if [[ $out == *'"not_found"'* ]] && ! grep -qF "\"$id\"" "$profile/profile.json" 2>/dev/null; then
+            rm -rf "$profile/mods/$f"
+        else
+            printf '%s\n' "$(printf '%s' "$out" | grep -o '"code"[[:space:]]*:[[:space:]]*"[^"]*"' | head -n 1 | sed 's/.*"\([^"]*\)"$/\1/')" | sed "s/^$/exit $code/"
+            return 0
+        fi
+    fi
+    [[ -d $profile/mods/$f ]] && printf 'its folder is still there\n'
+    return 0
+}
+
+# The randomizer on Longshot 4 (the Linux twin of longshot-install.ps1 Invoke-SquadalaRandoStep; 0.13 does it in build.sh
+# step 5): OOTRR (data/longshot/OOTRR.txt) into <Squadala home>/tools/ootrr, where the module finds it (coop_rando.cpp
+# FindOotrr with CoopStartMerge::SquadalaHome; fix-rando-npcmod-linux-win-0142: the Linux Longshot 4 start put it nowhere,
+# so Mods > Randomizer said "OOTRR ... is not in tools/ootrr in Squadala's folder"). Another release than the one there
+# before: the seeds this PC can make again go with Longshot's `mod remove` (the game makes them again); a seed without its
+# seed file here is kept and marked (row 474). Runs before the build, while the game is closed.
+# squadala_rando_step KIT HOME PROGRAM PROFILE CACHE
+squadala_rando_step() {
+    local kit=$1 sq=$2 program=$3 profile=$4 cache=$5 rel had d name control why
+    [[ -f $kit/data/longshot/OOTRR.txt ]] || return 0
+    kit_ootrr_install "$kit/data/longshot/OOTRR.txt" "$sq" "$sq/downloads" "${OOT_COOP_OFFLINE-}" "${OOT_COOP_FETCH_LOCAL-}" || return 0
+    rel=$KIT_OOTRR_REL had=${KIT_OOTRR_HAD%% *}
+    [[ -n $had && $had != "$rel" ]] || return 0
+    control=$profile/mods/oot-remake-randomizer
+    for d in "$profile"/mods/randomizer-*/; do
+        [[ -f ${d}coop-seed.txt && -f ${d}coop-rando.txt ]] || continue   # (put in by hand: the player's, kept)
+        name=$(basename "$d")
+        if [[ ! -f $control/$name.ootrr ]]; then
+            : >"${d}coop-seed-kept.txt" || true
+            say "  randomizer: seed $name kept (made with OOTRR $had, and this PC has no seed file to make it again with $rel): it may not match the other players' any more; ask the host for the seed made with the new OOTRR, or type its seed $(head -n 1 "${d}coop-seed.txt" | tr -d '\r') in Mods > Randomizer."
+            continue
+        fi
+        why=$(squadala_remove_mod "$program" "$profile" "$cache" "$name")
+        rm -f "$control/$name.ootrr" "$control/$name.spoiler.txt"
+        if [[ -n $why ]]; then say "  randomizer: seed $name could not be removed for OOTRR $rel ($why)"
+        else say "  randomizer: seed $name removed for OOTRR $rel: the game makes it again at its next start (another world: start a new save)"; fi
+    done
+}
+
 # squadala_is_nup FILE: FILE is a .nup package (it starts with NUP 01, as Longshot's builder and the pack tool read it).
 SQUADALA_NUP_WORDS='Your game file is the .nup your dumper wrote when you dumped the game: one big file (about 25 GB) whose name ends in .nup.'
 squadala_is_nup() {
@@ -919,6 +976,7 @@ squadala_install() {
     fi
     export OOT_COOP_KIT=$kit/data
     squadala_charsel "$kit" "$profile" "$game" "$SQUADALA_PROGRAM" "$cache"   # (before the code approval and the build: his ExeFS in this build)
+    squadala_rando_step "$kit" "$sq" "$SQUADALA_PROGRAM" "$profile" "$cache"   # (OOTRR into <home>/tools/ootrr, as Windows)
     squadala_pack_step "$kit" "$profile" "$cache" "$game"
     squadala_approve_kit_code "$SQUADALA_PROGRAM" "$profile" "$cache" "$kit"   # (the kit's own mods' code in this build)
     code=0

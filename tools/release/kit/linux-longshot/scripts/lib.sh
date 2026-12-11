@@ -364,6 +364,87 @@ kit_offline() {
     return 0
 }
 
+# kit_ootrr_install PIN HOME DOWNLOADS [OFFLINE] [FETCH_LOCAL]: the randomizer the kit pins (PIN, data/longshot/OOTRR.txt:
+# its release and SHA-256) into HOME/tools/ootrr, where the co-op module finds it with no setting (coop_rando.cpp
+# FindOotrr): HOME is the game folder on 0.13 (build.sh), the Squadala home on Longshot 4 (longshot-install.sh
+# squadala_rando_step; the Windows twin is kit-paths.ps1 Install-KitOotrr). The tarball is downloaded into DOWNLOADS (or
+# taken from there when its SHA-256 is the pinned one). All or nothing: unpacked beside the old one, tried, then swapped,
+# so a failure keeps the OOTRR that was there (the old way deleted it first, player report 2026-11-19). How it went goes
+# into HOME/tools/ootrr-setup.txt (the game's chat and collect-logs read it). A failed download only warns: co-op plays
+# without it, and the next start tries again. OFFLINE: OOT_COOP_OFFLINE as kit_offline reads it; FETCH_LOCAL: tests.
+# Leaves KIT_OOTRR_REL (the pinned release), KIT_OOTRR_HAD (the stamp there before, "<release> <sha>", '' for none) and
+# KIT_OOTRR_WHY ('' when the pinned OOTRR is in place, 'offline', else why not). 0 when it is in place (or no PIN).
+kit_ootrr_install() {
+    local pin=$1 home=$2 dl=$3 offline=${4-} fetch_local=${5-} url file sha dir want tgz get=0 new old why=''
+    KIT_OOTRR_REL='' KIT_OOTRR_HAD='' KIT_OOTRR_WHY=''
+    [[ -f $pin ]] || return 0
+    KIT_OOTRR_REL=$(pin_get "$pin" release || true) url=$(pin_get "$pin" url || true)
+    file=$(pin_get "$pin" linux || true) sha=$(pin_get "$pin" linux_sha256 || true)
+    dir=$home/tools/ootrr want="$KIT_OOTRR_REL $sha"
+    if [[ ! $file =~ ^[A-Za-z0-9._-]+$ || ! $sha =~ ^[0-9a-f]{64}$ || -z $url || -z $KIT_OOTRR_REL ]]; then
+        KIT_OOTRR_WHY='its pin file is incomplete'
+        warn 'data/longshot/OOTRR.txt is incomplete: the randomizer is left out.'
+        return 1
+    fi
+    new=$home/tools/ootrr.new old=$home/tools/ootrr.old
+    # (a swap stopped between its two moves: the old folder goes back first)
+    [[ ! -d $dir && -f $old/ootrr ]] && mv "$old" "$dir"
+    KIT_OOTRR_HAD=$(cat "$dir/coop-ootrr.txt" 2>/dev/null || true)
+    mkdir -p "$home/tools"
+    if [[ -x $dir/ootrr && $KIT_OOTRR_HAD == "$want" ]]; then
+        printf 'ok %s\n' "$KIT_OOTRR_REL" >"$home/tools/ootrr-setup.txt"
+        say "  randomizer: OOTRR $KIT_OOTRR_REL -> $dir (there already)"
+        return 0
+    fi
+    mkdir -p "$dl"
+    tgz=$dl/$file
+    [[ ! -f $tgz || $(sha256_of "$tgz") != "$sha" ]] && get=1
+    if ((get)) && { [[ $offline == 1 || $url =~ ^https?:// ]] && kit_offline "$offline"; }; then
+        # (no internet: no download try, which would only wait for its timeout, on every start)
+        why=offline
+    elif ((get)); then
+        say "  downloading $file ..."
+        # (kit-mirror: with retries; a file with another SHA-256 is deleted)
+        OOT_COOP_FETCH_LOCAL=$fetch_local fetch_verified "$tgz" "$sha" "$url/$file" || why="the download failed ($KIT_FETCH_WHY)"
+    fi
+    if [[ -z $why ]]; then
+        rm -rf "$new" && mkdir -p "$new"
+        # (one folder, ootrr-<version>-linux-x86_64/: ootrr, LICENSE, NOTICE, README.md, install.sh, ootrr.desktop)
+        if ! tar -xzf "$tgz" -C "$new" --strip-components=1 || [[ ! -f $new/ootrr ]]; then
+            why="unpacking $file failed"
+        else
+            chmod +x "$new/ootrr"
+            # ('shuffle 1 1' prints one number at once and touches no file: the program runs on this system)
+            if ! timeout 30 "$new/ootrr" shuffle 1 1 >/dev/null 2>&1; then
+                why="ootrr did not run here (a 1-second test failed)"
+            else
+                printf '%s\n' "$want" >"$new/coop-ootrr.txt"
+                rm -rf "$old"
+                if { [[ ! -e $dir ]] || mv "$dir" "$old"; } && mv "$new" "$dir"; then
+                    rm -rf "$old"
+                else
+                    [[ ! -e $dir && -d $old ]] && mv "$old" "$dir"
+                    why="it could not be put in place: close the game and start again"
+                fi
+            fi
+        fi
+        rm -rf "$new"
+    fi
+    KIT_OOTRR_WHY=$why
+    if [[ $why == offline ]]; then
+        printf 'failed %s: this PC had no internet at the last start\n' "$KIT_OOTRR_REL" >"$home/tools/ootrr-setup.txt"
+        say "  offline: using the tools already here (the randomizer, OOTRR $KIT_OOTRR_REL, is set up at the next start with internet)"
+        return 1
+    elif [[ -n $why ]]; then
+        printf 'failed %s: %s\n' "$KIT_OOTRR_REL" "$why" >"$home/tools/ootrr-setup.txt"
+        warn "the randomizer (OOTRR $KIT_OOTRR_REL) was not set up: $why. Co-op works without it; start again to retry."
+        return 1
+    fi
+    printf 'ok %s\n' "$KIT_OOTRR_REL" >"$home/tools/ootrr-setup.txt"
+    say "  randomizer: OOTRR $KIT_OOTRR_REL -> $dir"
+    return 0
+}
+
 # unzip_to ZIP DIR: unzip, bsdtar, or a Python (the system's, else the builder's).
 unzip_to() {
     mkdir -p "$2"

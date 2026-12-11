@@ -581,5 +581,45 @@ KIT_NUPS=("$nn/games/OoT.nup")
 out=$(kit_tty() { true; }; KIT_NUP_LIST=1 kit_pick_nup <<<''; printf 'PICK=%s' "$KIT_NUP_PICK")
 check 'nup pick KIT_NUP_LIST: one found is listed and asked about too' bash -c '[[ $1 == *"Game files (.nup) found on this PC"* && $1 == *"PICK=$2" ]]' _ "$out" "$nn/games/OoT.nup"
 
+# --- fix-rando-npcmod-linux-win-0142: the randomizer on Longshot 4 (squadala_rando_step, lib.sh kit_ootrr_install) --------
+rr=$tmp/rando
+rsq=$rr/home rprof=$rr/home/profile
+mkdir -p "$rr/kit/data/longshot" "$rr/rel/ootrr-0.5.0-linux-x86_64" "$rprof/mods/oot-remake-randomizer" "$rr/bin"
+printf '#!/bin/sh\necho 1\n' >"$rr/rel/ootrr-0.5.0-linux-x86_64/ootrr"
+printf 'GPL\n' >"$rr/rel/ootrr-0.5.0-linux-x86_64/LICENSE"
+tar -czf "$rr/rel/OOTRR-a.tar.gz" -C "$rr/rel" ootrr-0.5.0-linux-x86_64
+cat >"$rr/bin/Squadala" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$(dirname "$0")/calls.txt"
+# (mod --profile P --output json remove ID)
+[[ ${6-} == remove ]] && rm -rf "$3/mods/${7#local/}"
+exit 0
+STUB
+chmod +x "$rr/bin/Squadala"
+rpin() { printf 'release=%s\nurl=%s\nlinux=%s\nlinux_sha256=%s\n' "$1" "$rr/rel" "$2" "$3" >"$rr/kit/data/longshot/OOTRR.txt"; }
+rpin v0.5.0 OOTRR-a.tar.gz "$(sha256_of "$rr/rel/OOTRR-a.tar.gz")"
+out=$(OOT_COOP_OFFLINE=0 squadala_rando_step "$rr/kit" "$rsq" "$rr/bin/Squadala" "$rprof" "$rr/cache" 2>&1)
+check 'rando v4: OOTRR put in <home>/tools/ootrr, runnable, with its licence; status ok' bash -c '[[ -x $1/tools/ootrr/ootrr && -f $1/tools/ootrr/LICENSE && $(cat "$1/tools/ootrr-setup.txt") == "ok v0.5.0" && $2 == *"randomizer: OOTRR v0.5.0 -> $1/tools/ootrr"* ]]' _ "$rsq" "$out"
+check 'rando v4: the module looks there (FindOotrr: <Squadala home>/tools/ootrr/ootrr)' test -f "$rsq/tools/ootrr/ootrr"
+out=$(OOT_COOP_OFFLINE=0 squadala_rando_step "$rr/kit" "$rsq" "$rr/bin/Squadala" "$rprof" "$rr/cache" 2>&1)
+check 'rando v4: there already -> kept, no download' has "$out" 'there already'
+# a new OOTRR release: the seed this PC can make again goes with Longshot's mod remove, one without its seed file is kept
+mkdir -p "$rprof/mods/randomizer-a" "$rprof/mods/randomizer-b"
+for s in a b; do echo "w$s" >"$rprof/mods/randomizer-$s/coop-seed.txt"; echo p >"$rprof/mods/randomizer-$s/coop-rando.txt"; done
+printf 'id = "local/randomizer-a"\n' >"$rprof/mods/randomizer-a/mod.toml"
+echo seed >"$rprof/mods/oot-remake-randomizer/randomizer-a.ootrr"
+printf 'notice\n' >"$rr/rel/ootrr-0.5.0-linux-x86_64/NOTICE"   # (another tarball for the next release)
+tar -czf "$rr/rel/OOTRR-b.tar.gz" -C "$rr/rel" ootrr-0.5.0-linux-x86_64
+rpin v0.6.0 OOTRR-b.tar.gz "$(sha256_of "$rr/rel/OOTRR-b.tar.gz")"
+out=$(OOT_COOP_OFFLINE=0 squadala_rando_step "$rr/kit" "$rsq" "$rr/bin/Squadala" "$rprof" "$rr/cache" 2>&1)
+check 'rando v4: another release -> in place, its seed removed with mod remove (entry and folder), its seed file gone' bash -c '[[ $(cat "$1/tools/ootrr-setup.txt") == "ok v0.6.0" && ! -e $2/mods/randomizer-a && ! -e $2/mods/oot-remake-randomizer/randomizer-a.ootrr && $(cat "$3") == *"mod --profile $2 --output json remove local/randomizer-a"* && $4 == *"seed randomizer-a removed for OOTRR v0.6.0"* ]]' _ "$rsq" "$rprof" "$rr/bin/calls.txt" "$out"
+check 'rando v4: a seed without its seed file here is kept and marked (row 474)' bash -c '[[ -f $1/mods/randomizer-b/coop-seed-kept.txt && $2 == *"seed randomizer-b kept"* ]]' _ "$rprof" "$out"
+rpin v0.7.0 OOTRR-b.tar.gz "$(printf '0%.0s' {1..64})"
+out=$(OOT_COOP_OFFLINE=0 squadala_rando_step "$rr/kit" "$rsq" "$rr/bin/Squadala" "$rprof" "$rr/cache" 2>&1)
+check 'rando v4: a download with another SHA-256 keeps the OOTRR there and says why in ootrr-setup.txt' bash -c '[[ -x $1/tools/ootrr/ootrr && $(cat "$1/tools/ootrr/coop-ootrr.txt") == "v0.6.0 "* && $(cat "$1/tools/ootrr-setup.txt") == "failed v0.7.0: the download failed"* ]]' _ "$rsq"
+rm -f "$rr/kit/data/longshot/OOTRR.txt"
+squadala_rando_step "$rr/kit" "$rsq" "$rr/bin/Squadala" "$rprof" "$rr/cache"
+check 'rando v4: a kit without OOTRR.txt brings none and changes nothing' bash -c '[[ $(cat "$1/tools/ootrr/coop-ootrr.txt") == "v0.6.0 "* ]]' _ "$rsq"
+
 ((failed == 0)) || { echo "$failed failed"; exit 1; }
 echo 'All passed.'

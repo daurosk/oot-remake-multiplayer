@@ -186,6 +186,19 @@ class Masking(unittest.TestCase):
         self.assertFalse(pr.is_problem("boss end: InsideTheDekuTree (boss 0): players 2 intro 2 outro 2 beaten 2"))
         self.assertFalse(pr.is_problem("boss watch: BossGoma end win: drifts anim=0 verb=0 life=0 parts=0 worst=none 0 ms"))
 
+    def test_filter14_lines(self):
+        for line, routine in [
+                ("[hos host] coop: lift probe: the manager refused our Link's request 'Obj_Bombchu': actor 0x80a1 +30 0x1c", True),
+                ("[hos host] coop: bosses: BossGoma: copy key Dm_Goma (0x4a3): 3 put back, 0 refused", True),
+                ("[hos host] coop: bosses: BossGoma: copy key Dm_Goma (0x4a3): 3 put back, 2 refused", False),
+                ("[hos host] coop: world: 0x80b2 'Obj_Rock': another game's life 0 not written: our Link moves it (fix-rock-midair-0140)", True),
+                ("[hos host] coop: save: our game's gate refused the autosave ask (its cooldown after a save, +0x15c = 40): asked again every 250 ms for 6 s", True),
+                ("[hos host] warning: coop: save: our game's gate refused the autosave the whole window", False),
+                ("[hos host] warning: coop: save: our game did not save within 6 s", False),
+                ("[hos host] warning: coop: server refused: the host restarted its server (it has a new join password now): ask the host for the new invite, then join again", True),
+                ("[hos host] warning: coop: server refused: the version differs", False),]:
+            self.assertEqual(pr.is_problem(line), not routine, line)
+
     def test_lock_line_one_largest_0141(self):
         mask = pr.Mask()
         with tempfile.TemporaryDirectory() as d:

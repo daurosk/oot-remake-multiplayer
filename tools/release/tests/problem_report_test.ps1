@@ -303,6 +303,19 @@ $seenLog = New-Log 'seen_log.txt' '55555555555555555555555555555555' @(
 $seenEv = @((Read-ProblemRun $seenLog (New-MaskState) 'Testuser' 'TESTPC-01').Events.Values)
 Check ($seenEv.Count -eq 2 -and (@($seenEv | Where-Object { $_.Count -eq 2 }).Count -eq 1)) "'coop: seen:' lines come as a tally: one line a kind with its count"
 
+# filter-14 (0142): five by-design info lines quiet; the near lines still count
+foreach ($c in @(
+    @{ l = '[hos host] coop: lift probe: the manager refused our Link''s request ''Obj_Bombchu'': actor 0x80a1 +30 0x1c'; r = $true }
+    @{ l = '[hos host] coop: bosses: BossGoma: copy key Dm_Goma (0x4a3): 3 put back, 0 refused'; r = $true }
+    @{ l = '[hos host] coop: bosses: BossGoma: copy key Dm_Goma (0x4a3): 3 put back, 2 refused'; r = $false }
+    @{ l = '[hos host] coop: world: 0x80b2 ''Obj_Rock'': another game''s life 0 not written: our Link moves it (fix-rock-midair-0140)'; r = $true }
+    @{ l = '[hos host] coop: save: our game''s gate refused the autosave ask (its cooldown after a save, +0x15c = 40): asked again every 250 ms for 6 s'; r = $true }
+    @{ l = '[hos host] warning: coop: save: our game''s gate refused the autosave the whole window'; r = $false }
+    @{ l = '[hos host] warning: coop: save: our game did not save within 6 s'; r = $false }
+    @{ l = '[hos host] warning: coop: server refused: the host restarted its server (it has a new join password now): ask the host for the new invite, then join again'; r = $true }
+    @{ l = '[hos host] warning: coop: server refused: the version differs'; r = $false }
+)) { Check ((Test-ProblemLine $c.l) -eq (-not $c.r)) "filter-14 routine=$($c.r): $($c.l)" }
+
 # filter-10: a session last written before the kit's install time is an earlier kit's game: not read, known from now on
 $oldLog = New-Log 'older_log.txt' 'aaaa0000aaaa0000aaaa0000aaaa0000' @('[hos host] coop: net: CRASH: exception 0xc0000005 at longshot.exe+0xf9f3dae')
 $newLog = New-Log 'newer_log.txt' 'bbbb0000bbbb0000bbbb0000bbbb0000' @('[hos host] coop: flags: could not apply a flag of this kit')

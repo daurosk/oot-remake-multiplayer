@@ -1121,6 +1121,10 @@ int ShownState(int state, bool host, bool in_session) {
     return !host && state == HOS_COOP_CONNECTED && !in_session ? HOS_COOP_JOINING : state;
 }
 
+int LauncherState(int state, bool launcher_live, bool self_hosts) {
+    return launcher_live && !self_hosts && state == HOS_COOP_IDLE ? HOS_COOP_CONNECTED : state;
+}
+
 std::string ShortReason(const std::string& reason) {
     return reason.substr(0, reason.find(':'));
 }

@@ -768,6 +768,12 @@ TEST_CASE("title menu: a join told to connect says joining until the session's w
     CHECK(ShownState(HOS_COOP_CONNECTED, false, true) == HOS_COOP_CONNECTED);
     CHECK(ShownState(HOS_COOP_HOSTING, true, false) == HOS_COOP_HOSTING);
     CHECK(ShownState(HOS_COOP_JOINING, false, false) == HOS_COOP_JOINING);
+    // Kit2 lanes (2026-12-11): a guest from the game's start (coop.ini) left the menu idle: its Your game page said
+    // "Connecting..." while it was in. The session took it in: joined. Its host keeps the menu's state.
+    CHECK(LauncherState(HOS_COOP_IDLE, true, false) == HOS_COOP_CONNECTED);
+    CHECK(LauncherState(HOS_COOP_IDLE, true, true) == HOS_COOP_IDLE);
+    CHECK(LauncherState(HOS_COOP_IDLE, false, false) == HOS_COOP_IDLE);
+    CHECK(LauncherState(HOS_COOP_HOSTING, true, false) == HOS_COOP_HOSTING);
     HostView h;
     h.state = HOS_COOP_CONNECTED;
     h.in_session = false;

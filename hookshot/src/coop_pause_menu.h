@@ -529,6 +529,7 @@ private:
     int FindPage(std::size_t games) const;   // find_page_ within the pages `games` take now
     void UpdateJoinFromIpPort();
     bool InSession() const;
+    bool Guest() const;   // in a friend's game, by the menu or the launcher
 
     Page page_ = Page::kMain;
     std::size_t selected_ = 0;

@@ -406,7 +406,9 @@ CoopPauseMenu::Session SessionNow() {
     const HosCoopStatus st = Status();
     const CoopLobby::Seen seen = Lobby();   // what the Lobby tab shows too
     CoopPauseMenu::Session s;
-    switch (CoopTitleMenu::ShownState(st.state, g_doing == "hosting", seen.connected)) {
+    const bool launcher = LauncherLive();
+    const int state = CoopTitleMenu::LauncherState(st.state, launcher, seen.self != 0 && seen.self == seen.host);
+    switch (CoopTitleMenu::ShownState(state, g_doing == "hosting", seen.connected)) {
     case HOS_COOP_STARTING: s.state = State::kStarting; break;
     case HOS_COOP_HOSTING: s.state = State::kHosting; break;
     case HOS_COOP_JOINING: s.state = State::kJoining; break;
@@ -417,7 +419,7 @@ CoopPauseMenu::Session SessionNow() {
     }
     s.hosting = g_doing == "hosting";
     s.public_game = s.hosting && g_hosted_public;
-    s.by_launcher = LauncherLive();
+    s.by_launcher = launcher;
     if (s.state == State::kJoined) s.resync_held = CoopSave::ResyncHeld();   // (row 620: the save's own answer)
     // fix-host-migration-page-0141: the server's host now (its HOST message), so a migrated host's pages are a host's.
     // Joined only (a reconnect is joining; its host number 0 for a moment is no host), never a local seat (seats never host).

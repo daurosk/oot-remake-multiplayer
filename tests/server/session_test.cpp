@@ -8365,7 +8365,7 @@ TEST_CASE("approval: the first player hosts at once, the next one waits, not a p
   CHECK(h.join(1, "Link").player_number == 1);  // nobody to ask: it hosts
   const JoinKnock k = knock(h, 2, "Riley", 2);
   CHECK(k.knock != 0);
-  CHECK(k.wait_s == 60);
+  CHECK(k.wait_s == 600);  // 10 min: a host in a cutscene or the opening still gets to answer
   CHECK(k.flags == 0);
   CHECK(h.session.player_count() == 1);
   CHECK(h.session.stats().joins_held == 1);
@@ -8382,7 +8382,7 @@ TEST_CASE("approval: the first player hosts at once, the next one waits, not a p
   CHECK(h.session.stats().before_welcome == before + 1);
 }
 
-TEST_CASE("approval: the host lets a joiner in once, and next time it is asked again, marked as let in before") {
+TEST_CASE("approval: the host lets a joiner in once, and next time (no token) it is in without asking") {
   Harness h(approving());
   h.join(1, "Link");
   const JoinKnock k = knock(h, 2, "Zelda", 2);
@@ -8398,11 +8398,140 @@ TEST_CASE("approval: the host lets a joiner in once, and next time it is asked a
   CHECK(h.session.stats().joins_allowed == 1);
   h.session.disconnected(2, h.now);
   h.collect();
-  const JoinKnock again = knock(h, 3, "Zelda", 2);
-  CHECK(again.knock != k.knock);
-  CHECK(again.flags == join_knock::known);
+  // Rows 676/685: it drops and comes back without its rejoin token (a new game, or "Zelda (2)"): no second question.
+  h.clear();
+  REQUIRE_FALSE(join_keyed(h, 3, "Zelda (2)", 2));
+  CHECK(all_to<JoinKnock>(h, 1).empty());
+  CHECK(all_to<PlayerJoined>(h, 1) == std::vector<PlayerJoined>{{2, "Zelda (2)"}});
+  CHECK(h.session.stats().joins_let_in_before == 1);
+  CHECK(h.session.stats().joins_held == 1);
   // The same name with another key is not the player the host let in.
   CHECK(knock(h, 4, "Zelda", 7).flags == 0);
+}
+
+TEST_CASE("approval: a let-in key that a player in has too (a copied kit, the same-PC twin) is asked about, marked") {
+  Harness h(approving());
+  h.join(1, "Link");
+  const JoinKnock k = knock(h, 2, "Zelda", 2);
+  h.receive(1, JoinAllow{k.knock, true, false}, kChannelSession);
+  REQUIRE(h.session.player_count() == 2);
+  CHECK(knock(h, 3, "Zelda (2)", 2).flags == 0);
+  CHECK(h.session.stats().joins_let_in_before == 0);
+}
+
+TEST_CASE("approval: a kicked player is asked about again, one the host said to remember is not") {
+  Harness h(approving());
+  h.join(1, "Link");
+  const JoinKnock k = knock(h, 2, "Zelda", 2);
+  h.receive(1, JoinAllow{k.knock, true, false}, kChannelSession);
+  REQUIRE(h.session.player_count() == 2);
+  h.receive(1, LobbyAction{LobbyActionKind::kick, 2}, kChannelSession);
+  h.collect();
+  REQUIRE(h.session.player_count() == 1);
+  CHECK(knock(h, 3, "Zelda", 2).flags == 0);  // not "let in before" either
+
+  Harness r(approving());
+  r.join(1, "Link");
+  const JoinKnock a = knock(r, 2, "Saria", 3);
+  r.receive(1, JoinAllow{a.knock, true, true}, kChannelSession);
+  REQUIRE(r.session.player_count() == 2);
+  r.receive(1, LobbyAction{LobbyActionKind::kick, 2}, kChannelSession);
+  r.collect();
+  REQUIRE(r.session.player_count() == 1);
+  r.clear();
+  REQUIRE_FALSE(join_keyed(r, 3, "Saria", 3));
+  CHECK(all_to<JoinKnock>(r, 1).empty());
+  CHECK(r.session.stats().joins_remembered == 1);
+}
+
+TEST_CASE("approval: a second knock from the same address replaces the first") {
+  Harness h(approving());
+  h.join(1, "Link", 0x0100007F);
+  const JoinKnock first = knock(h, 2, "Riley", 2, 1, 0x0300000A);
+  h.clear();
+  h.connect(3, 0x0300000A);
+  h.player_keys[3] = key_of(3);
+  h.receive(3, hello_from("Riley"), kChannelSession);
+  CHECK(all_to<Refused>(h, 2) == std::vector<Refused>{Refused{RefuseReason::not_let_in}});
+  CHECK(was_dropped(h, 2));
+  const auto to_host = all_to<JoinKnock>(h, 1);
+  REQUIRE(to_host.size() == 2);
+  CHECK(to_host[0] == JoinKnock{first.knock, 0, 0, "Riley"});  // the old question is over
+  CHECK(to_host[1].knock != first.knock);
+  CHECK(to_host[1].wait_s == 600);
+  CHECK(h.session.stats().joins_replaced == 1);
+  // Another address still knocks beside it.
+  knock(h, 4, "Saria", 4, 1, 0x0400000A);
+  CHECK(h.session.stats().joins_replaced == 1);
+  // An answer to the old knock finds nothing; the new one lets Riley in.
+  h.clear();
+  h.receive(1, JoinAllow{first.knock, true, false}, kChannelSession);
+  CHECK(h.session.player_count() == 1);
+  h.receive(1, JoinAllow{to_host[1].knock, true, false}, kChannelSession);
+  CHECK(all_to<Welcome>(h, 3).size() == 1);
+}
+
+// Rows 676/685: a restarted game (no rejoin token) takes its old place by its player key.
+TEST_CASE("a restarted game takes its old place by its player key: same address, quiet 3 s") {
+  Harness h;
+  REQUIRE_FALSE(join_keyed(h, 1, "Link", 1, 0x0100007F));
+  REQUIRE_FALSE(join_keyed(h, 2, "Zelda", 2, 0x0200000A));
+  h.now += 1'500'000;
+  h.receive(1, Ping{h.now}, kChannelSession);
+  // Zelda quiet 1.5 s: the same key from the same address is still a live twin.
+  h.clear();
+  CHECK(join_keyed(h, 9, "Zelda", 2, 0x0200000A) == Refused{RefuseReason::name_taken});
+  h.now += 1'500'000;
+  h.receive(1, Ping{h.now}, kChannelSession);
+  // 3 s: from another address, or with another key, still refused.
+  h.clear();
+  CHECK(join_keyed(h, 10, "Zelda", 2, 0x0300000A) == Refused{RefuseReason::name_taken});
+  h.clear();
+  CHECK(join_keyed(h, 11, "Zelda", 7, 0x0200000A) == Refused{RefuseReason::name_taken});
+  // Same key, same address: it takes its number.
+  h.clear();
+  REQUIRE_FALSE(join_keyed(h, 12, "Zelda", 2, 0x0200000A));
+  CHECK(h.session.player_number(12) == std::optional<std::uint8_t>{2});
+  CHECK(h.session.player_count() == 2);
+  CHECK(h.session.stats().rejoined == 1);
+  CHECK(h.session.stats().rejoined_by_key == 1);
+  CHECK(h.session.stats().rejoin_no_token == 2);  // the 1.5 s twin and the other key (another address is not quiet)
+}
+
+TEST_CASE("a live player's key and name stay refused, and rejoin_key_stale_us 0 turns the key takeover off") {
+  Harness h;
+  REQUIRE_FALSE(join_keyed(h, 1, "Link", 1, 0x0100007F));
+  REQUIRE_FALSE(join_keyed(h, 2, "Player", 2, 0x0100007F));  // a second game on the same PC, same coop.ini
+  for (int i = 0; i < 4; ++i) {
+    h.now += 1'000'000;
+    h.receive(2, Ping{h.now}, kChannelSession);
+  }
+  h.clear();
+  CHECK(join_keyed(h, 9, "Player", 2, 0x0100007F) == Refused{RefuseReason::name_taken});
+  CHECK(h.session.player_number(2) == std::optional<std::uint8_t>{2});
+
+  SessionConfig off;
+  off.rejoin_key_stale_us = 0;
+  Harness o(off);
+  REQUIRE_FALSE(join_keyed(o, 1, "Link", 1, 0x0100007F));
+  o.now += 5'000'000;
+  o.clear();
+  CHECK(join_keyed(o, 9, "Link", 1, 0x0100007F) == Refused{RefuseReason::name_taken});
+  CHECK(o.session.stats().rejoined == 0);
+}
+
+TEST_CASE("approval: a restarted game that was let in takes its old place by its key without asking") {
+  Harness h(approving());
+  h.join(1, "Link", 0x0100007F);
+  const JoinKnock k = knock(h, 2, "Zelda", 2, 1, 0x0200000A);
+  h.receive(1, JoinAllow{k.knock, true, false}, kChannelSession);
+  REQUIRE(h.session.player_count() == 2);
+  h.now += 3'000'000;
+  h.receive(1, Ping{h.now}, kChannelSession);
+  h.clear();
+  REQUIRE_FALSE(join_keyed(h, 9, "Zelda", 2, 0x0200000A));
+  CHECK(all_to<JoinKnock>(h, 1).empty());
+  CHECK(h.session.player_number(9) == std::optional<std::uint8_t>{2});
 }
 
 TEST_CASE("approval: the host says no: the joiner is told and closed, nobody else hears of it, and may ask again") {
@@ -8458,7 +8587,7 @@ TEST_CASE("approval: no answer within the time turns the joiner away, and the ho
   h.join(1, "Link");
   const JoinKnock k = knock(h, 2, "Riley", 2);
   h.clear();
-  h.now += 59'000'000;
+  h.now += 599'000'000;
   h.session.tick(h.now);
   h.collect();
   CHECK(all_to<Refused>(h, 2).empty());

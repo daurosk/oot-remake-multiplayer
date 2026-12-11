@@ -298,6 +298,21 @@ proto::Welcome welcome_client(Client& client, FakeServer& server,
   return w;
 }
 
+// Welcomes the client, drops it and waits for the HELLO of its next attempt
+// (only a client welcomed before retries a name taken); returns that HELLO's
+// index in server.received.
+std::size_t back_after_drop(Client& client, FakeServer& server, Events& events) {
+  welcome_client(client, server);
+  REQUIRE(wait_event(client, server, events, EventKind::welcomed));
+  const std::size_t from = server.received.size();
+  server.drop();
+  REQUIRE(pump(client, server, [&] {
+    events.drain(client);
+    return server.find<proto::Hello>(from).has_value();
+  }));
+  return *server.find<proto::Hello>(from);
+}
+
 }  // namespace
 
 TEST_CASE("client: handshake, ping, clock offset and messages") {
@@ -441,7 +456,7 @@ TEST_CASE("client: name taken is asked again, then welcomed (a crashed build's o
   Client client(config);
   Events events;
   REQUIRE(client.start());
-  REQUIRE(pump(client, server, [&] { return server.find<proto::Hello>().has_value(); }));
+  back_after_drop(client, server, events);
   server.send(proto::Refused{proto::RefuseReason::name_taken}, proto::kChannelSession);
 
   // No refusal reported: the client waits and connects again.
@@ -451,14 +466,36 @@ TEST_CASE("client: name taken is asked again, then welcomed (a crashed build's o
     return server.find<proto::Hello>(from).has_value();
   }));
   CHECK(events.count(EventKind::refused) == 0);
-  CHECK(server.connects == 2);
+  CHECK(server.connects == 3);
   CHECK(client.name_taken_retries() == 1);
 
   // This time the server lets it in.
   welcome_client(client, server, 0, from);
-  REQUIRE(wait_event(client, server, events, EventKind::welcomed));
+  REQUIRE(wait_event(client, server, events, EventKind::reconnected));
   CHECK(client.state() == State::connected);
   CHECK(events.count(EventKind::refused) == 0);
+}
+
+TEST_CASE("client: a client never welcomed reports name taken at once (the holder is someone else)") {
+  // Rows 676/685: the same name as a live player (often the host's own "Player") cost 12 s of retries before the
+  // menu's "name (2)" join; a game never let in has no old self that could hold the name.
+  FakeServer server;
+  ClientConfig config = config_for(server);
+  config.name_taken_retry_ms = 50;
+  Client client(config);
+  Events events;
+  REQUIRE(client.start());
+  REQUIRE(pump(client, server, [&] { return server.find<proto::Hello>().has_value(); }));
+  server.send(proto::Refused{proto::RefuseReason::name_taken}, proto::kChannelSession);
+  REQUIRE(wait_event(client, server, events, EventKind::refused));
+  const Event& refused = events.all[*events.find(EventKind::refused)];
+  CHECK(refused.refuse_reason == proto::RefuseReason::name_taken);
+  CHECK_FALSE(refused.reconnecting);
+  CHECK(client.state() == State::refused);
+  CHECK(client.name_taken_retries() == 0);
+  CHECK_FALSE(client.retrying_name_taken());
+  pump(client, server, [] { return false; }, 300);
+  CHECK(server.connects == 1);
 }
 
 TEST_CASE("client: a name still taken after the retry time is reported and not asked again") {
@@ -470,7 +507,7 @@ TEST_CASE("client: a name still taken after the retry time is reported and not a
   Events events;
   REQUIRE(client.start());
   // The server refuses every HELLO: someone else really has the name.
-  std::size_t answered = 0;
+  std::size_t answered = back_after_drop(client, server, events);
   REQUIRE(pump(client, server, [&] {
     while (auto at = server.find<proto::Hello>(answered)) {
       answered = *at + 1;
@@ -495,7 +532,7 @@ TEST_CASE("client: with name_taken_retry_for_ms 0 a name taken is reported at on
   Client client(config);
   Events events;
   REQUIRE(client.start());
-  REQUIRE(pump(client, server, [&] { return server.find<proto::Hello>().has_value(); }));
+  back_after_drop(client, server, events);
   server.send(proto::Refused{proto::RefuseReason::name_taken}, proto::kChannelSession);
   REQUIRE(wait_event(client, server, events, EventKind::refused));
   CHECK(client.state() == State::refused);
@@ -509,14 +546,14 @@ TEST_CASE("client: with name_taken_retry_ms 0 a name taken is reported at once, 
   Client client(config);
   Events events;
   REQUIRE(client.start());
-  REQUIRE(pump(client, server, [&] { return server.find<proto::Hello>().has_value(); }));
+  back_after_drop(client, server, events);
   server.send(proto::Refused{proto::RefuseReason::name_taken}, proto::kChannelSession);
   REQUIRE(wait_event(client, server, events, EventKind::refused));
   CHECK(client.state() == State::refused);
   CHECK(client.name_taken_retries() == 0);
   CHECK_FALSE(client.retrying_name_taken());
   pump(client, server, [] { return false; }, 200);
-  CHECK(server.connects == 1);
+  CHECK(server.connects == 2);
 }
 
 TEST_CASE("client: a name taken retry interval below 100 ms is raised to 100 ms") {
@@ -527,7 +564,7 @@ TEST_CASE("client: a name taken retry interval below 100 ms is raised to 100 ms"
   Client client(config);
   Events events;
   REQUIRE(client.start());
-  std::size_t answered = 0;
+  std::size_t answered = back_after_drop(client, server, events);
   // Refuse every HELLO for 450 ms: at 1 ms that would be hundreds of tries.
   pump(client, server, [&] {
     while (auto at = server.find<proto::Hello>(answered)) {
@@ -551,7 +588,7 @@ TEST_CASE("client: an attempt that ends another way closes the name taken window
   Client client(config);
   Events events;
   REQUIRE(client.start());
-  REQUIRE(pump(client, server, [&] { return server.find<proto::Hello>().has_value(); }));
+  back_after_drop(client, server, events);
   server.send(proto::Refused{proto::RefuseReason::name_taken}, proto::kChannelSession);
 
   // The retry connects again; this time the server drops it before answering.

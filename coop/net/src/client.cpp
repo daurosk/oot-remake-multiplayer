@@ -565,9 +565,13 @@ void Client::on_receive(const std::uint8_t* data, std::size_t size,
         enet_peer_disconnect_now(peer_, 0);
         peer_ = nullptr;
       }
-      // Our own crashed build may still hold the name for a moment (see
-      // name_taken_retry_ms): ask again before giving up.
-      if (refused->reason == proto::RefuseReason::name_taken &&
+      // Our own old connection may still hold the name for a moment (see
+      // name_taken_retry_ms): ask again before giving up. Only a client that
+      // was welcomed before or holds a rejoin token can have one; for any
+      // other the holder is someone else (or a live twin) and waiting is
+      // wasted: reported at once, so the menu's "name (2)" join follows. A
+      // restarted game takes its place by its player key on the first HELLO.
+      if (refused->reason == proto::RefuseReason::name_taken && (ever_welcomed_ || rejoin_token_) &&
           config_.name_taken_retry_for_ms != 0 && config_.name_taken_retry_ms != 0) {
         const std::uint64_t now = now_us();
         if (name_taken_since_us_ == 0) name_taken_since_us_ = now;

@@ -1129,7 +1129,7 @@ TEST_CASE("bend: the receiver's ratio is the game's formula for five byte pairs,
         }
     }
     CHECK(BendRatio(Bend{}, kHalfPi) == 1.0f);
-    CHECK(BendRatio(Bend{127, 0}, 0.0f) == doctest::Approx(1.2585).epsilon(1e-3));   // + 2 semitones (just under)
+    CHECK(BendRatio(Bend{127, 0}, 0.0f) == doctest::Approx(1.1215).epsilon(1e-3));   // + 2 semitones (just under)
     CHECK(BendRatio(Bend{-128, 0}, 0.0f) == doctest::Approx(0.8909).epsilon(1e-3));  // - 2 semitones
     CHECK(VibratoStep(0.0f, 0.1f) == doctest::Approx(3.927f));
     CHECK(VibratoStep(6.0f, 0.1f) == doctest::Approx(6.0f + 3.927f - 6.2831853f).epsilon(1e-4));

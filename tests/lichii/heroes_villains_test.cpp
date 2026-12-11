@@ -2,6 +2,7 @@
 #include <doctest/doctest.h>
 
 #include <limits>
+#include <vector>
 
 #include "coop_heroes_villains.h"
 
@@ -46,6 +47,36 @@ TEST_CASE("heroes villains: the enemy a form gave back is not taken again until 
     CHECK_FALSE(t.Step(std::nullopt, 9400));  // left once
     CHECK_FALSE(t.Step(7u, 9500));
     CHECK(t.Step(7u, 9700) == 7u);            // touched again: a take as any other
+}
+
+TEST_CASE("heroes villains: another touched enemy goes before the one a form gave back") {
+    // fix-pr-433-on-top: two enemies under the spirit after a leave; the spared one is listed first.
+    struct E {
+        std::uint64_t actor;
+        bool touched;
+    };
+    const auto touched = [](const E& e) { return e.touched; };
+    const auto key = [](const E& e) { return e.actor; };
+    const std::vector<E> both{{7u, true}, {8u, true}};
+    bool spared_touched = false;
+    CHECK(hv::PickTouched(both, 7u, touched, key, &spared_touched)->actor == 8u);
+    CHECK(spared_touched);
+    CHECK(hv::PickTouched(both, 0u, touched, key)->actor == 7u);
+    const std::vector<E> only{{7u, true}, {8u, false}};
+    CHECK(hv::PickTouched(only, 7u, touched, key)->actor == 7u);  // (still seen: its spare stays)
+    const std::vector<E> none{{7u, false}};
+    CHECK(hv::PickTouched(none, 7u, touched, key) == nullptr);
+    hv::TouchHold t;
+    t.Spare(7u);
+    CHECK(t.Spared() == 7u);
+    CHECK_FALSE(t.Step(8u, 1000, true));
+    CHECK(t.Step(8u, 1200, true) == 8u);  // the other enemy is taken while the spirit still sits on the spared one
+    CHECK(t.Spared() == 7u);              // (and the spare stays: 7 alone is not taken)
+    t.Reset();
+    CHECK_FALSE(t.Step(7u, 1300));
+    CHECK_FALSE(t.Step(7u, 9000));
+    CHECK_FALSE(t.Step(8u, 9100));        // 7 no longer touched: the spare is over
+    CHECK(t.Spared() == 0u);
 }
 
 TEST_CASE("heroes villains: the touch fires once after 0.2 s on the same enemy") {

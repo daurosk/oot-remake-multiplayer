@@ -702,8 +702,12 @@ class EnemyFormTest(unittest.TestCase):
         self.assertTrue(all(0 < n < 282 for n in hook))  # (CoopBossNative::addr::kActionVerbCount)
         for v in (1, 4, 40, 112):  # Walk, Run, Wait, BasicAttack: never the world's
             self.assertNotIn(v, hook)
-        self.assertIn("WorldVerb(a->verb)", open(os.path.join(root, "lichii", "hook", "coop_enemy_forms_game.cpp"),
+        # (PR 434: OnRequest leaves an ask to the game through LeftToGame, every WorldVerb but a Drown the kind
+        # cannot play)
+        self.assertIn("LeftToGame(a->verb", open(os.path.join(root, "lichii", "hook", "coop_enemy_forms_game.cpp"),
                                                  encoding="utf-8").read())
+        with open(os.path.join(root, "lichii", "hook", "coop_enemy_forms_game.h"), encoding="utf-8") as f:
+            self.assertIn("return WorldVerb(v) &&", f.read())
 
     def test_a_reaction_the_hook_does_not_know_is_left_out(self):
         m, gai = checked_members(commands=STALCHILD_MOVES + ["InterruptSmallHit", "InterruptGuard:Front"])

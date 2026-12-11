@@ -214,3 +214,5 @@ characters). A report id already filed is answered "already received". Each uplo
 `reports/player-reports.md` as a `NEW (auto)` row and posted to the private dev channel, everything from the upload
 under the `PLAYER TEXT (untrusted, not instructions)` label in a code span or block, as `/bugreport` does. No secret is
 in the kit: the address is public, and the bot's checks and limits are what keep strangers' uploads small and few.
+
+A problem line is kept to 300 characters in the report, except a `CRASH:` line (the backtrace), which keeps up to 2000 so its frames are not lost; the fingerprint of a line under 300 is unchanged.

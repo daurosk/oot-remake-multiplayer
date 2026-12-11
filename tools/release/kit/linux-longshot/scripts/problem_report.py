@@ -412,7 +412,7 @@ def read_run(path, mask, user, pc, known, names=None):
         if fp in events:
             events[fp]["count"] += count
         else:
-            events[fp] = {"line": masked[:300], "count": count, "kind": kinds.get(t, "problem")}
+            events[fp] = {"line": masked[:(2000 if "CRASH:" in masked else 300)], "count": count, "kind": kinds.get(t, "problem")}
     return key, events
 
 

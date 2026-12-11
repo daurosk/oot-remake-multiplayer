@@ -236,6 +236,21 @@ class Masking(unittest.TestCase):
             log.write_text(lock % ("held", 149) + "\n", encoding="utf-8")
             self.assertEqual(pr.read_run(str(log), pr.Mask(), USER, PC, [])[1], {})
 
+    def test_crash_line_uncut_0142(self):
+        frames = " ".join("longshot-game+0x%x" % (0x1000 + i * 16) for i in range(60))[:900]
+        crash = "[hos host] CRASH: host backtrace: " + frames
+        other = "[hos host] warning: coop: puppet: refused " + "x" * 900
+        short = "[hos host] CRASH: access violation at 0x1234"
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "longshot_log.txt"
+            log.write_text("\n".join([crash, other, short]) + "\n", encoding="utf-8")
+            events = pr.read_run(str(log), pr.Mask(), USER, PC, [])[1]
+        out = [e["line"] for e in events.values()]
+        self.assertIn(crash.strip(), out)
+        self.assertTrue(all(len(l) == 300 for l in out if "refused xxx" in l))
+        self.assertIn(short, out)
+        self.assertEqual(pr.fingerprint(short), pr.fingerprint(short[:300]))
+
     def test_crash_record_age_0141(self):
         with tempfile.TemporaryDirectory() as d:
             old = Path(d) / "crash-20261119T180000Z.txt"

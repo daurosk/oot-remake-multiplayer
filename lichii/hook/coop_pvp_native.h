@@ -746,6 +746,10 @@ struct Tables {
     float damage_rate = 1.0f;
     // Life units per point of attack (the game's own; U7 reads it).
     std::int32_t life_per_attack = 1;
+    // build-pvp-shield-block-p2b: each shield's ShieldParam BadConditionAttackGuard, by ShieldId, as a mask of
+    // BadCondition bits (bit set = the shield guards a strike that carries that condition). A shield not named here
+    // guards every strike (today's rule).
+    std::map<std::uint32_t, std::uint16_t> shield_guards;
 };
 
 // The amount our game counts for a strike's kind with the attacker's weapon,
@@ -1308,10 +1312,88 @@ inline std::uint32_t WeaponOf(std::string_view weapon) {
 // Master Sword 2, Biggoron / Giant's Knife 4, Megaton Hammer 3, Deku Stick 2). The kinds' multipliers are NOT
 // filled: their keys (the record's kind words) are read by U2/U7; until then a strike takes the count the
 // attacker's game made on our copy (CountPathB), and a multiplier row added later wins over it.
+// --- build-pvp-shield-block-p2b: the shield fails where the game says (BadConditionAttackGuard) ---
+// No guard break between players: the game's own rule (Life/DamageParameters/Player, both ages:
+// ExternalDamageParameters.OnlyAffectedByGuardBreakStrong = true; no row of GameBalance/AttackParam/Player(_Child)
+// carries GuardBreakStrong; design-native-puppets-next "Changes" 12-11). So nothing here breaks a raised guard by a
+// weapon's power: a guard fails only where the shield's own table says it does not guard that strike's condition.
+
+// The shield ids, from the shield PLAYER_EQUIP names (gear slot "shield": "Weapon_Shield_Deku", "..._Look1" one shield).
+enum ShieldId : std::uint32_t {
+    kShieldNone = 0,
+    kShieldDeku = 1,
+    kShieldHylian = 2,
+    kShieldMirror = 3,
+};
+
+inline std::uint32_t ShieldOf(std::string_view shield) {
+    if (shield.substr(0, 14) != "Weapon_Shield_") return kShieldNone;
+    if (Has(shield, "Deku")) return kShieldDeku;
+    if (Has(shield, "Mirror")) return kShieldMirror;
+    // Weapon_Shield_DarkLinkShield's pack carries Weapon_Shield_Hylian's ShieldParam.
+    if (Has(shield, "Hylian") || Has(shield, "DarkLinkShield")) return kShieldHylian;
+    return kShieldNone;
+}
+
+// The game's bad-condition types, in the game's own order (main's enum name table at main+0x3ef74ef: Burning,
+// Frozen, ElectricShock, SleepParalysis, Restraint, ScorchingEnv, DekuNut, Boomerang, Hookshot, Hammer). These are
+// the keys of ShieldParam.BadConditionAttackGuard (registered at main+0xabb8dc, field +0x14e).
+enum class BadCondition : std::uint8_t {
+    burning = 0,
+    frozen = 1,
+    electric_shock = 2,
+    sleep_paralysis = 3,
+    restraint = 4,
+    scorching_env = 5,
+    deku_nut = 6,
+    boomerang = 7,
+    hookshot = 8,
+    hammer = 9,
+};
+inline constexpr std::uint16_t ConditionBit(BadCondition c) { return static_cast<std::uint16_t>(1u << static_cast<unsigned>(c)); }
+
+// The condition a strike carries, from the game's own AttackParam rows of the attack:
+// - a fire arrow: NormalArrow AttackParams[1] DamageElements [Fire] -> Burning; an ice arrow: AttackParams[2]
+//   DamageElements [Frozen] -> Frozen (the light arrow's [Light] is no bad condition);
+// - Din's Fire (a cast, source other; its actor ExpandFireField, CoopSpawn::CastFieldKey): ExpandFireField
+//   AttackParams[0] DamageElements [Fire], DamageType Fire -> Burning.
+// Nothing: no condition or not known (a sword, the hammer, a bomb, a seed, an unknown object, a form): the guard
+// holds as before. The lit Deku Stick's rows (Player(_Child) AttackParam 1335702026 / 1726199609, DamageElements
+// [Fire]) are not told apart from an unlit stick's on the wire, so a stick strike holds too.
+inline std::optional<BadCondition> StrikeCondition(proto::PvpSource source, std::optional<std::uint8_t> object_cause) {
+    using C = proto::DamageCause;
+    if (source == proto::PvpSource::other) return BadCondition::burning;  // Din's Fire: the only cast
+    if (source != proto::PvpSource::shot || !object_cause) return std::nullopt;
+    switch (static_cast<C>(*object_cause)) {
+        case C::fire_arrow: return BadCondition::burning;
+        case C::ice_arrow: return BadCondition::frozen;
+        default: return std::nullopt;
+    }
+}
+
+// The shield fails this strike (PathBInput::guard_fails): our shield is in the tables and its
+// BadConditionAttackGuard does not guard the strike's condition. An unknown shield or condition: the guard holds.
+inline bool GuardFails(const Tables& t, std::uint32_t shield, std::optional<BadCondition> condition) {
+    if (!condition) return false;
+    const auto it = t.shield_guards.find(shield);
+    if (it == t.shield_guards.end()) return false;
+    return (it->second & ConditionBit(*condition)) == 0;
+}
+
 inline Tables FirstTables() {
     Tables t;
     t.base_attack = {{kWeaponKokiri, 1}, {kWeaponMaster, 2}, {kWeaponBiggoron, 4},
                      {kWeaponGiant, 4},  {kWeaponHammer, 3}, {kWeaponStick, 2}};
+    // ShieldParam BadConditionAttackGuard (Pack/Actor/Weapon_Shield_<name>.pack.zs,
+    // Component/ShieldParam/Weapon_Shield_<name>.game__component__ShieldParam.bgyml): every shield guards
+    // ElectricShock, DekuNut, Boomerang, Hookshot, Hammer and not SleepParalysis, Restraint, ScorchingEnv (none of
+    // which a shield can meet: a grab, a sleep, the hot air); Hylian and Mirror guard Burning and Frozen, the Deku
+    // Shield does not (its wood MaterialParam IsBurn = true).
+    constexpr std::uint16_t every = ConditionBit(BadCondition::electric_shock) | ConditionBit(BadCondition::deku_nut) |
+                                    ConditionBit(BadCondition::boomerang) | ConditionBit(BadCondition::hookshot) |
+                                    ConditionBit(BadCondition::hammer);
+    constexpr std::uint16_t metal = every | ConditionBit(BadCondition::burning) | ConditionBit(BadCondition::frozen);
+    t.shield_guards = {{kShieldDeku, every}, {kShieldHylian, metal}, {kShieldMirror, metal}};
     return t;
 }
 

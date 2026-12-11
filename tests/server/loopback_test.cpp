@@ -171,7 +171,18 @@ Hello hello_from(const std::string& nickname) {
 struct SimClock {
   std::uint64_t ms = 100'000;  // ENet reads a time of 0 as "not set"
   void step() { ++ms; }
-  void enet() const { enet_time_set(static_cast<enet_uint32>(ms)); }
+  // ENet's clock runs on by the real time inside each call, and ENet stamps what it sends late in the call (its
+  // flush). Set back to `ms` at the next call, it took every answer that came sooner than that as older than its
+  // send and threw it away (protocol.c enet_protocol_handle_acknowledge: serviceTime < receivedSentTime); on a slow
+  // runner (asan, ctest -j) that was every ack, until ENet timed the peers out (Build full 42dea6a39: small path,
+  // other_drops 1 for all three joiners). So ENet's clock is `ms` plus all it ran on inside its calls so far
+  // (after() each call), and never goes back; the games' own clock (us()) stays the stepped `ms`.
+  std::uint64_t enet_ahead = 0;
+  void enet() const { enet_time_set(static_cast<enet_uint32>(ms + enet_ahead)); }
+  void after() {
+    const std::uint64_t seen = enet_time_get();
+    if (seen > ms + enet_ahead) enet_ahead = seen - ms;
+  }
   std::function<std::uint64_t()> us() const {
     return [this] { return ms * 1000u; };
   }
@@ -186,9 +197,11 @@ bool pump_until(EnetServer& server, std::vector<Client*> clients,
       clock->step();
       clock->enet();
       server.service(0);
+      clock->after();
       for (Client* c : clients) {
         clock->enet();
         c->pump();
+        clock->after();
       }
       if (done()) return true;
     }
@@ -581,8 +594,10 @@ TEST_CASE("loopback: a dropped client showing its rejoin token is back in within
     clock.step();
     clock.enet();
     server.service(0);
+    clock.after();
     clock.enet();
     zelda.pump();
+    clock.after();
   }
   // Issue 163: a second later, a connection without the token (a restarted
   // build, or another player behind the same address) is still refused.
@@ -1108,6 +1123,7 @@ TEST_CASE("loopback: the test delay holds packets each way and keeps their order
   clock.step();
   clock.enet();
   a.pump();
+  clock.after();
   server.service(0);
   CHECK(server.held_packets() >= 1);  // the sample, held on its way in
   REQUIRE(pump_until(server, {&a, &b}, [&] { return b.find<PlayerSample>() != nullptr; }, &clock));
@@ -1120,6 +1136,7 @@ TEST_CASE("loopback: the test delay holds packets each way and keeps their order
   clock.step();
   clock.enet();
   a.pump();
+  clock.after();
   enet_peer_disconnect(a.peer, 0);
   REQUIRE(pump_until(server, {&a, &b}, [&] { return b.find<PlayerLeft>() != nullptr; }, &clock));
   std::size_t chat_at = 0;
@@ -1159,8 +1176,10 @@ TEST_CASE("loopback: with test jitter every reliable line still arrives in order
       clock.step();
       clock.enet();
       server.service(0);
+      clock.after();
       clock.enet();
       a.pump();
+      clock.after();
       b.pump();
     }
   }

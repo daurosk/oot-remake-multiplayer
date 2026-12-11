@@ -248,10 +248,12 @@ void minimap_icons(const MinimapPanes& mm, const Capture& c, int shown_floor, co
 }
 
 std::array<float, 2> to_picture(const Box& picture, const Capture& c, const Vec3& p) {
-  const float width_m = c.height * picture.w / picture.h;
-  const float u = (p[0] - c.centre_x) / width_m + 0.5f;
-  const float v = (p[2] - c.centre_z) / c.height + 0.5f;
-  return {picture.x + u * picture.w, picture.y + v * picture.h};
+  // The capture is square (c.height metres each way, as the minimap's square picture shows it); a wider pane (an
+  // area's N_PatternField_00, 2600 x 1872) shows its middle, cut top and bottom: the pane's long side is c.height.
+  // (NEXT116: with the height on the pane's short side every icon sat 1872 / 2600 of its way from the centre.)
+  const float per_m = std::max(picture.w, picture.h) / c.height;
+  return {picture.x + picture.w / 2 + (p[0] - c.centre_x) * per_m,
+          picture.y + picture.h / 2 + (p[2] - c.centre_z) * per_m};
 }
 
 void picture_icons(const Box& picture, const Capture& c, int shown_floor, const std::vector<Player>& players,

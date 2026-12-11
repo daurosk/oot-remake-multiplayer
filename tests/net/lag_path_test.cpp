@@ -46,7 +46,18 @@ struct EnetLife {
 struct SimClock {
   std::uint64_t ms = 100'000;
   void step() { ++ms; }
-  void enet() const { enet_time_set(static_cast<enet_uint32>(ms)); }
+  // ENet's clock runs on by the real time inside each call, and ENet stamps what it sends late in the call (its
+  // flush). Set back to `ms` at the next call, it took every answer that came sooner than that as older than its
+  // send and threw it away (protocol.c enet_protocol_handle_acknowledge: serviceTime < receivedSentTime); on a slow
+  // runner (asan, ctest -j) that was every ack, until ENet timed the peers out (Build full 42dea6a39: small path,
+  // other_drops 1 for all three joiners). So ENet's clock is `ms` plus all it ran on inside its calls so far
+  // (after() each call), and never goes back; the games' own clock (us()) stays the stepped `ms`.
+  std::uint64_t enet_ahead = 0;
+  void enet() const { enet_time_set(static_cast<enet_uint32>(ms + enet_ahead)); }
+  void after() {
+    const std::uint64_t seen = enet_time_get();
+    if (seen > ms + enet_ahead) enet_ahead = seen - ms;
+  }
   std::function<std::uint64_t()> us() const {
     return [this] { return ms * 1000u; };
   }
@@ -251,13 +262,16 @@ LineResult play_over_slow_line(std::uint32_t flags, std::uint64_t spike_every_ms
     clock.step();
     clock.enet();
     server.service(0);
+    clock.after();
     for (auto* p : {&path_a, &path_b}) p->service();
     clock.enet();
     a.service(0);
+    clock.after();
     while (a.next_event()) {
     }
     clock.enet();
     b.service(0);
+    clock.after();
     while (auto e = b.next_event()) {
       if (e->kind == EventKind::chat) {
         chat_late.push_back(static_cast<int>(clock.ms - std::stoull(e->text)));

@@ -92,3 +92,32 @@ TEST_CASE("heroes villains possess: our copies are shown again when we leave the
     CHECK(hp::ShowCopy(true, 2));
     CHECK(hp::ShowCopy(false, 0));
 }
+
+// Lane NEXT2-114: "refused (reason 3)" said nothing; the log and the Villain's chat line name it.
+TEST_CASE("hv possess: a refusal's reason is named, with the wait left") {
+    CHECK(std::string(hp::ReasonText(proto::PossessReason::cooldown)) == "wait after the last take");
+    CHECK(std::string(hp::ReasonText(proto::PossessReason::event_or_boss_room)) ==
+          "an event, a boss room or out of bounds");
+    for (int r = 0; r <= proto::kMaxPossessReason; ++r) {
+        CHECK(std::string(hp::ReasonText(static_cast<proto::PossessReason>(r))) != "unknown");
+    }
+    CHECK(hp::RefusedLine("Enemy_Moblin", proto::PossessReason::cooldown, 25) ==
+          "Not taken: Enemy_Moblin (wait after the last take, 2.5 s left)");
+    CHECK(hp::RefusedLine("Enemy_Moblin", proto::PossessReason::range, 0) == "Not taken: Enemy_Moblin (out of reach)");
+}
+
+// fix-hv-sink (lane NEXT2-114): the form never started (Enemy forms off); the put-back moved the Moblin to the
+// spirit's place, sunk under the floor by B (y 100 to 23.2 on both games).
+TEST_CASE("hv possess: a take whose form never started puts the enemy back where it was taken") {
+    const std::array<float, 3> taken_at{-16.9f, 100.0f, 2.0f};
+    const std::array<float, 3> spirit{-16.7f, 95.0f, 0.8f};
+    std::array<float, 3> at = taken_at;
+    for (int frame = 0; frame < 300; ++frame) {  // 5 s of no form, the spirit sinking
+        at = hp::FormPlace(at, spirit, false);
+    }
+    CHECK(at == taken_at);
+    CHECK(hp::FormPlace(at, std::nullopt, true) == taken_at);
+    // Once the form has been on, our Link is on the form's place: the enemy goes back there.
+    const std::array<float, 3> form{-10.0f, 100.0f, 5.0f};
+    CHECK(hp::FormPlace(at, form, true) == form);
+}

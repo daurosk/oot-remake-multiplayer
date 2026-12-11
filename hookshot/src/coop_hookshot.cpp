@@ -4563,20 +4563,47 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
         const bool ours = link && *link == target;
         const std::uint8_t copy = ours || table == 0 || table == local_table ? 0 : CoopNativeGuard::CopyOf(table);
         const auto game = static_cast<std::uint32_t>(x[0]);
-        const std::uint32_t answer = CoopBossShield::Answer(CoopBossShield::TheTable(), copy, game);
+        // fix-twinrova-phase1-stuck-0141 (coop_boss_shield.h Fight): the fight's shield, not only the target's. The
+        // candidates: our Link (live), each remote player with a copy here and a carried state, each local seat's Link
+        // (live). The target's who: ours, its copy's player, its seat, else 0 (not a player: the game's answer).
+        std::array<CoopBossShield::Candidate, CoopBossShield::kMaxCandidates> cands{};
+        std::size_t n = 0;
+        std::uint8_t who = ours ? CoopBossShield::kOurs : copy;
+        if (link) {
+            cands[n++] = {CoopBossShield::kOurs, coop::host::mirror_shield::state_of(read, *link).value_or(0)};
+        }
+        for (std::size_t i = 0; i < CoopNativeGuard::kSlots && n < cands.size(); ++i) {
+            const auto number = static_cast<std::uint8_t>(i + 1);
+            if (CoopNativeGuard::CopyTable(i) == 0) continue;
+            if (const auto s = CoopBossShield::TheTable().Get(number)) cands[n++] = {number, *s};
+        }
+        for (std::size_t i = 0; i < CoopNativeGuard::kSeatSlots && n < cands.size(); ++i) {
+            const std::uint64_t seat = CoopNativeGuard::SeatTable(i);
+            if (seat == 0) continue;
+            const auto number = static_cast<std::uint8_t>(CoopNativeGuard::kSeatFirst + i);
+            cands[n++] = {number, coop::host::mirror_shield::state_of_parts(read, seat).value_or(0)};
+            if (!ours && copy == 0 && table == seat) who = number;
+        }
+        const std::uint32_t answer = CoopBossShield::TheFight().Answer(cands.data(), n, who, game);
+        const std::uint8_t held = CoopBossShield::TheFight().Held();
         x[0] = answer;
         // One line per change of who is asked about or what the query gets. For our own Link the module's own read
         // of the same chain (the one each player sends) is logged beside the game's answer: they must agree.
         static std::atomic<std::uint64_t> said{0};
-        const std::uint64_t now = CoopBossShield::Pack({copy, ours, answer});
+        const std::uint64_t now = CoopBossShield::Pack({copy, ours, answer, held});
         if (said.exchange(now, std::memory_order_relaxed) != now) {
+            const std::string whose = held == 0                        ? std::string("nobody's shield active")
+                                      : held == CoopBossShield::kOurs ? std::string("our Link's cycle")
+                                                                       : "P" + std::to_string(held) + "'s cycle";
             if (ours) {
                 const auto chain = coop::host::mirror_shield::state_of(read, target);
-                LOG_INFO(Core, "coop: bosses: Mirror Shield query: target our Link, state {} (our own read {})", game,
-                         chain ? std::to_string(*chain) : std::string("failed"));
-            } else if (copy != 0) {
-                LOG_INFO(Core, "coop: bosses: Mirror Shield query: target P{}'s copy, answered {} (their state; the "
-                               "copy's own {})", copy, answer, game);
+                LOG_INFO(Core,
+                         "coop: bosses: Mirror Shield query: target our Link, state {} (our own read {}), answered {} "
+                         "({})",
+                         game, chain ? std::to_string(*chain) : std::string("failed"), answer, whose);
+            } else if (who != 0) {
+                LOG_INFO(Core, "coop: bosses: Mirror Shield query: target P{}'s {}, answered {} ({}; the actor's own {})",
+                         who, copy != 0 ? "copy" : "seat Link", answer, whose, game);
             } else {
                 LOG_INFO(Core, "coop: bosses: Mirror Shield query: target actor {:#x} (not a player's), state {}",
                          target, game);

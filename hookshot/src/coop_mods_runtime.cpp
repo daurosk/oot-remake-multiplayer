@@ -662,7 +662,9 @@ bool AdoptSeed(const std::string& seed, const std::string& preset, const std::st
         if (problem != nullptr) *problem = "the mod loader is not running";
         return false;
     }
-    // Off first, then the values, then on: one build, of the host's seed (each Set runs the randomizer's check).
+    // Off first, then the values, then on: one build, of the host's seed (each Set runs the randomizer's check). A
+    // Yes is the player asking again: a build of this seed that failed earlier in this run is tried again (row 643).
+    g_rando->Retry();
     const char* folder = CoopRando::kFolder;
     const bool ok = g_loader->Set(folder, "on", "0", problem) && g_loader->Set(folder, "seed", seed, problem) &&
                     g_loader->Set(folder, "preset", preset.empty() ? "default" : preset, problem) &&
@@ -695,18 +697,23 @@ Adoption Adopting(const std::string& folder) {
         a.status = "the mod loader is not running";
         return a;
     }
-    a.status = g_rando->Status();
     if (g_rando->Building()) {
         a.building = true;
+        a.status = g_rando->Status();
         return a;
     }
     g_loader->Refresh();   // (a seed built just now: its folder in the rows)
     for (const CoopMods::Row& r : g_loader->Rows()) {
         if (CoopMods::NameSame(r.name, folder) && r.on) {
             a.ready = true;
-            break;
+            return a;
         }
     }
+    // Not there: why, from its build's end or the plan (row 643: never the last line said, which was AdoptSeed's own
+    // "the randomizer is off" step); a build the plan wants and no check started is started now.
+    const CoopRando::Rando::Outcome o = g_rando->For(folder);
+    a.building = o.building;
+    a.status = o.building ? g_rando->Status() : o.why;
     return a;
 }
 

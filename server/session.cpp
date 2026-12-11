@@ -856,6 +856,7 @@ void Session::dispatch_player_message(ConnectionId id, Connection& c, std::uint8
     // Noted for the boss fight's player count, then relayed (below).
     if (room->state != BossState::left) {
       c.boss_room = room->room;
+      c.boss_room_of = room->scene;
     } else if (c.boss_room == room->room) {
       c.boss_room.reset();
     }
@@ -2000,17 +2001,21 @@ bool Session::set_scene(ConnectionId id, Connection& c, const std::string& scene
   const std::string left = std::exchange(c.scene, scene);
   hv_.place(c.number, scene);
   c.position.reset();  // the old scene's place means nothing here
-  c.boss_room.reset();
+  // A load straight into a boss room (a warp, a teleport, a move in from another scene) sends BOSS_ROOM on the
+  // reliable channel before the first PLAYER_SAMPLE of the new scene: a room in the scene entered is kept, else
+  // that player was not counted for the fight (issue 402).
+  if (c.boss_room_of != scene) c.boss_room.reset();
   tell_boss_difficulty();
   c.replay_due = true;
   c.owners_told_at = now_us;
   drop_all_objects(id, c.number, present, now_us);
-  // Its game unloads the scene: none of its dying copies is listed there
-  // any more, so coming back with the enemy on its list is a respawn.
+  // Its game unloads the scene and loads it anew if it comes back, so on
+  // return it is no witness: while another player stays there the kill
+  // holds, and its fresh enemy is told dead like a newcomer's (lane run
+  // NEXT2-70: an Octorok alive again only for the player who came back).
+  // Once nobody is left, forget_empty_dead drops the kills.
   if (auto ds = dead_.find(left); ds != dead_.end()) {
-    for (auto& [oid, d] : ds->second) {
-      if (auto w = d.witnesses.find(id); w != d.witnesses.end()) w->second = false;
-    }
+    for (auto& [oid, d] : ds->second) d.witnesses.erase(id);
   }
   forget_empty_grass(left);
   forget_empty_world(left);

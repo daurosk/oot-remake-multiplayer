@@ -79,6 +79,11 @@ std::string Utf8(const std::filesystem::path& p) {
     return std::string(u.begin(), u.end());
 }
 
+std::string ShellPath(const std::filesystem::path& p) {   // (a word of the Linux line: always '/')
+    const auto u = p.generic_u8string();
+    return std::string(u.begin(), u.end());
+}
+
 }  // namespace
 
 int PlayerOf(const std::filesystem::path& game_dir) {
@@ -284,10 +289,92 @@ LauncherLines Lines(const std::filesystem::path& kit, const std::filesystem::pat
                     const Session& session, std::uint32_t host_pid, const std::filesystem::path& result,
                     LineFlags flags) {
     LauncherLines out;
+#ifdef _WIN32
     flags.keep_host = false;
     out.line = CommandLine(kit, exe, players, session, host_pid, result, flags);
     flags.keep_host = true;
     out.in_job = CommandLine(kit, exe, players, session, host_pid, result, flags);
+#else
+    flags.keep_host = false;
+    out.line = ShellLine(ShellArgs(kit, exe, players, session, host_pid, result, flags));
+    flags.keep_host = true;
+    out.in_job = ShellLine(ShellArgs(kit, exe, players, session, host_pid, result, flags));
+#endif
+    return out;
+}
+
+std::filesystem::path ShellScript(const std::filesystem::path& kit) {
+    std::filesystem::path data = kit;
+    if (!data.has_filename()) data = data.parent_path();   // ("<kit>/data/")
+    return data.parent_path() / "scripts" / kShellScript;
+}
+
+std::vector<std::string> ShellArgs(const std::filesystem::path& kit, const std::filesystem::path& exe, int players,
+                                   const Session& session, std::uint32_t host_pid, const std::filesystem::path& result,
+                                   const LineFlags& flags) {
+    std::vector<std::string> out = {"bash", ShellPath(ShellScript(kit)), "--add", "--exe", ShellPath(exe), "--players",
+                                    std::to_string(std::clamp(players, 2, 4)), "--port", std::to_string(session.port),
+                                    "--password", session.password, "--host-pid", std::to_string(host_pid),
+                                    "--result", ShellPath(result)};
+    if (flags.place_only) {
+        out.emplace_back("--place-only");   // (as -PlaceOnly: never with --restart or --reshape)
+    } else {
+        if (flags.restart && host_pid != 0) out.emplace_back("--restart");
+        if (!flags.reshape.empty()) {
+            std::string list;
+            for (const int p : flags.reshape) list += (list.empty() ? "" : ",") + std::to_string(p);
+            out.emplace_back("--reshape");
+            out.push_back(list);
+        }
+    }
+    if (flags.keep_host) out.emplace_back("--keep-host");
+    return out;
+}
+
+std::string ShellLine(const std::vector<std::string>& args) {
+    std::string out;
+    for (const std::string& a : args) {
+        if (!out.empty()) out += ' ';
+        out += '\'';
+        for (const char c : a) {
+            if (c == '\'') {
+                out += "'\\''";
+            } else {
+                out += c;
+            }
+        }
+        out += '\'';
+    }
+    return out;
+}
+
+std::vector<std::string> SplitShellLine(std::string_view line) {
+    std::vector<std::string> out;
+    std::size_t i = 0;
+    while (i < line.size()) {
+        while (i < line.size() && line[i] == ' ') ++i;
+        if (i >= line.size()) break;
+        std::string word;
+        while (i < line.size() && line[i] != ' ') {
+            const char c = line[i];
+            if (c == '\'') {   // ('...': every character as it is, up to the next ')
+                const std::size_t end = line.find('\'', i + 1);
+                if (end == std::string_view::npos) return {};
+                word.append(line.substr(i + 1, end - i - 1));
+                i = end + 1;
+            } else if (c == '\\') {   // (only the \' of '\'')
+                if (i + 1 >= line.size() || line[i + 1] != '\'') return {};
+                word += '\'';
+                i += 2;
+            } else if (c == '"' || c == '$' || c == '`' || c == '\t' || c == '\n') {
+                return {};   // (nothing ShellLine writes: never read as a shell would)
+            } else {
+                word += c;
+                ++i;
+            }
+        }
+        out.push_back(std::move(word));
+    }
     return out;
 }
 

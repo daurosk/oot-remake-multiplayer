@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -214,6 +215,67 @@ class Steps(unittest.TestCase):
         for l in lines:
             self.assertIn(re.sub(r"\s+#.*$", "", l), runs)
         self.assertIn("tools/dev/tests/test_code_tree.py", runs)
+
+
+class RunStep(unittest.TestCase):
+    """rc-kit-0141-2: a step that leaves a process behind must not hang pysteps; a timeout kills the whole tree."""
+
+    def _step(self, code):
+        return {"name": "t", "run": '"%s" -c "%s"' % (sys.executable.replace("\\", "/"), code), "shell": "bash", "env": {}}
+
+    def setUp(self):
+        if ct.bash_exe() == "bash" and not shutil.which("bash"):
+            self.skipTest("no bash")
+
+    def test_leftover_child_holding_output_does_not_hang(self):
+        # the step's python starts a sleeper that inherits its stdout, prints, and exits at once
+        code = ("import subprocess,sys; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(40)']); "
+                "print('done here')")
+        t0 = time.time()
+        r = ct.run_step(self._step(code), HERE, sys.executable, 60)
+        self.assertLess(time.time() - t0, 20)
+        self.assertEqual(r["exit"], 0)
+
+    def test_timeout_kills_the_tree_and_keeps_the_output(self):
+        code = ("import subprocess,sys; print('started', flush=True); "
+                "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(40)']).wait()")
+        t0 = time.time()
+        r = ct.run_step(self._step(code), HERE, sys.executable, 3)
+        self.assertLess(time.time() - t0, 25)
+        self.assertEqual(r["exit"], 124)
+        self.assertIn("timeout after 3 s", r["tail"])
+        self.assertIn("started", r["tail"])
+
+
+class BashExe(unittest.TestCase):
+    """fix-code-tree-bash-0141: on Windows a bare "bash" is WSL's System32 bash.exe (GitHub windows-latest: exit 1)."""
+
+    def _with(self, which, files, nt=True):
+        import ntpath
+        import types
+        from unittest import mock
+        # Windows path rules whatever the host is: on Linux CI os.path would not split a backslash path.
+        npath = types.SimpleNamespace(dirname=ntpath.dirname, join=ntpath.join,
+                                      isfile=lambda p: p.replace("\\", "/") in files)
+        with mock.patch.object(ct.os, "name", "nt" if nt else "posix"), \
+                mock.patch.object(ct.shutil, "which", side_effect=lambda n: which.get(n)), \
+                mock.patch.object(ct.os, "path", npath):
+            return ct.bash_exe()
+
+    def test_git_bash_beside_git_first(self):
+        got = self._with({"git": "C:\\Git\\cmd\\git.exe", "bash": "C:\\Windows\\System32\\bash.exe"},
+                         {"C:/Git/bin/bash.exe"})
+        self.assertEqual(got.replace("\\", "/"), "C:/Git/bin/bash.exe")
+
+    def test_wsl_bash_is_never_taken(self):
+        self.assertEqual(self._with({"bash": "C:\\Windows\\System32\\bash.exe"}, set()), "bash")
+        self.assertEqual(self._with({"bash": "C:\\Users\\u\\AppData\\Local\\Microsoft\\WindowsApps\\bash.exe"}, set()), "bash")
+
+    def test_other_bash_on_path(self):
+        self.assertEqual(self._with({"bash": "D:\\msys\\usr\\bin\\bash.exe"}, set()), "D:\\msys\\usr\\bin\\bash.exe")
+
+    def test_posix_is_plain_bash(self):
+        self.assertEqual(self._with({}, set(), nt=False), "bash")
 
 
 class Flags(unittest.TestCase):

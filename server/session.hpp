@@ -928,8 +928,10 @@ class Session {
     std::optional<ConnectionId> parent;
     std::uint8_t seat = 0;
     // The boss room its game says it is in (BOSS_ROOM; coop_boss.h's index),
-    // and the BOSS_DIFFICULTY it was last told.
+    // and the BOSS_DIFFICULTY it was last told. boss_room_of: that room's scene (BOSS_ROOM's), so a scene change
+    // into it keeps the room (issue 402: a load into the boss room sends BOSS_ROOM before the first sample).
     std::optional<std::uint8_t> boss_room;
+    std::string boss_room_of;
     protocol::BossDifficulty boss_told;
     // The Lobby: the player key its HELLO had (none: an old build). While
     // held: the one it came with.

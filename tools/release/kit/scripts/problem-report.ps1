@@ -23,7 +23,13 @@ $script:ProblemLine = '(?i:warning|error): coop|coop: .*\b(?:fail\w*|could not|c
 # stack dump lines; the lock line is read apart, ProblemLockRx)
 $script:ProblemRoutine = 'coop: host: boss fight: .* owner changes \d+ \(|coop: pose: |coop: actors: in \d+ s|invite code is made|camera lost, markers off|' +
     'coop: flags: (by the game''s events|native)|so far; |coop: objects: list head|/s.*/s|' +
-    'coop: flags: traffic:|coop: host: (stopping; relayed|flags relayed)|coop: event run: .*non-member pauses? refused|the first non-member pause refused|coop: bosses: (boss )?shots?:|coop: objects: copies: \d+ own plays refused|coop: pvp native: (?!the client refused)|coop: pvp stun: ended|coop: drops: .*unloaded here, not taken|server refused: server full|server the host ended the session|coop: actors: ''.*'' not made: a copy enemy''s own shot|coop: save: our game''s gate took the autosave ask( \(an earlier ask was still marked\))? after 0 refusals|coop: stuck load: it ended after all|coop: title: a load never ended last time|coop: puppet: P\d+ real Player''s poses, last \d+ frames: .*\b0 refused\b|coop: host: refused a connection, reason (?:6|11)\b|coop: host: refused a connection, reason \d+: the host left before answering|a load window open for \d+ s(?=.*title menu up: (?!no))|CRASH:\s+(?:x\d+\b|\[x\d+)|coop: host: UPnP: could not remove the forward of UDP port \d+: the router drops it by itself|local co-op: launcher: \d+ started, \d+ ran already, 0 did not start; [^:]*\blost \[\], [^:]*$|coop: lift: P\d+''s copy is left to our Link''s lift \(.*\), not asked: asked already in this lift|coop: drops: .* lost, actor deleted|coop: puppet: P\d+: create refused \d+ times; trying again every 5 s|coop: hearts: save check: .*-> refused: a (?:randomizer seed|mod''s saved values list) is served|coop: multiplayer tab: host: a pasted answer code was not taken: (?!.*could not be used)|coop: puppet: P\d+ lift: our Link''s lift would take it, but its game is known to refuse \(.*\): not left to the game, placed again|coop: puppet: P\d+''s real Player is taken out from under our thrown Link|coop: drops: .*, actor kept|coop: puppet: P\d+: Ocarina module 0x|worn again \(gear-refused-0130\)|coop: world: .*sign word .* not written: holds .*\(a pointer or two floats\)|coop: frame: \d+ of \d+ calls of our frame work took over| frame: [\d.]+ ms ours=[\d.]+ ms top=|coop: world: .*: the mover''s break came: ours not sent|coop: teleport: .* asked to come here: refused(?: \(off\)|, reason [123]\b)|coop: host: UPnP: the router refused to forward UDP port \d+|coop: flags: count 0x[0-9a-f]+ \+\d+ here was a pickup another player had taken|coop: scrubs: .* hit by another game''s hit given here: not sent back|coop: boss: Dm_\w+_BossOut: our game asked it again, not taken .*\(one per game\)|coop: boss: our boss left its pre-battle phase or lost life here|coop: native player: P\d+''s copy''s own PreAbyss .*its player''s game judges its fall|coop: host: player \d+: \d+ flag change\(s\) refused just after the host''s save load|coop: seed gate: the host''s game refused this one for the randomizer seed|coop: flags: reward .* got here while another player''s copy of the same reward had come: put back, not sent|coop: drops: .* listed again but taken or lost meanwhile: deleted'
+    'coop: flags: traffic:|coop: host: (stopping; relayed|flags relayed)|coop: event run: .*non-member pauses? refused|the first non-member pause refused|coop: bosses: (boss )?shots?:|coop: objects: copies: \d+ own plays refused|coop: pvp native: (?!the client refused)|coop: pvp stun: ended|coop: drops: .*unloaded here, not taken|server refused: server full|server the host ended the session|coop: actors: ''.*'' not made: a copy enemy''s own shot|coop: save: our game''s gate took the autosave ask( \(an earlier ask was still marked\))? after 0 refusals|coop: stuck load: it ended after all|coop: title: a load never ended last time|coop: puppet: P\d+ real Player''s poses, last \d+ frames: .*\b0 refused\b|coop: host: refused a connection, reason (?:6|11)\b|coop: host: refused a connection, reason \d+: the host left before answering|a load window open for \d+ s(?=.*title menu up: (?!no))|CRASH:\s+(?:x\d+\b|\[x\d+)|coop: host: UPnP: could not remove the forward of UDP port \d+: the router drops it by itself|local co-op: launcher: \d+ started, \d+ ran already, 0 did not start; [^:]*\blost \[\], [^:]*$|coop: lift: P\d+''s copy is left to our Link''s lift \(.*\), not asked: asked already in this lift|coop: drops: .* lost, actor deleted|coop: puppet: P\d+: create refused \d+ times; trying again every 5 s|coop: hearts: save check: .*-> refused: a (?:randomizer seed|mod''s saved values list) is served|coop: multiplayer tab: host: a pasted answer code was not taken: (?!.*could not be used)|coop: puppet: P\d+ lift: our Link''s lift would take it, but its game is known to refuse \(.*\): not left to the game, placed again|coop: puppet: P\d+''s real Player is taken out from under our thrown Link|coop: drops: .*, actor kept|coop: puppet: P\d+: Ocarina module 0x|worn again \(gear-refused-0130\)|coop: world: .*sign word .* not written: holds .*\(a pointer or two floats\)|coop: frame: \d+ of \d+ calls of our frame work took over| frame: [\d.]+ ms ours=[\d.]+ ms top=|coop: world: .*: the mover''s break came: ours not sent|coop: teleport: .* asked to come here: refused(?: \(off\)|, reason [123]\b)|coop: host: UPnP: the router refused to forward UDP port \d+|coop: flags: count 0x[0-9a-f]+ \+\d+ here was a pickup another player had taken|coop: scrubs: .* hit by another game''s hit given here: not sent back|coop: boss: Dm_\w+_BossOut: our game asked it again, not taken .*\(one per game\)|coop: boss: our boss left its pre-battle phase or lost life here|coop: native player: P\d+''s copy''s own PreAbyss .*its player''s game judges its fall|coop: host: player \d+: \d+ flag change\(s\) refused just after the host''s save load|coop: seed gate: the host''s game refused this one for the randomizer seed|coop: flags: reward .* got here while another player''s copy of the same reward had come: put back, not sent|coop: drops: .* listed again but taken or lost meanwhile: deleted|coop: save: player \d+ asked for our save again within 10 s: ignored|coop: lift probe: the manager refused our Link''s request|coop: bosses: .*: copy key .* \(0x[0-9a-f]+\): \d+ put back, 0 refused|coop: world: .*: another game''s life 0 not written: our Link moves it|coop: save: our game''s gate refused the autosave ask \(its cooldown after a save, \+0x15c = \d+\): asked again every|server refused: the host restarted its server \(it has a new join password now\)|coop: save: the host''s save not written: this game uses its own saves \(|coop: refused\s*$|coop: cutscene: our game started the story cutscene .*: not sent|coop: save: resync from host: refused \(not a guest in a session|coop: host: refused a connection, reason 4\s*$|coop: hearts: save check: MaxLife (?<ml>\d+) expected \k<ml>\b.*refused: no one-time list'
+# CONTEXT lines (filter-13): a notice the player already reads in the game; never a report by itself, not counted, kept in
+# the text of a report sent for other lines. PAIR lines: a problem only when the same report has $ProblemPairNeeds (the
+# create's abandon line); alone they are routine. (as problem_report.py)
+$script:ProblemContext = 'warning: coop: the game was not started with Start Squadala'
+$script:ProblemPair = 'coop: puppet: P\d+: request 0x\w+ in handle slot 0x\w+ timed out before it gave an actor'
+$script:ProblemPairNeeds = 'its create timed out'
 # The multiplayer tab's lock line (held or waited N ms): not a line of its own, one line with the largest N from 150 ms
 $script:ProblemLock = 'multiplayer tab: the menu''s lock (?:held|waited) (\d+) ms'
 $script:ProblemLockMin = 150
@@ -68,9 +74,19 @@ function Write-ProblemState([string]$Path, [hashtable]$State) {
 $script:ProblemLineRx = New-Object regex $script:ProblemLine, 'Compiled'
 $script:ProblemRoutineRx = New-Object regex $script:ProblemRoutine, 'Compiled, IgnoreCase'
 $script:ProblemLockRx = New-Object regex $script:ProblemLock, 'Compiled'
+$script:ProblemContextRx = New-Object regex $script:ProblemContext, 'Compiled'
+$script:ProblemPairRx = New-Object regex $script:ProblemPair, 'Compiled'
+
+# '' (not a problem), 'problem', 'context' or 'pair'
+function Get-ProblemKind([string]$Line) {
+    if (-not $script:ProblemLineRx.IsMatch($Line) -or $script:ProblemRoutineRx.IsMatch($Line)) { return '' }
+    if ($script:ProblemContextRx.IsMatch($Line)) { return 'context' }
+    if ($script:ProblemPairRx.IsMatch($Line)) { return 'pair' }
+    'problem'
+}
 
 function Test-ProblemLine([string]$Line) {
-    $script:ProblemLineRx.IsMatch($Line) -and -not $script:ProblemRoutineRx.IsMatch($Line)
+    (Get-ProblemKind $Line) -eq 'problem'
 }
 
 # Players' names: the ones a line names where the module writes a name are added to $Names; every name known becomes
@@ -170,6 +186,7 @@ function Read-ProblemRun([string]$Path, [hashtable]$Mask, [string]$UserName = $e
     try {
         $key = Get-ProblemRunKey $stream
         if ($Known -contains $key) { return @{ Key = $key; Events = $null } }
+        $kinds = @{}   # line -> 'context' / 'pair' (a plain problem is not in it)
         $lines = [ordered]@{}   # each problem line once (address-masked), with its count
         $reader = New-Object System.IO.StreamReader($stream, (New-Object System.Text.UTF8Encoding $false), $true)
         $isProblem = $script:ProblemLineRx
@@ -198,6 +215,8 @@ function Read-ProblemRun([string]$Path, [hashtable]$Mask, [string]$UserName = $e
                 }
                 if (-not $isProblem.IsMatch($line) -or $isRoutine.IsMatch($line)) { continue }
                 $t = $line.Trim()
+                if ($script:ProblemContextRx.IsMatch($line)) { $kinds[$t] = 'context' }
+                elseif ($script:ProblemPairRx.IsMatch($line)) { $kinds[$t] = 'pair' }
                 if ($lines.Contains($t)) { $lines[$t]++ } elseif ($lines.Count -lt 20000) { $lines[$t] = 1 }
             }
         } finally { $reader.Dispose() }
@@ -208,7 +227,7 @@ function Read-ProblemRun([string]$Path, [hashtable]$Mask, [string]$UserName = $e
             if (Test-ProblemHasAddress $masked) { continue }
             $fp = Get-ProblemFingerprint $masked
             if ($events.Contains($fp)) { $events[$fp].Count += $lines[$t] }
-            else { $events[$fp] = @{ Line = $masked.Substring(0, [Math]::Min(300, $masked.Length)); Count = $lines[$t] } }
+            else { $events[$fp] = @{ Line = $masked.Substring(0, [Math]::Min(300, $masked.Length)); Count = $lines[$t]; Kind = $(if ($kinds.ContainsKey($t)) { $kinds[$t] } else { 'problem' }) } }
         }
         @{ Key = $key; Events = $events }
     } finally { $stream.Dispose() }
@@ -254,12 +273,18 @@ function New-ProblemReport([string[]]$Logs, [hashtable]$State, [string]$OutDir, 
         }
     }
     $State.runs = @($State.runs) + $older + $read
-    if ($new.Count -eq 0) { return $null }
+    # (filter-13: a pair line counts only beside its abandon line; context never counts and is never marked sent)
+    $pairsOk = @($new.Values | Where-Object { $_.Kind -eq 'problem' -and $_.Line.Contains($script:ProblemPairNeeds) }).Count -gt 0
+    $shown = [ordered]@{}
+    foreach ($fp in $new.Keys) { if ($new[$fp].Kind -ne 'pair' -or $pairsOk) { $shown[$fp] = $new[$fp] } }
+    $counted = @($shown.Keys | Where-Object { $shown[$_].Kind -ne 'context' })
+    if ($counted.Count -eq 0) { return $null }
+    $new = $shown
     if (-not (Test-Path -LiteralPath $OutDir)) { New-Item -ItemType Directory -Path $OutDir -Force | Out-Null }
     $stage = Join-Path ([System.IO.Path]::GetTempPath()) ("coop-report-" + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $stage -Force | Out-Null
     try {
-        $lines = @("Squadala! problem report: $($new.Count) new problem(s) from $($read.Count) session(s)",
+        $lines = @("Squadala! problem report: $($counted.Count) new problem(s) from $($read.Count) session(s)",
             "Kit: $(Protect-LogText $Version $mask $UserName $PcName)",
             'Addresses, names, codes and passwords are masked (as collect-logs masks them). Send with /bugreport.', '')
         if ($older.Count) { $lines += "$($older.Count) older session(s) of an earlier kit not sent."; $lines += '' }
@@ -274,8 +299,8 @@ function New-ProblemReport([string[]]$Logs, [hashtable]$State, [string]$OutDir, 
     Get-ChildItem -LiteralPath $OutDir -Filter 'coop-report-*.zip' -File -ErrorAction SilentlyContinue |
         Sort-Object Name -Descending | Select-Object -Skip $script:ProblemZipsKept |
         Remove-Item -Force -ErrorAction SilentlyContinue
-    foreach ($fp in $new.Keys) { $State.sent[$fp] = (Get-Date -Format 'yyyy-MM-dd') }
-    @{ Zip = $zip; Count = $new.Count }
+    foreach ($fp in $counted) { $State.sent[$fp] = (Get-Date -Format 'yyyy-MM-dd') }
+    @{ Zip = $zip; Count = $counted.Count }
 }
 
 # When this kit was installed (VERSION.txt's last write, UTC), or $null when unknown: problem-send.ps1 judges its crash

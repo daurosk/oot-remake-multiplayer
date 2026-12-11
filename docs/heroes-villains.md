@@ -57,7 +57,9 @@ Two ways were weighed:
    moves the enemy to the Villain with the existing hand-over (state carried, epoch +1), locks its owner, and sends
    `POSSESS_STATE` (583) possessed to everyone.
 2. **The Villain's game** (now the owner):
-   - starts its form of the enemy's kind (kill gate skipped in this mode) at the enemy's place, not Link's; the form's
+   - starts its form of the enemy's kind (kill gate skipped in this mode) at the enemy's place, not Link's, whatever
+     Mods > Enemy forms says (the mode owns its forms: `CoopEnemyForms::FormRuns`; the switch still decides the
+     player's own forms, the left stick press and the strip); the form's
      Life is set to the enemy's life plus the host's bonus life (a share of the enemy's own max life, both in that
      enemy's own Life units; human answer 8), each as the difficulty has them (`coop_hv_life.h`): a plain enemy's hits
      are shrunk by the difficulty, a form's are not, so the form is given the longer life and is never weaker than the
@@ -69,7 +71,8 @@ Two ways were weighed:
      requester bit in the no-hit map) **[game]: do they also stop its attack sensors?**;
    - carries the hidden real enemy with the form: whenever they are apart it is put at the form's place with the
      physics-aware setter (main+0x4c6580), so it stays loaded as far as the form walks and dies or comes back there
-     (no leash, human 2026-12-08) **[game, U10]**.
+     (no leash, human 2026-12-08) **[game, U10]**. A form that never starts (5 s, for example with Enemy forms off)
+     puts the enemy back where it was taken, never at the spirit's place (lane NEXT2-114: a Moblin put under the floor).
    - Link: the form anchor as today (hidden, no hit, carried).
 3. **Every other game** hides its copy of that enemy the same way (from `POSSESS_STATE`, object id) and shows the
    Villain's Foe copy (PvP is on between the two sides, below). Its Link copy of the Villain stays hidden (it already is
@@ -148,7 +151,10 @@ loads dungeon rooms around him, takes loading zones and holds the camera; the fa
   "Fairy": no AI, nothing to touch) is the stand-in.
 - **On every game**: put at the Villain's place (1 m up) each frame, our own from our Link and the others' from the
   sampled place, the same path the enemy forms' copies use: `PLAYER_FORM` with the kind `Obj_Fairy`, no `FORM_MOVES`.
-  It has no Foe variant, so PvP has nothing to hit.
+  It has no Foe variant, so PvP has nothing to hit. When the spirit ends by going back to Link (a Hero again) the
+  spirit itself says the fairy off (`PLAYER_FORM` off) once: with Enemy forms off nothing else does, and the others
+  would keep the Link hidden behind a fairy that is gone (`CoopHvSpirit::FairyOursStep`). Into an enemy, the form's own
+  `PLAYER_FORM` takes over.
 - **Colour**: the healing fairy has no colour parameter (`ObjFairyParam` holds only its flying heights), so a Villain's
   fairy looks like any other. A colour of its own would need painted texture copies, as the Navi colours are made
   (puppet.md "Fairy"); not built.
@@ -175,8 +181,12 @@ feeds them is MVP step 3.
    between hops (3 s; 0 is none).
 3. **Flight**: free in all directions, 7 m/s along the camera's ground and 4 m/s up or down. Walls, floors and
    ceilings stay solid, because it is Link's own controller that flies: its gravity scale is 0 (the game's
-   `SetGravityScale`, as for a carried player) and its speed is set each frame **[game, U14]**. Gravity is the game's
-   again in an enemy, on a ladder or crawl, and as a Hero.
+   `SetGravityScale`, as for a carried player), its controller is in the game's Free move state as under a form (issue
+   415: in the ground state the game kept him on the floor and X and B did nothing) and its speed is set each frame,
+   X and B as its y **[game, U14]**. Let go, the speed's y is 0 and the height stays. Asking to move (stick, X or B)
+   while making less than a quarter of that way for 1.5 s logs one "hv spirit: stuck at" line, sliding along a wall
+   included. A load is no end of the spirit: our fairy stays put for the others until it really ends.
+   Gravity is the game's again in an enemy, on a ladder or crawl, and as a Hero.
 4. **Falls cost nothing**: flying into a void, lava or deep water never takes life from a spirit (its life is put
    back) or a Villain life (the server counts only beaten enemies), and it goes back to a Hero **[game, U11]**.
 5. **Through doors, not walls**: a fairy that flies into any door (plain, locked, barred, a shutter, a cleared-room
@@ -253,8 +263,9 @@ Hard or not possible now, and why:
 
 ### Taking, leaving and switching a mob
 
-- **Take**: run into an enemy of a possessable kind (touch reach above). Refused (reason in `POSSESS_STATE`, one
-  banner line) when: not a Villain, the mode is off, cooldown, the enemy is not a possessable kind, is a boss, a
+- **Take**: run into an enemy of a possessable kind (touch reach above). Refused (reason in `POSSESS_STATE`; the
+  Villain gets one chat line naming the reason and the wait left, "Not taken: Enemy_Moblin (wait after the last take,
+  2.5 s left)", and the log says the reason's number and name) when: not a Villain, the mode is off, cooldown, the enemy is not a possessable kind, is a boss, a
   group member or root, is already possessed, is dead, is in another scene, is more than 4 m away (the server's allowance
   for lag), or the Villain is paused, loading, down or in an event, or is in a boss room whose fight runs (nothing
   there is takeable), or the enemy is within "No takes near a Hero" metres (6) of a Hero
@@ -347,6 +358,8 @@ setting:
 ### Hurting whom
 
 - With the mode on, PvP is on between the two sides: Villain (possessing) to Hero, Hero to possessed Villain.
+  The PvP switch does not need to be on: the games run PvP hits while the mode is on (`CoopPvp::HitsOn`), and the
+  switch keeps its own value for when the mode goes off.
 - Hero to Hero: off unless the host's friendly fire setting is on (human answer 6). Villain to Villain: never.
 - A spirit gives and takes no hit.
 - The server enforces it (as it enforces PvP off today): `PVP_STRIKE` (540) and `PVP_HIT` (242) between players of

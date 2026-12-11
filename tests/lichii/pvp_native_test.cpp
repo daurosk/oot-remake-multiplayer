@@ -2270,3 +2270,108 @@ TEST_CASE("pvp shield block: forget and the bound drop withheld strikes, a third
     CHECK(PlayResult(BlockResult(2, 1, 5, O::taken), 3) == ResultPlay::replay_on_copy);
     CHECK(PlayResult(BlockResult(2, 1, 5, O::guarded), 1) == ResultPlay::attacker_recoil);
 }
+
+TEST_CASE("pvp native: p2b: a shield fails only where its BadConditionAttackGuard says (no guard break by weapon)") {
+    using C = proto::DamageCause;
+    using S = proto::PvpSource;
+    const Tables t = FirstTables();
+    // The shields by their PLAYER_EQUIP names (look copies are the same shield).
+    CHECK(ShieldOf("Weapon_Shield_Deku") == kShieldDeku);
+    CHECK(ShieldOf("Weapon_Shield_Deku_Look1") == kShieldDeku);
+    CHECK(ShieldOf("Weapon_Shield_Hylian_Look2") == kShieldHylian);
+    CHECK(ShieldOf("Weapon_Shield_Mirror") == kShieldMirror);
+    CHECK(ShieldOf("Weapon_Sword_Kokiri") == kShieldNone);
+    CHECK(ShieldOf("") == kShieldNone);
+    // The strike's condition: fire arrow and Din's Fire burn, the ice arrow freezes; nothing else carries one.
+    CHECK(StrikeCondition(S::shot, std::uint8_t(C::fire_arrow)) == BadCondition::burning);
+    CHECK(StrikeCondition(S::shot, std::uint8_t(C::ice_arrow)) == BadCondition::frozen);
+    CHECK(StrikeCondition(S::other, std::nullopt) == BadCondition::burning);
+    CHECK_FALSE(StrikeCondition(S::shot, std::uint8_t(C::light_arrow)));
+    CHECK_FALSE(StrikeCondition(S::shot, std::uint8_t(C::arrow)));
+    CHECK_FALSE(StrikeCondition(S::shot, std::uint8_t(C::seed)));
+    CHECK_FALSE(StrikeCondition(S::shot, std::uint8_t(C::boomerang)));
+    CHECK_FALSE(StrikeCondition(S::shot, std::nullopt));  // an object the spawn sync never told us
+    CHECK_FALSE(StrikeCondition(S::blast, std::uint8_t(C::bomb)));
+    CHECK_FALSE(StrikeCondition(S::sword, std::nullopt));  // every weapon, the hammer, a stick, a form's body
+    // Each shield x condition pair of the tables.
+    const BadCondition every[] = {BadCondition::electric_shock, BadCondition::deku_nut, BadCondition::boomerang,
+                                  BadCondition::hookshot, BadCondition::hammer};
+    for (const auto shield : {kShieldDeku, kShieldHylian, kShieldMirror}) {
+        for (const auto c : every) CHECK_FALSE(GuardFails(t, shield, c));
+        CHECK(GuardFails(t, shield, BadCondition::restraint));
+        CHECK(GuardFails(t, shield, BadCondition::sleep_paralysis));
+        CHECK(GuardFails(t, shield, BadCondition::scorching_env));
+    }
+    CHECK(GuardFails(t, kShieldDeku, BadCondition::burning));
+    CHECK(GuardFails(t, kShieldDeku, BadCondition::frozen));
+    CHECK_FALSE(GuardFails(t, kShieldHylian, BadCondition::burning));
+    CHECK_FALSE(GuardFails(t, kShieldHylian, BadCondition::frozen));
+    CHECK_FALSE(GuardFails(t, kShieldMirror, BadCondition::burning));
+    CHECK_FALSE(GuardFails(t, kShieldMirror, BadCondition::frozen));
+    // Unknown shield or no condition: the guard holds (today's rule). Every weapon x shield with no condition holds:
+    // the game breaks no player's guard by a weapon (OnlyAffectedByGuardBreakStrong, no GuardBreakStrong row).
+    CHECK_FALSE(GuardFails(t, kShieldNone, BadCondition::burning));
+    CHECK_FALSE(GuardFails(Tables{}, kShieldDeku, BadCondition::burning));
+    for (const auto shield : {kShieldNone, kShieldDeku, kShieldHylian, kShieldMirror}) {
+        CHECK_FALSE(GuardFails(t, shield, std::nullopt));
+    }
+}
+
+TEST_CASE("pvp native: p2b: fire on a raised Deku Shield lands as guard_broken, Hylian and Mirror still guard") {
+    using C = proto::DamageCause;
+    using S = proto::PvpSource;
+    using O = proto::PvpOutcome;
+    const Tables t = FirstTables();
+    Scene sc;
+    SeqGate seq;
+    Mercy mercy;
+    std::uint32_t n = 0;
+    const auto decide = [&](std::uint32_t weapon, std::uint32_t shield, S source, std::optional<std::uint8_t> cause) {
+        PathBInput in{weapon, true, GuardFails(t, shield, StrikeCondition(source, cause))};
+        ++n;  // (before the call: Strike(n) and the clock read it, so no unsequenced ++n)
+        return DecidePathB(Strike(n), true, sc.view, in, t, seq, mercy, kNow + n * 1'000'000ull);
+    };
+    // Din's Fire and a fire arrow on the Deku Shield: the guard fails, the hit lands.
+    auto d = decide(kWeaponNone, kShieldDeku, S::other, std::nullopt);
+    REQUIRE(d);
+    CHECK(d->result.outcome == O::guard_broken);
+    CHECK(d->replay);
+    d = decide(kWeaponKokiri, kShieldDeku, S::shot, std::uint8_t(C::fire_arrow));
+    REQUIRE(d);
+    CHECK(d->result.outcome == O::guard_broken);
+    d = decide(kWeaponKokiri, kShieldDeku, S::shot, std::uint8_t(C::ice_arrow));
+    REQUIRE(d);
+    CHECK(d->result.outcome == O::guard_broken);
+    // The same strikes on Hylian and Mirror: guarded, nothing taken.
+    for (const auto shield : {kShieldHylian, kShieldMirror}) {
+        d = decide(kWeaponMaster, shield, S::other, std::nullopt);
+        REQUIRE(d);
+        CHECK(d->result.outcome == O::guarded);
+        CHECK(d->take == 0);
+        d = decide(kWeaponMaster, shield, S::shot, std::uint8_t(C::fire_arrow));
+        REQUIRE(d);
+        CHECK(d->result.outcome == O::guarded);
+    }
+    // Every weapon on every shield (a sword strike, no condition): guarded; the Kokiri Sword on the Hylian Shield too.
+    for (const auto w : {kWeaponKokiri, kWeaponMaster, kWeaponBiggoron, kWeaponGiant, kWeaponBroken, kWeaponHammer,
+                         kWeaponStick, kWeaponNone}) {
+        for (const auto shield : {kShieldNone, kShieldDeku, kShieldHylian, kShieldMirror}) {
+            d = decide(w, shield, S::sword, std::nullopt);
+            REQUIRE(d);
+            CHECK(d->result.outcome == O::guarded);
+        }
+    }
+    // Not guarding: a fire strike is a plain hit (taken), never guard_broken.
+    ++n;
+    d = DecidePathB(Strike(n), true, sc.view, PathBInput{kWeaponKokiri, false, false}, t, seq, mercy,
+                    kNow + n * 1'000'000ull);
+    REQUIRE(d);
+    CHECK(d->result.outcome == O::taken);
+    // PvP off: nothing runs.
+    CHECK_FALSE(DecidePathB(Strike(++n), false, sc.view, PathBInput{kWeaponKokiri, true, true}, t, seq, mercy, kNow));
+    // Third games replay a broken guard as a hit (as before); the attacker's withheld flinch replays once.
+    CHECK(PlayResult(BlockResult(2, 1, 5, O::guard_broken), 3) == ResultPlay::replay_on_copy);
+    Withheld w;
+    w.Note(2, 5);
+    CHECK(SettleWithheld(w, BlockResult(2, 1, 5, O::guard_broken), 1) == WithheldSettle::replay);
+}

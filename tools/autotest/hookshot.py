@@ -1148,11 +1148,27 @@ class Player:
             f.write("# hookshot.py batch %d\n" % self.sent)
             for line in lines:
                 f.write(line + "\n")
-        os.replace(tmp, self.commands)
+        self._replace(tmp)
         deadline = self.clock() + self.take_for
         while self._waiting() and self.clock() < deadline:
             self.sleep(0.05)
         return not self._waiting()
+
+    def _replace(self, tmp):
+        """Puts the new batch in place of the commands file. On Windows a rename over a file another process has open
+        is refused (WinError 5): the module empties the file with an open-truncate-close (coop_testinput.cpp
+        std::ofstream trunc), so the size is already 0 while its handle is still open for a moment. Build full
+        88f61e997 (windows 3.10): 'play: A [WinError 5] Access is denied' at the first batch. Tried again until the
+        reader has let go; a refusal that lasts take_for is a real one and is raised."""
+        deadline = self.clock() + self.take_for
+        while True:
+            try:
+                os.replace(tmp, self.commands)
+                return
+            except PermissionError:
+                if self.clock() >= deadline:
+                    raise
+                self.sleep(0.01)
 
     def _waiting(self):
         try:

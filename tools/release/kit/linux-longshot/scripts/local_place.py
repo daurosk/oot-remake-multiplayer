@@ -19,6 +19,9 @@ local_fit), the same plan. Kit Python only (ctypes on libX11 / libXrandr; nothin
       XMoveResizeWindow), full screen (_NET_WM_STATE_FULLSCREEN) where the plan says; a new window (Longshot's own
       restart of the seat: a new game process) goes there again. Logs asked vs got per window; the window frame it
       measured goes to --frame for the next start's sizes.
+  local_place.py monitors
+      The monitors for local-coop.sh's setup questions (phase 3): "mon<TAB>INDEX<TAB>NAME<TAB>WxH<TAB>PRIMARY" each,
+      1 = the leftmost (the numbers local_monitors takes); exit 3 when there is no X to ask.
   local_place.py keep-base --settings FILE ENTRY,ENTRY...
       LONGSHOT_KEEP_BASE for those run entries (kit-paths.ps1 Get-KitV4KeepBase: each <mod id>:<key>'s value in the
       profile's settings.toml, an empty value for no line).
@@ -779,6 +782,20 @@ def cmd_plan(a, out=sys.stdout):
     return 0
 
 
+def cmd_monitors(out=sys.stdout):
+    """The monitors for local-coop.sh's setup questions (phase 3): "mon<TAB>index<TAB>name<TAB>WxH<TAB>primary" each,
+    in the plan's order (1 = the leftmost); 3 when X has none to give."""
+    fake = os.environ.get('KIT_LOCAL_MONITORS')
+    try:
+        mons = fake_monitors(fake) if fake else x_monitors(X())
+    except NoX:
+        return 3
+    for m in mons:
+        r = m['Rect']
+        out.write('mon\t%d\t%s\t%dx%d\t%d\n' % (m['Index'], m['Name'], r[2] - r[0], r[3] - r[1], 1 if m['Primary'] else 0))
+    return 0 if mons else 3
+
+
 def cmd_place(a):
     with open(a['plan'], encoding='utf-8') as f:
         pl = json.load(f)['plan']
@@ -804,10 +821,12 @@ def main(argv):
         return cmd_plan(a)
     if argv[0] == 'place':
         return cmd_place(a)
+    if argv[0] == 'monitors':
+        return cmd_monitors()
     if argv[0] == 'keep-base':
         print(keep_base([e.strip() for e in a.get('entries', '').split(',')], a.get('settings', '')))
         return 0
-    print('local_place.py: plan, place or keep-base (--help)', file=sys.stderr)
+    print('local_place.py: plan, place, monitors or keep-base (--help)', file=sys.stderr)
     return 2
 
 

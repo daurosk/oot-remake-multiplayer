@@ -149,7 +149,8 @@ void minimap_icons(const MinimapPanes& minimap, const Capture& capture, int show
                    const std::vector<Player>& players, std::vector<Icon>& out);
 
 // The pause menu's map of `capture` drawn in `picture` (the whole map
-// picture's box on the screen, its aspect the capture's width to height):
+// picture's box on the screen; the square capture fills its long side, a
+// wider pane showing the capture's middle):
 // everyone in one of the capture's scenes, at their place, clamped into the
 // picture; `shown_floor` is the floor on screen (dungeons). Others left out.
 void picture_icons(const Box& picture, const Capture& capture, int shown_floor,

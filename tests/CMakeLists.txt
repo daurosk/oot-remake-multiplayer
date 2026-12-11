@@ -369,6 +369,9 @@ target_include_directories(coop_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../hoo
 if(NOT WIN32)   # the module's Linux clipboard (wl-copy, xclip, xsel), tried with stand-in tools
   target_sources(coop_tests PRIVATE hookshot/clipboard_posix_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_clipboard_posix.cpp)
+  # local co-op started from the game on Linux (design-linux-local-coop phase 4): port, /proc seats, Launch
+  target_sources(coop_tests PRIVATE hookshot/local_start_os_test.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_local_start_os.cpp)
   target_link_libraries(coop_tests PRIVATE ${CMAKE_DL_LIBS})   # (coop_host_sym.cpp's dlsym, as the module's)
 endif()
 if(WIN32)   # the Squadala window's pipe DACL (coop_ui_ipc_os.cpp)

@@ -743,8 +743,10 @@ public:
     // design-copy-giveup-retry-0141: where the director is with the copy of a key (any thread, as of its last frame).
     // none: not asked (or not wanted); asking: a create asked, no request seen yet; loading: the game's request is in
     // state 0-2; retrying: the create ended without an actor and is asked again; live: made; given_up:
-    // kCreateRetries re-asks failed too (asked again after the next scene change or when creates are no longer held).
-    enum class Making { none, asking, loading, retrying, live, given_up };
+    // kCreateRetries re-asks failed too (asked again after the next scene change or when creates are no longer held);
+    // queued (fix-hv-spirit-415-0141): wanted and due, no create asked yet (every slot busy, our Link not in the world:
+    // a load, or the game's actor manager unread); it is asked the frame that ends.
+    enum class Making { none, asking, loading, retrying, live, given_up, queued };
     Making CreateState(std::uint64_t key) const;
     std::map<std::uint64_t, Making> CreateStates() const;  // every key not none (one lock: consumers on other threads)
     std::size_t LateFills() const;  // phase 0: requests first seen later than the frame after their create call

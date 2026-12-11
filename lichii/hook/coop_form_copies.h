@@ -300,6 +300,8 @@ class Copies {
 public:
     static constexpr std::uint64_t kStaleMs = 12000;  // no PLAYER_FORM this long: off (two repeats lost, and some)
     static constexpr std::uint64_t kMakeMs = 4000;    // a wanted copy not live this long: given up for its epoch
+                                                      // (in this scene of theirs and ours; the game side's Delay
+                                                      // holds it while the director still makes or queues it)
     void Form(const proto::PlayerForm& m, std::uint64_t now_ms);
     void Moves(const proto::FormMoves& m);
     void Forget(std::uint8_t player);  // PLAYER_LEFT
@@ -378,6 +380,7 @@ private:
         std::string wanted_actor;     // the actor wanted (a PvP switch changes it: made again)
         std::uint64_t wanted_ms = 0;  // since when (this epoch, this scene, this actor)
         std::uint32_t given_up = 0;   // the epoch given up (0 none)
+        std::string given_up_scene;   // our scene when it was (fix-hv-spirit-415-0141: another scene of ours asks again)
         bool live = false;
         bool held = false;            // HoldBack on: no ask, no place
         std::uint32_t held_newest = 0;  // the newest move's seq when the hold ended (After restarts below it)

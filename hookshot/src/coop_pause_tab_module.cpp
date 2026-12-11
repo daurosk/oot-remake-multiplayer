@@ -119,7 +119,7 @@ std::atomic<int> g_menu_open{-1};
 // menu's Players row (1 the tab's Players page, 2 its Let in page; the pad's next read; F6 too).
 bool g_tree_entered = false;
 std::atomic<int> g_tree_go{-1};   // (F1's page for the tree, ShowRunPage; TreeFollow opens it)
-std::atomic<std::uint64_t> g_tree_ms{0};
+std::atomic<std::uint64_t> g_tree_ms{0};   // (TreeSeenStamp at the pad's last read: 0 the tree not shown)
 // native-tabs P3 (L6): the Lobby tab's page wanted from the Multiplayer tab (1 Players, 2 Let in), kept until one of
 // our tabs shows (CoopLobbyTab::Want), never dropped by the menu closing in between. g_lobby_want_mutex.
 std::mutex g_lobby_want_mutex;
@@ -3736,6 +3736,7 @@ std::uint64_t OnPad(std::uint64_t buttons, std::int32_t stick[4]) noexcept {
             in |= g_stick_dirs.Bits(stick[0], stick[1], kStickDirBits);
         }
         if (std::uint64_t snail = 0; SnailPad(in, &snail)) {   // (Character Select's Customize screen)
+            g_tree_ms = 0;   // (L6: no - menu tree on that screen)
             // (his screen moves on the d-pad's presses, which the driver follows (a repeat given as a press again):
             // the stick's are given as the d-pad's and its axes kept from the game, or his screen walked the axes at
             // its own stick speed beside the driver's marker. The right stick stays: it turns Link)
@@ -4181,7 +4182,7 @@ std::uint64_t OnPad(std::uint64_t buttons, std::int32_t stick[4]) noexcept {
         }
         if (!minus_mods) FollowMods(false);
         const bool tree_now = minus_tab == static_cast<int>(MinusPage::kMultiplayer);
-        if (tree_now) g_tree_ms = NowMs();
+        g_tree_ms = TreeSeenStamp(tree_now, NowMs());   // (L6: 0 once the tree is gone, not 500 ms later)
         FollowMenu(tree_now);
         for (const MenuEvent& e : menu_events) CoopPause::NativeInput(e.event, e.arg, e.arg2);
         for (const std::uint32_t k : menu_keys) CoopPause::Key(k, false);
@@ -4274,7 +4275,7 @@ void SetFreePlay(bool free_play) noexcept {
 
 bool ShowLobby(bool let_in) noexcept {
     // (the tree shown at the pad's last reads: the - menu's Multiplayer tab is up; else the caller says where)
-    if (NowMs() - g_tree_ms.load() > 500) return false;
+    if (!TreeSeenUp(g_tree_ms.load(), NowMs())) return false;   // (L6: the caller's note says where the Lobby is)
     WantLobby(let_in ? 2 : 1, NowMs());   // (L6: kept until our tabs show, CoopLobbyTab::Want)
     g_live_poke = true;
     return true;

@@ -369,8 +369,11 @@ public:
                const std::array<float, 3>& form_at, const std::optional<std::array<float, 9>>& form_rows = std::nullopt,
                bool keep_hidden = false);
     // Heroes vs Villains spirit (coop_hv_spirit_game.h): a new frame with no form. `hide`: our Link hidden and no-hit
-    // as under a form (Hide), with no move state or placing; false: shown again (Show). Next then gives its calls.
-    void BeginHidden(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t link, bool hide);
+    // as under a form (Hide), with no placing; false: shown again (Show). `free` (with `hide`; fix-hv-spirit-415-0141):
+    // his controller in the game's Free move state too, as under a form (MoveState: asked again when the game changes
+    // it, given back to the ground when the spirit ends), so neither the ground state's snap nor a fall owns his
+    // height and the flight's speed (X up, B down) is his. Next then gives its calls.
+    void BeginHidden(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t link, bool hide, bool free = false);
     // The next game call this frame (none: nothing more this frame).
     std::optional<CoopPuppet::Call> Next(CoopPuppet::Guest& guest);
     void Answer(std::uint64_t result);
@@ -492,6 +495,7 @@ private:
     bool malloc_tried_ = false, placed_ = false, state_done_ = false;
     Gap gap_;
     bool hidden_ = false;
+    bool spirit_free_ = false;  // BeginHidden's `free` this frame (fix-hv-spirit-415-0141)
     int frees_ = 0;  // Free asks made (logged: the first few; more than one a spell = the game set it back)
     bool layers_said_ = false;  // this form's sensor layers were logged (SensorLayersLine)
     bool link_layers_said_ = false;  // owner8 P3: Link's sensor layers / which kept their hit, once a spell

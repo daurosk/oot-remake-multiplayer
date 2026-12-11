@@ -4877,21 +4877,30 @@ TEST_CASE("a copy still dying in a witness's game is no respawn, and an empty sc
   CHECK(h.session.object_owner(placed(7)) == owned(3, 0));
 }
 
-TEST_CASE("a witness that leaves the scene and comes back with the enemy listed has respawned it") {
+// Lane run NEXT2-70: A killed an Octorok, went to Zora River alone and came
+// back while B stayed. A's game loaded the scene anew and listed the
+// Octorok: it was taken as a respawn and stood alive again in A's game only.
+TEST_CASE("a witness that leaves the scene and comes back while another stayed is told the kill") {
   ObjectHarness h;
-  h.receive(1, present_in("DekuTree", {placed(7)}), kChannelOwnership);
-  h.receive(2, present_in("DekuTree", {placed(7)}), kChannelOwnership);
-  h.receive(1, ObjectRemove{0, placed(7), 0, RemoveReason::dead, {}}, kChannelOwnership);
-  h.receive(1, present_in("DekuTree", {}), kChannelOwnership);
-  // B leaves while its dying copy was still listed, and comes back: its game
-  // loaded the room anew, so the enemy is alive and shared again (owned by
-  // B), not left with no owner. A stays in the scene.
-  h.receive(2, present_in("Field", {}), kChannelOwnership);
+  h.receive(1, present_in("Valley", {placed(7)}), kChannelOwnership);
+  h.receive(2, present_in("Valley", {placed(7)}), kChannelOwnership);
+  h.receive(1, ObjectRemove{0, placed(7), 0, RemoveReason::dead, {4, 5, 6}}, kChannelOwnership);
+  h.receive(1, present_in("Valley", {}), kChannelOwnership);
+  h.receive(2, present_in("Valley", {}), kChannelOwnership);
+  // A (the owner that killed it) leaves alone; B stays.
+  h.receive(1, present_in("River", {}), kChannelOwnership);
   h.clear();
-  h.receive(2, present_in("DekuTree", {placed(7)}), kChannelOwnership);
-  CHECK(messages_to<ObjectRemove>(h, 2).empty());
-  CHECK(h.session.object_owner(placed(7)) == owned(2, 0));
-  CHECK(h.session.stats().dead_respawned == 1);
+  h.receive(1, present_in("Valley", {placed(7)}), kChannelOwnership);
+  CHECK(messages_to<ObjectRemove>(h, 1) ==
+        std::vector<ObjectRemove>{{1, placed(7), 0, RemoveReason::dead, {4, 5, 6}}});
+  CHECK_FALSE(h.session.object_owner(placed(7)).has_value());
+  CHECK(h.session.stats().dead_respawned == 0);
+  // The same for B when it goes and comes back while A stays.
+  h.receive(2, present_in("River", {}), kChannelOwnership);
+  h.clear();
+  h.receive(2, present_in("Valley", {placed(7)}), kChannelOwnership);
+  CHECK(messages_to<ObjectRemove>(h, 2).size() == 1);
+  CHECK(h.session.stats().dead_respawned == 0);
 }
 
 // ---- Security (net-security) ----
@@ -10851,6 +10860,19 @@ TEST_CASE("heroes villains: only a Hero's hit on the enemy names the Villain") {
   CHECK(messages_to<PossessState>(h, 1)[0].revealed);
 }
 
+TEST_CASE("heroes villains: teammates never hurt each other, though the PvP switch is on") {
+  SessionConfig config = quiet_config();
+  config.pvp = true;  // the games run PvP hits (H&V turns them on anyway): the side filter still decides
+  OwnerHarness h(config);
+  h.receive(1, ModSettings{0, {{"coop", "heroes_villains", "on"}}}, kChannelSession);
+  h.clear();
+  // Two Heroes, friendly fire off (the default): dropped.
+  h.receive(2, PvpHit{0, 1, 1, 4, {1, 2, 3}, {0, 2, 3}}, kChannelOwnership);
+  CHECK(h.to(1).empty());
+  CHECK(h.session.stats().hv_hits_dropped == 1);
+  CHECK(h.session.stats().pvp_hits_relayed == 0);
+}
+
 TEST_CASE("heroes villains: SIDE_SET is the host's alone") {
   OwnerHarness h(quiet_config());  // player 1 is the host
   h.receive(1, ModSettings{0, {{"coop", "heroes_villains", "on"}, {"coop", "hv_sides", "host"}}}, kChannelSession);
@@ -11097,6 +11119,30 @@ TEST_CASE("difficulty: a boss fight is fixed for the players in the room at its 
   h.receive(2, in, kChannelSession);
   h.receive(2, BossDifficulty{}, kChannelSession);
   CHECK(messages_to<BossDifficulty>(h, 2) == std::vector<BossDifficulty>{boss(1)});
+}
+
+// Issue 402: a load straight into the boss room (a teleport from another scene) sends BOSS_ROOM before the
+// first sample of the new scene reaches the server. That scene change must not forget the room.
+TEST_CASE("difficulty: a boss room said before the scene's first sample is kept") {
+  Harness h;
+  h.join(1, "Link");
+  h.join(2, "Zelda");
+  const BossRoom in{0, "InsideTheDekuTree", 0, BossState::in_room};
+  for (const ConnectionId id : {1, 2}) {
+    h.receive(id, sample_in("KokiriForest"), kChannelPlayerSamples);
+  }
+  h.receive(1, sample_in("InsideTheDekuTree"), kChannelPlayerSamples);
+  h.receive(1, in, kChannelSession);
+  h.receive(2, in, kChannelSession);  // before its first sample there
+  h.receive(2, sample_in("InsideTheDekuTree"), kChannelPlayerSamples);
+  h.clear();
+  h.receive(1, BossDifficulty{}, kChannelSession);
+  REQUIRE(messages_to<BossDifficulty>(h, 2).size() == 1);
+  CHECK(messages_to<BossDifficulty>(h, 2)[0].players == 2);
+  // A scene change elsewhere still takes the player out of the room.
+  h.clear();
+  h.receive(2, sample_in("KokiriForest"), kChannelPlayerSamples);
+  CHECK(messages_to<BossDifficulty>(h, 2) == std::vector<BossDifficulty>{BossDifficulty{}});
 }
 
 TEST_CASE("difficulty: paused and downed players in the boss room are not counted, and keep the fight") {

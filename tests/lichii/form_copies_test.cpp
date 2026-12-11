@@ -1033,3 +1033,21 @@ TEST_CASE("fix-owner8-form-attacks: a Foe hit's state is the enemy's own AttackP
     CHECK(CoopFormCopies::HitStatusName(HitStatus::frozen) == "frozen");
     CHECK(CoopFormCopies::HitStatusName(HitStatus::burning) == "burning");
 }
+
+TEST_CASE("form copies: fix-hv-spirit-415-0141, a copy given up is asked again once we were in another scene") {
+    Copies c;
+    c.Form(On(2, 1), 0);
+    REQUIRE(c.Plan(kField, kPack, 0).size() == 1);
+    CHECK(c.Plan(kField, kPack, Copies::kMakeMs).empty());  // given up in the field
+    CHECK(c.Plan(kField, kPack, Copies::kMakeMs + 10).empty());
+    CHECK(c.Plan(std::nullopt, kPack, Copies::kMakeMs + 20).empty());  // a load (no scene): still given up
+    CHECK(c.Plan(kField, kPack, Copies::kMakeMs + 30).empty());
+    // We went elsewhere (they stayed: the same PLAYER_FORM) and came back: asked again, its own make time.
+    c.Form(On(2, 1), 5000);
+    CHECK(c.Plan(std::optional<std::string>{"KokiriForest"}, kPack, 5000).empty());  // (not their scene)
+    CHECK(c.Plan(kField, kPack, 5100).size() == 1);
+    CHECK(c.Plan(kField, kPack, 5100 + Copies::kMakeMs - 1).size() == 1);
+    // The game side holds it while the director still queues it (Delay), as while it makes it.
+    c.Delay(2, 5100 + Copies::kMakeMs - 1);
+    CHECK(c.Plan(kField, kPack, 5100 + 2 * Copies::kMakeMs - 2).size() == 1);
+}

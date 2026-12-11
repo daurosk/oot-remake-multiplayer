@@ -320,7 +320,8 @@ Autotests: `tools/autotest/groups/hookshot-boss-cutscenes.txt` (`hs-boss-cutscen
 **Now** (module only, `lichii/hook/coop_objects_sync.cpp`).
 - The owner still replays another player's hit first, so her game reacts where it takes it. If her life is still above the target after the wait (`kHurtWaitUs`), the rest goes into our game's own Life step (`LifeWrite::direct`, patch 0007), never as a write. The hitter's game already judged that hit with its own damage rules on its copy: its copy's life fell there. Her game clamps the sum as it does any (Gohma keeps 1 outside her chance time) and runs its own death. Log: `a hit our boss's game did not take as a replay: N given to its own Life step (the hitter's game judged it)`, then `share hurt ...: N through the game's Life step`. The 5 s line counts them: `(boss hits to its Life step N)`.
 - A boss copy that becomes ours with more life than its old owner's is lowered to the old owner's life through its own Life step (direct) instead of the plain lower. Log: `ours now with more life than its old owner's (21 > 17): lowered through its own Life step`.
-- Unchanged: a copy is never given its owner's refused hit (the owner judges), and a copy is still held at 1 until the owner's death.
+- A copy is never given its owner's refused hit as a hit (the owner judges), and a copy is still held at 1 until the owner's death.
+- Issue 403: after the wait, a boss copy (not dying) whose game refused its owner's stand-in hit gets its owner's life as a life through its own Life step (a plain life `LifeWrite`, not `direct`): no hit, no reaction, booked as given so it is never sent back as our hit, and its Life step still keeps it from dying. Before, a player who joined or rejoined mid fight kept a copy at full life all fight (Queen Gohma at 21 while the owner's was at 18): the owner's samples came with no new hit record, the one stand-in hit was refused, and `boss_stand_in_life` never asked again for that life. Log: `a hit the boss copy's game did not take: its owner's life N given to its own Life step`; the 5 s line counts it in `boss hits to its Life step`.
 - Tests: `tests/lichii/objects_test.cpp` (boss-hits cases; the boss-intro case now expects the direct rest).
 
 **The life a hand-over carries has every hit in it (branch fable-g2-bosses, rows 104/118, issue 150).** A boss changes owner on every stun by a non-owner, and the old `HANDOVER_STATE` carried the old owner's life as read, so any hit not yet in that number was given back to the boss at each hand-over. Five such hits, each now counted once:
@@ -773,8 +774,23 @@ replayed (row 178), but the state after it never came: the sisters circled in th
 - Related: the stage-2 shield blast reads the same query. Tests: mirror_shield_test (the chain over fake memory),
   codec_test (component 11), module_test (patches, wrap 13, the answer).
 
-Not proven in a game yet: two games, Spirit Temple boss room with a Mirror Shield; the copy player reflects a beam into
-a sister and the fight goes on to the next phase.
+**The fight's shield, not only the target's (fix-twinrova-phase1-stuck-0141, 0.14.1).** A boss AI targets its own
+game's Link (twinrova-222-2), so in the usual case the deciding manager asks about the owner's own Link, and the rule
+above (a copy target only) still answered the owner's idle shield when the other player blasted: the same loop
+(Dyson 12-08; with bpt-4 each player duels one sister, so about half the blasts come from a player who is not the
+manager's target). Now the wrap answers the fight's shield (`CoopBossShield::Fight`): the candidates are our own Link
+(live read), each remote player with a copy here and a carried state, and each local co-op seat's Link (live read,
+`state_of_parts` on its listed table). The answer follows ONE player's whole cycle: the first whose state leaves 0
+(the target's own first), until it is back at 0 or that player is gone, then the next; with no shield active, the
+target's own value (the game's for our Link). 0 is the neutral value (the game's own answer for "no shield"). A
+non-player actor keeps the game's answer; solo or co-op off: the wrap returns first. The same holds for the sisters'
+own action sequences and merged Twinrova (one query). Players in the scene are in the boss room during the fight
+(boss rooms pull everyone in). Log: `Mirror Shield query: target ..., answered N (P<n>'s cycle | our Link's cycle |
+nobody's shield active; ...)`. Test: module_test "follows one player's whole shield cycle". Open: a shield state
+shorter than one sample gap can be lost on the unreliable sample channel (the keep-alive resends only the newest).
+
+Not proven in a game yet: two games, Spirit Temple boss room with a Mirror Shield; the player who is NOT the boss
+owner charges and fires the shield into a sister, and the fight goes on to the next phase.
 
 ## Variations: the owner's attack variation reaches every copy (row 222 part 2, Twinrova's fire/ice)
 

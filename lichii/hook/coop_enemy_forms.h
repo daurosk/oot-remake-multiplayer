@@ -67,6 +67,12 @@ constexpr bool SwitchOn(const char* env_value, bool tab_on, bool built = kBuilt)
     }
     return tab_on;
 }
+// Heroes vs Villains (docs/heroes-villains.md "Steps (B)", fix-hv-forms): the mode owns its forms. A possession's
+// form (CoopEnemyFormsGame::StartFor, asked by the Villain's take) runs from the ask to its end whatever the switch
+// says; only the player's own forms (the left stick press, the strip) go by it. Without kBuilt: no form at all.
+constexpr bool FormRuns(bool switch_on, bool possession, bool built = kBuilt) {
+    return built && (switch_on || possession);
+}
 // The Mods tab's value as the module last read it (start, a change, the host's value coming or going): any thread.
 // False until the module sets it (the emulator's own runs, a test: off unless the variable says "1").
 void SetTabSwitch(bool on) noexcept;

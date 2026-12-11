@@ -22,6 +22,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -145,14 +146,27 @@ def run_unlocked(step, timeout):
     # 'python' on PATH is this interpreter, as setup-python makes it in CI (the .ps1 steps call plain 'python')
     env["PATH"] = os.path.dirname(sys.executable) + os.pathsep + env.get("PATH", "")
     t = time.monotonic()
-    try:
-        p = subprocess.run(argv_of(step), cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                           timeout=timeout)
-        out = p.stdout.decode("utf-8", "replace")
-        return step, ("PASS" if p.returncode == 0 else "FAIL(%d)" % p.returncode), time.monotonic() - t, out
-    except subprocess.TimeoutExpired as e:
-        out = (e.stdout or b"").decode("utf-8", "replace")
+    # Output to a file, not a pipe: a process the step leaves behind keeps a pipe open and subprocess.run waits for it
+    # forever (after a timeout too, on Windows); a timeout kills the step's whole tree (rc-kit-0141-2, code_tree.py).
+    with tempfile.TemporaryFile() as f:
+        p = subprocess.Popen(argv_of(step), cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT)
+        try:
+            rc = p.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            rc = None
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            else:
+                p.kill()
+            try:
+                p.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                pass
+        f.seek(0)
+        out = f.read().decode("utf-8", "replace")
+    if rc is None:
         return step, "TIMEOUT", time.monotonic() - t, out
+    return step, ("PASS" if rc == 0 else "FAIL(%d)" % rc), time.monotonic() - t, out
 
 
 def write_costs(seconds, path=LIST):

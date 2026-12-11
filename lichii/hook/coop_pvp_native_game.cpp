@@ -870,6 +870,21 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
                 std::lock_guard lock(g.mutex);
                 object_cause = g.made.Cause(s.object, a, SteadyUs());
             }
+            // build-pvp-shield-block-p2b: our shield's own table (ShieldParam BadConditionAttackGuard) against the
+            // strike's condition: a Deku Shield fails a fire or ice strike; the hit lands as guard_broken.
+            if (in.guarding) {
+                std::uint32_t shield = CoopPvpNative::kShieldNone;
+                if (const auto& e = session->sampler().last_equipment(); e && e->shield) {
+                    shield = CoopPvpNative::ShieldOf(*e->shield);
+                }
+                const auto condition = CoopPvpNative::StrikeCondition(s.source, object_cause);
+                in.guard_fails = CoopPvpNative::GuardFails(g.tables, shield, condition);
+                if (in.guard_fails) {
+                    LOG_INFO(Core, "coop: pvp: guard of P{} fails P{}'s strike {} (shield {}, condition {}: "
+                                   "BadConditionAttackGuard false)", self, a, s.seq, shield,
+                             static_cast<int>(*condition));
+                }
+            }
             const auto strike_key = CoopPvpNative::KeyOfStrike(s.source, object_cause);
             std::optional<std::int32_t> legacy_paid;
             if (strike_key && s.victim == self) {

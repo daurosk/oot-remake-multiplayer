@@ -202,6 +202,26 @@ kit_menu_entry() {
         } >"$entry"
         say "A menu entry 'Squadala' was added (Steam Deck: add it to Steam with 'Add a Non-Steam Game')."
     fi
+    # The local co-op entry (design-linux-local-coop phase 3): its setup questions as dialogs, then a game per player.
+    entry=$apps/oot-coop-local.desktop
+    if [[ -f $KIT_TOP/start-squadala-local-coop.sh && -d $(dirname "$apps") && -z ${OOT_COOP_NO_SHORTCUT-} ]] &&
+        ! grep -qF -- "$KIT_TOP/start-squadala-local-coop.sh" "$entry" 2>/dev/null; then
+        mkdir -p "$apps"
+        q=${KIT_TOP//\\/\\\\}; q=${q//\"/\\\"}; q=${q//\`/\\\`}; q=${q//\$/\\\$}
+        {
+            echo '[Desktop Entry]'
+            echo 'Type=Application'
+            echo 'Name=Squadala Local Co-op'
+            echo 'Comment=Ocarina of Time co-op on one PC: a game window and a controller per player'
+            echo "Exec=sh \"$q/start-squadala-local-coop.sh\""
+            echo "Path=$KIT_TOP"
+            [[ -f $1 ]] && echo "Icon=$1"
+            echo "StartupWMClass=squadala"
+            echo 'Terminal=false'
+            echo 'Categories=Game;'
+        } >"$entry"
+        say "A menu entry 'Squadala Local Co-op' was added (Steam Deck: in Desktop Mode; start Steam first so the controllers work)."
+    fi
 }
 
 # (as Longshot's own builder/linux/longshot-launch: nothing of a launcher's environment goes in; its

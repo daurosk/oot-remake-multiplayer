@@ -2336,8 +2336,14 @@ void Sync::ChaseStep(Object& o, std::uint64_t now_us) {
 bool Sync::EventPartner(std::uint64_t address, std::uint64_t now_us) const {
     const auto it = objects_.find(address);
     // Row 138(8): an actor our Link is in the area of (sensor_until) waits the same way.
+    // Row 711: so does a townsperson our Link stands at (talk_until).
     return it != objects_.end() && (it->second.event_until > now_us || it->second.sensor_until > now_us ||
-                                    OwnerEventKeeps(it->second, now_us));
+                                    it->second.talk_until > now_us || OwnerEventKeeps(it->second, now_us));
+}
+
+bool Sync::TalkClaim(std::uint64_t address, std::uint64_t now_us) const {
+    const auto it = objects_.find(address);
+    return it != objects_.end() && it->second.talk_until > now_us;
 }
 
 bool Sync::OwnerEventHolds(std::uint64_t address, std::uint64_t now_us) const {
@@ -3647,6 +3653,9 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
             own.dead_at = now_us;
             if (own.life && *own.life > 0) {
                 Lower(own, 0, now_us, writes, 0);
+                if (quiet_kills_.size() < 64) {
+                    quiet_kills_.push_back({s->address, own.position});  // NEXT2-72: its drop was rolled at the copy's death
+                }
             } else {
                 own.dead_now = true;
             }
@@ -3794,6 +3803,23 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
                                     std::to_string(*o.life) +
                                     " given to its own Life step (the hitter's game killed it; rows 257/258): " +
                                     o.name);
+            } else if (o.life && o.owner_life && *o.owner_life == o.hurt_target && *o.life > o.hurt_target &&
+                       o.hurt_target > 0 && IsBossOrPart(o.name) && boss_owner != owners_.end() &&
+                       boss_owner->second.player != 0 && !boss_ours) {
+                // Issue 403: a player who joins (or rejoins) mid fight has a copy at full life, and the owner's
+                // samples show a lower one with no new hit record. Its stand-in hit is refused (Gohma takes no
+                // sword hit outside her eye) and is never asked again for that life (boss_stand_in_life): the copy
+                // stood at full life for the whole fight. The owner's game judged those hits: the rest goes into
+                // the copy's own Life step as its owner's life (never a write of ours; booked there as given, not
+                // our hit; the step keeps it from dying: CoopBossNative::HeldLifeStep). Only while the owner's
+                // newest life is still that life (a refill in the wait gives nothing).
+                ++hurt_missed_;
+                ++boss_hits_stepped_;
+                writes.push_back({o.address, o.hurt_target, 0, std::nullopt});
+                o.late_left = std::max(0, *o.life - o.hurt_target);  // (its fall is the owner's: no hit sent)
+                o.late_until = now_us + kHurtLateUs;
+                notes_.emplace_back("a hit the boss copy's game did not take: its owner's life " +
+                                    std::to_string(o.hurt_target) + " given to its own Life step: " + o.name);
             } else if (o.life && *o.life != o.hurt_target && IsBossOrPart(o.name)) {
                 // A boss copy is never written (boss-intro, the native rule): its game refused the owner's hit
                 // (Gohma holds her life at 1 outside her weak point), so its life stays what its own game says.
@@ -4310,6 +4336,30 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
             o.sensor_until = now_us + kSensorKeepUs;
             o.chase_until = std::max(o.chase_until, o.sensor_until);
         }
+        // Row 711 (Sync::kTalkClaimM): a townsperson our Link stands at is claimed so our own AI runs it.
+        // Not one its owner carries (owner_lifts: its Lifted stays on our copy, as the carry claim's).
+        if (o.npc && !o.guard && !o.reacts && !o.fish && !IsBossOrPart(o.name) && player_ && !owner_lifts &&
+            now_seen.contains(address) && o.owner_event_until <= now_us) {
+            const float d = Distance(o.position, *player_);
+            if (d <= kTalkClaimM) {
+                const auto owner = owners_.find(o.id);
+                const std::uint8_t by = owner == owners_.end() ? 0 : owner->second.player;
+                if (o.talk_until <= now_us && by != 0 && by != self) {
+                    TalkNote note;
+                    note.address = address;
+                    note.name = o.name;
+                    note.owner = by;
+                    note.metres = d;
+                    note.own = o.animation ? o.animation->name : std::string();
+                    if (!o.received.empty() && o.received.back().animation) {
+                        note.shown = o.received.back().animation->name;
+                    }
+                    if (talk_notes_.size() < 32) talk_notes_.push_back(std::move(note));
+                }
+                o.talk_until = now_us + kTalkKeepUs;
+                o.chase_until = std::max(o.chase_until, o.talk_until);
+            }
+        }
         if (o.chase_until > now_us && !o.fish) {
             flags |= proto::object_presence::targeting;
         }
@@ -4801,7 +4851,12 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
             if (!made) {
                 copy_killed_.erase(spawn->id);
             }
-            if (encounter) {
+            // gold-skull (NEXT2-63): an announced Gold Skulltula waits the same way. A dungeon's Gold Skulltulas
+            // stream in by room, so a game first sees most of them late and announces them; copied at once, the
+            // host made two in rooms its Link never loaded (Forest Temple: 3 on A, 1 on B), kept after their
+            // owner's room unloaded. Held, our own one streams in and takes the id, and one whose owner's samples
+            // stop is dropped; one shaken out of a tree near our Link is still copied after kEncounterWaitUs.
+            if (encounter || (!made && IsAnnounced(spawn->actor))) {
                 // Held until our Link is near (report 99): see HoldEncounters.
                 Held& h = held_[spawn->id];
                 h.name = spawn->actor;
@@ -4944,6 +4999,9 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
                         // its own Life step: no second killing blow (each jellyfish kill was replayed twice).
                     } else if (o->life && *o->life > 0) {
                         Lower(*o, 0, now_us, writes, remove->player_number);
+                        if (had == owners_.end() && quiet_kills_.size() < 64) {
+                            quiet_kills_.push_back({o->address, o->position});  // NEXT2-72: no second drop
+                        }
                     } else if (had == owners_.end() && !o->life) {
                         o->dead_now = true;
                     }

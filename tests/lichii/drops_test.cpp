@@ -76,6 +76,7 @@ struct Game {
     std::vector<proto::Message> send;
     std::vector<Create> creates;
     std::vector<Remove> removes;
+    std::map<std::uint64_t, Vec3> actors;  // the other actors on the list (given while a quiet kill waits)
 
     explicit Game(std::uint8_t number) : self(number) {}
 
@@ -84,6 +85,9 @@ struct Game {
         send.clear();
         creates.clear();
         removes.clear();
+        if (sync.Watching()) {
+            sync.Actors(actors);
+        }
         sync.Tick(kScene, self, now, seen, player, owned, made, send, creates, removes);
     }
     void Gone(std::uint64_t address) {
@@ -183,6 +187,150 @@ TEST_CASE("drops: a new scene asks, our game's drop is told once") {
     a.Tick();
     CHECK(a.send.empty());
     CHECK(a.sync.Live() == 1);
+}
+
+TEST_CASE("drops: our roll at a kill from before we came is deleted, not told (NEXT2-72)") {
+    // A returner's game kills its fresh copy of an enemy killed while it was away: that kill's drop was rolled
+    // in the killer's game long ago. The quiet kill comes before our first walk of the scene.
+    Game a(1);
+    a.actors[0x900] = {5.0f, 0.0f, 0.0f};  // the enemy's actor
+    a.sync.Quiet(0x900, {5.0f, 0.0f, 0.0f}, a.now);
+    a.Tick();  // the scene's first walk
+    a.Tick(1000);  // it dies
+    // Its end: the actor leaves the list and the game's roll comes in that walk.
+    a.actors.erase(0x900);
+    a.seen.push_back(Lying(0x2000, 5.5f, "Obj_DekuNut"));
+    a.Tick();
+    CHECK(Of<proto::DropSpawn>(a.send).empty());
+    CHECK(a.removes == std::vector<Remove>{{0x2000, "Obj_DekuNut"}});
+    CHECK(a.sync.Quieted() == 1);
+    CHECK(a.sync.Live() == 0);
+    a.Gone(0x2000);
+    a.Tick();
+    CHECK_FALSE(a.sync.Watching());
+    // Further away, or later: a roll of its own, told as before.
+    a.seen.push_back(Lying(0x3000, 12.0f));
+    a.Tick();
+    CHECK(Of<proto::DropSpawn>(a.send).size() == 1);
+    a.seen.push_back(Lying(0x4000, 5.0f));
+    a.Tick(7000);
+    CHECK(Of<proto::DropSpawn>(a.send).size() == 1);
+    CHECK(a.sync.Quieted() == 1);
+}
+
+TEST_CASE("drops: a quiet kill takes one drop only, another enemy killed beside it keeps its own (NEXT2-72)") {
+    Game a(1);
+    a.Tick();  // the scene's first walk
+    a.actors[0x900] = {5.0f, 0.0f, 0.0f};
+    a.sync.Quiet(0x900, {5.0f, 0.0f, 0.0f}, a.now);
+    a.Tick();
+    // The quiet kill's drop: two actors of one roll, in the walk its actor ends, both deleted.
+    a.actors.erase(0x900);
+    a.seen.push_back(Lying(0x2000, 5.5f, "Obj_DekuNut"));
+    a.seen.push_back(Lying(0x2100, 4.6f, "Obj_DekuNut"));
+    a.Tick(500);
+    CHECK(Of<proto::DropSpawn>(a.send).empty());
+    CHECK(a.sync.Quieted() == 2);
+    // Another enemy killed beside it right after (within 3 m): its drop is told.
+    a.seen.push_back(Lying(0x3000, 5.2f, kHeart));
+    a.Tick();
+    CHECK(Of<proto::DropSpawn>(a.send).size() == 1);
+    CHECK(a.sync.Quieted() == 2);
+}
+
+TEST_CASE("drops: a quiet kill that rolled nothing leaves a pot's drop beside it alone (review PR 406)") {
+    Game a(1);
+    a.Tick();
+    a.actors[0x900] = {5.0f, 0.0f, 0.0f};  // the enemy
+    a.actors[0x950] = {6.0f, 0.0f, 0.0f};  // a pot beside it
+    a.sync.Quiet(0x900, {5.0f, 0.0f, 0.0f}, a.now);
+    a.Tick();
+    a.actors.erase(0x900);  // its end, with no roll
+    a.Tick();
+    a.Tick(CoopDrops::Sync::kQuietAfterUs / kMs + 100);
+    CHECK_FALSE(a.sync.Watching());  // ended long before the 6 s
+    // A second later Link breaks the pot: its drop is the pot's, told.
+    a.actors.erase(0x950);
+    a.seen.push_back(Lying(0x2000, 5.8f));
+    a.Tick(1000);
+    CHECK(Of<proto::DropSpawn>(a.send).size() == 1);
+    CHECK(a.removes.empty());
+    CHECK(a.sync.Quieted() == 0);
+}
+
+TEST_CASE("drops: a pot that breaks as the quiet kill ends keeps its drop, the enemy's goes (review PR 406)") {
+    Game a(1);
+    a.Tick();
+    a.actors[0x900] = {5.0f, 0.0f, 0.0f};  // the enemy
+    a.actors[0x950] = {7.5f, 0.0f, 0.0f};  // a pot 2.5 m from it
+    a.sync.Quiet(0x900, {5.0f, 0.0f, 0.0f}, a.now);
+    a.Tick();
+    // Both end in one walk, each with its roll at its own place.
+    a.actors.clear();
+    a.seen.push_back(Lying(0x2000, 5.2f, "Obj_DekuNut"));
+    a.seen.push_back(Lying(0x2100, 7.4f));
+    a.Tick();
+    CHECK(a.removes == std::vector<Remove>{{0x2000, "Obj_DekuNut"}});
+    CHECK(Of<proto::DropSpawn>(a.send).size() == 1);
+    CHECK(Of<proto::DropSpawn>(a.send)[0].actor == kGreen);
+    CHECK(a.sync.Quieted() == 1);
+}
+
+TEST_CASE("drops: a roll beside a quiet kill still dying waits for its end (NEXT2-72)") {
+    Game a(1);
+    a.Tick();
+    a.actors[0x900] = {5.0f, 0.0f, 0.0f};
+    a.sync.Quiet(0x900, {5.0f, 0.0f, 0.0f}, a.now);
+    a.Tick();
+    // The roll is listed a walk before the actor leaves: held, not told, not deleted.
+    a.actors[0x900] = {5.5f, 0.0f, 0.0f};  // it moved while dying
+    a.seen.push_back(Lying(0x2000, 6.0f, "Obj_DekuNut"));
+    a.Tick();
+    CHECK(Of<proto::DropSpawn>(a.send).empty());
+    CHECK(a.removes.empty());
+    a.actors.erase(0x900);
+    a.Tick();
+    CHECK(a.removes == std::vector<Remove>{{0x2000, "Obj_DekuNut"}});
+    CHECK(a.sync.Quieted() == 1);
+}
+
+TEST_CASE("drops: a roll beside a quiet kill that does not end is told after the hold (NEXT2-72)") {
+    Game a(1);
+    a.Tick();
+    a.actors[0x900] = {5.0f, 0.0f, 0.0f};
+    a.sync.Quiet(0x900, {5.0f, 0.0f, 0.0f}, a.now);
+    a.Tick();
+    a.seen.push_back(Lying(0x2000, 6.0f));  // grass cut beside it (the grass does not leave the list)
+    a.Tick();
+    CHECK(Of<proto::DropSpawn>(a.send).empty());
+    a.Tick(CoopDrops::Sync::kQuietHoldUs / kMs + 33);
+    CHECK(Of<proto::DropSpawn>(a.send).size() == 1);
+    CHECK(a.sync.Quieted() == 0);
+}
+
+TEST_CASE("drops: two quiet kills ending in one walk each take only their own roll (NEXT2-72)") {
+    Game a(1);
+    a.Tick();
+    a.actors[0x900] = {5.0f, 0.0f, 0.0f};  // two enemies 2 m apart, both killed before we came
+    a.actors[0x901] = {7.0f, 0.0f, 0.0f};
+    a.sync.Quiet(0x900, {5.0f, 0.0f, 0.0f}, a.now);
+    a.sync.Quiet(0x901, {7.0f, 0.0f, 0.0f}, a.now);
+    a.Tick();
+    a.actors.clear();  // both end in one walk, each with its roll at its own place
+    a.seen.push_back(Lying(0x2000, 5.2f, "Obj_DekuNut"));
+    a.seen.push_back(Lying(0x2100, 7.1f));
+    a.Tick();
+    CHECK(Of<proto::DropSpawn>(a.send).empty());
+    CHECK(a.removes.size() == 2);
+    CHECK(a.sync.Quieted() == 2);
+    // A pot broken beside them a second later keeps its drop.
+    a.Gone(0x2000);
+    a.Gone(0x2100);
+    a.Tick(1000);
+    a.seen.push_back(Lying(0x3000, 6.0f));
+    a.Tick();
+    CHECK(Of<proto::DropSpawn>(a.send).size() == 1);
+    CHECK(a.sync.Quieted() == 2);
 }
 
 TEST_CASE("drops: a drop beside something we own is told as its owner's") {

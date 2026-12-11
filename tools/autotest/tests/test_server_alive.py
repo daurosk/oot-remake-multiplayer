@@ -29,12 +29,31 @@ import lanes  # noqa: E402
 hs = lanes.hs
 
 
-def free_port():
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
+OWN_PORTS = (10000, 20000)   # (below every ephemeral range: Windows 49152+, Linux 32768+; below the lane ports 27510+)
+
+
+def own_port():
+    """A UDP port on 127.0.0.1 for this test process alone (tooling-test-server-port-per-run-0141). The old free_port helper
+    bound port 0, closed it and used the number later: in between, another gate's run of this file got the same
+    ephemeral port from its own bind(0) and held it in test_held_port, so this run's check said 'port 59116 is already
+    held by pid 65208 (... test_server_alive.py)' (786e2e7b0 gate, 12-11). No bind(0) hands out a port in OWN_PORTS,
+    and each process starts at its own pid's place in it, so concurrent runs pick different ports; a held one (another
+    program, a Windows excluded range) is skipped."""
+    lo, hi = OWN_PORTS
+    start = os.getpid() * 7919 % (hi - lo)
+    for i in range(200):
+        port = lo + (start + i * 97) % (hi - lo)
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            if hs.WINDOWS and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            s.bind(("127.0.0.1", port))
+            return port
+        except OSError:
+            continue
+        finally:
+            s.close()
+    raise unittest.SkipTest("no free UDP port in %d-%d on 127.0.0.1" % OWN_PORTS)
 
 
 class Dead:
@@ -123,12 +142,16 @@ class StartChecks(unittest.TestCase):
 
 class PortHolder(unittest.TestCase):
     def test_free_and_held(self):
-        port = free_port()
+        port = own_port()
         self.assertEqual(hs.udp_port_holder(port), "")
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         s.bind(("127.0.0.1", port))
         try:
             who = hs.udp_port_holder(port)
+            for _ in range(2):   # (netstat can time out on a loaded machine: 'an unknown process', gate dcbfe3032)
+                if not who.startswith("an unknown process"):
+                    break
+                who = hs.udp_port_holder(port)
         finally:
             s.close()
         self.assertTrue(who)
@@ -157,7 +180,7 @@ class RunChecks(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             for x in "AB":
                 os.makedirs(os.path.join(tmp, x))
-            port = free_port()
+            port = own_port()
             s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             s.bind(("127.0.0.1", port))
             try:
@@ -173,7 +196,7 @@ class RunChecks(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             for x in "AB":
                 os.makedirs(os.path.join(tmp, x))
-            code, failed = self.run_main(tmp, free_port(), sys.executable)
+            code, failed = self.run_main(tmp, own_port(), sys.executable)
             self.assertEqual(code, 1)
             self.assertIn("SETUP-FAIL server: coop_server exited at start (exit 2)", failed)
 

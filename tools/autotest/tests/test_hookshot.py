@@ -805,6 +805,39 @@ class PlayerTest(unittest.TestCase):
         self.assertTrue(p.late[0].startswith("mark start "), p.late)
         self.assertTrue(any("coop: test mark start taken late after" in line for line in log.lines), log.lines)
 
+    def test_a_rename_refused_while_the_module_empties_the_file_is_tried_again(self):
+        """Build full 88f61e997 (windows 3.10): 'play: A [WinError 5] Access is denied: commands-A.txt.1.tmp ->
+        commands-A.txt'. The module empties the file with an open-truncate-close; the size is 0 while its handle is
+        still open, and Windows refuses a rename over an open file. Two refusals, then the reader has let go."""
+        refused, replace = [], hs.os.replace
+
+        def busy(src, dst):
+            if len(refused) < 2:
+                refused.append(dst)
+                raise PermissionError(5, "Access is denied", src, None, dst)
+            return replace(src, dst)
+        hs.os.replace = busy
+        try:
+            p, log = self.late_mark(take_after=0.5, late_for=2.0)
+        finally:
+            hs.os.replace = replace
+        self.assertEqual(len(refused), 2)
+        self.assertEqual(p.not_taken, [])
+        self.assertEqual(p.late, [])
+        self.assertFalse(any("NOT taken" in line for line in log.lines), log.lines)
+
+    def test_a_rename_refused_for_good_is_raised(self):
+        replace = hs.os.replace
+
+        def busy(src, dst):
+            raise PermissionError(5, "Access is denied", src, None, dst)
+        hs.os.replace = busy
+        try:
+            with self.assertRaises(PermissionError):
+                self.late_mark(take_after=0.5, late_for=2.0)
+        finally:
+            hs.os.replace = replace
+
     def test_a_mark_never_taken_still_fails(self):
         p, log = self.late_mark(take_after=1e9, late_for=2.0)
         self.assertEqual(p.not_taken, ["mark start"])

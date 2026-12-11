@@ -444,6 +444,8 @@ std::string NoSeedLine(std::string_view seed, std::string_view why);
 // What the tab and the chat say when the randomizer is switched (by the player, or the host's switch reaching a guest).
 // A seed plays only after a restart, and only from a new save (a save from before has the items of the plain game).
 std::string SwitchLine(bool on);
+// The switch's note (the Mods tab's "Restart needed") when the seed it wants failed to build in this run: the reason.
+std::string NoSeedNote(std::string_view why);
 // The chat line once the seed is ready to play (built, or switched on): reset now, naming the menu rows that do it (the
 // Mods tab's Reset game, Longshot's Gameplay Restart: both go through the kit's start file, rows 472 + 473). Said again when this game joins
 // a host and every kRepeat until the restart.
@@ -501,6 +503,19 @@ public:
     // Whether a build runs now, and the last line said (for the tab).
     bool Building() const;
     std::string Status() const;
+    // Seed gate (CoopModsRuntime::AdoptSeed, row 643): the player asks for a seed again (Yes on the offer): a folder
+    // whose build failed earlier in this run is built again (Check passes over last_failed_ silently otherwise), and
+    // the switch lines are said again.
+    void Retry();
+    // How `folder` (the seed a Yes asked for) stands, from its build's own end or the plan now, never from the last
+    // line said (Status: row 643 showed AdoptSeed's own "the randomizer is off" step): `building` (a build runs, or one
+    // the plan wants is started now), else `why` it is not there: its last build's failure line, the game's close, or
+    // what the settings plan instead. The caller looks at the rows for the folder switched on first.
+    struct Outcome {
+        bool building = false;
+        std::string why;
+    };
+    Outcome For(const std::string& folder);
     // Looks at the settings again: after the host's values came or went (a host without the randomizer changes no
     // value of ours, so no setting call comes).
     void Recheck() {
@@ -575,6 +590,8 @@ private:
     bool building_ = false;    // a worker runs (mutex_)
     bool again_ = false;       // the settings changed while it ran (mutex_)
     std::string last_failed_;  // the folder whose build failed last (mutex_)
+    std::string failed_why_;   // the line its failure said (mutex_; For)
+    std::string switch_failed_;  // Switch: the last plan's "not switched" line, empty when every switch took (mutex_)
     bool stopped_ = false;     // an OOTRR run was ended by the game's close: nothing more is built in this run (mutex_)
     std::string status_;
     bool on_now_ = false;      // the switch as the game started (mutex_)

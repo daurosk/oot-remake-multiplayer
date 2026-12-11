@@ -163,6 +163,10 @@ struct Session {
     // kJoined: why Resync from host is held off now ("" it can be pressed: CoopSave::ResyncHeld). The page's state is
     // the join's; this is the save's own answer (row 620: a host migration, a reconnect, a fixed save folder, race mode).
     std::string resync_held;
+    // kJoined: the server's HOST message names this game (CoopLobby's seen.host == seen.self, never 0): a host migration
+    // made it the session's host (fix-host-migration-page-0141). The server is another game's or a coop_server: no code,
+    // password, port or player cap of its own (RoleOf: Role::kHostNow).
+    bool host_now = false;
     int players = 0;           // in the session, this one included (0: not known)
     std::string code;          // the invite code (hosting), or the answer code (kWaitHost)
     bool code_done = false;    // hosting: the code's making ended (an empty `code` then: none could be made)
@@ -194,6 +198,17 @@ struct Session {
 
     bool operator==(const Session&) const = default;
 };
+
+// Who this game is in its session, for every Multiplayer page, the rule rows and the footer (fix-host-migration-page-0141):
+// one answer from the connection state, what was pressed (Session::hosting) and the server's host now (Session::host_now).
+enum class Role {
+    kNone,      // not in a session (off or failed, and no co-op that came with the game's start)
+    kHost,      // this game's own server: Host was pressed
+    kHostNow,   // joined, and a host migration made this game the session's host: the host's rows the server lets it use
+                // (kick, ban, let in, the rules in force: hosts_rules), none of a server of its own; leaving hands it on
+    kGuest,
+};
+Role RoleOf(const Session& s);
 
 // Local co-op started from the game (the Local co-op page; owner 2026-11-24: two to four games on one PC, one click):
 // this PC's games as the module sees them (SetLocal; coop_local_start.h starts them).
@@ -514,6 +529,7 @@ private:
     int FindPage(std::size_t games) const;   // find_page_ within the pages `games` take now
     void UpdateJoinFromIpPort();
     bool InSession() const;
+    bool Guest() const;   // in a friend's game, by the menu or the launcher
 
     Page page_ = Page::kMain;
     std::size_t selected_ = 0;

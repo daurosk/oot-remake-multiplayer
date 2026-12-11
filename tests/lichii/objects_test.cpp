@@ -357,7 +357,7 @@ TEST_CASE("objects: another player's hit our boss refused as a replay goes to it
     CHECK(owner.BossHitsStepped() == 1);
 }
 
-TEST_CASE("objects: a boss copy's refused owner hit is still never given here (the owner judges)") {
+TEST_CASE("objects: a boss copy's refused owner hit gives only the owner's life to its Life step (issue 403)") {
     const std::string kBoss = "Enemy_DungeonBoss_Gohma";
     Sync copy;
     copy.SetHurt(true);
@@ -374,8 +374,12 @@ TEST_CASE("objects: a boss copy's refused owner hit is still never given here (t
     REQUIRE(step.writes.size() == 1);
     CHECK_FALSE(step.writes[0].direct);
     step = Tick(copy, 600 * kMs, {Enemy(0x100, 0x11, 21, 0.0f, kBoss)});
-    CHECK(step.writes.empty());
-    CHECK(copy.BossHitsStepped() == 0);
+    // (the owner judged the hit: its life, never a hurt nor a direct hit of ours)
+    REQUIRE(step.writes.size() == 1);
+    CHECK(step.writes[0].life == 19);
+    CHECK(step.writes[0].hurt == 0);
+    CHECK_FALSE(step.writes[0].direct);
+    CHECK(copy.BossHitsStepped() == 1);
 }
 
 namespace {
@@ -3298,18 +3302,21 @@ TEST_CASE("objects: a Gold Skulltula shaken out of a tree is announced and copie
     relayed.player_number = 1;
     b.Receive(relayed);
     Tick(b, 5300 * kMs, {}, 2);
+    Tick(b, 5400 * kMs, {}, 2);
+    CHECK(b.Creates().empty());  // held until our Link was near for kEncounterWaitUs (no Link read: near)
+    Tick(b, 5400 * kMs + kEncounterWaitUs, {}, 2);
     auto creates = b.Creates();
     REQUIRE(creates.size() == 1);
     CHECK(creates[0].position[0] == doctest::Approx(9.0f));
     CHECK(b.OwnerOf(id) == 1);
     b.Bind({{creates[0].key, 0x900}});
-    Tick(b, 5400 * kMs, {Enemy(0x900, ~0ULL, 1, 9.0f, "Enemy_Skulltula_Gold")}, 2);
+    Tick(b, 5500 * kMs + kEncounterWaitUs, {Enemy(0x900, ~0ULL, 1, 9.0f, "Enemy_Skulltula_Gold")}, 2);
     REQUIRE(b.IdOf(0x900));
     CHECK(*b.IdOf(0x900) == id);
 
     // B shakes the same tree: its own one comes, the copy goes.
     b.Bind({{creates[0].key, 0x900}});
-    Tick(b, 5500 * kMs, {Enemy(0x900, ~0ULL, 1, 9.0f, "Enemy_Skulltula_Gold"),
+    Tick(b, 5600 * kMs + kEncounterWaitUs, {Enemy(0x900, ~0ULL, 1, 9.0f, "Enemy_Skulltula_Gold"),
                          Enemy(0x950, kHash, 1, 9.0f, "Enemy_Skulltula_Gold")}, 2);
     CHECK(*b.IdOf(0x950) == id);
     CHECK_FALSE(b.IdOf(0x900));
@@ -3340,13 +3347,16 @@ TEST_CASE("objects: skulltula-0118, a taken Gold Skulltula leaves no copy and is
     Tick(b, 0, {}, 2);
     b.Receive(relayed);
     Tick(b, 100 * kMs, {}, 2);
+    Tick(b, 150 * kMs, {}, 2);
+    Tick(b, 150 * kMs + kEncounterWaitUs, {}, 2);  // held as an encounter first (gold-skull)
+    constexpr std::uint64_t kW = kEncounterWaitUs;
     auto creates = b.Creates();
     REQUIRE(creates.size() == 1);
     b.Bind({{creates[0].key, 0x900}});
-    Tick(b, 200 * kMs, {Enemy(0x900, ~0ULL, 1, 9.0f, "Enemy_Skulltula_Gold")}, 2);
+    Tick(b, 200 * kMs + kW, {Enemy(0x900, ~0ULL, 1, 9.0f, "Enemy_Skulltula_Gold")}, 2);
     REQUIRE(b.IdOf(0x900));
     b.Take(kHash + 2);
-    Tick(b, 300 * kMs, {Enemy(0x900, ~0ULL, 1, 9.0f, "Enemy_Skulltula_Gold")}, 2);
+    Tick(b, 300 * kMs + kW, {Enemy(0x900, ~0ULL, 1, 9.0f, "Enemy_Skulltula_Gold")}, 2);
     CHECK(b.IsGoldTaken(kHash));
     CHECK(b.Taken(kHash));
     REQUIRE(b.Creates().size() == 1);
@@ -3354,9 +3364,10 @@ TEST_CASE("objects: skulltula-0118, a taken Gold Skulltula leaves no copy and is
     CHECK(b.Creates()[0].remakes == 0);
 
     // The server names it again (a reload, a late entry): no new copy.
-    Tick(b, 400 * kMs, {}, 2);
+    Tick(b, 400 * kMs + kW, {}, 2);
     b.Receive(relayed);
-    Tick(b, 500 * kMs, {}, 2);
+    Tick(b, 500 * kMs + kW, {}, 2);
+    Tick(b, 600 * kMs + 2 * kW, {}, 2);
     for (const auto& c : b.Creates()) {
         CHECK(c.removed);
     }
@@ -3414,17 +3425,71 @@ TEST_CASE("objects: the copy of an announced Gold Skulltula seen before it is bo
     relayed.state.position = proto::Vec3{9.0f, 0.0f, 0.0f};
     b.Receive(relayed);
     Tick(b, 100 * kMs, {}, 2);
+    Tick(b, 120 * kMs, {}, 2);
+    Tick(b, 120 * kMs + kEncounterWaitUs, {}, 2);  // held as an encounter first (gold-skull)
     const auto creates = b.Creates();
     REQUIRE(creates.size() == 1);
     // On the list, not bound yet: not ours, nothing sent for it.
-    const auto early = Tick(b, 150 * kMs, {Enemy(0x900, ~0ULL, 1, 9.0f, "Enemy_Skulltula_Gold")}, 2);
+    const auto early = Tick(b, 150 * kMs + kEncounterWaitUs, {Enemy(0x900, ~0ULL, 1, 9.0f, "Enemy_Skulltula_Gold")}, 2);
     CHECK_FALSE(b.IdOf(0x900));
     CHECK(All<proto::ObjectSpawn>(early).empty());
     // Bound: the copy has the placed id.
     b.Bind({{creates[0].key, 0x900}});
-    Tick(b, 200 * kMs, {Enemy(0x900, ~0ULL, 1, 9.0f, "Enemy_Skulltula_Gold")}, 2);
+    Tick(b, 200 * kMs + kEncounterWaitUs, {Enemy(0x900, ~0ULL, 1, 9.0f, "Enemy_Skulltula_Gold")}, 2);
     REQUIRE(b.IdOf(0x900));
     CHECK(*b.IdOf(0x900) == id);
+}
+
+TEST_CASE("objects: gold-skull, a Gold Skulltula another game streamed in late is copied only near our Link") {
+    // NEXT2-63 (Forest Temple, A hosts): B announced two Gold Skulltulas its rooms streamed in late; A copied them at
+    // once in rooms its Link never loaded and kept them after B's rooms unloaded (3 on A, 1 on B).
+    constexpr std::uint64_t kHash = 0x6789388e9fb9c92cULL;
+    const proto::ObjectId id{proto::ObjectKind::placed, 0, kHash};
+    proto::ObjectSpawn relayed;
+    relayed.id = id;
+    relayed.actor = "Enemy_Skulltula_Gold";
+    relayed.player_number = 2;
+    relayed.state.position = proto::Vec3{60.0f, 0.0f, 0.0f};
+    proto::ObjectSample sample;
+    sample.player_number = 2;
+    sample.id = id;
+    sample.state.position = proto::Vec3{60.0f, 0.0f, 0.0f};
+
+    // Our Link 60 m away: held while B still has it, no copy.
+    Sync a;
+    a.SetPlayer(proto::Vec3{0.0f, 0.0f, 0.0f});
+    Tick(a, 0, {}, 1);
+    a.Receive(relayed);
+    std::uint64_t t = 100 * kMs;
+    for (int i = 0; i < 6; ++i, t += 500 * kMs) {
+        a.Receive(sample);
+        Tick(a, t, {}, 1);
+    }
+    CHECK(a.Creates().empty());
+    // B's room unloaded (its samples stopped): dropped. Our Link walks there later: still no copy.
+    t += kEncounterStaleUs;
+    Tick(a, t, {}, 1);
+    a.SetPlayer(proto::Vec3{58.0f, 0.0f, 0.0f});
+    for (int i = 0; i < 4; ++i, t += 500 * kMs) {
+        Tick(a, t, {}, 1);
+    }
+    CHECK(a.Creates().empty());
+
+    // Joined after the owner was in the room (the extra check): the server names it at our entry, our own one
+    // streams in as our Link nears it and takes the id; no copy.
+    Sync c;
+    c.SetPlayer(proto::Vec3{50.0f, 0.0f, 0.0f});
+    Tick(c, 0, {}, 1);
+    c.Receive(relayed);
+    c.Receive(sample);
+    Tick(c, 100 * kMs, {}, 1);
+    c.Receive(sample);
+    Tick(c, 600 * kMs, {Enemy(0x300, kHash, 1, 60.0f, "Enemy_Skulltula_Gold")}, 1);
+    c.Receive(sample);
+    Tick(c, 600 * kMs + kEncounterWaitUs, {Enemy(0x300, kHash, 1, 60.0f, "Enemy_Skulltula_Gold")}, 1);
+    CHECK(c.Creates().empty());
+    REQUIRE(c.IdOf(0x300));
+    CHECK(*c.IdOf(0x300) == id);
 }
 
 TEST_CASE("objects: an announced Gold Skulltula this save has already taken is not copied") {
@@ -3627,6 +3692,7 @@ TEST_CASE("objects: report 99 review, our own one of a copy killed here is dead,
         lowered = lowered || (w.address == 0x950 && w.life == 0);
     }
     CHECK(lowered);
+    CHECK(b.TakeQuietKills().size() == 1);  // NEXT2-72: no second drop (the copy's death rolled it)
     // ... is never listed (the server keeps the kill: no respawn) and never
     // announced.
     for (const auto& p : All<proto::ObjectPresent>(step)) {
@@ -5659,6 +5725,12 @@ TEST_CASE("objects: a kill from before we came dies through our game, deleted on
     CHECK(step.writes[0].life == 0);
     CHECK(sync.Removes().empty());
     CHECK(All<proto::Damage>(step).empty());
+    // NEXT2-72: its drop was rolled in the killer's game long ago; the drop share drops the one ours rolls here.
+    const auto quiet = sync.TakeQuietKills();
+    REQUIRE(quiet.size() == 1);
+    CHECK(quiet[0].address == 0x100);  // the enemy's own actor: only its end's roll is taken
+    CHECK(quiet[0].at[0] == doctest::Approx(0.0f));
+    CHECK(sync.TakeQuietKills().empty());
     // Still standing after the grace: deleted.
     Tick(sync, 3100 * kMs, {Enemy(0x100, 0x11, 0)}, 2);
     CHECK(sync.Removes() == std::vector<std::uint64_t>{0x100});
@@ -5684,6 +5756,7 @@ TEST_CASE("objects: who said an enemy died outlives its owner's dead remove, and
     CHECK(sync.OwnerOf(0x100) == std::optional<std::uint8_t>{1});
     sync.Receive(Dead(id, 1));
     Tick(sync, 50 * kMs, {Enemy(0x100, 0x11, 2)}, 2);
+    CHECK(sync.TakeQuietKills().empty());  // its owner's kill: the drops of both games are matched as usual
     CHECK_FALSE(sync.OwnerOf(0x100).has_value());
     CHECK(sync.OwnerOrDeathOwnerOf(0x100) == std::optional<std::uint8_t>{1});
     CHECK(sync.Self() == 2);
@@ -7171,7 +7244,7 @@ TEST_CASE("objects: townspeople near our Link in an event are flagged targeting 
 TEST_CASE("objects: an event's townsperson is let go kEventKeepUs after the event (issue 200)") {
     Sync sync;
     sync.SetPlayer(proto::Vec3{0.0f, 0.0f, 0.0f});
-    const Seen npc = Acting(0x100, 0x11, 100, 3.0f, "Wait", "Npc_Kokiri_Saria");
+    const Seen npc = Acting(0x100, 0x11, 100, 5.0f, "Wait", "Npc_Kokiri_Saria");  // (beyond Sync::kTalkClaimM)
     Tick(sync, 0, {npc});
     const proto::ObjectId id = *sync.IdOf(0x100);
     Own(sync, id, 2);
@@ -8386,7 +8459,9 @@ TEST_CASE("objects: a boss copy's stand-in hit shows again after the owner's lif
     int again = 0;
     for (int i = 1; i <= 5; ++i) {  // and once only, as before
         copy.Receive(s);
-        again += static_cast<int>(Tick(copy, (26000 + 600 * i) * kMs, {Enemy(0x100, 0x11, 21, 0.0f, kBoss)}).writes.size());
+        for (const auto& w : Tick(copy, (26000 + 600 * i) * kMs, {Enemy(0x100, 0x11, 21, 0.0f, kBoss)}).writes) {
+            again += w.hurt > 0 || w.life != 17 ? 1 : 0;  // (issue 403: the owner's life given once is no hit)
+        }
     }
     CHECK(again == 0);
 }
@@ -8642,12 +8717,43 @@ TEST_CASE("objects: a boss copy replays the owner's stand-in hit once per drop o
     int again = 0;
     for (int i = 1; i <= 20; ++i) {   // refused; the owner's samples go on at 17
         copy.Receive(s);
-        again += static_cast<int>(Tick(copy, (100 + 600 * i) * kMs, {Enemy(0x100, 0x11, 21, 0.0f, kBoss)}).writes.size());
+        for (const auto& w : Tick(copy, (100 + 600 * i) * kMs, {Enemy(0x100, 0x11, 21, 0.0f, kBoss)}).writes) {
+            // (issue 403: the refused hit's end gives the owner's life to its Life step once, no hit)
+            again += w.hurt > 0 || w.life != 17 ? 1 : 0;
+        }
     }
     CHECK(again == 0);
     s.state.life = proto::ObjectLife{14, 21};   // a new hit in the owner's game: replayed once again
     copy.Receive(s);
     CHECK(Tick(copy, 13000 * kMs, {Enemy(0x100, 0x11, 21, 0.0f, kBoss)}).writes.size() == 1);
+}
+
+TEST_CASE("objects: issue 403: a boss copy that joined mid fight takes its owner's lower life through its Life step") {
+    // A guest who rejoined during Queen Gohma's fight saw her at full life (21) while the host's had 18. The owner's
+    // samples carry no new hit record, the stand-in hit is refused, and it is never asked again for that life.
+    const std::string kBoss = "Enemy_DungeonBoss_Gohma";
+    const auto body = [&kBoss](std::int32_t life) { return Enemy(0x100, 0x11, life, 0.0f, kBoss); };
+    Sync copy;
+    copy.SetHurt(true);
+    Tick(copy, 0, {body(21)});
+    const proto::ObjectId id = *copy.IdOf(0x100);
+    Own(copy, id, 2, 1);  // player 2's; we are player 1
+    copy.Receive(LifeSample(id, 18, 21));
+    auto step = Tick(copy, 100 * kMs, {body(21)});
+    REQUIRE(step.writes.size() == 1);  // the stand-in hit
+    CHECK(step.writes[0].hurt == 3);
+    // Refused: the owner's life goes to its own Life step as a life (no hit, never a direct hurt sent as ours).
+    copy.Receive(LifeSample(id, 18, 21));
+    step = Tick(copy, 700 * kMs, {body(21)});
+    REQUIRE(step.writes.size() == 1);
+    CHECK(step.writes[0].life == 18);
+    CHECK(step.writes[0].hurt == 0);
+    CHECK_FALSE(step.writes[0].direct);
+    // Its game took it: no hit of ours is sent for that fall.
+    copy.Receive(LifeSample(id, 18, 21));
+    step = Tick(copy, 800 * kMs, {body(18)});
+    CHECK(All<proto::Damage>(step).empty());
+    CHECK(step.writes.empty());
 }
 
 // Native puppets phase 2 (coop_bomb_share.h): a HANDOVER_ASK for one of the
@@ -8954,6 +9060,96 @@ TEST_CASE("sensor claim: our Link at another player's Jabu claims him, and his o
     CHECK_FALSE(sync.AreaClaim(0x100, (3066 + Sync::kSensorKeepUs / 1000 + 200) * kMs));
 }
 
+// Row 711 (rca-npc-no-talk-guest-0142): a sitting Goron another player owns, whose own AI here sits in its threat
+// reaction under the owner's 'Rest' (the Mover's alias), gave our Link no Talk prompt. Our Link at it claims it.
+namespace {
+
+// The presence flags last sent (OBJECT_PRESENT goes on a change or every kPresentEveryUs: they carry over).
+std::map<const Sync*, std::uint8_t> goron_flags;
+std::optional<std::uint8_t> RunGoron(Sync& sync, std::uint64_t from, std::uint64_t to, float x,
+                                     std::optional<std::uint8_t> owner = std::nullopt, bool owner_event = false,
+                                     const std::string& owner_anim = "Rest") {
+    for (std::uint64_t t = from; t <= to; t += 66) {
+        if (owner) {
+            auto sample = OwnerSample(*sync.IdOf(0x100), *owner, t * kMs, x, 100, owner_anim);
+            if (owner_event) sample.state.state = proto::object_state::in_event;
+            sync.Receive(sample);
+        }
+        for (const auto& p :
+             All<proto::ObjectPresent>(Tick(sync, t * kMs, {Acting(0x100, 0x11, 100, x, "GuardHitWait",
+                                                                   "Npc_Goron_003_Child")}))) {
+            goron_flags[&sync] = p.objects[0].flags;
+        }
+    }
+    const auto it = goron_flags.find(&sync);
+    return it == goron_flags.end() ? std::nullopt : std::optional<std::uint8_t>(it->second);
+}
+
+}  // namespace
+
+TEST_CASE("talk claim: our Link at another player's townsperson claims it for our own AI (row 711)") {
+    Sync sync;
+    sync.SetPlayer(proto::Vec3{0.0f, 0.0f, 0.0f});
+    goron_flags.erase(&sync);
+    RunGoron(sync, 0, 0, 6.0f);
+    const proto::ObjectId id = *sync.IdOf(0x100);
+    Own(sync, id, 2);
+    (void)sync.TakeTalkNotes();
+
+    // Beyond kTalkClaimM: P2's Goron is put on ours as before, nothing claimed.
+    RunGoron(sync, 10, 700, 6.0f, 2);
+    CHECK_FALSE(sync.TalkClaim(0x100, 700 * kMs));
+    CHECK_FALSE(sync.EventPartner(0x100, 700 * kMs));
+    CHECK(sync.TakeTalkNotes().empty());
+
+    // P2 talks to it (its event binds it): never claimed away from that talk.
+    RunGoron(sync, 766, 1500, 2.0f, 2, true);
+    CHECK_FALSE(sync.TalkClaim(0x100, 1500 * kMs));
+    CHECK(sync.TakeTalkNotes().empty());
+
+    // P2 carries it (its own carry, 'Lifted' in its samples) past our Link: never taken from its hands.
+    RunGoron(sync, 1566, 1566 + Sync::kEventKeepUs / 1000 + 200, 2.0f, 2, false, "Lifted");
+    CHECK_FALSE(sync.TalkClaim(0x100, (1566 + Sync::kEventKeepUs / 1000 + 200) * kMs));
+    CHECK(sync.TakeTalkNotes().empty());
+
+    // Our Link walks up to it (P2's talk over): claimed, the owner's 'Rest' is not put on it, one note for the log.
+    const std::uint64_t free_at = 1566 + Sync::kEventKeepUs / 1000 + 266;
+    auto flags = RunGoron(sync, free_at, free_at + 700, 2.0f, 2);
+    REQUIRE(flags);
+    CHECK((*flags & kTargeting) != 0);
+    CHECK(sync.TalkClaim(0x100, (free_at + 700) * kMs));
+    CHECK(sync.EventPartner(0x100, (free_at + 700) * kMs));
+    const auto notes = sync.TakeTalkNotes();
+    REQUIRE(notes.size() == 1);
+    CHECK(notes[0].name == "Npc_Goron_003_Child");
+    CHECK(notes[0].owner == 2);
+    CHECK(notes[0].own == "GuardHitWait");
+    CHECK(notes[0].shown == "Rest");
+
+    // Handed to us: held while we stay (a fight to the server), no new note.
+    Own(sync, id, 1, 1);
+    flags = RunGoron(sync, free_at + 766, free_at + 2000, 2.0f);
+    REQUIRE(flags);
+    CHECK((*flags & kTargeting) != 0);
+    CHECK(sync.TakeTalkNotes().empty());
+
+    // Our Link walks away: kTalkKeepUs later the claim drops.
+    const std::uint64_t gone = free_at + 2066 + Sync::kTalkKeepUs / 1000 + 700;
+    flags = RunGoron(sync, free_at + 2066, gone, 6.0f);
+    REQUIRE(flags);
+    CHECK((*flags & kTargeting) == 0);
+    CHECK_FALSE(sync.TalkClaim(0x100, gone * kMs));
+}
+
+TEST_CASE("talk claim: a guard or an enemy is not a townsperson (row 711)") {
+    Sync sync;
+    sync.SetPlayer(proto::Vec3{0.0f, 0.0f, 0.0f});
+    for (std::uint64_t t = 0; t <= 700; t += 66) {
+        Tick(sync, t * kMs, {Acting(0x100, 0x11, 1, 1.0f, "Wait", "Enemy_Dekubaba")});
+    }
+    CHECK_FALSE(sync.TalkClaim(0x100, 700 * kMs));
+}
+
 TEST_CASE("sensor claim: no claim without the input, for a walk that missed him, or when it never read 1 (row 138(8))") {
     {
         // A townsperson with none of the inputs (nullopt) is never claimed by area.
@@ -9024,14 +9220,15 @@ TEST_CASE("carry claim: child Ruto our Link carries is ours, the owner's Crouch 
     auto run = [](const std::string& ours, const std::string& theirs) {
         Sync sync;
         sync.SetPlayer(proto::Vec3{0.0f, 0.0f, 0.0f});
-        Tick(sync, 0, {Acting(0x300, 0x33, 1, 1.0f, "Wait", "Npc_Zora_Ruto_Child_001")});
+        // 5 m: beyond Sync::kTalkClaimM (row 711's talk claim has its own test); the carry is read from the AS alone.
+        Tick(sync, 0, {Acting(0x300, 0x33, 1, 5.0f, "Wait", "Npc_Zora_Ruto_Child_001")});
         const proto::ObjectId id = *sync.IdOf(0x300);
         Own(sync, id, 2);
         std::optional<std::uint8_t> flags;
         for (std::uint64_t t = 10; t <= 1000; t += 66) {
-            sync.Receive(OwnerSample(id, 2, t * kMs, 1.0f, 1, theirs));
+            sync.Receive(OwnerSample(id, 2, t * kMs, 5.0f, 1, theirs));
             for (const auto& p : All<proto::ObjectPresent>(
-                     Tick(sync, t * kMs, {Acting(0x300, 0x33, 1, 1.0f, ours, "Npc_Zora_Ruto_Child_001")}))) {
+                     Tick(sync, t * kMs, {Acting(0x300, 0x33, 1, 5.0f, ours, "Npc_Zora_Ruto_Child_001")}))) {
                 flags = p.objects[0].flags;
             }
         }

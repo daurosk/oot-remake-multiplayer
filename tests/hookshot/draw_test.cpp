@@ -1179,9 +1179,9 @@ TEST_CASE("hookshot draw: the Map page's map shows everyone in our place's map, 
     CoopDraw::MapShown m;
     m.scene = "HyruleField";
     m.capture = &field;
-    m.players = {OnMap(2, 25, 0, 0xFF0000)};  // a quarter of the picture's height right of its centre
+    m.players = {OnMap(2, 25, 0, 0xFF0000)};  // a quarter of the picture's width right of its centre
     m.names = {"Saria"};
-    m.page = coop::overlay::map::Box{1920 - 1000, 1080 - 500, 2000, 1000};  // 200 m across
+    m.page = coop::overlay::map::Box{1920 - 1000, 1080 - 500, 2000, 1000};  // the 100 m square capture's middle: 100 m across
     CoopDraw::Scene s;
     s.map = &m;
     CHECK(CoopDraw::Wanted(s));
@@ -1191,7 +1191,7 @@ TEST_CASE("hookshot draw: the Map page's map shows everyone in our place's map, 
     CHECK(c.Of("triangle").empty());
     const auto saria = MapLabel(c, "Saria");
     REQUIRE(saria);
-    CHECK(CentreX(*saria) == doctest::Approx(960 + 0.125f * 1000).epsilon(0.001));  // 25 of 200 m: 1/8 of the picture
+    CHECK(CentreX(*saria) == doctest::Approx(960 + 0.25f * 1000).epsilon(0.001));  // 25 of 100 m: 1/4 of the picture
     CHECK(CentreY(*saria) == doctest::Approx(540).epsilon(0.001));
 
     m.page.reset();

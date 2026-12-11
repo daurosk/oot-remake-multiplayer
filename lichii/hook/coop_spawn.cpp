@@ -2696,6 +2696,13 @@ void Director::NewFrame(CoopPuppet::Guest& guest, std::uint64_t now_ms) {
     for (const std::uint64_t key : given_up_) {
         making[key] = Making::given_up;
     }
+    // fix-hv-spirit-415-0141 (issue 415: a spirit's fairy copy given up while it waited for a slot): wanted and due
+    // with no slot yet is queued, so a consumer's own make clock (CoopFormCopies::Copies::kMakeMs) waits for it.
+    for (const Copy& c : copies_) {
+        if (making.count(c.key) == 0 && Due(c, now_ms)) {
+            making[c.key] = Making::queued;
+        }
+    }
     std::lock_guard lock(mutex_);
     making_ = std::move(making);
     live_ = std::move(live);

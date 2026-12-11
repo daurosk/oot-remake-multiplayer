@@ -462,6 +462,8 @@ jobs:
         run: python tools/tests/test_romfs_tests.py -v
       - name: Longshot v4 patch 0046 (NVIDIA draw markers) content tests
         run: python tools/tests/test_v4_nv_draw_markers.py -v
+      - name: Longshot v4 patch 0041 + module (one typing fact, every key reader) content tests
+        run: python tools/tests/test_v4_typing_keys.py -v
       # No game files in CI (never uploaded): the tests that need them skip, and this prints how many ("ran 0, skipped N")
       # so the skip is in the log. The offline gate (tools/dev-check.sh / .ps1) runs it with the files and fails on a skip.
       - name: Game-file tests are counted (romfs_tests.py)
@@ -627,9 +629,12 @@ jobs:
         run: cmake --build build --parallel
       # Every doctest case is its own ctest test (doctest_discover_tests: ~6000 processes), so the run is process
       # starts: one per core at a time. The tests are made for that (tests/test_temp.h: a temp folder per process,
-      # servers on port 0).
+      # servers on port 0). At most 8, as tools/dev: on a self-hosted PC, ctest -j 32 left test exes unable to start
+      # (0xc0000142); --interactive-debug-mode 0 keeps Windows from opening an error box for one.
       - name: Test
-        run: ctest --test-dir build -C Release --output-on-failure -j $env:NUMBER_OF_PROCESSORS
+        run: |
+          $j = [Math]::Min([int]$env:NUMBER_OF_PROCESSORS, 8)
+          ctest --test-dir build -C Release --output-on-failure --interactive-debug-mode 0 -j $j
       # Our Longshot patches' Windows code (host/*.c, gpu/vk/*.cpp and their includers), compiled syntax only with
       # Longshot's own llvm-mingw clang and build.py's flags: nothing else in CI compiles it for Windows (the Linux jobs
       # build the renderer alone, for Linux), and 0.11.4's patch 0025 reached a game build with a character literal

@@ -40,7 +40,8 @@ std::vector<std::string> PartFallbackLines();
 bool AdoptSeed(const std::string& seed, const std::string& preset, const std::string& settings, std::string* problem);
 bool SeedsOff(std::string* problem);
 // How AdoptSeed's seed stands: still building (`status` the randomizer's line), ready (its folder `folder` built and
-// switched on for the next start), or failed (the build ended without it: `status` says why).
+// switched on for the next start), or failed (`status` says why: its build's own failure line or what the randomizer's
+// settings plan instead, CoopRando::Rando::For; never a line left from an earlier step).
 struct Adoption {
     bool building = false;
     bool ready = false;

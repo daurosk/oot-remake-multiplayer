@@ -23,7 +23,12 @@ function Write-File([string]$Path, [string]$Text) {
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Path) | Out-Null
     [System.IO.File]::WriteAllText($Path, $Text, $utf8)
 }
-function Read-Text([string]$Path) { if (Test-Path -LiteralPath $Path) { [System.IO.File]::ReadAllText($Path) } else { '<none>' } }
+# (opened shared: a fake Longshot.exe may be writing the file that moment, and a read that shuts it out makes it fail)
+function Read-Text([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return '<none>' }
+    $fs = [System.IO.File]::Open($Path, 'Open', 'Read', [System.IO.FileShare]'ReadWrite, Delete')
+    try { return (New-Object System.IO.StreamReader($fs)).ReadToEnd() } finally { $fs.Dispose() }
+}
 $baseSha = '24645e9f4042b2c970f933a55752fd1adc5db5710a0fe7b1a602d991777f23ac'   # (hookshot/PIN-v4's v4.0.0 base)
 # A version folder: Longshot.exe (any bytes), longshot_release.json, optional launcher-instance.json.
 function New-Version([string]$Dir, [string]$Tag, [string]$Sha, $Instance = $null) {
@@ -170,13 +175,29 @@ using System;
 using System.IO;
 using System.Text.RegularExpressions;
 public static class FakeLongshot {
+    // (never an unhandled exception: Windows shows a crash dialog for it and the process waits there, holding the
+    // test's pipe and the program file; rc-kit-0141-2)
     public static int Main(string[] args) {
+        try { return Run(args); }
+        catch (Exception e) { Console.Error.WriteLine("fake Longshot: " + e.GetType().Name + ": " + e.Message); return 97; }
+    }
+    // (a write the test or another fake may be reading or writing that moment: shared, tried again for up to 10 s)
+    static void Put(string path, string text, bool append) {
+        for (int i = 0; ; i++) {
+            try {
+                using (FileStream fs = new FileStream(path, append ? FileMode.Append : FileMode.Create, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+                using (StreamWriter w = new StreamWriter(fs)) w.Write(text);
+                return;
+            } catch (IOException) { if (i >= 100) throw; System.Threading.Thread.Sleep(100); }
+        }
+    }
+    static int Run(string[] args) {
         string dir = AppDomain.CurrentDomain.BaseDirectory;
         string what = args.Length > 0 ? args[0] : "none";
-        File.WriteAllText(Path.Combine(dir, what + ".txt"),
-            string.Join("\n", args) + "\nCACHE=" + Environment.GetEnvironmentVariable("LONGSHOT_CACHE") + "\nKIT=" + Environment.GetEnvironmentVariable("OOT_COOP_KIT") + "\n");
+        Put(Path.Combine(dir, what + ".txt"),
+            string.Join("\n", args) + "\nCACHE=" + Environment.GetEnvironmentVariable("LONGSHOT_CACHE") + "\nKIT=" + Environment.GetEnvironmentVariable("OOT_COOP_KIT") + "\n", false);
         // (every command in order, with its argument count: design-v4-kit-mods P1 checks one argv entry per id)
-        File.AppendAllText(Path.Combine(dir, "calls.log"), args.Length + ":" + string.Join("|", args) + "\n");
+        Put(Path.Combine(dir, "calls.log"), args.Length + ":" + string.Join("|", args) + "\n", true);
         string prof = null;
         for (int i = 0; i + 1 < args.Length; i++) if (args[i] == "--profile") prof = args[i + 1];
         if (what == "mod" && Array.IndexOf(args, "remove") >= 0) {
@@ -192,7 +213,7 @@ public static class FakeLongshot {
             }
             // (the folder is the entry's "path" when it has one: a mod.toml id is not the folder's name)
             Match rpath = Regex.Match(entry.Match(rt).Value, "\"path\": \"mods/([^\"]*)\"");
-            File.WriteAllText(rpj, entry.Replace(rt, "", 1));
+            Put(rpj, entry.Replace(rt, "", 1), false);
             string rdir = Path.Combine(prof, "mods", rpath.Success ? rpath.Groups[1].Value : rid.Substring(rid.IndexOf('/') + 1));
             if (Directory.Exists(rdir)) Directory.Delete(rdir, true);
             Console.WriteLine("{\"ok\": true}");
@@ -228,7 +249,7 @@ public static class FakeLongshot {
             Regex off = new Regex("(\"id\": \"" + Regex.Escape(id) + "\"[^}]*?)\"on\": false, \"copied\": true");
             if (off.IsMatch(t)) t = off.Replace(t, "$1\"on\": true", 1);
             else if (!t.Contains("\"id\": \"" + id + "\"")) t = t.Replace("\"mods\": [", "\"mods\": [{\"id\": \"" + id + "\", \"on\": true}" + (t.Contains("\"mods\": []") ? "" : ", "));
-            File.WriteAllText(pj, t);
+            Put(pj, t, false);
             Console.WriteLine("{\"ok\": true}");
             return 0;
         }
@@ -741,7 +762,7 @@ public static class FakeLongshot {
     $oSrc = Join-Path $root 'fake-ootrr'
     $fakeOotrr = Join-Path $oSrc 'OOTRR-0.9.0-windows-x64-portable\ootrr.exe'
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $fakeOotrr), (Join-Path $kit 'hookshot\downloads') | Out-Null
-    Add-Type -OutputType ConsoleApplication -OutputAssembly $fakeOotrr -TypeDefinition 'public static class FakeOotrr { public static int Main(string[] a) { if (a.Length == 3 && a[0] == "shuffle") { return 0; } if (a.Length >= 5 && a[0] == "build") { string d = System.IO.Path.Combine(a[3], a[4]); System.IO.Directory.CreateDirectory(d); System.IO.File.WriteAllText(System.IO.Path.Combine(d, "coop-seed.txt"), "built"); return 0; } return 2; } }'
+    Add-Type -OutputType ConsoleApplication -OutputAssembly $fakeOotrr -TypeDefinition 'public static class FakeOotrr { public static int Main(string[] a) { try { return Run(a); } catch (System.Exception e) { System.Console.Error.WriteLine("fake ootrr: " + e.GetType().Name + ": " + e.Message); return 97; } } static int Run(string[] a) { if (a.Length == 3 && a[0] == "shuffle") { return 0; } if (a.Length >= 5 && a[0] == "build") { string d = System.IO.Path.Combine(a[3], a[4]); System.IO.Directory.CreateDirectory(d); System.IO.File.WriteAllText(System.IO.Path.Combine(d, "coop-seed.txt"), "built"); return 0; } return 2; } }'
     $oZip = Join-Path $kit 'hookshot\downloads\OOTRR-test.zip'
     & "$env:SystemRoot\System32\tar.exe" -a -c -f $oZip -C $oSrc 'OOTRR-0.9.0-windows-x64-portable'
     $oSha = (Get-FileHash -LiteralPath $oZip -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -1159,7 +1180,13 @@ try {
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $fakePyP4) | Out-Null
     Add-Type -OutputAssembly $fakePyP4 -OutputType ConsoleApplication -Language CSharp -TypeDefinition @'
 using System; using System.IO;
-public static class FakePy { public static int Main(string[] a) {
+public static class FakePy {
+    // (never an unhandled exception: it would raise a Windows crash dialog that keeps the process alive; rc-kit-0141-2)
+    public static int Main(string[] a) {
+        try { return Run(a); }
+        catch (Exception e) { Console.Error.WriteLine("fake python: " + e.GetType().Name + ": " + e.Message); return 97; }
+    }
+    static int Run(string[] a) {
     string log = Environment.GetEnvironmentVariable("FAKE_PY_LOG");
     string[] shown = new string[a.Length];
     for (int i = 0; i < a.Length; i++) shown[i] = a[i].Contains("\n") ? "<code>" : a[i];

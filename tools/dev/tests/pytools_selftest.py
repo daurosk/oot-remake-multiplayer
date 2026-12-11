@@ -4,6 +4,7 @@
 The coverage test reads build.yml's python-tools job line by line (no YAML module in CI's install) and proves every
 python / powershell command it runs is a step of the list, with the same OS and file conditions: the list and the
 workflow name the same tests, so green locally is green in CI. Standard library only."""
+import glob
 import os
 import re
 import sys
@@ -116,6 +117,27 @@ class Coverage(unittest.TestCase):
     def test_file_is_written_the_way_dumps_writes_it(self):
         with open(pytools.LIST, encoding="utf-8") as f:
             self.assertEqual(f.read(), pytools.dumps(self.data))
+
+    def test_ingame_area_holds_what_the_fake_selftests_read(self):
+        """The in-game selftests run only for 'ingame' paths: every repository file their sources join a path to
+        must be one, and a module-only diff must not pick them (they took the gate past its 3600 s limit)."""
+        data = pytools.load()
+        step = [s for s in data["steps"] if "tools/autotest/tests/test_ingame.py" in s["run"]]
+        self.assertEqual([s["area"] for s in step], ["ingame"])
+        join = re.compile(r'(?:REPO|ROOT|"\.\.",\s*"\.\.",\s*"\.\."),\s*((?:"(?:coop|lichii|hookshot|docs|server)[^"]*"'
+                          r')(?:,\s*"[^"]+")*)')
+        found = set()
+        for pat in ("tools/autotest/*.py", "tools/autotest/ingame/**/*.py", "tools/autotest/tests/test_ingame*.py"):
+            for path in glob.glob(os.path.join(pytools.ROOT, pat), recursive=True):
+                with open(path, encoding="utf-8") as f:
+                    for m in join.finditer(f.read()):
+                        rel = "/".join(re.findall(r'"([^"]+)"', m.group(1)))
+                        if os.path.isfile(os.path.join(pytools.ROOT, rel)):
+                            found.add(rel)
+        self.assertIn("coop/host/include/coop/host/game_items.hpp", found)
+        self.assertEqual([p for p in sorted(found) if not pytools.matches(p, data["areas"]["ingame"])], [])
+        module = ["hookshot/src/coop_title.cpp", "lichii/hook/coop_puppet.cpp", "docs/puppet.md"]
+        self.assertNotIn(step[0], pytools.select_changed(data, data["steps"], module))
 
     def test_only_this_selftest_is_extra(self):
         listed = {c for c, _, _ in self.cmds}

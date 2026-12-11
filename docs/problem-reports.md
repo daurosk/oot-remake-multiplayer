@@ -54,6 +54,8 @@ its fall`), a host refusing flag changes just after its save load, a seed-gate r
 duplicate drop deleted. Carried since filter-10: `boss end: ...: missing` and a `boss watch: ... end ...: drifts` line with a drift,
 and `coop: seen:` lines as a tally (the first line of each kind with its count, 40 kinds a session).
 
+Filter-14 (0142) quiets five more by-design lines: the lift probe's `the manager refused our Link's request` dump, a boss copy key line with `0 refused` (above 0 stays a problem), `another game's life 0 not written: our Link moves it`, the autosave gate's cooldown refusal info line (the two save warnings stay), and `server refused: the host restarted its server` (a turn-away with its advice).
+
 Since filter-13 there is a third class beside the problem and routine patterns, **context** (`PROBLEM_CONTEXT` in `problem_report.py`, `$ProblemContext` in `problem-report.ps1`): the notice `the game was not started with Start Squadala` (the title and the chat already tell the player). It never makes a report by itself and is not counted as a problem; when a report is sent for other lines it stays in the text (it explains stale-pack lines), and it is not marked as sent. A fourth, **pair** lines (`PROBLEM_PAIR`): `request 0x.. in handle slot 0x.. timed out before it gave an actor` is a problem only when the same report also has a `its create timed out` line (the abandon line); alone it is routine and left out. Routine too: `player N asked for our save again within 10 s: ignored` (the host answers the first ask).
 
 Every line is masked with collect-logs' own `Protect-LogText` (`scripts\log-mask.ps1`): IP addresses become their kind

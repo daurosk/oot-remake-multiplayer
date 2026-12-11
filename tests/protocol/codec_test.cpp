@@ -1864,11 +1864,58 @@ TEST_CASE("an ocarina sound is skipped by a build without it (no version bump)")
   CHECK(old_decode(b, old) == Error::unknown_type);
   CHECK(old_decode(must_encode(OcarinaNote{0, 4}), old) == Error::none);
   CHECK(std::get<OcarinaNote>(old).note == 4);
-  // And this build skips a type in the Ocarina range it does not know yet (142, phase 4's bend).
+  // And this build skips a type in the Ocarina range it does not know yet (143, kept for the Ocarina).
   Bytes future;
-  put_u16(future, 142);
+  put_u16(future, 143);
   put_u16(future, 0);
   CHECK(decode_bytes(future) == Error::unknown_type);
+}
+
+TEST_CASE("an ocarina bend has its number, channel and layout") {
+  CHECK(static_cast<int>(MessageType::ocarina_bend) == 142);
+  CHECK(channel_of(MessageType::ocarina_bend) == kChannelSession);
+  CHECK_FALSE(allowed_on_channel(MessageType::ocarina_bend, kChannelPlayerSamples));
+  CHECK(may_send(Sender::client, MessageType::ocarina_bend));
+  CHECK(may_send(Sender::server, MessageType::ocarina_bend));
+  Message n = OcarinaBend{0, -5, 9};
+  CHECK(check_received(n, Sender::client, kChannelSession) == Error::none);
+  CHECK(set_sender(n, 3));
+  CHECK(sender_of(n) == 3);
+  for (const OcarinaBend& m : {OcarinaBend{3, -128, kOcarinaVibratoMost}, OcarinaBend{0, 127, 0}, OcarinaBend{16, 0, 0}}) {
+    const Bytes b = must_encode(m);
+    REQUIRE(b.size() == kHeaderSize + 3);
+    Message back;
+    REQUIRE(decode(b, back) == Error::none);
+    CHECK(std::get<OcarinaBend>(back) == m);
+  }
+  Bytes out;
+  CHECK(encode(OcarinaBend{0, 0, kOcarinaVibratoMost + 1}, out) == Error::bad_value);
+  CHECK(encode(OcarinaBend{17, 0, 0}, out) == Error::bad_value);
+  Bytes bad = must_encode(OcarinaBend{0, 0, 0});
+  bad[kHeaderSize + 2] = 200;  // vibrato above 127
+  Message m;
+  CHECK(decode(bad, m) == Error::bad_value);
+}
+
+TEST_CASE("an ocarina bend is skipped by a build without it (no version bump)") {
+  // A reader of the protocol as it was before OCARINA_BEND: 142 was no type, so its dispatch reads the header and gives
+  // unknown_type ("skip it", codec.hpp), and the next message reads normally.
+  const Bytes b = must_encode(OcarinaBend{0, 12, 3});
+  const auto type = static_cast<std::uint16_t>(b[0] | (b[1] << 8));
+  CHECK(type == 142);
+  const auto old_decode = [](const Bytes& bytes, Message& out) {
+    if (bytes.size() < kHeaderSize) return Error::truncated;
+    const auto t = static_cast<std::uint16_t>(bytes[0] | (bytes[1] << 8));
+    if (t == 142) {
+      const auto length = static_cast<std::size_t>(bytes[2] | (bytes[3] << 8));
+      return length == bytes.size() - kHeaderSize ? Error::unknown_type : Error::truncated;
+    }
+    return decode(bytes, out);
+  };
+  Message old;
+  CHECK(old_decode(b, old) == Error::unknown_type);
+  CHECK(old_decode(must_encode(OcarinaNote{0, 4}), old) == Error::none);
+  CHECK(std::get<OcarinaNote>(old).note == 4);
 }
 
 TEST_CASE("a voice frame has its number, channel and layout") {

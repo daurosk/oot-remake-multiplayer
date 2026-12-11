@@ -191,6 +191,7 @@ enum class MessageType : std::uint16_t {
   flag_reset = 135,  // 135 to 139: the host's save load (docs/protocol.md, "Saves")
   ocarina_note = 140,  // 140 to 144: the other players' Ocarina (docs/protocol.md, "Ocarina")
   ocarina_sound = 141,
+  ocarina_bend = 142,
   flag_origin = 150,  // 150 to 154: who made a shared change (docs/protocol.md, "Who did it")
   join_challenge = 191,  // 191 to 195: the join password (docs/protocol.md, "Join password")
   join_proof = 192,
@@ -1755,6 +1756,22 @@ struct OcarinaSound {
   bool operator==(const OcarinaSound&) const = default;
 };
 
+// OCARINA_BEND (142, design-ocarina-songs-heard phase 4): the pitch bend and
+// vibrato of the note the sender's Link holds, read from the sender's own game
+// (OcarinaMgr bytes +0x238 / +0x239, 128 = rest, which the game takes from the
+// stick), never from the pad. `pitch` = byte 0x238 - 128 (the game's bend is
+// pitch / 128, +/- 2 semitones); `vibrato` = max(0, byte 0x239 - 128), 0 to
+// kOcarinaVibratoMost (its depth is vibrato / 128, +/- 12.5 cents). Sent only
+// on change, at most 15 a second, and 0/0 at note end; every OCARINA_NOTE puts
+// the receiver back at rest. An older game skips the type (unknown_type).
+inline constexpr std::uint8_t kOcarinaVibratoMost = 127;
+struct OcarinaBend {
+  std::uint8_t player_number = kPlayerSelf;  // 0 from a client, 1 to 16 relayed
+  std::int8_t pitch = 0;
+  std::uint8_t vibrato = 0;                  // 0 to kOcarinaVibratoMost
+  bool operator==(const OcarinaBend&) const = default;
+};
+
 // LINK_SOUND (500, issues 131 and 152): a sound the game itself started on the
 // sender's own Link (its SLink user), by the asset's name ("Pl_Voice_Attack",
 // "Ocarina_D"), relayed to everyone else, who start the same asset on that
@@ -3019,7 +3036,8 @@ using Message = std::variant<Hello, Welcome, Refused, PlayerJoined, PlayerLeft,
                              BombTake, BombAnswer, BombShare, LiftAsk, LiftAnswer, LiftPlace,
                              LiftShare, PvpStrike, PvpResult, PvpNative, BossAlive, Emote, PartyWaitMode, NaviSample, NaviState,
                              PlayerInput, PlayerForm, FormMoves, KillCredit, HorseHit, PlayerName,
-                             OcarinaSound, SidePick, SideState, PossessAsk, PossessState, RoundState, SideSet, HvScore>;
+                             OcarinaSound, SidePick, SideState, PossessAsk, PossessState, RoundState, SideSet, HvScore,
+                             OcarinaBend>;
 
 MessageType type_of(const Message& message);
 

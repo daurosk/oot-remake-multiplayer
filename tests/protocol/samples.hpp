@@ -99,6 +99,8 @@ inline std::vector<Message> object_messages() {
   all.push_back(TimeOfDay{0, 0, 0});
   all.push_back(OcarinaNote{2, 11});
   all.push_back(OcarinaNote{0, 0});
+  all.push_back(OcarinaBend{2, -128, kOcarinaVibratoMost});
+  all.push_back(OcarinaBend{0, 0, 0});
   all.push_back(VoiceFrame{2, 65535, 0, {0xf8, 0xff, 0xfe}});
   all.push_back(VoiceFrame{0, 7, voice::end, {}});
   all.push_back(LinkSound{2, "Pl_Voice_Attack_00"});

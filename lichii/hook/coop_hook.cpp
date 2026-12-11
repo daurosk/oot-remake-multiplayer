@@ -2187,12 +2187,17 @@ public:
         CoopFrameTop::Here("voice");  // fix-283: the part that just ran (coop_frame_top.h)
         // Our Ocarina's notes for the other games (issue 152, coop_ocarina_sound.h).
         // design-ocarina-songs-heard: and the songs' session (closed by a scene change, a form, down, co-op idle).
-        CoopOcarinaSound::Frame(system,
-                                reading && reading->animation
-                                    ? std::optional<std::string>(reading->animation->name)
-                                    : std::nullopt,
-                                report.connected ? session_.get() : nullptr, view.scene.value_or(std::string()),
-                                CoopEnemyFormsGame::OurFormOn() || CoopDbno::OurState() != CoopDbno::State::up);
+        // Phase 4: our note's bend and vibrato, read from our game only while one of our notes sounds.
+        {
+            EmulatorMemory ocarina_memory(system.ApplicationMemory(), base_);
+            CoopOcarinaSound::Frame(system,
+                                    reading && reading->animation
+                                        ? std::optional<std::string>(reading->animation->name)
+                                        : std::nullopt,
+                                    report.connected ? session_.get() : nullptr, view.scene.value_or(std::string()),
+                                    CoopEnemyFormsGame::OurFormOn() || CoopDbno::OurState() != CoopDbno::State::up,
+                                    view.game && base_ != 0 ? &ocarina_memory : nullptr);
+        }
         // Character Select's page flags left set by a swap cut short (row 202, coop_charsel_tidy.h): put back to 0 on
         // the frame his page reads closed (menu up or not), or half a second after the menu closed when his page flag
         // itself was left set. Without the mod the flags do not exist: nothing.

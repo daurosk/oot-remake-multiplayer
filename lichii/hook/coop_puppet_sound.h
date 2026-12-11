@@ -158,11 +158,14 @@ struct Wanted {
     std::uint8_t note = 0;      // 0 let go, 1..19 CoopOcarinaSound's table
     std::uint32_t serial = 0;   // goes up with each received note; 0 none yet
     std::uint64_t at_ms = 0;    // when it was received (steady ms)
+    // Phase 4 (OCARINA_BEND): the held note's bend and vibrato. Every OCARINA_NOTE starts at rest (a new Wanted).
+    std::int8_t pitch = 0;
+    std::uint8_t vibrato = 0;
 };
 
 // One puppet's sound state, kept in the director's slot (the calc thread).
 struct State {
-    enum class Step : std::uint8_t { none, kill, search, emit };
+    enum class Step : std::uint8_t { none, kill, search, emit, pitch };
     std::uint64_t actor = 0;     // the puppet these are for; a new one starts silent
     std::uint32_t serial_done = 0;
     // When the note taken was received: a player who left and came back counts from serial 0 again, so a note
@@ -186,7 +189,25 @@ struct State {
     std::string playing;         // the names last logged (debug)
     std::uint64_t named_user = 0;  // the sound user whose list name was last logged (debug, row 319)
     std::uint64_t playing_ms = 0;
+    // Phase 4: the bend on the sounding note's voice (PitchCall).
+    float phase = 0.0f;          // the vibrato's, as the game's this+0x80
+    std::uint64_t pitch_ms = 0;  // the last SetPitch (one a frame); 0 none on this voice
+    bool pitched = false;        // the voice's ratio is not 1 (a rest call is owed)
+    std::int8_t last_pitch = 0;  // what the last SetPitch was for (the director's first-heard line)
+    std::uint8_t last_vibrato = 0;
+    float last_ratio = 1.0f;
 };
+
+// design-ocarina-songs-heard phase 4: the game's own SetPitch (main+0x2931e90, CoopOcarinaSound::bend::kSetPitch)
+// on the puppet's note voice (block::kHandle), as game::OcarinaSound's update does on its own note every frame:
+// ratio CoopOcarinaSound::BendRatio, the vibrato phase stepped by the frame's time. One call a frame while the
+// note sounds and is bent or vibrates; one call with ratio 1 when it comes back to rest; none at rest (nearly every
+// frame). A stale handle is the game's to refuse (the same check as the kill). Never on the long voices (playback
+// is never bent). The call's bend and ratio are kept in last_pitch / last_vibrato / last_ratio.
+inline constexpr std::uint64_t kPitchDtMostMs = 100;  // a longer gap steps the vibrato as one frame of 100 ms
+inline constexpr std::uint64_t kPitchEveryMs = 8;      // at most one call in this time (a frame is 16 or 33 ms)
+std::optional<CoopPuppet::Call> PitchCall(State& state, std::int8_t pitch, std::uint8_t vibrato,
+                                          std::uint64_t main_base, std::uint64_t block, std::uint64_t now_ms);
 
 // A note older than this when the puppet can play it is not played (the
 // puppet was made later, or loading held it up); a let-go still is.

@@ -262,13 +262,21 @@ std::string MergeSaidOf(std::string_view text, std::string_view head, std::strin
         if (nl == std::string_view::npos) break;
         text.remove_prefix(nl + 1);
     }
+    // fix-start-merge-essentials-0142: the merge's why lines too (a size-table step that ended it, the game files
+    // not read or not in place, a downloaded mod that wins a table), so the refusal line names why the list is missing.
+    const auto why = [](std::string_view l) {
+        return l.substr(0, 23) == "Size tables: not merged" || l.substr(0, 11) == "Game files:" ||
+               l.find("wins it") != std::string_view::npos;
+    };
     std::string out;
     std::size_t taken = 0;
-    for (std::size_t i = 0; i + 1 < lines.size() && taken < most; ++i) {
+    std::size_t whys = 0;
+    for (std::size_t i = 0; i + 1 < lines.size(); ++i) {
         const std::string_view l = lines[i];
-        if (l.substr(0, head.size()) != head || (!needle.empty() && l.find(needle) == std::string_view::npos)) continue;
+        const bool own = l.substr(0, head.size()) == head &&
+                         (needle.empty() || l.find(needle) != std::string_view::npos);
+        if (own ? taken++ >= most : (!why(l) || whys++ >= most)) continue;
         out += (out.empty() ? "" : "; ") + std::string(l);
-        ++taken;
     }
     if (!lines.empty()) out += (out.empty() ? "the start merge's last word: " : "; the start merge's last word: ") +
                                std::string(lines.back());

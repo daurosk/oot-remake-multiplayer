@@ -207,3 +207,17 @@ TEST_CASE("pickups: what the start merge said (fix-local-coop-profile-files-0141
           "the start merge's last word: cut after 180000 ms");
     CHECK(CoopPickups::MergeSaidOf("", "One-time pickups:").empty());
 }
+
+TEST_CASE("pickups: the start merge's why lines ride along (fix-start-merge-essentials-0142)") {
+    const std::string text =
+        "Game files: 8668 of the game's files taken out of OoT.nup for the merge (once, kept in x)\n"
+        "ZsDic.pack.zs: Seed is a downloaded mod and wins it: not merged; move a mod from your mods folder below it\n"
+        "Size tables: merged\nSize tables: not merged (MergeError: bad)\n"
+        "One-time pickups: 348 placed pickups\nOther: x\nended 1\n";
+    CHECK(CoopPickups::MergeSaidOf(text, "One-time pickups:") ==
+          "Game files: 8668 of the game's files taken out of OoT.nup for the merge (once, kept in x); "
+          "ZsDic.pack.zs: Seed is a downloaded mod and wins it: not merged; move a mod from your mods folder below it; "
+          "One-time pickups: 348 placed pickups; the start merge's last word: ended 1");
+    CHECK(CoopPickups::MergeSaidOf("Size tables: not merged (SystemExit)\nended 1\n", "Actor packs:", "Player_Child") ==
+          "Size tables: not merged (SystemExit); the start merge's last word: ended 1");
+}

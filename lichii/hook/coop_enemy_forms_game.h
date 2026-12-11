@@ -204,7 +204,8 @@ bool ChooseKind(std::string_view actor) noexcept;
 // Step 3: `villain` makes the Villain variant (CoopFormVillain_<X>, CoopEnemyForms::VillainActor); `at` (none: our
 // Link's place) is where the form is made: the taken enemy's place.
 bool StartFor(std::string_view enemy, bool villain = false, const std::array<float, 3>* at = nullptr) noexcept;
-// End the form that is on, as the forms button would (nothing while none is on).
+// End the form that is on, as the forms button would; with none on, a possession's start asked by StartFor is taken
+// back (no form comes after a refused or ended take).
 void EndForm() noexcept;
 // The live form's life ran out (its death plays; any thread).
 bool OurFormDied() noexcept;

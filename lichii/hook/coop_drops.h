@@ -134,10 +134,19 @@ public:
     static constexpr std::uint64_t kTakeHoldUs = 500'000;
     static constexpr unsigned kSendsPerSecond = 20;
     static constexpr std::size_t kMaxDrops = 256;
-    // NEXT2-72: a roll our game makes this near a quiet kill (Quiet), this soon after it, is deleted, never told.
+    // NEXT2-72: a roll our game makes at a quiet kill's (Quiet) own end is deleted, never told. Its source is the
+    // enemy's actor: the game rolls an enemy's drop in the walk that actor leaves the list (owner logs: 'share gone
+    // ... Enemy_Stalfos ... left' then 'drops: sent Obj_Rupee_Blue' at once; Enemy_BabyDodongo the same). A roll
+    // is that enemy's only when it lies within kQuietM of the actor's last place, no other actor that ended
+    // lately (a pot, a crate, another enemy) lies nearer to it, and it comes while the actor ends: seen up to
+    // kQuietAfterUs after it left the list, or held (not decided, at most kQuietHoldUs) while it is still listed.
+    // An enemy that rolled nothing ends its quiet kill kQuietAfterUs after its actor left: a pot or grass beside
+    // it after that keeps its drop. kQuietUs bounds a kill whose actor never ends (the objects delete it anyway).
     // A quiet kill takes the rolls of one walk only (that kill's one drop), so another enemy killed beside it keeps its own.
     static constexpr float kQuietM = 3.0f;
     static constexpr std::uint64_t kQuietUs = 6'000'000;
+    static constexpr std::uint64_t kQuietAfterUs = 500'000;
+    static constexpr std::uint64_t kQuietHoldUs = 1'000'000;
 
     // Network thread: DROP_SPAWN, DROP_TAKE, DROP_ASK. Applied on the next Tick.
     void Receive(const coop::protocol::Message& message);
@@ -158,7 +167,12 @@ public:
     // killer's game long ago; the roll our game makes for it now (kQuietM, kQuietUs) is deleted and not told,
     // so no second drop appears in any game. Kept across a scene change (the kill comes right after it).
     // It takes the new rolls of the first walk that sees one near it (one drop's actors come together), then ends.
-    void Quiet(const Vec3& at, std::uint64_t now_us);
+    // `actor`: our game's actor of that enemy (its drop is the roll of that actor's own end).
+    void Quiet(std::uint64_t actor, const Vec3& at, std::uint64_t now_us);
+    // While a quiet kill waits (Watching), the hook gives each walk the other actors on the list (not drops, not
+    // Links) and where they are, before Tick: what ended, and where, is each roll's source.
+    bool Watching() const { return !quiet_.empty(); }
+    void Actors(std::map<std::uint64_t, Vec3> listed) { actors_in_ = std::move(listed); }
     std::size_t Quieted() const { return quieted_; }  // own rolls deleted at a quiet kill
 
     // How near our Link must be for a drop that left the list to count as
@@ -280,11 +294,23 @@ private:
     static constexpr std::size_t kMaxUnloaded = 1024;
     std::vector<std::pair<Vec3, std::uint64_t>> sources_;  // owned things: place, last seen
     struct QuietKill {
-        Vec3 at{};
+        std::uint64_t actor = 0;  // the enemy's actor
+        Vec3 at{};                // its last place on the list
         std::uint64_t until_us = 0;
+        std::uint64_t gone_us = 0;  // when its actor left the list; 0: still listed
         std::uint64_t walk = 0;  // the walk whose rolls it took; 0: none yet
     };
+    struct Ended {
+        std::uint64_t actor = 0;
+        Vec3 at{};
+        std::uint64_t when_us = 0;
+    };
+    void WatchQuiet(std::uint64_t now_us);
     std::vector<QuietKill> quiet_;
+    std::map<std::uint64_t, Vec3> actors_in_;    // Actors, for the next Tick
+    std::map<std::uint64_t, Vec3> actors_last_;  // the last walk's, while watching
+    std::vector<Ended> ended_;                   // actors that left the list lately, while watching
+    std::map<std::uint64_t, std::uint64_t> holding_;  // own rolls near a quiet kill still listed: first seen
     std::uint64_t walks_ = 0;  // Tick count, never reset
     std::size_t quieted_ = 0;
     std::uint64_t counter_ = 0;

@@ -41,6 +41,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "coop/protocol/messages.hpp"
@@ -393,6 +394,28 @@ private:
     bool loaded_ = false;         // this trip: a load ran (then the old start name is stale)
     bool requested_ = false;      // our request may still be in the game (asked, not yet emptied)
     std::uint64_t taken_us_ = 0;
+};
+
+// Who asked a Beside / ToEntrance move (fix-hv-barrier): down but not out's respawn or a Heroes vs Villains spirit's hop.
+enum class Asker : std::uint8_t { dbno, hv_spirit };
+
+// How the last asked move went, kept for the one who asked it. Down but not out runs after the teleport each frame and
+// the spirit before it, so a plain "taken once" result went to down but not out every time: the spirit's hop was never
+// told done, its height stayed off for good (lane NEXT2-110: X did nothing after a hop). Each asker takes only its own.
+class MoveResult {
+public:
+    // A move asked: what was known of the one before is dropped.
+    void Ask(Asker asker) { asker_ = asker, result_.reset(); }
+    void Done(bool moved) { result_ = moved; }
+    // The result, once known and only for the one who asked; taken once.
+    std::optional<bool> Take(Asker asker) {
+        if (asker != asker_) return std::nullopt;
+        return std::exchange(result_, std::nullopt);
+    }
+
+private:
+    Asker asker_ = Asker::dbno;
+    std::optional<bool> result_;
 };
 
 } // namespace CoopTeleport

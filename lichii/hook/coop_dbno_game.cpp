@@ -341,6 +341,14 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
         remotes = CoopPuppet::Collect(session, server_now_us);
     }
     std::uint32_t downed_bits = 0;  // issue 86: CoopPuppet::SetDownedPlayers
+    // Issue 423: each player's Heroes vs Villains side, read before our lock (the side book has its own). A Villain is
+    // in the team as one who never counts as up (CoopDbno::Standing), and is no fallen player to revive.
+    std::array<bool, proto::kMaxPlayers + 1> villain_of{};
+    for (const auto& r : remotes) {
+        if (r.number <= proto::kMaxPlayers) {
+            villain_of[r.number] = CoopHvSideGame::SideOf(r.number) == proto::HvSide::villain;
+        }
+    }
     {
         std::lock_guard lock(g.mutex);
         for (const auto& r : remotes) {
@@ -361,8 +369,10 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
                 t.threat = th->enemy_near ? Threat::enemy : Threat::clear;
             }
             t.here = reading.has_value() && ShownHere(scene, reading->position, t);
+            t.villain = r.number <= proto::kMaxPlayers && villain_of[r.number];
+            const bool villain = t.villain;
             team.push_back(std::move(t));
-            if (g.roster.Downed(r.number)) {
+            if (!villain && g.roster.Downed(r.number)) {
                 fallen.push_back(Fallen{r.number, r.scene, r.position});
             }
         }
@@ -550,8 +560,9 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
     const bool event = reading && coop::host::event_blocks_revive(reading->event_running.value_or(false),
                                                                   reading->event_whose);
     // Row 317: not while our Link carries a player (the director left a copy to the game's lifter).
+    // Issue 423: a Villain revives nobody (docs/heroes-villains.md "Down but not out with Villains").
     const bool able = connected && rules.on && out.state == State::up && reading.has_value() && !event &&
-                      CoopPuppet::GameHolds() == 0;
+                      CoopPuppet::GameHolds() == 0 && !in.villain;
     const Reviver::Out rev =
         g.reviver.Frame(now_us, able, g.revive_button.load(), in.position, scene, fallen);
     g.pad_mode.store(out.state == State::downed       ? PadMode::downed

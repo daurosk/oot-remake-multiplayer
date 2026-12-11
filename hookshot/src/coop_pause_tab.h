@@ -920,6 +920,18 @@ TreeButtons TreeRows(const CoopPauseMenu::View& first);
 // Left in the tree's list: true when it goes back to the buttons (the selected row takes no Left: an action, a
 // heading, a note, or none selected; nothing typed), false when the menu takes it (a choice, a switch, typing).
 bool TreeLeftLeaves(const CoopPauseMenu::View& page);
+// L6: whether the - menu's Multiplayer tab (the tree) is up now, for a "Players" / "asks to join" press from co-op's
+// menu (CoopPauseTab::ShowLobby). Every pad read stamps it: its time while the tree shows, 0 at the first read
+// without it (the menu shut, another tab, another screen), so a press from the Squadala window just after the - menu
+// closed is told where the Lobby is instead of being taken as the tree's and answered by nothing on screen. A stamp
+// older than kTreeSeenMs (the pad not read: a load) is not up either.
+inline constexpr std::uint64_t kTreeSeenMs = 500;
+inline std::uint64_t TreeSeenStamp(bool tree_now, std::uint64_t now_ms) {
+    return tree_now ? (now_ms != 0 ? now_ms : 1) : 0;
+}
+inline bool TreeSeenUp(std::uint64_t stamp, std::uint64_t now_ms) {
+    return stamp != 0 && now_ms >= stamp && now_ms - stamp <= kTreeSeenMs;
+}
 // Row 339b (plan 2e): a choice row's value is shown between the Options row's own arrows (ListLine::arrows) instead of
 // typed "< >" when it can go both ways, is not being typed, and its words (bytes, in the player's language) fit the
 // space between the arrows: kArrowValueChars (PaOptionBtnLevel_00: the arrows at 140 and 860, 102 wide, leave 618 of

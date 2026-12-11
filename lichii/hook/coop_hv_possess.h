@@ -27,6 +27,37 @@ enum class Act : std::uint8_t {
     stale,        // ours, possessed, but not what we wait for (it came after our ask's timeout): released at once
 };
 
+// A POSSESS_STATE's reason in words, for the log and the Villain's chat line (lane NEXT2-114: "reason 3" said nothing).
+inline const char* ReasonText(proto::PossessReason r) {
+    switch (r) {
+    case proto::PossessReason::none: return "none";
+    case proto::PossessReason::not_villain: return "not a Villain";
+    case proto::PossessReason::mode_off: return "mode off";
+    case proto::PossessReason::cooldown: return "wait after the last take";
+    case proto::PossessReason::kind: return "not a kind a Villain takes";
+    case proto::PossessReason::boss_or_group: return "a boss or a group's enemy";
+    case proto::PossessReason::taken: return "taken already";
+    case proto::PossessReason::dead_or_gone: return "dead or gone";
+    case proto::PossessReason::range: return "out of reach";
+    case proto::PossessReason::event_or_boss_room: return "an event, a boss room or out of bounds";
+    case proto::PossessReason::leash: return "too far from the take place";
+    case proto::PossessReason::lives_spent: return "no life left";
+    case proto::PossessReason::near_hero: return "too near a Hero";
+    case proto::PossessReason::engaged: return "in a fight";
+    case proto::PossessReason::forced: return "the game made it leave";
+    }
+    return "unknown";
+}
+
+// The Villain's chat line for a refused take: the enemy, the reason in words, and the wait left if there is one.
+inline std::string RefusedLine(const std::string& enemy, proto::PossessReason r, std::uint16_t cooldown_tenths) {
+    std::string line = "Not taken: " + enemy + " (" + ReasonText(r);
+    if (cooldown_tenths > 0) {
+        line += ", " + std::to_string(cooldown_tenths / 10) + "." + std::to_string(cooldown_tenths % 10) + " s left";
+    }
+    return line + ")";
+}
+
 // `self` 0: not in a session (nothing). `asked`: the id of our open POSSESS_ASK, `taken`: the id of our possession.
 inline Act ActFor(const proto::PossessState& m, std::uint8_t self, const std::optional<proto::ObjectId>& asked,
                   const std::optional<proto::ObjectId>& taken) {
@@ -67,6 +98,16 @@ inline proto::PossessAsk Ask(const proto::ObjectId& id, std::string kind, const 
     m.at = {at[0], at[1], at[2]};
     m.life = static_cast<std::uint16_t>(life < 0 ? 0 : life > 0xffff ? 0xffff : life);
     return m;
+}
+
+// Where the taken enemy goes back to (`held`: the place kept so far, first the place it was taken at). Once the form
+// has been on, our Link is carried on the form's place: that is it. Before (the form asked, not on yet, or never on:
+// Enemy forms off), our Link is still the spirit, flying or sunk under the floor by B: the enemy stays where it was
+// taken. fix-hv-sink (lane NEXT2-114): the form never started, and the put-back moved a plain Moblin to the sinking
+// spirit's place, under the floor, on both games.
+inline std::array<float, 3> FormPlace(const std::array<float, 3>& held, const std::optional<std::array<float, 3>>& link,
+                                      bool form_seen) {
+    return form_seen && link ? *link : held;
 }
 
 // The Villain's end: died (`killer`: the last Hero to hit the form within kKillerMs; 0 nobody, the server also clears

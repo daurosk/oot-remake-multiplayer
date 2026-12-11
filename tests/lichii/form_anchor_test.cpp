@@ -1429,3 +1429,56 @@ TEST_CASE("owner fix revert proof: fix-form-attack-direction-0141, an aimed Begi
     CHECK(g.Get<float>(kLink + CoopPuppet::addr::kActorPosition) == doctest::Approx(7.0f + addr::kLeadM));
     CHECK(g.Get<float>(kLink + CoopPuppet::addr::kActorPosition + 8) == doctest::Approx(-2.0f));
 }
+
+// fix-hv-spirit-415-0141 (issue 415: X and B never changed a spirit's height): the spirit's hidden Link has his
+// controller in the Free move state as under a form (asked again when the game changes it), given back on leaving;
+// a hidden-only Begin with no `free` (as before) never asks it.
+TEST_CASE("form anchor: a Heroes vs Villains spirit's Link is hidden and in the Free move state, back on the ground after") {
+    Mem g;
+    Lay(g);
+    std::vector<std::string> said;
+    Anchor a([&](const std::string& s) { said.push_back(s); });
+    const auto hidden = [&](bool hide, bool free) {
+        a.BeginHidden(g, kMain, kLink, hide, free);
+        std::vector<CoopPuppet::Call> out;
+        for (int i = 0; i < 32; ++i) {
+            const auto c = a.Next(g);
+            if (!c) break;
+            out.push_back(*c);
+            a.Answer(c->function == kMain + CoopBossNative::addr::kMalloc ? kBlock : 0);
+        }
+        return out;
+    };
+    const auto count = [](const std::vector<CoopPuppet::Call>& calls, std::uint64_t function) {
+        return std::count_if(calls.begin(), calls.end(), [&](const CoopPuppet::Call& c) { return c.function == function; });
+    };
+    auto calls = hidden(true, true);
+    CHECK(a.Hidden());
+    CHECK(count(calls, kMain + addr::kFreeEnter) == 1);
+    CHECK(count(calls, kMain + CoopPuppet::addr::kSetMatrix) == 0);  // (no form: never placed)
+    CHECK(a.FreeOurs());
+    g.Put<std::int32_t>(kMachine + addr::kStateNow, addr::kStateFree);
+    CHECK(count(hidden(true, true), kMain + addr::kFreeEnter) == 0);  // kept
+    g.Put<std::int32_t>(kMachine + addr::kStateNow, 1);              // the game changed it (a fall)
+    CHECK(count(hidden(true, true), kMain + addr::kFreeEnter) == 1);  // asked again
+    g.Put<std::int32_t>(kMachine + addr::kStateNow, addr::kStateFree);
+    calls = hidden(false, true);  // no longer a spirit: back on the ground, shown
+    CHECK(count(calls, kMain + addr::kFreeLeave) == 1);
+    CHECK_FALSE(a.Hidden());
+    CHECK_FALSE(a.FreeOurs());
+
+    // Hidden with no `free`: no move state asked.
+    Mem g2;
+    Lay(g2);
+    Anchor b([](const std::string&) {});
+    b.BeginHidden(g2, kMain, kLink, true);
+    int frees = 0;
+    for (int i = 0; i < 32; ++i) {
+        const auto c = b.Next(g2);
+        if (!c) break;
+        frees += c->function == kMain + addr::kFreeEnter ? 1 : 0;
+        b.Answer(c->function == kMain + CoopBossNative::addr::kMalloc ? kBlock : 0);
+    }
+    CHECK(frees == 0);
+    CHECK(b.Hidden());
+}

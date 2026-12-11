@@ -11011,6 +11011,19 @@ TEST_CASE("heroes villains: only a Hero's hit on the enemy names the Villain") {
   CHECK(messages_to<PossessState>(h, 1)[0].revealed);
 }
 
+TEST_CASE("heroes villains: teammates never hurt each other, though the PvP switch is on") {
+  SessionConfig config = quiet_config();
+  config.pvp = true;  // the games run PvP hits (H&V turns them on anyway): the side filter still decides
+  OwnerHarness h(config);
+  h.receive(1, ModSettings{0, {{"coop", "heroes_villains", "on"}}}, kChannelSession);
+  h.clear();
+  // Two Heroes, friendly fire off (the default): dropped.
+  h.receive(2, PvpHit{0, 1, 1, 4, {1, 2, 3}, {0, 2, 3}}, kChannelOwnership);
+  CHECK(h.to(1).empty());
+  CHECK(h.session.stats().hv_hits_dropped == 1);
+  CHECK(h.session.stats().pvp_hits_relayed == 0);
+}
+
 TEST_CASE("heroes villains: SIDE_SET is the host's alone") {
   OwnerHarness h(quiet_config());  // player 1 is the host
   h.receive(1, ModSettings{0, {{"coop", "heroes_villains", "on"}, {"coop", "hv_sides", "host"}}}, kChannelSession);

@@ -438,27 +438,36 @@ std::string ChatKeyWords(const std::string& chat_key) {
 // ---------------------------------------------------------------------------
 // The pages' rows.
 
-bool Menu::InSession() const {
-    switch (session_.state) {
+Role RoleOf(const Session& s) {
+    using State = Session::State;
+    bool in = s.by_launcher;
+    switch (s.state) {
     case State::kStarting:
     case State::kHosting:
     case State::kJoining:
     case State::kWaitHost:
     case State::kJoined:
-        return true;
+        in = true;
+        break;
     case State::kOff:
     case State::kFailed:
         break;
     }
-    return session_.by_launcher;
+    if (!in) return Role::kNone;
+    if (s.hosting) return Role::kHost;
+    // (only once joined: a reconnect is kJoining, and its host number 0 for a moment is host_now false: no host page flash)
+    if (s.state == State::kJoined && s.host_now) return Role::kHostNow;
+    return Role::kGuest;
 }
+
+bool Menu::InSession() const { return RoleOf(session_) != Role::kNone; }
 
 // In a friend's game: the host's rules are to read. Co-op that came with the game's start counts too: the module
 // makes such a guest Joined once the session took it in (CoopTitleMenu::LauncherState), while the launcher's host
 // keeps the menu's own state. A launcher guest's Heroes vs Villains rows were the player's own (lane 2, 2026-12-11).
+// (fix-host-migration-page-0141: by the role, so a migrated host, Role::kHostNow, is no guest)
 bool Menu::Guest() const {
-    if (session_.hosting) return false;
-    return session_.by_launcher ? session_.state == State::kJoined : InSession();
+    return RoleOf(session_) == Role::kGuest && (!session_.by_launcher || session_.state == State::kJoined);
 }
 
 struct Menu::Line {
@@ -843,8 +852,13 @@ std::size_t Menu::HostRulesRow() const {
 }
 
 std::vector<Menu::Line> Menu::Lines() const {
+    // (fix-host-migration-page-0141: the role, RoleOf. A migrated host is a host here, with the rights the server gives it;
+    // `own`: this game's own server, whose rows (code, password, port, Stop hosting) a migrated host does not have)
+    const Role role = RoleOf(session_);
     const bool mine = InSession() && !session_.by_launcher;
-    const bool host = mine && session_.hosting, guest = Guest();
+    const bool host_now = role == Role::kHostNow;
+    const bool own = mine && role == Role::kHost;
+    const bool host = own || (mine && host_now), guest = Guest();
     std::vector<Line> out;
     switch (page_) {
     case Page::kMain:
@@ -855,9 +869,11 @@ std::vector<Menu::Line> Menu::Lines() const {
         // (design-menu-ux 3.1: five rows that keep their place; only rows 1 and 2 change with a game)
         if (InSession()) {
             out.push_back({PageRow("Your game", session_.hosting ? (session_.state == State::kHosting ? "Hosting" : "Starting...")
+                                                : host_now                         ? "Hosting"
                                                 : session_.state == State::kJoined ? "Joined" : "Joining..."),
                            Act::kOpenYourGame,
                            session_.hosting ? "The invite code, who is in, the join password, the rules, and Stop hosting."
+                           : host_now       ? "You host this game: who is in, the rules, Auto-rejoin, and Leave the game."
                                             : "Your friend's game: resync, Auto-rejoin, and Leave the game."});
             if (session_.hosting) {   // (M11: only the host has a code to give; a guest's next button is Local co-op)
                 out.push_back({PageRow("Invite a friend", "Code"), Act::kOpenInvite,
@@ -881,7 +897,7 @@ std::vector<Menu::Line> Menu::Lines() const {
         const bool typing_port = typing_ && typing_act_ == Act::kHostPort;
         const std::string port_value = typing_port ? port_text_ + "_" : std::to_string(options_.host_port);
         if (title_ && !session_.by_launcher) {
-            TitleHostLines(out, host, guest);
+            TitleHostLines(out, own, guest || (mine && host_now));   // (the title's Host page: a server of this game's own)
             break;
         }
         if (session_.by_launcher) {
@@ -914,14 +930,14 @@ std::vector<Menu::Line> Menu::Lines() const {
             SeedOfferLines(out);
             break;
         }
-        if (title_ && !session_.by_launcher && !guest) {
+        if (title_ && !session_.by_launcher && !guest && !host_now) {
             TitleCodeLines(out, host);
             break;
         }
         if (session_.by_launcher) {
             LauncherLines(out);
-        } else if (guest) {
-            YourGameLines(out, false);
+        } else if (guest || host_now) {
+            YourGameLines(out, host_now);
         } else {
             // design-native-tabs-redesign P2 (M12, N8): five rows at most, the same shape whatever was typed: Paste
             // code and join (the cursor), Join NAME again, the two lists and Type an address, each a page of its own
@@ -1165,7 +1181,7 @@ std::vector<Menu::Line> Menu::Lines() const {
         out.push_back({PageRow("Game", ""), Act::kOpenSetGame, "Saves, New Game+, the original game, Auto-rejoin and Damage taken."});
         break;
     case Page::kYourGame:
-        YourGameLines(out, host || (session_.by_launcher && session_.hosting));
+        YourGameLines(out, host || (session_.by_launcher && (session_.hosting || host_now)));
         break;
     case Page::kWhoCanJoin:
         WhoCanJoinLines(out);
@@ -1230,10 +1246,12 @@ std::vector<Menu::Line> Menu::Lines() const {
             take({Act::kGoldSkulltulas, Act::kFloorSwitches});
             break;
         }
-        const bool hv_on = guest ? session_.hv.on : options_.hv.on;
+        // (Heroes vs Villains: the first host's values, set as it hosted; a migrated host sees them as a guest does)
+        const bool hv_guest = guest || host_now;
+        const bool hv_on = hv_guest ? session_.hv.on : options_.hv.on;
         if (page_ == Page::kGameModes) {
             const auto race = std::find_if(all.begin(), all.end(), [](const Line& l) { return l.act == Act::kRace; });
-            HvLines(out, guest, race != all.end() ? &*race : nullptr);
+            HvLines(out, hv_guest, race != all.end() ? &*race : nullptr);
             break;
         }
         std::vector<Line> difficulty;
@@ -1272,10 +1290,13 @@ std::vector<Menu::Line> Menu::Lines() const {
             break;
         }
         out.push_back({Note(session_.hosting ? "Everyone in your game is sent back to their own game."
+                            : host_now       ? "The game goes on without you: the player in it longest hosts it."
                                              : "Your friend's game goes on without you."),
                        Act::kNone, {}});
         out.push_back({Action("No, stay"), Act::kNo, "Keeps the game going."});
-        out.push_back({Action("Yes"), Act::kYes, session_.hosting ? "Ends your game for everyone in it." : "Leaves your friend's game."});
+        out.push_back({Action("Yes"), Act::kYes, session_.hosting ? "Ends your game for everyone in it."
+                                                 : host_now       ? "Leaves the game."
+                                                                  : "Leaves your friend's game."});
         break;
     }
     case Page::kCustomize:   // (its own rows: coop_look_menu.h)
@@ -2932,7 +2953,7 @@ void Menu::Change(Act act, int step) {
     case Act::kHvProtect: case Act::kHvGrace: case Act::kHvWarn: case Act::kHvWindup:
     case Act::kHvMalice: case Act::kHvMaliceStart: case Act::kHvMaliceTime: case Act::kHvMaliceLoss:
     case Act::kHvMaliceHit: {
-        if (Guest()) break;   // (a guest sees the host's)
+        if (Guest() || RoleOf(session_) == Role::kHostNow) break;   // (a guest, and a migrated host, see the session's)
         if (act == Act::kHv && !options_.hv.on && step >= 0 && RaceBlocksHv()) break;   // (its row says why)
         coop::protocol::HvSettings& s = options_.hv;
         const auto flip = [&](bool& b) { b = step > 0 ? true : step < 0 ? false : !b; };
@@ -3509,6 +3530,9 @@ View Menu::view() const {
                  : session_.players > 1
                      ? CoopI18n::Tr("Hosting: " + std::to_string(session_.players) + " players")
                      : CoopI18n::Tr("Hosting: waiting for friends");
+    } else if (mine && RoleOf(session_) == Role::kHostNow) {   // (a migrated host: the host's line, its server's count)
+        v.gold = session_.players > 1 ? CoopI18n::Tr("Hosting: " + std::to_string(session_.players) + " players")
+                                      : CoopI18n::Tr("Hosting: waiting for friends");
     } else if (mine) {
         v.gold = session_.state == State::kJoined ? CoopI18n::Tr("In a friend's game") : CoopI18n::Tr("Joining...");
     }
@@ -3825,31 +3849,44 @@ void Menu::WhoCanJoinLines(std::vector<Line>& out) const {
 
 void Menu::YourGameLines(std::vector<Line>& out, bool host) const {
     if (host) {
-            if (session_.state == State::kHosting && !session_.asking.empty()) {
+            // (fix-host-migration-page-0141: a migrated host's server is not its own: no code, password, port, player cap
+            // or Stop hosting, which would not end the game; the rows the server's hosts_rules gives it stay)
+            const bool own = RoleOf(session_) != Role::kHostNow;
+            if ((!own || session_.state == State::kHosting) && !session_.asking.empty()) {
                 // design-menu-ux 3.1 (DESIGN QUESTION 12-07): one row, first, to the Lobby's Let in page
                 const std::size_t n = session_.asking.size();
                 out.push_back({n == 1 ? NamedAction("", session_.asking.front(), " asks to join", "Let in")
                                       : Action(std::to_string(n) + " ask to join", "Let in"),
                                Act::kOpenLetIn, "Let them in or refuse them: the Lobby's Let in page.", true});
             }
-        if (session_.state != State::kHosting) out.push_back({Note("Starting..."), Act::kNone, {}});
+        if (!own) out.push_back({Note("You host this game now: its server runs elsewhere."), Act::kNone, {}});
+        if (own && session_.state != State::kHosting) out.push_back({Note("Starting..."), Act::kNone, {}});
         // (owner8: no invite code in a session that makes none, local co-op's: no row that only says "Starting...")
-        if (session_.public_game || !session_.no_code) {
+        if (own && (session_.public_game || !session_.no_code)) {
             out.push_back({Action("Copy invite code", session_.public_game ? options_.relay_room : CodeValue(),
                                   !session_.public_game && session_.code.empty()),
                            Act::kCopyInvite,
                            session_.public_game ? "Your public game's room name: friends find it in Join a game."
                                                 : "Puts the invite code on the clipboard. Send it in DMs only (it holds your internet address)."});
         }
-        out.push_back({PageRow("Players", std::to_string(session_.players > 0 ? session_.players : 1) + " of " +
-                                              std::to_string(options_.max_players)),
+        const std::string players = std::to_string(session_.players > 0 ? session_.players : 1);
+        out.push_back({PageRow("Players", own ? players + " of " + std::to_string(options_.max_players) : players),
                        Act::kOpenLobby, "Who is in your game: the Lobby tab."});
-        out.push_back({PageRow("Who can join", options_.public_game ? "Anyone" : "Friends"), Act::kOpenWhoCanJoin,
-                       "Who can join, approving joins, and the join password."});
+        if (own) {
+            out.push_back({PageRow("Who can join", options_.public_game ? "Anyone" : "Friends"), Act::kOpenWhoCanJoin,
+                           "Who can join, approving joins, and the join password."});
+        }
         out.push_back({PageRow("Game rules", ""), Act::kOpenRules, "The rules of this game, yours to change."});
-        out.push_back({PageRow("Connection", ""), Act::kOpenConnection,
-                       "Port, addresses for your network or a VPN, an answer code, the relay."});
-        out.push_back({PageRow("Stop hosting", ""), Act::kLeave, "Ends your game for everyone in it (asks first)."});
+        if (own) {
+            out.push_back({PageRow("Connection", ""), Act::kOpenConnection,
+                           "Port, addresses for your network or a VPN, an answer code, the relay."});
+            out.push_back({PageRow("Stop hosting", ""), Act::kLeave, "Ends your game for everyone in it (asks first)."});
+            return;
+        }
+        out.push_back({Toggle("Auto-rejoin", options_.auto_rejoin), Act::kAutoRejoin,
+                       "On: when the connection drops, this game joins the same game again by itself."});
+        out.push_back({PageRow("Leave the game", ""), Act::kLeave,
+                       "Leaves the game; the player in it longest hosts it then (asks first)."});
         return;
     }
     if (session_.state == State::kWaitHost) {

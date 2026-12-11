@@ -256,6 +256,8 @@ rm -rf "$cs" "$sq/profile/mods/hand"; unset FAKE_INSTALLED
 
 # --- The puppet pack (phase I6): made into mods/_coop-puppet.new before the build, swapped in, switched on once -------
 if { python3 -c '' || python -c ''; } >/dev/null 2>&1 </dev/null; then
+# (the fake pack tool needs no zstandard: the PC's Python as it is; the choice itself is tested below)
+export OOT_COOP_PACK_PY=$(command -v python3 2>/dev/null || command -v python)
 tooldir="$kit/data/tools/puppet_pack"
 mkdir -p "$tooldir"
 cat >"$tooldir/build.py" <<'PY'
@@ -327,9 +329,44 @@ check 'pack: a file its manifest names is gone: made again' bash -c '[[ $1 == *"
 : >"$PACK_RUNS"
 out=$(inst)
 check 'pack: whole again: up to date' bash -c '[[ $1 == *"puppet pack: up to date"* && ! -s $2 ]]' _ "$out" "$PACK_RUNS"
+unset OOT_COOP_PACK_PY
 else
     echo "skip pack: (no python3 on this box)"
 fi
+
+# --- fix-linux-no-coop-0141: the pack's Python must have zstandard (SteamOS's python3 has none: 0.14.0 made no pack) --
+# Stand-in pythons: 'import zstandard' answers FAKE_ZSTD (1: not there); everything else runs. Only these on PATH.
+pyb=$tmp/pybin; mkdir -p "$pyb"
+for t in bash mkdir chmod cat rm; do   # (wrappers, not links: Git Bash copies a linked .exe away from its DLLs)
+    printf '#!%s\nexec %q "$@"\n' "$BASH" "$(command -v "$t")" >"$pyb/$t"; chmod +x "$pyb/$t"
+done
+fakepy() {  # fakepy FILE ZSTD_RC
+    mkdir -p "$(dirname "$1")"
+    printf '#!%s\nfor a; do [[ $a == *"import zstandard"* ]] && exit %s; done\nexit 0\n' "$BASH" "$2" >"$1"
+    chmod +x "$1"
+}
+pk2=$tmp/pykit; mkdir -p "$pk2/scripts" "$pk2/data/longshot"
+fakepy "$pyb/python3" 1
+( PATH=$pyb; squadala_pack_python "$pk2"; echo "rc=$? py=$SQUADALA_PACK_PY why=$SQUADALA_PACK_PY_WHY" ) >"$tmp/py1.out" 2>&1
+check 'pack python: python3 without zstandard and no builder: none, and why names it' bash -c '
+    grep -q "^rc=1 py= why=.*python3 has no zstandard package" "$1"' _ "$tmp/py1.out"
+fakepy "$pyb/python3" 0
+( PATH=$pyb; squadala_pack_python "$pk2"; echo "rc=$? py=$SQUADALA_PACK_PY" ) >"$tmp/py2.out" 2>&1
+check 'pack python: python3 with zstandard: that one' bash -c 'grep -q "^rc=0 py=$2$" "$1"' _ "$tmp/py2.out" "$pyb/python3"
+fakepy "$pk2/data/builder/image/usr/python/bin/python3" 0
+( PATH=$pyb; squadala_pack_python "$pk2"; echo "rc=$? py=$SQUADALA_PACK_PY" ) >"$tmp/py3.out" 2>&1
+check "pack python: Longshot's builder Python first (as the 0.13 kit)" bash -c 'grep -q "^rc=0 py=$2$" "$1"' _ "$tmp/py3.out" "$pk2/data/builder/image/usr/python/bin/python3"
+rm -rf "$pk2/data/builder"; fakepy "$pyb/python3" 1
+: >"$pk2/data/longshot/LINUX.txt"
+printf '#!%s\n[[ $1 == --builder-only ]] || exit 9\nmkdir -p "$KIT/data/builder/image/usr/python/bin"\nprintf "#!%%s\\nexit 0\\n" "$BASH" >"$KIT/data/builder/image/usr/python/bin/python3"\nchmod +x "$KIT/data/builder/image/usr/python/bin/python3"\n' "$BASH" >"$pk2/scripts/build.sh"
+( PATH=$pyb; squadala_pack_python "$pk2"; echo "rc=$? py=$SQUADALA_PACK_PY" ) >"$tmp/py4.out" 2>&1
+check "pack python: no zstandard on the PC: Longshot's builder got (build.sh --builder-only) and used" bash -c '
+    grep -q "^rc=0 py=$2$" "$1" && grep -q "needs Python.s zstandard package" "$1"' _ "$tmp/py4.out" "$pk2/data/builder/image/usr/python/bin/python3"
+rm -rf "$pk2/data/builder" "$pk2/scripts/build.sh"
+mkdir -p "$pk2/data/tools/puppet_pack"; : >"$pk2/data/tools/puppet_pack/build.py"
+( PATH=$pyb; squadala_pack_make "$pk2" "$tmp/pyprof" "" "$tmp/game.nup"; echo "made=$SQUADALA_PACK_MADE why=$SQUADALA_PACK_WHY" ) >"$tmp/py5.out" 2>&1
+check 'pack: no Python that can make it: says the title has no Multiplayer row and what to install; the why reaches the game' bash -c '
+    grep -q "the title has no Multiplayer row" "$1" && grep -q "python3-zstandard" "$1" && grep -q "^made=0 why=.*needs zstandard" "$1"' _ "$tmp/py5.out"
 
 # --- fix-linux-v4-charsel: Character Select on Longshot 4, the 0.13 start's own step (scripts/charsel.sh) on Squadala's
 # profile mods: asked (no terminal: the Characters page alone), his release from the downloads (offline here: zip and
@@ -454,10 +491,12 @@ if [[ $(uname -s) == Linux && $(id -u) != 0 ]]; then
     check 'start.sh: builds, then plays our profile' bash -c '[[ $1 == 0 ]] && grep -q "^play --profile .*/squadala/profile --output user" "$2"' _ "$code" "$ver/calls.txt"
     ((code == 0)) || cat "$tmp/start.out"
     : >"$ver/calls.txt"   # (the play line of the case above is not this one's)
-    OOT_COOP_NO_SHORTCUT=1 FAKE_PACK_FAIL=1 bash "$kit/scripts/start.sh" --pack </dev/null >"$tmp/pack1.out" 2>&1; code=$?
+    # (the fake pack tool needs no zstandard: the start.sh --pack cases use the test Python, as the pack cases above do)
+    packpy=$(command -v python3 2>/dev/null || command -v python)
+    OOT_COOP_NO_SHORTCUT=1 OOT_COOP_PACK_PY=$packpy FAKE_PACK_FAIL=1 bash "$kit/scripts/start.sh" --pack </dev/null >"$tmp/pack1.out" 2>&1; code=$?
     check 'start.sh --pack: a failed make fails, no game started' bash -c '[[ $1 != 0 && $(grep -c "^play " "$2") == 0 ]] && grep -q "was not made" "$3"' _ "$code" "$ver/calls.txt" "$tmp/pack1.out"
     : >"$ver/calls.txt"
-    OOT_COOP_NO_SHORTCUT=1 bash "$kit/scripts/start.sh" --pack </dev/null >"$tmp/pack2.out" 2>&1; code=$?
+    OOT_COOP_NO_SHORTCUT=1 OOT_COOP_PACK_PY=$packpy bash "$kit/scripts/start.sh" --pack </dev/null >"$tmp/pack2.out" 2>&1; code=$?
     check 'start.sh --pack: made, builds, no game started, no update check' bash -c '[[ $1 == 0 && $(grep -c "^play " "$2") == 0 ]] && grep -q "Done: the puppet pack" "$3"' _ "$code" "$ver/calls.txt" "$tmp/pack2.out"
     echo 'coop: a line' >"$ver/builds/sq/logs/longshot_log.txt"
     mkdir -p "$kit/data/game" && echo 'coop: another game' >"$kit/data/game/longshot_log.txt"

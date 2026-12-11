@@ -21,6 +21,7 @@
 #include "coop/host/session.hpp"
 #include "coop/net/client.hpp"
 #include "coop_dbno_game.h"
+#include "coop_hv_mode.h"
 #include "coop_objects.h"
 #include "coop_puppet.h"
 #include "coop_pvp.h"
@@ -74,6 +75,10 @@ std::string NameOf(const coop::net::Client& client, std::uint8_t number) {
 } // namespace
 
 bool On() {
+    return HitsOn(TheGlue().on.load(), CoopHvMode::InForce().on);
+}
+
+bool SwitchOn() {
     return TheGlue().on.load();
 }
 
@@ -192,7 +197,7 @@ void OnEvent(const coop::net::Event& event, coop::net::Client& client) {
         const bool changed = g.mode.on != m->on || m->set_by != 0;
         g.mode = Mode{m->on, m->set_by};
         g.on.store(m->on);
-        if (!m->on) {
+        if (!HitsOn(m->on, CoopHvMode::InForce().on)) {
             g.hits.clear();
         }
         if (changed) {
@@ -201,7 +206,7 @@ void OnEvent(const coop::net::Event& event, coop::net::Client& client) {
         LOG_INFO(Core, "coop: pvp: {} (set by {})", m->on ? "on" : "off", m->set_by);
     } else if (const auto* h = std::get_if<proto::PvpHit>(&event.message)) {
         std::lock_guard lock(g.mutex);
-        if (g.mode.on && g.hits.size() < 16) {
+        if (HitsOn(g.mode.on, CoopHvMode::InForce().on) && g.hits.size() < 16) {
             g.hits.push_back(*h);
         }
     } else if (const auto* hurt = std::get_if<proto::PvpHurt>(&event.message)) {
@@ -225,7 +230,7 @@ void OnEvent(const coop::net::Event& event, coop::net::Client& client) {
 
 void OwnSwing(const proto::GrassCut& cut) {
     Glue& g = TheGlue();
-    if (!g.on.load()) {
+    if (!On()) {
         return;
     }
     std::lock_guard lock(g.mutex);
@@ -236,7 +241,7 @@ void OwnSwing(const proto::GrassCut& cut) {
 
 void OwnShot(proto::DamageCause cause, const proto::Vec3& at) {
     Glue& g = TheGlue();
-    if (!g.on.load()) {
+    if (!On()) {
         return;
     }
     std::lock_guard lock(g.mutex);
@@ -257,7 +262,7 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
         shots.swap(g.shots);
         hits.swap(g.hits);
     }
-    if (session == nullptr || !g.on.load()) {
+    if (session == nullptr || !On()) {
         g.attacker.Reset();
         g.victim.Reset();
         return;

@@ -2809,3 +2809,18 @@ TEST_CASE("pause tab: hovering a letter row picks it, typing nothing (native-tab
     p.PressKey(2);
     CHECK(p.Field(0).text().size() == before.size() + 1);
 }
+
+// L6: a "Players" press from the Squadala window just after the - menu closed: the tree is not up (the caller tells the
+// player where the Lobby is), not taken as the tree's for 500 ms and answered by nothing (the old stamp was kept).
+TEST_CASE("pause tab: the tree is up only while the pad's last read showed it (L6)") {
+    std::uint64_t stamp = 0;
+    CHECK_FALSE(TreeSeenUp(stamp, 1000));
+    stamp = TreeSeenStamp(true, 1000);
+    CHECK(TreeSeenUp(stamp, 1000));
+    CHECK(TreeSeenUp(stamp, 1000 + kTreeSeenMs));
+    CHECK_FALSE(TreeSeenUp(stamp, 1001 + kTreeSeenMs));   // (the pad not read since: a load)
+    stamp = TreeSeenStamp(false, 1016);                    // (the - menu shut at the next read)
+    CHECK_FALSE(TreeSeenUp(stamp, 1020));
+    CHECK_FALSE(TreeSeenUp(stamp, 1100));
+    CHECK(TreeSeenStamp(true, 0) != 0);                    // (a clock at 0 still stamps "shown")
+}

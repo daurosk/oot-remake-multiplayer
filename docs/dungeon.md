@@ -329,8 +329,16 @@ its own AI (`AnimeDriven`; the controller rumbles while it turns). Its direction
   `CurrentDirIndex` and `MovedDirIndex` to the push's target, snaps the body to that direction and writes it to the
   flag. So after a turn we drove, the next push in that game snapped the floor to its old direction +-1 and sent
   that wrong direction to every game. Now, when our turn ends, the Mover sets both keys to the shared direction
-  with the game's blackboard setter (`CoopBrainState::addr::kSetS32`; log `coop: pivot: our floor's AI counts
-  pushes from direction N now (was ...)`). The read-only line `coop: pivot: our floor's CurrentRotateState ...,
+  with the board's own setter (log `coop: pivot: our floor's AI counts pushes from direction N now (was ...;
+  Capstan.module's board; row 362)`). These keys are not in the actor's blackboard (`[[[actor + 0x270]] + 0x10]`,
+  which holds only its pack's BlackboardParamTable keys: `GrabObject_MoveState`, `InitialDirIndexGameDataPath`,
+  `IsSuccessSetSaddleOffset`); the first fix (a75e45b45) looked there and never found them (row 651: `... not found
+  in its blackboard`). They are the AI graphs' own boards: `CurrentDirIndex`, `MovedDirIndex` and
+  `CurrentRotateState` the Capstan module graph's, `CanRidden` the root graph's (`ExecuteBlackboardSetS32` mode 0,
+  `[[node + 8] + 0x20]`). `CoopPivot::AiGraphsOf` walks from the actor's AI component `[[actor + 0x270] + 0x188]`
+  to its root graphs and through each module call to the module's graph; `FindAiKey` / `BoardValue` follow the
+  board's own name lookup and values; the set is the board's vtable +0x70 (board, index, value), as the node calls
+  it (all cited in `coop_pivot.h` `ai`). The read-only line `coop: pivot: our floor's CurrentRotateState ...,
   CanRidden ..., CurrentDirIndex ... (its bars offer the grab | no grab: ...)` says why a game's bars give no prompt.
 - **The receiver's side** (row 362, row362-grab-0130): the bars' two attention clients (`..._Grab_01`/`_02`) send
   ActionType `Grab` (15 in the game's ActionType enum, after `Crawl` 14) with only an `AreaFan` and an `AreaBox`

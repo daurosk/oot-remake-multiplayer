@@ -219,6 +219,7 @@ void Anchor::Begin(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t l
                    const std::array<float, 3>& form_at, const std::optional<std::array<float, 9>>& form_rows,
                    bool keep_hidden) {
     pending_ = Pending::none;
+    spirit_free_ = false;  // (BeginHidden sets it after; a form's own Begin never)
     calls_.clear();
     lock_.reset();
     const std::optional<std::uint32_t> live_lock = std::exchange(live_lock_, std::nullopt);  // (this Begin's only)
@@ -381,8 +382,9 @@ void Anchor::Begin(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t l
     }
 }
 
-void Anchor::BeginHidden(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t link, bool hide) {
+void Anchor::BeginHidden(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t link, bool hide, bool free) {
     Begin(guest, main, link, 0, {}, std::nullopt, hide);  // (keep_hidden: a Link hidden last frame is hidden again)
+    spirit_free_ = hide && free && link_ != 0;
     if (hide && link_ != 0 && !hidden_) {
         Hide(guest);  // (the first frame)
     }
@@ -421,7 +423,7 @@ std::optional<CoopPuppet::Call> Anchor::Next(CoopPuppet::Guest& guest) {
         return c;
     }
     if (!state_done_) {
-        if (form_ == 0 && !state_.Ours()) {
+        if (form_ == 0 && !spirit_free_ && !state_.Ours()) {
             state_.Reset();  // (nothing of ours on his controller)
             state_done_ = true;
         } else if (block_ == 0) {
@@ -438,7 +440,7 @@ std::optional<CoopPuppet::Call> Anchor::Next(CoopPuppet::Guest& guest) {
         } else {
             state_done_ = true;
             const auto now = StateNow(guest);
-            switch (state_.Step(form_ != 0, now)) {
+            switch (state_.Step(form_ != 0 || spirit_free_, now)) {
             case MoveState::Do::free:
                 if (frees_++ < 4) {
                     say_("anchor: our Link's controller to the game's Free move state (" + std::to_string(frees_) +

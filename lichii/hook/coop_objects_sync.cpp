@@ -2336,8 +2336,14 @@ void Sync::ChaseStep(Object& o, std::uint64_t now_us) {
 bool Sync::EventPartner(std::uint64_t address, std::uint64_t now_us) const {
     const auto it = objects_.find(address);
     // Row 138(8): an actor our Link is in the area of (sensor_until) waits the same way.
+    // Row 711: so does a townsperson our Link stands at (talk_until).
     return it != objects_.end() && (it->second.event_until > now_us || it->second.sensor_until > now_us ||
-                                    OwnerEventKeeps(it->second, now_us));
+                                    it->second.talk_until > now_us || OwnerEventKeeps(it->second, now_us));
+}
+
+bool Sync::TalkClaim(std::uint64_t address, std::uint64_t now_us) const {
+    const auto it = objects_.find(address);
+    return it != objects_.end() && it->second.talk_until > now_us;
 }
 
 bool Sync::OwnerEventHolds(std::uint64_t address, std::uint64_t now_us) const {
@@ -3648,7 +3654,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
             if (own.life && *own.life > 0) {
                 Lower(own, 0, now_us, writes, 0);
                 if (quiet_kills_.size() < 64) {
-                    quiet_kills_.push_back(own.position);  // NEXT2-72: its drop was rolled at the copy's death
+                    quiet_kills_.push_back({s->address, own.position});  // NEXT2-72: its drop was rolled at the copy's death
                 }
             } else {
                 own.dead_now = true;
@@ -4330,6 +4336,30 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
             o.sensor_until = now_us + kSensorKeepUs;
             o.chase_until = std::max(o.chase_until, o.sensor_until);
         }
+        // Row 711 (Sync::kTalkClaimM): a townsperson our Link stands at is claimed so our own AI runs it.
+        // Not one its owner carries (owner_lifts: its Lifted stays on our copy, as the carry claim's).
+        if (o.npc && !o.guard && !o.reacts && !o.fish && !IsBossOrPart(o.name) && player_ && !owner_lifts &&
+            now_seen.contains(address) && o.owner_event_until <= now_us) {
+            const float d = Distance(o.position, *player_);
+            if (d <= kTalkClaimM) {
+                const auto owner = owners_.find(o.id);
+                const std::uint8_t by = owner == owners_.end() ? 0 : owner->second.player;
+                if (o.talk_until <= now_us && by != 0 && by != self) {
+                    TalkNote note;
+                    note.address = address;
+                    note.name = o.name;
+                    note.owner = by;
+                    note.metres = d;
+                    note.own = o.animation ? o.animation->name : std::string();
+                    if (!o.received.empty() && o.received.back().animation) {
+                        note.shown = o.received.back().animation->name;
+                    }
+                    if (talk_notes_.size() < 32) talk_notes_.push_back(std::move(note));
+                }
+                o.talk_until = now_us + kTalkKeepUs;
+                o.chase_until = std::max(o.chase_until, o.talk_until);
+            }
+        }
         if (o.chase_until > now_us && !o.fish) {
             flags |= proto::object_presence::targeting;
         }
@@ -4970,7 +5000,7 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
                     } else if (o->life && *o->life > 0) {
                         Lower(*o, 0, now_us, writes, remove->player_number);
                         if (had == owners_.end() && quiet_kills_.size() < 64) {
-                            quiet_kills_.push_back(o->position);  // NEXT2-72: no second drop
+                            quiet_kills_.push_back({o->address, o->position});  // NEXT2-72: no second drop
                         }
                     } else if (had == owners_.end() && !o->life) {
                         o->dead_now = true;

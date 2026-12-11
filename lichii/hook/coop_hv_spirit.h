@@ -36,6 +36,17 @@ inline bool SpiritOn(bool villain, bool formed, bool carried, bool carrying) {
     return villain && !formed && !carried && !carrying;
 }
 
+// The spirit's fairy for the other games (CoopFormCopiesGame::SetOurs, sent as PLAYER_FORM): on while the spirit is
+// on; off once, on the frame the spirit ends, unless an enemy form took over (the forms' frame says ours then). With
+// Enemy forms off the forms' frame does not run, so nothing else turns the fairy off: without the off the others
+// keep our Link hidden behind a fairy that is gone (fix-hv-reshow).
+enum class FairyOurs { leave, on, off };
+inline FairyOurs FairyOursStep(bool active, bool was_active, bool formed) {
+    if (active) return FairyOurs::on;
+    if (was_active && !formed) return FairyOurs::off;
+    return FairyOurs::leave;
+}
+
 struct Input {
     std::uint64_t now_ms = 0;
     bool villain = false;    // our side, with the mode on
@@ -86,6 +97,14 @@ private:
 // `forward_z`: the camera's way along the ground, length 1.
 CoopDbno::Vec3 Velocity(float stick_x, float stick_y, float forward_x, float forward_z, bool up, bool down);
 
+// What a frame does with our own fairy (the PLAYER_FORM said and the copy on our game). A spirit whose place is not
+// known this frame (a load) keeps both as they are: only leaving the spirit clears them.
+enum class FairyStep : std::uint8_t { keep, show, clear };
+inline FairyStep FairyStepOf(bool active, bool has_position, bool was_active) {
+    if (active) return has_position ? FairyStep::show : FairyStep::keep;
+    return was_active ? FairyStep::clear : FairyStep::keep;
+}
+
 struct Door {
     CoopDbno::Vec3 foot{};              // the middle of the doorway, at its floor
     float face_x = 0.0f, face_z = 1.0f; // through the doorway, along the ground, length 1
@@ -102,5 +121,28 @@ std::optional<CoopDbno::Vec3> PassDoor(const Door& door, const CoopDbno::Vec3& a
 // crawl only. Doors are flown through, never opened; never a talk, a chest, a lift or an event's door, and never a
 // roll (no prompt), so a spirit uses no key and breaks nothing.
 bool AReachesGame(std::uint32_t do_action);
+
+// fix-hv-barrier2 (lane NEXT2-114: held at the z -85 wall with no "stuck at" line). Held is judged by the way made along
+// the ask, not by standing still: pushed into a wall, our Link slides along it (x -3 to 4 there), so his place never
+// stayed within 0.1 m and the old test never said anything. A window of kStuckMs that made less than kStuckShare of
+// the asked way is said once, until a window makes its way again or the ask turns.
+inline constexpr std::uint64_t kStuckMs = 1500;
+inline constexpr float kStuckShare = 0.25f;
+inline constexpr float kStuckTurn = 0.9f;  // the ask's way changed more than this (cosine): a new window
+class Stuck {
+public:
+    // Each frame while a spirit: our Link's place and the speed asked (m/s: the stick along the ground, X or B as y).
+    // The window's length in ms, the first time a window is held; nothing otherwise.
+    std::optional<std::uint64_t> Step(std::uint64_t now_ms, const CoopDbno::Vec3& at, const CoopDbno::Vec3& asked);
+    // No ask, not a spirit: the next ask starts a new window.
+    void Reset() { from_.reset(), said_ = false; }
+
+private:
+    std::optional<CoopDbno::Vec3> from_;
+    CoopDbno::Vec3 way_{};  // the ask's way, length 1
+    float speed_ = 0.0f;
+    std::uint64_t since_ms_ = 0;
+    bool said_ = false;
+};
 
 }  // namespace CoopHvSpirit

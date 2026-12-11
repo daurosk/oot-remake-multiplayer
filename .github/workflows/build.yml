@@ -462,6 +462,8 @@ jobs:
         run: python tools/tests/test_romfs_tests.py -v
       - name: Longshot v4 patch 0046 (NVIDIA draw markers) content tests
         run: python tools/tests/test_v4_nv_draw_markers.py -v
+      - name: Longshot v4 patch 0041 + module (one typing fact, every key reader) content tests
+        run: python tools/tests/test_v4_typing_keys.py -v
       # No game files in CI (never uploaded): the tests that need them skip, and this prints how many ("ran 0, skipped N")
       # so the skip is in the log. The offline gate (tools/dev-check.sh / .ps1) runs it with the files and fails on a skip.
       - name: Game-file tests are counted (romfs_tests.py)

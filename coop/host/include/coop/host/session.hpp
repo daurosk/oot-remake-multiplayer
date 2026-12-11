@@ -186,7 +186,8 @@ class Session {
   void wake();
 
   // Row 669: sends `message` now, after everything frame() queued before it (our save load's FLAG_RESET goes
-  // first, as docs/protocol.md asks of BOSS_ALIVE). False when the client refused it (not connected). Any thread.
+  // first, as docs/protocol.md asks of BOSS_ALIVE). False when the client refused it (not connected), when we do
+  // not host, or while a reconnect's reset or role change waits for frame() (its table goes first). Any thread.
   bool send_in_order(const protocol::Message& message);
 
   // Runs `f(client)` under the network lock. Any thread.

@@ -1944,8 +1944,8 @@ public:
                              bits.alive, bits.known);
                     break;
                 case CoopBossBeaten::AliveDue::Step::refused_first:
-                    LOG_INFO(Core, "coop: boss: our save holds bosses {:#05x} alive (of {:#05x} read): not sent (not "
-                                   "connected): sent once the connection takes it",
+                    LOG_INFO(Core, "coop: boss: our save holds bosses {:#05x} alive (of {:#05x} read): not sent yet "
+                                   "(not connected, or the reconnect's table first): sent once the connection takes it",
                              bits.alive, bits.known);
                     break;
                 default:

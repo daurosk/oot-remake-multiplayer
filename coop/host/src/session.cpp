@@ -1,5 +1,6 @@
 #include "coop/host/session.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <utility>
 
@@ -286,6 +287,12 @@ void Session::handle(const net::Event& event) {
 
 bool Session::send_in_order(const protocol::Message& message) {
   std::lock_guard lock(net_mutex_);
+  // A reconnect frame() has not taken yet (WELCOME's reset or HOST's role still in the inbox, or the HOST not in):
+  // its table (request_snapshot / request_table_reset) is not queued yet and must go first. Refused: asked again.
+  if (!client_.is_host() ||
+      std::any_of(inbox_.begin(), inbox_.end(), [](const Inbound& in) { return std::holds_alternative<Control>(in); })) {
+    return false;
+  }
   for (auto& out : outbox_) send(out);
   outbox_.clear();
   return client_.send(message);

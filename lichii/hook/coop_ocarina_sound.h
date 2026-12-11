@@ -10,11 +10,12 @@
 // design-ocarina-songs-heard phase 2: listen, do not guess. Until then the
 // note came from the pad button (NoteOf), which was wrong under the game's own
 // OcarinaKeyAssign option; no pad bit is read for notes any more.
-// No pitch bend is sent.
+// Phase 4: the pitch bend and vibrato of a held note go as OCARINA_BEND (BendSender below).
 #pragma once
 
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <map>
 #include <optional>
 #include <set>
@@ -24,6 +25,7 @@
 #include <vector>
 
 namespace coop::host {
+class GameMemory;
 class Session;
 }
 namespace Core {
@@ -145,6 +147,64 @@ private:
     std::map<std::uint64_t, std::set<std::uint64_t>> known_;  // per user, the entries of the last read
 };
 
+
+// --- design-ocarina-songs-heard phase 4: bends and vibrato --------------------------------------------------------
+// The game (reports/read-ocarina-bend-p4.md, static read): game::OcarinaSound's update (main+0x68a3b0) calls
+// SetPitch(handle, ratio) (main+0x2931e90) every frame on its note's handle, with
+// ratio = 2^(bend / 6) * 2^(depth * sin(phase) / 96), phase += dt * 39.27 rad/s (6.25 Hz), no vibrato when depth <= 0;
+// bend = (u8 OcarinaMgr+0x238 - 128) / 128, depth = (u8 +0x239 - 128) / 128 (128 = rest; the manager writes both
+// from the stick). Replayed notes (states 5, 6, 8, 12 or the flag byte +0x288) are forced to rest.
+// The OcarinaMgr is found as that update finds it: [[[[main + kMgrRootGot]] + 0x1f0] + 0x58] + 0x100 (a pointer
+// array, its s32 count at +0x50 above index 32), and its vtable checked (the update's type cast, the vtable's slot 0
+// main+0x3299390, gives the object back unchanged when the type is the manager's).
+// We send only what our own game holds: OCARINA_BEND (coop::protocol::OcarinaBend), only while one of our notes
+// sounds (NoteSender::sounding), only on change, at most kBendsPerSecond; rest (0/0) when the note ends. Nothing is
+// read outside a note (Solo and co-op idle read nothing).
+namespace bend {
+inline constexpr std::uint64_t kMgrRootGot = 0x4c7e178;  // GOT: the address of the root's pointer
+inline constexpr std::uint64_t kRootParts = 0x1f0;
+inline constexpr std::uint64_t kPartsCount = 0x50;       // s32
+inline constexpr std::uint64_t kPartsData = 0x58;        // -> pointer array
+inline constexpr std::uint64_t kMgrSlot = 0x100;         // index 32
+inline constexpr std::int32_t kPartsMin = 0x21;          // the update's own check (count >= 33)
+inline constexpr std::uint64_t kMgrVtable = 0x4ba1978;   // stored by the constructor main+0xe7c570
+inline constexpr std::uint64_t kMgrState = 0x230;        // u32
+inline constexpr std::uint64_t kMgrBend = 0x238;         // u8 bend, then u8 depth at +0x239
+inline constexpr std::uint64_t kMgrReplay = 0x288;       // u8, bit 0: a replayed note (no bend)
+inline constexpr std::uint32_t kReplayStates = 0x1160;   // states 5, 6, 8, 12 (the update's mask)
+inline constexpr std::uint8_t kRestByte = 0x80;
+inline constexpr float kVibratoRadPerSecond = 39.27f;    // 12.5 pi (main 0x3e40360)
+inline constexpr std::uint64_t kSetPitch = 0x2931e90;    // (handle*, s0 ratio)
+}  // namespace bend
+struct Bend {
+    std::int8_t pitch = 0;     // byte 0x238 - 128
+    std::uint8_t vibrato = 0;  // max(0, byte 0x239 - 128)
+    bool rest() const { return pitch == 0 && vibrato == 0; }
+    bool operator==(const Bend&) const = default;
+};
+// The two manager bytes as the game uses them: rest while a replayed note plays.
+Bend BendOf(std::uint8_t bend_byte, std::uint8_t depth_byte, std::uint32_t state, std::uint8_t replay);
+// The ratio the game gives SetPitch for this bend at vibrato phase `phase` (radians).
+float BendRatio(const Bend& b, float phase);
+// The vibrato phase `dt_s` seconds on, wrapped into [0, 2 pi).
+float VibratoStep(float phase, float dt_s);
+// Our game's bend now (nullopt: no manager found, or unreadable).
+std::optional<Bend> ReadBend(coop::host::GameMemory& memory);
+inline constexpr std::uint32_t kBendsPerSecond = 15;
+inline constexpr std::uint64_t kBendEveryMs = (1000 + kBendsPerSecond - 1) / kBendsPerSecond;  // 67
+class BendSender {
+public:
+    // A frame. `sounding`: one of our notes sounds; `now`: our bend (nullopt: unread, taken as rest). A bend to send.
+    std::optional<Bend> Frame(bool sounding, const std::optional<Bend>& now, std::uint64_t now_ms);
+    // An OCARINA_NOTE went: the others start that note at rest.
+    void NoteSent() { sent_ = Bend{}; }
+    void Clear() { *this = BendSender{}; }
+
+private:
+    Bend sent_{};              // what the others hold now
+    std::uint64_t sent_ms_ = 0;  // when the last bend went (0: none yet)
+};
+
 // The module's one sender (thread-safe: the emit wrap on game threads, the walk, the frame).
 inline constexpr std::size_t kHeardLinesMax = 40;  // "ocarina heard" lines per session
 bool SessionOpen();  // one atomic read: OnEmit's first check
@@ -162,11 +222,13 @@ struct Send {
 struct FrameOut {
     std::vector<Send> sends;
     std::vector<std::uint8_t> notes;  // OCARINA_NOTE to send, in order (0: the note ended)
+    std::vector<Bend> bends;          // OCARINA_BEND to send after them (phase 4)
     std::vector<std::string> lines;
 };
 // The frame: the session updated from our command; what to send and log now.
+// `read_bend`: our game's bend, asked only while one of our notes sounds (none: no bend sent).
 FrameOut Step(const std::optional<std::string>& command, const std::string& scene, bool blocked,
-              std::uint64_t now_ms);
+              std::uint64_t now_ms, const std::function<std::optional<Bend>()>& read_bend = {});
 void ResetSender();  // tests
 
 // The emulator side (present thread): our Link's command steps the session;
@@ -174,7 +236,9 @@ void ResetSender();  // tests
 // animation, nullopt if none. Logs each note sent (one line, "coop: ocarina
 // note ... sent"). Reads no pad.
 // `scene`: ours ("" not known); `blocked`: our Link is in a form or down (the songs' session closes).
+// `memory`: our game's (phase 4: the note's bend is read from it while our note sounds); null: no bend sent.
 void Frame(Core::System& system, const std::optional<std::string>& command,
-           coop::host::Session* session, const std::string& scene = {}, bool blocked = false);
+           coop::host::Session* session, const std::string& scene = {}, bool blocked = false,
+           coop::host::GameMemory* memory = nullptr);
 
 } // namespace CoopOcarinaSound

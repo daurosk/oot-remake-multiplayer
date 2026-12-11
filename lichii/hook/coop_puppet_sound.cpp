@@ -354,6 +354,9 @@ std::uint64_t EffectUser(CoopPuppet::Guest& guest, std::uint64_t actor) {
 
 void Reset(State& state) {
     state.sounding = 0;
+    state.phase = 0.0f;
+    state.pitch_ms = 0;
+    state.pitched = false;
     state.step = State::Step::none;
     state.pending = State::Step::none;
     state.user = 0;
@@ -480,9 +483,14 @@ std::optional<CoopPuppet::Call> Next(State& state, const Wanted& wanted, CoopPup
             state.step = State::Step::search;
         }
     }
+    if (state.step == State::Step::none) {
+        // Phase 4: the held note's bend and vibrato on its voice (nothing at rest).
+        return PitchCall(state, wanted.pitch, wanted.vibrato, main_base, block, now_ms);
+    }
     CoopPuppet::Call c;
     switch (state.step) {
     case State::Step::none:
+    case State::Step::pitch:
     case State::Step::emit:
         if (state.step == State::Step::none) {
             return std::nullopt;
@@ -571,7 +579,12 @@ void Finish(State& state, std::uint64_t result, const std::string& who, const Sa
     switch (done) {
     case State::Step::kill:
         state.sounding = 0;
+        state.phase = 0.0f;
+        state.pitch_ms = 0;
+        state.pitched = false;  // the next voice starts at ratio 1
         state.step = state.want != 0 ? State::Step::search : State::Step::none;
+        break;
+    case State::Step::pitch:
         break;
     case State::Step::search:
         if ((result & 1) != 0) {
@@ -584,6 +597,9 @@ void Finish(State& state, std::uint64_t result, const std::string& who, const Sa
         break;
     case State::Step::emit:
         state.sounding = state.want;
+        state.phase = 0.0f;
+        state.pitch_ms = 0;
+        state.pitched = false;
         state.step = State::Step::none;
         say(who + " plays sound '" + CoopOcarinaSound::AssetName(state.want) + "' (returned " +
             Hex(result & 0xff) + ")");
@@ -591,6 +607,39 @@ void Finish(State& state, std::uint64_t result, const std::string& who, const Sa
     case State::Step::none:
         break;
     }
+}
+
+std::optional<CoopPuppet::Call> PitchCall(State& state, std::int8_t pitch, std::uint8_t vibrato,
+                                          std::uint64_t main_base, std::uint64_t block, std::uint64_t now_ms) {
+    if (main_base == 0 || block == 0 || state.sounding == 0 || state.pending != State::Step::none ||
+        state.step != State::Step::none) {
+        return std::nullopt;
+    }
+    const CoopOcarinaSound::Bend bend{pitch, vibrato};
+    if (bend.rest() && !state.pitched) {
+        state.phase = 0.0f;
+        return std::nullopt;  // at rest: nothing (nearly every frame)
+    }
+    if (state.pitch_ms != 0 && now_ms >= state.pitch_ms && now_ms < state.pitch_ms + kPitchEveryMs) {
+        return std::nullopt;  // one a frame (the frame's call budget asks this slot again within it)
+    }
+    const std::uint64_t dt_ms =
+        state.pitch_ms == 0 || now_ms < state.pitch_ms ? 0 : std::min(now_ms - state.pitch_ms, kPitchDtMostMs);
+    // The game: no vibrato and the phase back to 0 when the depth is 0 (main+0x335b110).
+    state.phase = bend.vibrato != 0 ? CoopOcarinaSound::VibratoStep(state.phase, static_cast<float>(dt_ms) / 1000.0f)
+                                    : 0.0f;
+    const float ratio = bend.rest() ? 1.0f : CoopOcarinaSound::BendRatio(bend, state.phase);
+    state.last_pitch = pitch;
+    state.last_vibrato = vibrato;
+    state.last_ratio = ratio;
+    state.pitch_ms = now_ms == 0 ? 1 : now_ms;
+    state.pitched = !bend.rest();
+    CoopPuppet::Call c;
+    c.function = main_base + CoopOcarinaSound::bend::kSetPitch;
+    c.x[0] = block + block::kHandle;
+    c.s0 = ratio;
+    state.pending = State::Step::pitch;
+    return c;
 }
 
 std::vector<std::pair<std::uint64_t, std::string>> Events(CoopPuppet::Guest& guest, std::uint64_t user) {

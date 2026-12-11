@@ -48,6 +48,7 @@ namespace CoopPuppet {
 namespace {
 // The kinds of the Director's seen keys (CoopSeen::Key).
 constexpr std::uint32_t kSeenNote = 1;
+constexpr std::uint32_t kSeenBend = 0x4e;  // design-ocarina-songs-heard phase 4: the first bend heard of a player
 constexpr std::uint32_t kSeenActivity = 2;
 
 std::atomic<FairyOf>& TheFairyOf() {
@@ -2057,8 +2058,16 @@ void Director::Finish(Guest& guest, std::uint64_t result, std::uint64_t now_ms) 
     case Pending::sound: {
         // (this path starts only the Ocarina notes, t.ocarina: their other sounds are Pending::link_sound)
         const bool emitted = slot.sound.pending == CoopPuppetSound::State::Step::emit;
+        const bool pitched = slot.sound.pending == CoopPuppetSound::State::Step::pitch;
         CoopPuppetSound::Finish(slot.sound, result, who, [this](const std::string& line) { Say(line); });
         const std::uint8_t player = SeenPlayer(slot);
+        if (pitched && player != 0 && slot.sound.pitched && seen_.First(CoopSeen::Key(player, kSeenBend, 0))) {
+            char ratio[24];
+            std::snprintf(ratio, sizeof ratio, "%.4f", static_cast<double>(slot.sound.last_ratio));
+            Seen("ocarina: bend of p" + std::to_string(player) + " first heard (bend " +
+                 std::to_string(slot.sound.last_pitch) + " depth " + std::to_string(slot.sound.last_vibrato) +
+                 " ratio " + ratio + ")");
+        }
         if (emitted && player != 0 && slot.sound.sounding != 0 &&
             seen_.First(CoopSeen::Key(player, kSeenNote, slot.sound.sounding))) {
             Seen(CoopSeen::OcarinaNote(slot.sound.sounding, player));  // once per note per hold
@@ -2351,6 +2360,11 @@ std::optional<Call> Director::Next(Slot& slot, Guest& guest, std::uint64_t now_m
                 }
                 return NaviKeysCall(slot, guest, now_ms);
             }
+            // Phase 4: a hidden body's note goes back to rest (shown again, the bend is put on again).
+            if (auto c = CoopPuppetSound::PitchCall(slot.sound, 0, 0, input_.main_base, slot.block, now_ms)) {
+                pending_ = Pending::sound;
+                return c;
+            }
             if (auto c = CoopLinkSound::StopAll(slot.link_effect, input_.main_base, slot.block)) {
                 pending_ = Pending::link_effect;
                 return c;
@@ -2389,6 +2403,10 @@ std::optional<Call> Director::Next(Slot& slot, Guest& guest, std::uint64_t now_m
         if (t->show != Show::hide) {
             if (auto c = HeardCall(slot, *t, guest, now_ms)) return c;
             if (auto c = NaviKeysCall(slot, guest, now_ms)) return c;
+        } else if (auto c = CoopPuppetSound::PitchCall(slot.sound, 0, 0, input_.main_base, slot.block, now_ms)) {
+            // Phase 4: a hidden puppet's note goes back to rest (shown again, the bend is put on again).
+            pending_ = Pending::sound;
+            return c;
         } else if (auto c = CoopLinkSound::StopAll(slot.link_effect, input_.main_base, slot.block)) {
             // design-nayru-puppet: a hidden body plays no Link effect (the body shown carries the held ones).
             pending_ = Pending::link_effect;
@@ -8545,7 +8563,20 @@ void OnEvent(const coop::net::Event& event) {
                 .count());
         std::lock_guard lock(g_anim_mutex);
         auto& w = g_ocarina[note->player_number];
-        w = CoopPuppetSound::Wanted{note->note, w.serial + 1, now_ms};
+        w = CoopPuppetSound::Wanted{note->note, w.serial + 1, now_ms};  // (at rest: phase 4's bend starts again)
+    } else if (const auto* bend = std::get_if<coop::protocol::OcarinaBend>(&event.message);
+               event.kind == EventKind::message && bend != nullptr) {
+        // design-ocarina-songs-heard phase 4: the bend of the note that player holds; the note keeps its serial (not
+        // started again). A bend with no note held is dropped: the next note starts at rest anyway.
+        if (bend->player_number == 0 || bend->player_number >= g_ocarina.size()) {
+            return;
+        }
+        std::lock_guard lock(g_anim_mutex);
+        auto& w = g_ocarina[bend->player_number];
+        if (w.note != 0) {
+            w.pitch = bend->pitch;
+            w.vibrato = bend->vibrato;
+        }
     } else if (const auto* song = std::get_if<coop::protocol::OcarinaSound>(&event.message);
                event.kind == EventKind::message && song != nullptr) {
         // design-ocarina-songs-heard: a player's song played back. Only another game's player (a local co-op

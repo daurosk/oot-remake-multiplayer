@@ -4,9 +4,13 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <mutex>
+#include <span>
 
+#include "coop/host/game_memory.hpp"
 #include "coop/protocol/messages.hpp"
 
 namespace CoopOcarinaSound {
@@ -227,6 +231,82 @@ void NoteSender::Clear() {
     known_.clear();
 }
 
+// --- phase 4: bends --------------------------------------------------------------------------------------------
+
+Bend BendOf(std::uint8_t bend_byte, std::uint8_t depth_byte, std::uint32_t state, std::uint8_t replay) {
+    if ((state < 32 && ((bend::kReplayStates >> state) & 1u) != 0) || (replay & 1u) != 0) {
+        return Bend{};  // the game forces 0x80/0x80 on a replayed note
+    }
+    Bend b;
+    b.pitch = static_cast<std::int8_t>(static_cast<int>(bend_byte) - 128);
+    b.vibrato = static_cast<std::uint8_t>(depth_byte > bend::kRestByte ? depth_byte - bend::kRestByte : 0);
+    return b;
+}
+
+float BendRatio(const Bend& b, float phase) {
+    // main+0x335add8: exp2f(bend / 6); main+0x335b110: * exp2f(depth / 96 * sinf(phase)), only for depth > 0.
+    const float bend_v = static_cast<float>(b.pitch) / 128.0f;
+    float ratio = std::exp2(bend_v * (1.0f / 6.0f));
+    if (b.vibrato != 0) {
+        const float depth = static_cast<float>(b.vibrato) / 128.0f;
+        ratio *= std::exp2(depth * (1.0f / 96.0f) * std::sin(phase));
+    }
+    return ratio;
+}
+
+float VibratoStep(float phase, float dt_s) {
+    constexpr float kTwoPi = 6.28318530718f;
+    float p = phase + dt_s * bend::kVibratoRadPerSecond;
+    p -= kTwoPi * std::floor(p / kTwoPi);
+    return p >= kTwoPi || p < 0.0f ? 0.0f : p;
+}
+
+namespace {
+template <typename T>
+bool ReadAt(coop::host::GameMemory& m, std::uint64_t at, T& out) {
+    if (at == 0) return false;
+    std::array<std::uint8_t, sizeof(T)> raw{};
+    if (!m.read(at, std::span<std::uint8_t>(raw.data(), raw.size()))) return false;
+    std::memcpy(&out, raw.data(), sizeof(T));
+    return true;
+}
+} // namespace
+
+std::optional<Bend> ReadBend(coop::host::GameMemory& memory) {
+    const std::uint64_t base = memory.main_base();
+    std::uint64_t root_cell = 0, root = 0, parts = 0, data = 0, mgr = 0, vtable = 0;
+    std::int32_t count = 0;
+    if (base == 0 || !ReadAt(memory, base + bend::kMgrRootGot, root_cell) || !ReadAt(memory, root_cell, root) ||
+        !ReadAt(memory, root + bend::kRootParts, parts) || !ReadAt(memory, parts + bend::kPartsCount, count) ||
+        count < bend::kPartsMin || !ReadAt(memory, parts + bend::kPartsData, data) ||
+        !ReadAt(memory, data + bend::kMgrSlot, mgr) || !ReadAt(memory, mgr, vtable) ||
+        vtable != base + bend::kMgrVtable) {
+        return std::nullopt;
+    }
+    std::uint32_t state = 0;
+    std::array<std::uint8_t, 2> bytes{};
+    std::uint8_t replay = 0;
+    if (!ReadAt(memory, mgr + bend::kMgrState, state) || !ReadAt(memory, mgr + bend::kMgrBend, bytes) ||
+        !ReadAt(memory, mgr + bend::kMgrReplay, replay)) {
+        return std::nullopt;
+    }
+    return BendOf(bytes[0], bytes[1], state, replay);
+}
+
+std::optional<Bend> BendSender::Frame(bool sounding, const std::optional<Bend>& now, std::uint64_t now_ms) {
+    const Bend want = sounding ? now.value_or(Bend{}) : Bend{};
+    if (want == sent_) {
+        return std::nullopt;
+    }
+    // The note's end puts the others at rest at once; a change while it sounds waits for the rate.
+    if (sounding && sent_ms_ != 0 && now_ms < sent_ms_ + kBendEveryMs) {
+        return std::nullopt;  // sent on a later frame (the newest value then)
+    }
+    sent_ = want;
+    sent_ms_ = now_ms == 0 ? 1 : now_ms;
+    return want;
+}
+
 namespace {
 
 std::atomic<bool> g_open{false};
@@ -237,6 +317,8 @@ struct Sender {
     SessionRule rule;
     SongTracker tracker;
     NoteSender notes;                  // phase 2: the note our game started
+    BendSender bends;                  // phase 4: its bend and vibrato
+    bool bend_said = false;            // the first bend sent this session, logged
     std::vector<std::uint8_t> notes_out;
     bool unseen_said = false;          // the "never seen in the list" line, once per session
     std::string command;               // our command this frame (for the lines)
@@ -329,7 +411,7 @@ void Watch(std::uint64_t user, const Events& events, std::uint64_t now_ms) {
 }
 
 FrameOut Step(const std::optional<std::string>& command, const std::string& scene, bool blocked,
-              std::uint64_t now_ms) {
+              std::uint64_t now_ms, const std::function<std::optional<Bend>()>& read_bend) {
     auto& s = TheSender();
     std::lock_guard lock(s.m);
     const bool was = s.rule.open();
@@ -350,8 +432,25 @@ FrameOut Step(const std::optional<std::string>& command, const std::string& scen
     if (step.open && (!was || step.closed_now)) {
         s.lines.push_back("ocarina heard: session open (cmd '" + s.command + "')");
     }
+    // Phase 4: a note sent puts the others at rest; our bend is read only while our note sounds.
+    for (const std::uint8_t note : s.notes_out) {
+        if (note != 0) s.bends.NoteSent();
+    }
+    std::vector<Bend> bends;
+    const bool sounding = step.open && s.notes.sounding() != 0;
+    const std::optional<Bend> now = sounding && read_bend ? read_bend() : std::nullopt;
+    if (const auto b = s.bends.Frame(sounding && read_bend, now, now_ms)) {
+        bends.push_back(*b);
+        if (!b->rest() && !s.bend_said) {
+            s.bend_said = true;
+            s.lines.push_back("ocarina: bend first sent (bend " + std::to_string(b->pitch) + " depth " +
+                              std::to_string(b->vibrato) + ")");
+        }
+    }
+    if (step.closed_now) s.bend_said = false;
     g_open.store(step.open, std::memory_order_relaxed);
-    return FrameOut{std::exchange(s.sends, {}), std::exchange(s.notes_out, {}), std::exchange(s.lines, {})};
+    return FrameOut{std::exchange(s.sends, {}), std::exchange(s.notes_out, {}), std::move(bends),
+                    std::exchange(s.lines, {})};
 }
 
 void ResetSender() {
@@ -360,6 +459,8 @@ void ResetSender() {
     s.rule = SessionRule{};
     s.tracker = SongTracker{};
     s.notes = NoteSender{};
+    s.bends.Clear();
+    s.bend_said = false;
     s.notes_out.clear();
     s.unseen_said = false;
     s.command.clear();
@@ -419,12 +520,16 @@ std::uint64_t OwnPadButtons(Core::System& system) {
 }
 
 void Frame(Core::System& system, const std::optional<std::string>& command,
-           coop::host::Session* session, const std::string& scene, bool blocked) {
+           coop::host::Session* session, const std::string& scene, bool blocked, coop::host::GameMemory* memory) {
     // design-ocarina-songs-heard: the songs' session (co-op idle = no session: closed, nothing read in the wrap).
     const auto now_ms = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
                                                        std::chrono::steady_clock::now().time_since_epoch())
                                                        .count());
-    auto out = Step(command, scene, blocked || session == nullptr, now_ms);
+    // Phase 4: our note's bend, read from our game only while that note sounds (Step asks).
+    const std::function<std::optional<Bend>()> read_bend =
+        memory != nullptr ? std::function<std::optional<Bend>()>([memory] { return ReadBend(*memory); })
+                          : std::function<std::optional<Bend>()>();
+    auto out = Step(command, scene, blocked || session == nullptr, now_ms, read_bend);
     for (const auto& line : out.lines) {
         LOG_INFO(Core, "coop: {}", line);
     }
@@ -445,6 +550,11 @@ void Frame(Core::System& system, const std::optional<std::string>& command,
             c.send(coop::protocol::OcarinaNote{coop::protocol::kPlayerSelf, note});
         });
         LOG_INFO(Core, "coop: ocarina note {} ({}) sent", note, note != 0 ? AssetName(note) : std::string("ended"));
+    }
+    for (const Bend& b : out.bends) {
+        session->with_client([&](coop::net::Client& c) {
+            c.send(coop::protocol::OcarinaBend{coop::protocol::kPlayerSelf, b.pitch, b.vibrato});
+        });
     }
 }
 

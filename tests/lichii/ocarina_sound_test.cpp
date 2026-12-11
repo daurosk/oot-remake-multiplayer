@@ -5,8 +5,11 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstring>
+#include <functional>
 #include <map>
+#include <span>
 #include <optional>
 #include <string>
 #include <vector>
@@ -1038,4 +1041,246 @@ TEST_CASE("long voices wait while the notes' search or emit runs, and a call not
     c = l.Next(102);
     REQUIRE(c.has_value());
     CHECK(c->function == kBase + snd::addr::kSearchAsset);
+}
+
+
+// --- design-ocarina-songs-heard phase 4: bends and vibrato ---------------------------------------------------------
+
+#include "coop/host/game_memory.hpp"
+
+namespace {
+
+class FakeMemory : public coop::host::GameMemory {
+public:
+    explicit FakeMemory(std::uint64_t base) : base_(base) {}
+    std::uint64_t main_base() const override { return base_; }
+    bool read(std::uint64_t address, std::span<std::uint8_t> out) override {
+        for (std::size_t i = 0; i < out.size(); ++i) {
+            const auto it = bytes_.find(address + i);
+            if (it == bytes_.end()) return false;
+            out[i] = it->second;
+        }
+        return true;
+    }
+    template <typename T>
+    void Put(std::uint64_t address, T value) {
+        std::array<std::uint8_t, sizeof(T)> raw{};
+        std::memcpy(raw.data(), &value, sizeof(T));
+        for (std::size_t i = 0; i < raw.size(); ++i) bytes_[address + i] = raw[i];
+    }
+    std::uint64_t reads = 0;
+
+private:
+    std::uint64_t base_;
+    std::map<std::uint64_t, std::uint8_t> bytes_;
+};
+
+// The chain the game's own update walks to its OcarinaMgr (coop_ocarina_sound.h bend::).
+constexpr std::uint64_t kMemBase = 0x7100000000;
+constexpr std::uint64_t kRootCell = 0x7200000000;
+constexpr std::uint64_t kRoot = 0x7200001000;
+constexpr std::uint64_t kParts4 = 0x7200002000;
+constexpr std::uint64_t kData4 = 0x7200003000;
+constexpr std::uint64_t kMgr = 0x7200010000;
+FakeMemory GameWithMgr(std::uint8_t bend_byte, std::uint8_t depth_byte, std::uint32_t state = 1,
+                       std::uint8_t replay = 0) {
+    FakeMemory m(kMemBase);
+    m.Put<std::uint64_t>(kMemBase + bend::kMgrRootGot, kRootCell);
+    m.Put<std::uint64_t>(kRootCell, kRoot);
+    m.Put<std::uint64_t>(kRoot + bend::kRootParts, kParts4);
+    m.Put<std::int32_t>(kParts4 + bend::kPartsCount, 40);
+    m.Put<std::uint64_t>(kParts4 + bend::kPartsData, kData4);
+    m.Put<std::uint64_t>(kData4 + bend::kMgrSlot, kMgr);
+    m.Put<std::uint64_t>(kMgr, kMemBase + bend::kMgrVtable);
+    m.Put<std::uint32_t>(kMgr + bend::kMgrState, state);
+    m.Put<std::uint8_t>(kMgr + bend::kMgrBend, bend_byte);
+    m.Put<std::uint8_t>(kMgr + bend::kMgrBend + 1, depth_byte);
+    m.Put<std::uint8_t>(kMgr + bend::kMgrReplay, replay);
+    return m;
+}
+
+} // namespace
+
+TEST_CASE("bend: the manager bytes as the game uses them, rest on a replayed note") {
+    CHECK(BendOf(0x80, 0x80, 1, 0) == Bend{});
+    CHECK(BendOf(0x80, 0x80, 1, 0).rest());
+    CHECK(BendOf(255, 128, 1, 0) == Bend{127, 0});
+    CHECK(BendOf(0, 128, 0xd, 0) == Bend{-128, 0});
+    CHECK(BendOf(128, 255, 1, 0) == Bend{0, 127});
+    CHECK(BendOf(128, 10, 1, 0) == Bend{0, 0});   // below 128: no vibrato (the game's depth <= 0)
+    for (const std::uint32_t state : {5u, 6u, 8u, 12u}) CHECK(BendOf(255, 255, state, 0).rest());
+    CHECK(BendOf(255, 255, 0xe, 0) == Bend{127, 127});  // state 0xe keeps the real bytes
+    CHECK(BendOf(255, 255, 1, 1).rest());                // the replay flag byte
+}
+
+TEST_CASE("bend: the receiver's ratio is the game's formula for five byte pairs, 128/128 = 1.0") {
+    constexpr float kHalfPi = 1.57079632679f;
+    const auto game = [](std::uint8_t b, std::uint8_t v, float phase) {
+        const float bend_v = (static_cast<float>(b) - 128.0f) / 128.0f;
+        const float depth = (static_cast<float>(v) - 128.0f) / 128.0f;
+        float r = std::exp2(bend_v / 6.0f);
+        if (depth > 0.0f) r *= std::exp2(depth / 96.0f * std::sin(phase));
+        return r;
+    };
+    const std::array<std::array<std::uint8_t, 2>, 5> pairs{{{128, 128}, {255, 128}, {0, 128}, {128, 255}, {64, 200}}};
+    for (const auto& p : pairs) {
+        for (const float phase : {0.0f, kHalfPi, 3.0f * kHalfPi}) {
+            CHECK(BendRatio(BendOf(p[0], p[1], 1, 0), phase) == doctest::Approx(game(p[0], p[1], phase)).epsilon(1e-6));
+        }
+    }
+    CHECK(BendRatio(Bend{}, kHalfPi) == 1.0f);
+    CHECK(BendRatio(Bend{127, 0}, 0.0f) == doctest::Approx(1.2585).epsilon(1e-3));   // + 2 semitones (just under)
+    CHECK(BendRatio(Bend{-128, 0}, 0.0f) == doctest::Approx(0.8909).epsilon(1e-3));  // - 2 semitones
+    CHECK(VibratoStep(0.0f, 0.1f) == doctest::Approx(3.927f));
+    CHECK(VibratoStep(6.0f, 0.1f) == doctest::Approx(6.0f + 3.927f - 6.2831853f).epsilon(1e-4));
+}
+
+TEST_CASE("bend: read from the game's own OcarinaMgr, nothing when the chain or its type is not the manager's") {
+    FakeMemory m = GameWithMgr(200, 160);
+    CHECK(ReadBend(m) == Bend{72, 32});
+    FakeMemory replayed = GameWithMgr(200, 160, 6);
+    CHECK(ReadBend(replayed) == Bend{});
+    FakeMemory wrong = GameWithMgr(200, 160);
+    wrong.Put<std::uint64_t>(kMgr, kMemBase + 0x1234);  // another object in slot 32
+    CHECK_FALSE(ReadBend(wrong).has_value());
+    FakeMemory short_list = GameWithMgr(200, 160);
+    short_list.Put<std::int32_t>(kParts4 + bend::kPartsCount, 32);  // the update's own count check
+    CHECK_FALSE(ReadBend(short_list).has_value());
+    FakeMemory none(kMemBase);
+    CHECK_FALSE(ReadBend(none).has_value());
+    FakeMemory no_base(0);
+    CHECK_FALSE(ReadBend(no_base).has_value());
+}
+
+TEST_CASE("bend sender: only on change, at most 15 a second, rest at note end, every note starts at rest") {
+    BendSender s;
+    CHECK_FALSE(s.Frame(true, Bend{}, 10).has_value());           // at rest: nothing
+    CHECK(s.Frame(true, Bend{10, 0}, 20) == Bend{10, 0});
+    CHECK_FALSE(s.Frame(true, Bend{10, 0}, 200).has_value());     // unchanged
+    CHECK(s.Frame(true, Bend{11, 0}, 210) == Bend{11, 0});
+    CHECK_FALSE(s.Frame(true, Bend{12, 0}, 210 + kBendEveryMs - 1).has_value());  // too soon: waits
+    CHECK(s.Frame(true, Bend{13, 5}, 210 + kBendEveryMs) == Bend{13, 5});        // the newest then
+    // A stick moving every frame for one second: at most 15 sent.
+    int sent = 0;
+    for (std::uint64_t t = 1000; t < 2000; t += 16) {
+        if (s.Frame(true, Bend{static_cast<std::int8_t>(t % 100), 0}, t)) ++sent;
+    }
+    CHECK(sent <= static_cast<int>(kBendsPerSecond));
+    CHECK(sent >= 13);
+    // The note ends: rest at once (not held back by the rate), then nothing.
+    CHECK(s.Frame(false, Bend{50, 0}, 2001) == Bend{});
+    CHECK_FALSE(s.Frame(false, Bend{50, 0}, 2002).has_value());
+    // Unreadable while sounding: taken as rest.
+    CHECK(s.Frame(true, Bend{20, 0}, 3000) == Bend{20, 0});
+    CHECK(s.Frame(true, std::nullopt, 3100) == Bend{});
+    // A new note went: the others are at rest, so the same held bend is sent again.
+    CHECK(s.Frame(true, Bend{20, 0}, 4000) == Bend{20, 0});
+    s.NoteSent();
+    CHECK(s.Frame(true, Bend{20, 0}, 4100) == Bend{20, 0});
+}
+
+TEST_CASE("bend sender in the frame: idle and no note read nothing, a held note's bend goes after its note") {
+    ResetSender();
+    constexpr std::uint64_t kU = 0x6000;
+    int reads = 0;
+    std::optional<Bend> held = Bend{40, 0};
+    const std::function<std::optional<Bend>()> read = [&]() -> std::optional<Bend> {
+        ++reads;
+        return held;
+    };
+    // Solo / co-op idle (blocked: no session): nothing read, nothing sent, the whole time.
+    for (std::uint64_t t = 0; t < 500; t += 16) CHECK(Step(std::string("DemoOcarina"), "s", true, t, read).bends.empty());
+    // Playing with no note: nothing read.
+    Step(std::string("DemoOcarina"), "s", false, 1000, read);
+    CHECK(Step(std::string("DemoOcarina"), "s", false, 1016, read).bends.empty());
+    CHECK(reads == 0);
+    Caught("Ocarina_D", kU, false, 1020);
+    auto out = Step(std::string("DemoOcarina"), "s", false, 1032, read);
+    CHECK(out.notes == std::vector<std::uint8_t>{4});
+    CHECK(out.bends == std::vector<Bend>{Bend{40, 0}});
+    CHECK(reads == 1);
+    CHECK(std::find(out.lines.begin(), out.lines.end(), "ocarina: bend first sent (bend 40 depth 0)") != out.lines.end());
+    CHECK(Step(std::string("DemoOcarina"), "s", false, 1048, read).bends.empty());  // unchanged
+    held = Bend{-20, 50};
+    CHECK(Step(std::string("DemoOcarina"), "s", false, 1060, read).bends.empty());  // within 67 ms of the last
+    CHECK(Step(std::string("DemoOcarina"), "s", false, 1100, read).bends == std::vector<Bend>{Bend{-20, 50}});
+    // A new note with the stick still held: sent again after it (the others start each note at rest).
+    Caught("Ocarina_E", kU, false, 1110);
+    out = Step(std::string("DemoOcarina"), "s", false, 1180, read);
+    CHECK(out.notes == std::vector<std::uint8_t>{6});
+    CHECK(out.bends == std::vector<Bend>{Bend{-20, 50}});
+    // Put away: note 0, then rest; nothing read any more.
+    const int before = reads;
+    out = Step(std::string("Wait"), "s", false, 1200, read);
+    CHECK(out.notes == std::vector<std::uint8_t>{0});
+    CHECK(out.bends == std::vector<Bend>{Bend{}});
+    CHECK(Step(std::string("Wait"), "s", false, 1300, read).bends.empty());
+    CHECK(reads == before);
+    // A form (no Ocarina): the session closes, nothing is sent or read.
+    Caught("Ocarina_D", kU, false, 1400);
+    CHECK(Step(std::string("DemoOcarina"), "s", true, 1410, read).bends.empty());
+    CHECK(reads == before);
+    ResetSender();
+}
+
+TEST_CASE("bend on a puppet: the game's SetPitch on the note's voice each frame, back to 1 at rest, reset per note") {
+    FakeGuest g = PuppetWithSound();
+    Run run;
+    snd::State st;
+    snd::Wanted w{4, 1, 1000};
+    REQUIRE(snd::Next(st, w, g, kBase, kActor, kBlock, 1100, "P1", run.say()).has_value());  // search
+    snd::Finish(st, 1, "P1", run.say());
+    REQUIRE(snd::Next(st, w, g, kBase, kActor, kBlock, 1110, "P1", run.say()).has_value());  // emit
+    snd::Finish(st, 1, "P1", run.say());
+    REQUIRE(st.sounding == 4);
+    CHECK_FALSE(snd::Next(st, w, g, kBase, kActor, kBlock, 1120, "P1", run.say()).has_value());  // at rest: none
+    // OCARINA_BEND: pitch and vibrato on the same note (its serial unchanged).
+    w.pitch = 64;
+    w.vibrato = 100;
+    auto c = snd::Next(st, w, g, kBase, kActor, kBlock, 1140, "P1", run.say());
+    REQUIRE(c.has_value());
+    CHECK(c->function == kBase + bend::kSetPitch);
+    CHECK(c->x[0] == kBlock + snd::block::kHandle);
+    CHECK(c->s0 == doctest::Approx(BendRatio(Bend{64, 100}, 0.0f)));  // the first frame: phase 0
+    snd::Finish(st, 0, "P1", run.say());
+    CHECK(st.pitched);
+    CHECK_FALSE(snd::Next(st, w, g, kBase, kActor, kBlock, 1141, "P1", run.say()).has_value());  // one a frame
+    c = snd::Next(st, w, g, kBase, kActor, kBlock, 1173, "P1", run.say());
+    REQUIRE(c.has_value());
+    CHECK(c->s0 == doctest::Approx(BendRatio(Bend{64, 100}, VibratoStep(0.0f, 0.033f))));
+    snd::Finish(st, 0, "P1", run.say());
+    // Back to rest: one call with 1, then none.
+    w.pitch = 0;
+    w.vibrato = 0;
+    c = snd::Next(st, w, g, kBase, kActor, kBlock, 1206, "P1", run.say());
+    REQUIRE(c.has_value());
+    CHECK(c->s0 == 1.0f);
+    snd::Finish(st, 0, "P1", run.say());
+    CHECK_FALSE(st.pitched);
+    CHECK_FALSE(snd::Next(st, w, g, kBase, kActor, kBlock, 1240, "P1", run.say()).has_value());
+    // Hidden (the director's rest call): only while bent.
+    CHECK_FALSE(snd::PitchCall(st, 0, 0, kBase, kBlock, 1300).has_value());
+    w.pitch = -30;
+    REQUIRE(snd::Next(st, w, g, kBase, kActor, kBlock, 1340, "P1", run.say()).has_value());
+    snd::Finish(st, 0, "P1", run.say());
+    c = snd::PitchCall(st, 0, 0, kBase, kBlock, 1380);
+    REQUIRE(c.has_value());
+    CHECK(c->s0 == 1.0f);
+    snd::Finish(st, 0, "P1", run.say());
+    // The note let go: the kill, and nothing bent after it.
+    w.pitch = -30;
+    REQUIRE(snd::Next(st, w, g, kBase, kActor, kBlock, 1420, "P1", run.say()).has_value());  // bent again
+    snd::Finish(st, 0, "P1", run.say());
+    w = snd::Wanted{0, 2, 1500};  // OCARINA_NOTE 0: a new Wanted, at rest
+    c = snd::Next(st, w, g, kBase, kActor, kBlock, 1510, "P1", run.say());
+    REQUIRE(c.has_value());
+    CHECK(c->function == kBase + snd::addr::kKill);
+    snd::Finish(st, 0, "P1", run.say());
+    CHECK_FALSE(st.pitched);
+    CHECK_FALSE(snd::PitchCall(st, 50, 0, kBase, kBlock, 1600).has_value());  // nothing sounds: never
+    // No main or block: never.
+    snd::State fresh;
+    fresh.sounding = 4;
+    CHECK_FALSE(snd::PitchCall(fresh, 50, 0, 0, kBlock, 10).has_value());
+    CHECK_FALSE(snd::PitchCall(fresh, 50, 0, kBase, 0, 10).has_value());
 }

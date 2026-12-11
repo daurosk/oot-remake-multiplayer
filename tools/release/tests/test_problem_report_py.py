@@ -199,6 +199,14 @@ class Masking(unittest.TestCase):
                 ("[hos host] warning: coop: server refused: the version differs", False),]:
             self.assertEqual(pr.is_problem(line), not routine, line)
 
+    def test_filter15_lines(self):
+        for line, routine in [
+                ("[hos host] coop: save: the host's save not written: this game uses its own saves (C:/x/save.bin)", True),
+                ("[hos host] warning: coop: save: the host's save not written: the file is locked (C:/x/save.bin)", False),
+                ("[hos host] warning: coop: puppet: P2: create refused (most often the game does not know Octorok: no row); trying again each second", False),
+                ("[hos host] coop: net: lost the link, no packets from the server for 3000 ms", False),]:
+            self.assertEqual(pr.is_problem(line), not routine, line)
+
     def test_lock_line_one_largest_0141(self):
         mask = pr.Mask()
         with tempfile.TemporaryDirectory() as d:

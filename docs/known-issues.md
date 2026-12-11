@@ -67,6 +67,7 @@ In 0.14.1 (protocol 25: it does not play with 0.14.0 or 0.13.x). Everything belo
 - **Host**: when the router has the port taken, the Host page says so instead of "turn on UPnP"; the seed offer's Yes no longer says the seed was not built when it was not tried.
 - **Kit**: a newer `.nup` beside the stored one is asked about once (**Tools\Choose Game File.bat**); an update from an earlier kit no longer asks for Longshot or the game file again when its built game is there; an update removes what the new version no longer uses, never your `.nup`.
 - **Fixed from problem reports**: a load that never ended, the own tunic colour (no puppet pack where the game reads it), Deku Baba copies' moves, chat not sent, the clipboard, the title's save list, and Stop hosting / Leave freezing the game for a moment.
+- **Your own sounds with other players in** (row 707): your Link's footsteps, sword, bombs and lifting could go silent while another player was in (a pause brought them back for a while); the likely cause, another player's Link asking for the fall scene every frame at a pit edge or in deep water, no longer happens. The log now says once a minute what your Link and the others' Links played (`sound count`), so a report shows it; not yet seen in a game.
 
 ## New in 0.14.0
 

@@ -196,7 +196,7 @@ struct Glue {
     std::optional<std::pair<std::string, std::string>> want_map;
     int map_frames_left = 0;   // frames a map change that could not start (an event or a load) is kept for
     bool map_retry = false;    // want_map is ArrivalWatch's retry (its starter emptied), not the play-test warp
-    std::optional<bool> respawn_moved;
+    MoveResult respawn_moved;
     // Any thread -> the hook's chat box.
     std::vector<std::string> lines;
     // Present thread only.
@@ -311,7 +311,7 @@ bool OnChat(std::string_view text, coop::host::Session& session) {
     return true;
 }
 
-bool Beside(std::uint8_t number, std::string name) {
+bool Beside(std::uint8_t number, std::string name, Asker asker) {
     Glue& g = TheGlue();
     std::lock_guard lock(g.mutex);
     if (!g.on || number == 0) {
@@ -319,7 +319,7 @@ bool Beside(std::uint8_t number, std::string name) {
     }
     g.want = std::make_pair(number, std::move(name));
     g.want_beside = true;
-    g.respawn_moved.reset();
+    g.respawn_moved.Ask(asker);
     return true;
 }
 
@@ -339,7 +339,7 @@ bool ToEntrance() {
     // A place move in our own scene (Frame); the map change event only as its fallback, and only with by_event
     // (#197: no event of ours may carry it, and a request left for a talk would load later, at a bad moment).
     g.want_entrance = true;
-    g.respawn_moved.reset();
+    g.respawn_moved.Ask(Asker::dbno);
     return true;
 }
 
@@ -378,10 +378,10 @@ bool WantsSoloFrame() {
     return g.events_open || g.underway || g.entrance_until_us != 0;
 }
 
-std::optional<bool> TakeRespawnMove() {
+std::optional<bool> TakeRespawnMove(Asker asker) {
     Glue& g = TheGlue();
     std::lock_guard lock(g.mutex);
-    return std::exchange(g.respawn_moved, std::nullopt);
+    return g.respawn_moved.Take(asker);
 }
 
 void OnEvent(const coop::net::Event& event, coop::net::Client& client) {
@@ -793,7 +793,7 @@ void Frame(Core::System& system, std::uint64_t main_base, const std::optional<co
         }
     }
     if (respawn_moved) {
-        g.respawn_moved = respawn_moved;
+        g.respawn_moved.Done(*respawn_moved);
     }
 }
 

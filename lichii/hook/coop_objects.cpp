@@ -324,15 +324,10 @@ constexpr u64 kBlockNodeArgs = 0x30;
 constexpr u64 kBlockNames = 0x40;
 constexpr u64 kNameCell = 0x50;
 constexpr u64 kNameCells = 400;
-// Row 362: the s32 the game's blackboard setter takes for the turning floor's direction keys (coop_pivot.h kDirKeys).
-constexpr u64 kBlockFloorDir = kBlockNames + kNameCell * kNameCells;
 // Row 385: the zero velocity (3 x f32) a held copy's controller is given after its teleport (Mover::StillCall).
-constexpr u64 kBlockStill = kBlockFloorDir + 0x10;
+// (fix-pivot-dir-keys: the floor's direction value is passed in w2 now, no cell of its own.)
+constexpr u64 kBlockStill = kBlockNames + kNameCell * kNameCells;
 constexpr u64 kBlockSize = kBlockStill + 0x10;
-// The game's blackboard s32 setter (x0 the blackboard, x1 the key's name slot, x2 the value): coop_brain_state.h's.
-constexpr u64 kSetBoardS32 = CoopBrainState::addr::kSetS32;
-// Calls a finished turn's direction keys may take before they are given up (a key the game keeps locked).
-constexpr int kFloorDirCalls = 4;
 
 // The pause counters' ring (coop_counters.h): made once with the game's
 // malloc on the calc thread, its address put where the cave reads it.
@@ -508,8 +503,8 @@ std::mutex& QuietKillMutex() {
     static std::mutex m;
     return m;
 }
-std::vector<std::array<float, 3>>& QuietKillQueue() {
-    static std::vector<std::array<float, 3>> q;
+std::vector<QuietKill>& QuietKillQueue() {
+    static std::vector<QuietKill> q;
     return q;
 }
 
@@ -1022,54 +1017,57 @@ public:
     }
 
     // Row 362 (calc thread, under mutex_): a turn we drove is done; the floor's AI still counts pushes from its
-    // own CurrentDirIndex (coop_pivot.h kDirKeys). Each key that differs from the turn's direction is set with the
-    // game's blackboard setter, one call a step, then read back; at most kFloorDirCalls calls, then given up.
+    // own CurrentDirIndex (coop_pivot.h kDirKeys). fix-pivot-dir-keys: those keys are the Capstan module graph's own
+    // board's, not the actor's blackboard (coop_pivot.h ai): each key that differs from the turn's direction is set
+    // there with the board's own setter (its vtable +0x70, as ExecuteBlackboardSetS32 calls it), one key a step;
+    // after the last call each is read back for the log line.
     std::optional<CoopPuppet::Call> FloorDirCall(CoopPuppet::Guest& guest) {
-        if (block_ == 0 || main_ == 0) {
-            return std::nullopt;  // (the block is asked for at the next frame's start)
-        }
         FloorDir& d = *floor_dir_;
         const CoopPivot::ReadFn read = [&guest](u64 a, void* out, std::size_t n) { return guest.Read(a, out, n); };
-        const u64 board = Alive(guest, d.actor) ? CoopPivot::BlackboardOf(read, d.actor) : 0;
-        std::string missing;
-        for (const std::string_view key : CoopPivot::kDirKeys) {
-            const auto slot = CoopPivot::FindKey(read, board, key, true);
-            std::int32_t now = 0;
-            if (!slot || !guest.Read(slot->value_at, &now, 4)) {
-                missing += (missing.empty() ? "" : ", ") + std::string(key);
+        const bool alive = Alive(guest, d.actor);
+        while (alive && d.key < CoopPivot::kDirKeys.size()) {
+            const std::string_view key = CoopPivot::kDirKeys[d.key++];
+            const auto found = CoopPivot::FindAiKey(read, d.actor, key, true);
+            u64 vtable = 0, setter = 0;
+            if (!found || !guest.Read(found->board, &vtable, 8) || vtable == 0 ||
+                !guest.Read(vtable + CoopPivot::ai::kVtS32Set, &setter, 8) || setter == 0) {
+                d.missing += (d.missing.empty() ? "" : ", ") + std::string(key);
                 continue;
             }
+            const auto now = CoopPivot::BoardValue(read, found->board, found->index, true);
             if (now == d.dir) {
                 continue;
             }
-            if (d.calls >= kFloorDirCalls) {
-                LOG_WARNING(Core, "coop: pivot: our floor's AI keeps {} {} after {} sets to {} (not taken)", key, now,
-                            d.calls, d.dir);
-                floor_dir_.reset();
-                return std::nullopt;
-            }
-            if (d.was.find(std::string(key)) == std::string::npos) {
-                d.was += (d.was.empty() ? "" : ", ") + std::string(key) + " " + std::to_string(now);
-            }
-            const std::int32_t value = d.dir;
-            if (!guest.Write(block_ + kBlockFloorDir, &value, 4)) {
-                floor_dir_.reset();
-                return std::nullopt;
-            }
-            ++d.calls;
+            d.was += (d.was.empty() ? "" : ", ") + std::string(key) + " " +
+                     (now ? std::to_string(*now) : std::string("bound"));
+            d.set.push_back(*found);
             CoopPuppet::Call c;
-            c.function = main_ + kSetBoardS32;
-            c.x[0] = board;
-            c.x[1] = slot->name_slot;
-            c.x[2] = block_ + kBlockFloorDir;
+            c.function = setter;
+            c.x[0] = found->board;
+            c.x[1] = static_cast<u64>(static_cast<u32>(found->index));
+            c.x[2] = static_cast<u64>(static_cast<u32>(d.dir));
             return c;
         }
-        if (!missing.empty()) {
-            LOG_WARNING(Core, "coop: pivot: our floor's AI was not told direction {}: {} not found in its blackboard",
-                        d.dir, missing);
-        } else if (d.calls > 0) {
-            LOG_INFO(Core, "coop: pivot: our floor's AI counts pushes from direction {} now (was {}; row 362)", d.dir,
-                     d.was);
+        if (!d.missing.empty()) {
+            LOG_WARNING(Core,
+                        "coop: pivot: our floor's AI was not told direction {}: {} not found in its AI's boards ({})",
+                        d.dir, d.missing, alive ? CoopPivot::GraphFiles(CoopPivot::AiGraphsOf(read, d.actor)) : "gone");
+        }
+        if (!d.set.empty()) {
+            std::string kept;
+            for (std::size_t i = 0; i < d.set.size(); ++i) {
+                const auto now = alive ? CoopPivot::BoardValue(read, d.set[i].board, d.set[i].index, true) : std::nullopt;
+                if (now && *now != d.dir) {
+                    kept += (kept.empty() ? "" : ", ") + std::to_string(*now);
+                }
+            }
+            if (kept.empty()) {
+                LOG_INFO(Core, "coop: pivot: our floor's AI counts pushes from direction {} now (was {}; {}'s board; row 362)",
+                         d.dir, d.was, d.set.front().file);
+            } else {
+                LOG_WARNING(Core, "coop: pivot: our floor's AI keeps {} after its setter was given direction {} (was {})",
+                            kept, d.dir, d.was);
+            }
         }
         floor_dir_.reset();
         return std::nullopt;
@@ -1236,7 +1234,7 @@ public:
                 }
             }
             if (block_ == 0 && main_ != 0 && !allocating_ &&
-                (!plays_.empty() || !node_starts_.empty() || floor_.has_value() || floor_dir_.has_value() ||
+                (!plays_.empty() || !node_starts_.empty() || floor_.has_value() ||
                  std::any_of(poses_.begin(), poses_.end(), [](const Pose& p) { return p.still; })) &&
                 !alloc_tried_) {
                 allocating_ = true;
@@ -1548,7 +1546,7 @@ public:
             const u64 now = SteadyMs();
             if (f.turn.Done(now)) {
                 floor_.reset();
-                floor_dir_ = FloorDir{f.actor, f.dir, 0, {}};  // after this last write (row 362)
+                floor_dir_ = FloorDir{f.actor, f.dir, 0, {}, {}, {}};  // after this last write (row 362)
             }
             if (main_ != 0 && Alive(guest, f.actor)) {
                 const float yaw = f.turn.At(now) * 0.01745329f;
@@ -2072,8 +2070,10 @@ private:
     struct FloorDir {
         u64 actor = 0;
         int dir = 0;
-        int calls = 0;
-        std::string was;  // each key's value before ours, for the log line
+        std::size_t key = 0;               // the next of CoopPivot::kDirKeys
+        std::string was;                   // each key's value before ours, for the log line
+        std::string missing;               // keys no board of the floor's AI names
+        std::vector<CoopPivot::AiKey> set;  // the keys whose setter was called
     };
     std::optional<FloorDir> floor_dir_;
     bool floor_due_ = false;          // this game frame's write not made yet
@@ -2927,11 +2927,11 @@ public:
         }
         const auto on = coop::host::GameFlags(memory).get_bool(CoopPivot::kSwitchFlagHash);
         const CoopPivot::ReadFn read = [&r](u64 a, void* out, std::size_t n) { return r.Read(a, out, n); };
-        const u64 board = CoopPivot::BlackboardOf(read, pivot_actor_);
+        // fix-pivot-dir-keys: each key from the AI graph whose own board names it (coop_pivot.h ai), not the actor's
+        // blackboard; -1 (nothing) when no board names it or it is bound to another board.
         const auto value = [&](std::string_view key, bool is_s32) {
-            std::int32_t v = 0;
-            const auto slot = CoopPivot::FindKey(read, board, key, is_s32);
-            return slot && read(slot->value_at, &v, is_s32 ? 4u : 1u) ? (is_s32 ? v : (v & 1)) : -1;
+            const auto found = CoopPivot::FindAiKey(read, pivot_actor_, key, is_s32);
+            return found ? CoopPivot::BoardValue(read, found->board, found->index, is_s32).value_or(-1) : -1;
         };
         // The receiver's side: what our Link's A press does while a bar's Grab target is in its list.
         ReaderGuest guest(r);
@@ -3262,7 +3262,8 @@ public:
             for (const auto& [key, making] : CoopSpawn::TheDirector().CreateStates()) {
                 using M = CoopSpawn::Director::Making;
                 if ((key >> 60) == (kEnemyKey >> 60) &&
-                    (making == M::asking || making == M::loading || making == M::retrying)) {
+                    (making == M::asking || making == M::loading || making == M::retrying ||
+                     making == M::queued)) {  // (fix-hv-spirit-415-0141: not asked yet is still being made)
                     being_made.insert(key & ~kEnemyKey);
                 }
             }
@@ -3687,8 +3688,8 @@ public:
             if (auto quiet = sync_.TakeQuietKills(); !quiet.empty()) {
                 std::lock_guard lock(QuietKillMutex());
                 auto& q = QuietKillQueue();
-                for (const auto& at : quiet) {
-                    if (q.size() < 64) q.push_back({at[0], at[1], at[2]});
+                for (const auto& k : quiet) {
+                    if (q.size() < 64) q.push_back({k.address, {k.at[0], k.at[1], k.at[2]}});
                 }
             }
             for (const auto& d : sync_.TakeGoldDeaths()) {
@@ -9402,7 +9403,7 @@ std::vector<std::uint64_t> OwnedActors() {
     return out;
 }
 
-std::vector<std::array<float, 3>> TakeQuietKills() {
+std::vector<QuietKill> TakeQuietKills() {
     std::lock_guard lock(QuietKillMutex());
     return std::exchange(QuietKillQueue(), {});
 }

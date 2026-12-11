@@ -147,6 +147,36 @@ Check (-not (Test-ProblemLine '[hos host] coop: actors: unfailing wrongness')) '
 Check (Test-ProblemLine '[hos host] coop: link: lost the server') 'lost, as the module writes it, is a problem'
 Check (Test-ProblemLine '[hos host] CRASH: access violation at 0x1234') 'a CRASH line is a problem'
 
+# filter-13: a context line (never a report alone, in the text beside another problem), a pair line (a problem only beside
+# its abandon line), the repeat save ask (routine)
+$ctx13 = '[hos sead::MainThread] warning: coop: the game was not started with Start Squadala (the kit''s start file): the title and the chat say so'
+$pair13 = '[hos host] coop: puppet: P2: request 0x1a in handle slot 0x3 timed out before it gave an actor (90 game frames): watched, kept or deleted if it still lands'
+$abandon13 = '[hos host] coop: puppet: P2: its create timed out (300 game frames): abandoned'
+$save13 = '[hos host] warning: coop: save: player 2 asked for our save again within 10 s: ignored'
+$near13 = '[hos host] warning: coop: save: player 2 asked for our save again: could not answer'
+Check ((Get-ProblemKind $ctx13) -eq 'context' -and -not (Test-ProblemLine $ctx13)) 'the not-started notice is context, not a problem'
+Check ((Get-ProblemKind $pair13) -eq 'pair' -and -not (Test-ProblemLine $pair13)) 'a request timed out line is a pair line'
+Check (-not (Test-ProblemLine $save13)) 'the repeat save ask is routine'
+Check ((Test-ProblemLine $near13) -and (Test-ProblemLine $abandon13)) 'a real neighbour (save could not answer, create abandoned) is a problem'
+function Get-Report13([string]$N, [string[]]$Lines) {
+    $l = New-Log "longshot_log.f13$N.txt" ($N * 32) $Lines
+    $st = @{ choice = 'on'; runs = @(); sent = [ordered]@{} }
+    $r = New-ProblemReport @($l) $st $tmp '' 'Testuser' 'TESTPC-01'
+    if ($null -eq $r) { return $null }
+    $z = [System.IO.Compression.ZipFile]::OpenRead($r.Zip)
+    try { $rd = New-Object System.IO.StreamReader($z.GetEntry('problem-report.txt').Open()); try { $txt = $rd.ReadToEnd() } finally { $rd.Dispose() } } finally { $z.Dispose() }
+    @{ Count = $r.Count; Text = $txt }
+}
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+Check ($null -eq (Get-Report13 '1' @($ctx13, $ctx13, $ctx13))) 'the context line alone makes no report'
+Check ($null -eq (Get-Report13 '2' @($pair13, $save13))) 'a pair line alone and the save ask make no report'
+$r3 = Get-Report13 '3' @($ctx13, $ctx13, $near13)
+Check ($null -ne $r3 -and $r3.Count -eq 1 -and $r3.Text -match '2x .*Start Squadala') 'the context line beside a problem is in the text, not counted'
+$r4 = Get-Report13 '4' @($pair13, $abandon13)
+Check ($null -ne $r4 -and $r4.Count -eq 2 -and $r4.Text -match 'timed out before it gave an actor') 'a pair line beside its abandon line is a problem'
+$r5 = Get-Report13 '5' @($pair13, $near13)
+Check ($null -ne $r5 -and $r5.Count -eq 1 -and $r5.Text -notmatch 'timed out before it gave an actor') 'a pair line beside another problem is dropped'
+
 # One session: masked, one fingerprint per problem
 $log1 = New-Log 'longshot_log.1.txt' '0123456789abcdef0123456789abcdef' $problems
 $run = Read-ProblemRun $log1 (New-MaskState) 'Testuser' 'TESTPC-01'
@@ -285,6 +315,19 @@ $seenLog = New-Log 'seen_log.txt' '55555555555555555555555555555555' @(
     '[hos host] coop: seen: floor Obj_Floor_A_03 fell 6.0 m in 1200 ms, from p2')
 $seenEv = @((Read-ProblemRun $seenLog (New-MaskState) 'Testuser' 'TESTPC-01').Events.Values)
 Check ($seenEv.Count -eq 2 -and (@($seenEv | Where-Object { $_.Count -eq 2 }).Count -eq 1)) "'coop: seen:' lines come as a tally: one line a kind with its count"
+
+# filter-14 (0142): five by-design info lines quiet; the near lines still count
+foreach ($c in @(
+    @{ l = '[hos host] coop: lift probe: the manager refused our Link''s request ''Obj_Bombchu'': actor 0x80a1 +30 0x1c'; r = $true }
+    @{ l = '[hos host] coop: bosses: BossGoma: copy key Dm_Goma (0x4a3): 3 put back, 0 refused'; r = $true }
+    @{ l = '[hos host] coop: bosses: BossGoma: copy key Dm_Goma (0x4a3): 3 put back, 2 refused'; r = $false }
+    @{ l = '[hos host] coop: world: 0x80b2 ''Obj_Rock'': another game''s life 0 not written: our Link moves it (fix-rock-midair-0140)'; r = $true }
+    @{ l = '[hos host] coop: save: our game''s gate refused the autosave ask (its cooldown after a save, +0x15c = 40): asked again every 250 ms for 6 s'; r = $true }
+    @{ l = '[hos host] warning: coop: save: our game''s gate refused the autosave the whole window'; r = $false }
+    @{ l = '[hos host] warning: coop: save: our game did not save within 6 s'; r = $false }
+    @{ l = '[hos host] warning: coop: server refused: the host restarted its server (it has a new join password now): ask the host for the new invite, then join again'; r = $true }
+    @{ l = '[hos host] warning: coop: server refused: the version differs'; r = $false }
+)) { Check ((Test-ProblemLine $c.l) -eq (-not $c.r)) "filter-14 routine=$($c.r): $($c.l)" }
 
 # filter-10: a session last written before the kit's install time is an earlier kit's game: not read, known from now on
 $oldLog = New-Log 'older_log.txt' 'aaaa0000aaaa0000aaaa0000aaaa0000' @('[hos host] coop: net: CRASH: exception 0xc0000005 at longshot.exe+0xf9f3dae')

@@ -2328,7 +2328,8 @@ TEST_CASE("pvp native: p2b: fire on a raised Deku Shield lands as guard_broken, 
     std::uint32_t n = 0;
     const auto decide = [&](std::uint32_t weapon, std::uint32_t shield, S source, std::optional<std::uint8_t> cause) {
         PathBInput in{weapon, true, GuardFails(t, shield, StrikeCondition(source, cause))};
-        return DecidePathB(Strike(++n), true, sc.view, in, t, seq, mercy, kNow + n * 1'000'000ull);
+        ++n;  // (before the call: Strike(n) and the clock read it, so no unsequenced ++n)
+        return DecidePathB(Strike(n), true, sc.view, in, t, seq, mercy, kNow + n * 1'000'000ull);
     };
     // Din's Fire and a fire arrow on the Deku Shield: the guard fails, the hit lands.
     auto d = decide(kWeaponNone, kShieldDeku, S::other, std::nullopt);
@@ -2361,7 +2362,8 @@ TEST_CASE("pvp native: p2b: fire on a raised Deku Shield lands as guard_broken, 
         }
     }
     // Not guarding: a fire strike is a plain hit (taken), never guard_broken.
-    d = DecidePathB(Strike(++n), true, sc.view, PathBInput{kWeaponKokiri, false, false}, t, seq, mercy,
+    ++n;
+    d = DecidePathB(Strike(n), true, sc.view, PathBInput{kWeaponKokiri, false, false}, t, seq, mercy,
                     kNow + n * 1'000'000ull);
     REQUIRE(d);
     CHECK(d->result.outcome == O::taken);

@@ -131,6 +131,7 @@
   {"name": "Proof-line log checker (seen_check.py) tests", "area": "tests", "run": ["python", "tools/tests/test_seen_check.py", "-v"]},
   {"name": "Game-file tests runner (romfs_tests.py) tests", "area": "tests", "run": ["python", "tools/tests/test_romfs_tests.py", "-v"]},
   {"name": "Longshot v4 patch 0046 (NVIDIA draw markers) content tests", "area": "tests", "run": ["python", "tools/tests/test_v4_nv_draw_markers.py", "-v"]},
+  {"name": "Longshot v4 patch 0041 + module (one typing fact, every key reader) content tests", "area": "tests", "run": ["python", "tools/tests/test_v4_typing_keys.py", "-v"]},
   {"name": "Game-file tests are counted (romfs_tests.py)", "area": "tests", "run": ["python", "tools/romfs_tests.py"]},
   {"name": "Squadala window mod copy (squadala_ui_mod.py) tests", "area": "tests", "run": ["python", "tools/tests/test_squadala_ui_mod.py", "-v"], "cost": 1.4},
   {"name": "Study tools tests (main reader, vtables, callers)", "area": "game_scan", "run": ["python", "tools/game_scan/tests/test_game_scan.py", "-v"], "cost": 2.4},

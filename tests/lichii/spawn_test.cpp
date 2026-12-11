@@ -3702,3 +3702,16 @@ TEST_CASE("spawn: our own form's create is never asked twice (copy-giveup-retry 
         CHECK(r.Said("the load ends its request; own form: not asked again"));
     }
 }
+
+TEST_CASE("spawn: fix-hv-spirit-415-0141, a wanted copy not asked yet (our Link not in the world) is queued, then asking") {
+    GiveUpRig r;
+    r.d.SetOurLink(0);  // a load: no create is asked
+    CHECK_FALSE(r.Frames(0, 2000));
+    CHECK(r.d.CreateState(7) == CoopSpawn::Director::Making::queued);
+    r.d.SetOurLink(0x7000000);
+    CHECK(r.Frames(2016, 2100));
+    CHECK(r.d.CreateState(7) == CoopSpawn::Director::Making::asking);
+    r.Want(false);  // no longer wanted: nothing
+    r.Frames(2116, 2200);
+    CHECK(r.d.CreateState(7) != CoopSpawn::Director::Making::queued);
+}

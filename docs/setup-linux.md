@@ -69,9 +69,11 @@ building the older game described on the rest of this page. **Your Longshot is o
   file is put back). The downloaded program is kept as long as it is whole.
 - The **puppet pack** (how you see the other players' Link) is made from your game file before the build, into your Squadala
   profile's `mods/coop-puppet` (1 to 4 minutes; with the Character Select mod about 20 minutes the first time, its voices
-  need `numpy` for python3). It is made again when the pack tool or the Character Select characters change, or with
+  need `numpy`). It is made with Longshot's builder Python (downloaded once, about 95 MB; it has the `zstandard` package
+  the pack tool needs), or with your python3 when it has `zstandard`. It is made again when the pack tool or the Character Select characters change, or with
   `bash start-squadala.sh --pack`, which makes it and builds the game with it, without starting the game. It is also
-  made again when a file in it is missing. Without python3 the other players show as their names without a Link. Each
+  made again when a file in it is missing. Without the pack the title has no **Multiplayer** row (press **−** on the title,
+  **View** on a Steam Deck, for the Multiplayer tab) and the other players show as their names without a Link. Each
   start switches it on if it is not on yet; if you switch it off in the Mods tab it stays off.
   `--game <your .nup>` names the game file. `--dlss` and `--fsr4` do nothing there yet.
 - **A new game file** (from 0.14.1): put a new `.nup` beside the one Squadala uses (or in the kit folder, or the folder
@@ -126,6 +128,7 @@ The terminal says what happened and what to do. Common ones:
 | "Missing on this PC: curl" | Install it (`sudo apt install curl`, `sudo dnf install curl`, `sudo pacman -S curl`). |
 | The download or build stopped | Start again: it goes on from where it stopped. |
 | The game looks like plain Longshot: no Multiplayer tab, no Host or Join | That game was not started by the kit. Start `start-squadala.sh` (or the **Squadala** entry in your menu or in Steam), not Longshot, its launcher or its Steam entry, and not a `squadala-builder-...` file (release pages up to 0.14.0 list them; from 0.14.1 they sit on a separate "not for players" release; the kit says so when it finds one in Downloads, Desktop, Documents or your home folder; delete it). Co-op lives only in `~/.local/share/squadala`. |
+| The title shows only New Game (or Continue) and Options: no **Multiplayer** row | The puppet pack (it adds that row) was not made. Kits up to 0.14.0 made it with your python3, which on SteamOS and most Linux systems has no `zstandard` package, so it failed. Update to 0.14.1 or newer (it uses Longshot's builder Python), or install `zstandard` (`pip install --user zstandard`, or your distro's `python3-zstandard`) and run `bash start-squadala.sh --pack` from a terminal. Until then press **−** on the title (**View** on a Steam Deck) for the Multiplayer tab. |
 | "This game had no co-op" or "Co-op did not load" | The kit checks each game's log after it closes. Send `bash start-squadala.sh --logs` with a problem report. |
 | "The co-op game's files are not from one build" | A file of the built game is not the one Longshot put there (the message names it). Nothing was changed and the game is not started. `bash start-squadala.sh --rebuild` takes the wrong files out and builds the game again (5 to 60 minutes); saves and settings stay. A game without `.longshot_installed.json` (an older Longshot) is not checked. |
 | "This kit is a test kit (data/hold-game.txt)" | Only test kits have `data/hold-game.txt`; players never need it. The kit then never builds its game for other patches or another Longshot release than the game was built from. Put `data/longshot` (PIN, LINUX.txt, patches) of the build the game came from back, or delete `data/hold-game.txt` to build it again on purpose. |

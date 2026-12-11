@@ -519,3 +519,10 @@ TEST_CASE("pvp: row 445: a downed or revived player's copy swaps its PvP mode wi
     // The spare's longest normal wait (made, kFreshParkedFrames parked, up to kFreshDressMaxFrames dressing) fits.
     CHECK(kKindSwapMaxFrames > 10u + 120u + 60u);
 }
+
+TEST_CASE("pvp: Heroes vs Villains runs PvP hits with the PvP switch off (docs/heroes-villains.md \"Hurting whom\")") {
+    CHECK_FALSE(CoopPvp::HitsOn(false, false));
+    CHECK(CoopPvp::HitsOn(true, false));
+    CHECK(CoopPvp::HitsOn(false, true));  // H&V on, switch off: a possessed form and a Hero still hurt each other
+    CHECK(CoopPvp::HitsOn(true, true));
+}

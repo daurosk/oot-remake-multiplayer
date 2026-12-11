@@ -42,7 +42,7 @@ void Frame(Core::System& system, std::uint64_t main_base, const std::optional<co
 // Down but not out (coop_dbno_game.cpp): a spectating player comes back
 // beside player `number` (`name` for the chat), as /teleport takes them
 // there. Any thread. False when teleport is off in this game.
-bool Beside(std::uint8_t number, std::string name);
+bool Beside(std::uint8_t number, std::string name, Asker asker = Asker::dbno);
 // The respawn's fallback: our scene again at its entrance nearest our Link, by a
 // place move to that start point (respawn-289: no load, nothing that can stay
 // black); the game's map change event only when the move cannot be asked.
@@ -61,8 +61,8 @@ bool MapChange(std::string scene, std::string start);
 bool WantsSoloFrame();
 // How the last Beside / ToEntrance went, once known: true moved (or the
 // scene change asked), false not (refused, no answer, not moved, no start
-// point). Nothing while not known. Taken once.
-std::optional<bool> TakeRespawnMove();
+// point). Nothing while not known, or asked by another (`asker`). Taken once.
+std::optional<bool> TakeRespawnMove(Asker asker = Asker::dbno);
 
 // cutscene-bleed (#197): a trip of ours is past its answer (travelling to its scene, settling there, or asking
 // again): no other player's event may be asked of our game now (coop_hook.cpp drops them). Any thread.

@@ -202,6 +202,19 @@ class Masking(unittest.TestCase):
                 "[hos host] coop: hearts: save check: MaxLife 64 expected 12 -> refused: no one-time list"]:
             self.assertTrue(pr.is_problem(line), line)
 
+    def test_filter14_lines(self):
+        for line, routine in [
+                ("[hos host] coop: lift probe: the manager refused our Link's request 'Obj_Bombchu': actor 0x80a1 +30 0x1c", True),
+                ("[hos host] coop: bosses: BossGoma: copy key Dm_Goma (0x4a3): 3 put back, 0 refused", True),
+                ("[hos host] coop: bosses: BossGoma: copy key Dm_Goma (0x4a3): 3 put back, 2 refused", False),
+                ("[hos host] coop: world: 0x80b2 'Obj_Rock': another game's life 0 not written: our Link moves it (fix-rock-midair-0140)", True),
+                ("[hos host] coop: save: our game's gate refused the autosave ask (its cooldown after a save, +0x15c = 40): asked again every 250 ms for 6 s", True),
+                ("[hos host] warning: coop: save: our game's gate refused the autosave the whole window", False),
+                ("[hos host] warning: coop: save: our game did not save within 6 s", False),
+                ("[hos host] warning: coop: server refused: the host restarted its server (it has a new join password now): ask the host for the new invite, then join again", True),
+                ("[hos host] warning: coop: server refused: the version differs", False),]:
+            self.assertEqual(pr.is_problem(line), not routine, line)
+
     def test_lock_line_one_largest_0141(self):
         mask = pr.Mask()
         with tempfile.TemporaryDirectory() as d:
@@ -492,6 +505,35 @@ class Kit(unittest.TestCase):
         rep = pr.new_report([log], pr.read_report_state(self.kit.report_state), self.kit.logs, "", USER, PC)
         self.assertIn("2x ", rep[2].split("coop: seen: p2 hidden")[0].splitlines()[-1] + "2x ")
         self.assertEqual(rep[1], 2)
+
+    def test_context_pair_routine_filter13(self):
+        ctx = "[hos sead::MainThread] warning: coop: the game was not started with Start Squadala (the kit's start file): the title and the chat say so"
+        pair = "[hos host] coop: puppet: P2: request 0x1a in handle slot 0x3 timed out before it gave an actor (90 game frames): watched, kept or deleted if it still lands"
+        abandon = "[hos host] coop: puppet: P2: its create timed out (300 game frames): abandoned"
+        save = "[hos host] warning: coop: save: player 2 asked for our save again within 10 s: ignored"
+        near = "[hos host] warning: coop: save: player 2 asked for our save again: could not answer"
+        self.assertFalse(pr.is_problem(ctx))
+        self.assertFalse(pr.is_problem(pair))
+        self.assertFalse(pr.is_problem(save))
+        self.assertTrue(pr.is_problem(near))
+        self.assertTrue(pr.is_problem(abandon))
+        self.assertEqual(pr.line_kind(ctx), "context")
+        self.assertEqual(pr.line_kind(pair), "pair")
+        def report(n, lines):
+            log = self.log("longshot_log.f13%s.txt" % n, str(n) * 32, lines)
+            return pr.new_report([log], pr.read_report_state(self.root / ("none%s.json" % n)), self.kit.logs, "", USER, PC)
+        self.assertIsNone(report(1, [ctx, ctx, ctx]))                 # the context alone: no report
+        self.assertIsNone(report(2, [pair, save]))                    # a pair line alone and the save ask: routine
+        rep = report(3, [ctx, ctx, near])                             # beside a problem: in the text, not counted
+        self.assertEqual(rep[1], 1)
+        self.assertIn("2x ", rep[2])
+        self.assertIn("Start Squadala", rep[2])
+        rep = report(4, [pair, abandon])                              # beside its abandon line: a problem
+        self.assertEqual(rep[1], 2)
+        self.assertIn("timed out before it gave an actor", rep[2])
+        rep = report(5, [pair, near])                                 # beside another problem: dropped
+        self.assertEqual(rep[1], 1)
+        self.assertNotIn("timed out before it gave an actor", rep[2])
 
     def test_older_sessions_not_read_filter10(self):
         old = self.log("longshot_log.8.txt", "8" * 32, ["[hos host] coop: net: CRASH: exception 0xc0000005 at longshot.exe+0xf9f3dae"])

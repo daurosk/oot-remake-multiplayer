@@ -73,6 +73,7 @@ struct Shared {
     std::deque<proto::PossessState> in;                            // POSSESS_STATEs for the caller
     std::deque<std::variant<proto::PossessAsk, proto::PossessState>> out;  // for the frame to send
     hp::LastHit last_hit;
+    std::vector<std::string> lines;  // -> our chat
 };
 
 Shared& TheShared() {
@@ -154,21 +155,29 @@ private:
         case hp::Act::take:
             go_ = true;  // (Idle hides it)
             break;
-        case hp::Act::refused:
-            Say("take of " + (asked_ ? asked_->name : std::string("?")) + " refused (reason " +
-                std::to_string(static_cast<int>(m.reason)) + ")");
+        case hp::Act::refused: {
+            const std::string name = asked_ ? asked_->name : std::string("?");
+            Say("take of " + name + " refused (reason " + std::to_string(static_cast<int>(m.reason)) + ": " +
+                hp::ReasonText(m.reason) + ")");
+            {
+                Shared& s = TheShared();
+                std::lock_guard lock(s.mutex);
+                if (s.lines.size() < 8) s.lines.push_back(hp::RefusedLine(name, m.reason, m.cooldown_tenths));
+            }
             asked_.reset();
             state_ = State::idle;
             quiet_until_ms_ = now + std::max<std::uint64_t>(kAfterMs, m.cooldown_tenths * 100ull);
             touch_.Reset();
             break;
+        }
         case hp::Act::end:
             if (release_sent_) {  // our own end, confirmed
                 release_sent_ = false;
                 taken_.reset();
                 break;
             }
-            Say("the server ended our possession (reason " + std::to_string(static_cast<int>(m.reason)) + ")");
+            Say("the server ended our possession (reason " + std::to_string(static_cast<int>(m.reason)) + ": " +
+                hp::ReasonText(m.reason) + ")");
             taken_->server_ended = true;
             CoopEnemyFormsGame::EndForm();
             break;
@@ -359,7 +368,7 @@ private:
         Taken& t = *taken_;
         const bool started = CoopEnemyFormsGame::OurFormStarted();
         if (started) t.form_seen = true;
-        if (link) t.form_at = *link;  // (our Link is carried on the form's place while it is on)
+        t.form_at = hp::FormPlace(t.form_at, link, t.form_seen);
         if (started && CoopEnemyFormsGame::OurFormDied() && !t.died) {
             t.died = true;
             Say("form died: " + t.name + " is killed where the form stood");
@@ -382,6 +391,7 @@ private:
         }
         if (!t.form_seen && now - t.since_ms > kFormWaitMs) {
             Say("the Villain form did not start in 5 s: " + t.name + " is put back");
+            CoopEnemyFormsGame::EndForm();  // (its start ask taken back: no late form after the put-back)
         } else if (started || !t.form_seen) {
             return std::nullopt;
         } else {
@@ -539,6 +549,14 @@ void Frame(coop::host::Session* session) {
             return std::visit([&client](const auto& v) { return client.send(v); }, m);
         });
     }
+}
+
+std::vector<std::string> TakeLines() {
+    std::vector<std::string> out;
+    Shared& s = TheShared();
+    std::lock_guard lock(s.mutex);
+    out.swap(s.lines);
+    return out;
 }
 
 void NoteFormHit(std::uint8_t player) noexcept {

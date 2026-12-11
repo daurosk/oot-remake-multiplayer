@@ -1927,6 +1927,34 @@ TEST_CASE("dbno P4 ring: let go or another target shows the downed value, a new 
     CHECK(ring.Frame(t += kFrame, 3, true, 0, 0.0f, 4) == doctest::Approx(0.0f));        // no hold time: told only
 }
 
+TEST_CASE("dbno: a Villain teammate is never up: no last stand, nobody to watch or come up beside") {
+    // Lane 2, 2026-12-11: a Hero downed next to a Villain's spirit respawned beside it.
+    {
+        Game g;
+        g.rules.bleed_s = 10;
+        Teammate v = Mate(2);
+        v.villain = true;
+        g.team = {v};
+        CHECK(g.Step().guard == Guard::off);  // alone with a Villain: the game's own rules
+        g.Down();
+        const Output o = g.Run(CoopDbno::kWipeGraceUs + kFrame);
+        CHECK(o.state == State::out);  // the Game Over, as with nobody else
+        CHECK(g.Saw(Event::wiped));
+        CHECK(g.beside_asks == 0);
+    }
+    {
+        Game g;
+        g.rules.bleed_s = 10;
+        Teammate v = Mate(2, {1, 0, 0});
+        v.villain = true;
+        g.team = {v, Mate(3, {20, 0, 0})};
+        g.Down();
+        const Output o = g.Run(10 * kS + kFrame);
+        CHECK(o.state == State::spectating);
+        CHECK(o.watching == 3);  // the Hero, not the nearer Villain
+    }
+}
+
 TEST_CASE("dbno: a downed player turned Villain gets up") {
     Game g;
     g.Down();
@@ -1935,4 +1963,71 @@ TEST_CASE("dbno: a downed player turned Villain gets up") {
     CHECK(o.state == State::up);
     CHECK(g.life == 12);
     CHECK(g.sent.back() == proto::DbnoStatus{});
+}
+
+// Issue 423: Heroes vs Villains. A Villain (a spirit, a possessed enemy) never counts as up for down but not out.
+Teammate VillainMate(std::uint8_t number, const Vec3& at = {1, 0, 0}, std::string scene = "spot00") {
+    Teammate t = Mate(number, at, State::up, std::move(scene));
+    t.villain = true;
+    return t;
+}
+
+TEST_CASE("dbno hv: a Villain up is not up (issue 423)") {
+    CHECK(CoopDbno::Standing(Mate(2)));
+    CHECK_FALSE(CoopDbno::Standing(VillainMate(2)));
+    CHECK_FALSE(CoopDbno::Standing(Mate(2, {1, 0, 0}, State::downed)));
+}
+
+TEST_CASE("dbno hv: with only a Villain up a Hero gets the lone player's Game Over, never beside the spirit (issue 423)") {
+    Game g;
+    g.team = {VillainMate(2, {5, 0, 0})};
+    CHECK(g.Step().guard == Guard::off);  // nobody up: the game's own rules, as alone
+    // A downed Hero (the Villain went up meanwhile): nobody to wait for, the wipe, never spectating the Villain.
+    Game d;
+    d.rules.bleed_s = 10;
+    d.team = {Mate(2, {5, 0, 0})};
+    d.Down();
+    REQUIRE(d.machine.Now() == State::downed);
+    d.team = {VillainMate(2, {5, 0, 0})};
+    const Output o = d.Run(CoopDbno::kWipeGraceUs + kFrame);
+    CHECK(o.state == State::out);
+    CHECK(d.Saw(Event::wiped));
+    CHECK_FALSE(d.Saw(Event::bled_out));
+    CHECK(o.watching == 0);
+    CHECK(d.beside_asks == 0);
+    CHECK_FALSE(o.can_give_up);
+}
+
+TEST_CASE("dbno hv: a Villain spirit beside a Hero changes nothing: watch and come up beside the Hero (issue 423)") {
+    Game g;
+    g.team = {VillainMate(2, {3, 0, 0}), Mate(3, {30, 0, 0})};
+    Spectate(g);  // bled out with Hero 3 up
+    CHECK(g.Step().watching == 3);
+    std::uint8_t beside = 0;
+    for (int i = 0; i < 60 * 30 && beside == 0; ++i) {
+        beside = g.Step().move_beside;
+    }
+    CHECK(beside == 3);
+    const Output up = g.Step();
+    CHECK(up.state == State::up);
+    CHECK(up.by == 3);
+}
+
+TEST_CASE("dbno hv: a Villain nearby keeps nobody downed: a Hero far away means the entrance at once (issue 423)") {
+    Game g;
+    g.team = {VillainMate(2, {1, 0, 0}), Mate(3, {900, 0, 0}, State::up, "spot01")};
+    g.Step();
+    g.Down();
+    CHECK(g.Saw(Event::alone));
+    CHECK(g.entrance_asks == 1);
+    CHECK(g.beside_asks == 0);
+}
+
+TEST_CASE("dbno hv: a Villain holding the revive button revives nobody, a Hero beside does (issue 423)") {
+    Game g;
+    g.team = {VillainMate(2, {1, 0, 0}), Mate(3, {1, 0, 0})};
+    g.Down();
+    CHECK(g.RunHeld(kS, 2).reviver == 0);
+    CHECK(g.machine.Now() == State::downed);
+    CHECK(g.RunHeld(kS, 3).reviver == 3);
 }

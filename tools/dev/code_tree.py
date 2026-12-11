@@ -29,6 +29,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -302,6 +303,25 @@ def kill_tree(p):
         pass
 
 
+def bash_exe():
+    """The bash a bash step runs in. On Windows a bare "bash" is found by CreateProcess in System32 before PATH: there it
+    is WSL's bash.exe (on GitHub's windows-latest too, with no distro: every step exits 1, fix-code-tree-bash-0141).
+    Git for Windows' bash, beside git.exe, first; then a bash on PATH that is not WSL's; else the bare name."""
+    if os.name != "nt":
+        return "bash"
+    git = shutil.which("git")
+    if git:
+        root = os.path.dirname(os.path.dirname(git))  # ...\Git\cmd\git.exe or ...\Git\bin\git.exe
+        for rel in (("bin", "bash.exe"), ("usr", "bin", "bash.exe")):
+            p = os.path.join(root, *rel)
+            if os.path.isfile(p):
+                return p
+    found = shutil.which("bash")
+    if found and not re.search(r"\\(system32|windowsapps)\\", found, re.I):
+        return found
+    return "bash"
+
+
 def run_step(step, repo, python, timeout):
     t0 = time.time()
     env = dict(os.environ)
@@ -312,7 +332,7 @@ def run_step(step, repo, python, timeout):
     if step["shell"] == "powershell":
         argv = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", cmd]
     else:
-        argv = ["bash", "-ec", cmd]
+        argv = [bash_exe(), "-ec", cmd]
     # Output to a file, not a pipe: a process the step leaves behind (a fake game, a server) keeps a pipe open, and
     # subprocess.run waits for that pipe forever, after a timeout too on Windows (it reads it again after killing the
     # shell alone). A timeout kills the step's whole process tree. (rc-kit-0141-2: the release gate's kit step hung)

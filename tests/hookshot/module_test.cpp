@@ -46,6 +46,7 @@
 #include "hos_coop_boss_tiles.h"
 #include "hos_coop_boss_shield.h"
 #include "coop_boss_shield.h"
+#include "coop_native_guard.h"
 #include "hos_coop_pose_world.h"
 #include "hos_coop_boss_shooter.h"
 #include "hos_coop_crawl.h"
@@ -3423,7 +3424,7 @@ TEST_CASE("hookshot: patch-v4 0028 (design-longshot4-install A3 4+5): coop.ini p
     CHECK(i18n.find("CoopGameSetting::LineWith(line, \"menu_language\")") != std::string::npos);
 }
 
-TEST_CASE("hookshot: Twinrova's Mirror Shield query (patch 0083, patches-v4 0037) is wrap 13, a copy answers its player's state") {
+TEST_CASE("hookshot: Twinrova's Mirror Shield query (patch 0083, patches-v4 0037) is wrap 13, it answers the fight's shield") {
     const std::string patch = ReadFile(kRepo / "hookshot" / "patches" / "0083-coop-boss-shield-wrap.patch");
     CHECK(NewFile(patch, "host/hos_coop_boss_shield.h") == ReadFile(kRepo / "hookshot" / "src" / "hos_coop_boss_shield.h"));
     // Free in the one wrap space: 12 is 0082's, 13-15 were unused (16-23 the pads').
@@ -3437,19 +3438,16 @@ TEST_CASE("hookshot: Twinrova's Mirror Shield query (patch 0083, patches-v4 0037
     CHECK(v4.find("+coop.wrap.bossShield\tcore") != std::string::npos);
     const std::string module = ReadFile(kRepo / "hookshot" / "src" / "coop_hookshot.cpp");
     CHECK(module.find("if (id == HOS_COOP_WRAP_BOSS_SHIELD) {") != std::string::npos);
-    CHECK(module.find("CoopBossShield::Answer(CoopBossShield::TheTable(), copy, game)") != std::string::npos);
+    CHECK(module.find("CoopBossShield::TheFight().Answer(cands.data(), n, who, game)") != std::string::npos);
     const std::string puppets = ReadFile(kRepo / "lichii" / "hook" / "coop_puppet.cpp");
     CHECK(puppets.find("CoopBossShield::TheTable().Set(sample->player_number, sample->shield_state);") != std::string::npos);
 
     CoopBossShield::Table t;
-    CHECK(CoopBossShield::Answer(t, 0, 7) == 7u);  // our Link or an enemy: the game's own
-    CHECK(CoopBossShield::Answer(t, 2, 7) == 7u);  // P2 sent nothing (an older build): the game's own
+    CHECK_FALSE(t.Get(2).has_value());  // P2 sent nothing (an older build): no candidate
     t.Set(2, 3u);
-    CHECK(CoopBossShield::Answer(t, 2, 0) == 3u);  // P2's copy: P2's shield
-    CHECK(CoopBossShield::Answer(t, 3, 0) == 0u);
-    CHECK(CoopBossShield::Answer(t, 0, 1) == 1u);
+    CHECK(t.Get(2) == 3u);
     t.Set(2, std::nullopt);  // a sample without it forgets
-    CHECK(CoopBossShield::Answer(t, 2, 5) == 5u);
+    CHECK_FALSE(t.Get(2).has_value());
     t.Set(0, 9u);   // no such player
     t.Set(17, 9u);
     CHECK_FALSE(t.Get(0).has_value());
@@ -3457,4 +3455,82 @@ TEST_CASE("hookshot: Twinrova's Mirror Shield query (patch 0083, patches-v4 0037
     t.Set(16, 1u);
     t.Clear();
     CHECK_FALSE(t.Get(16).has_value());
+}
+
+TEST_CASE("Twinrova's Mirror Shield query follows one player's whole shield cycle (fix-twinrova-phase1-stuck-0141)") {
+    using CoopBossShield::Candidate;
+    using CoopBossShield::kOurs;
+    CoopBossShield::Fight f;
+    // Not a player (an enemy, a failed read): the game's own answer, whatever the players do.
+    Candidate active[] = {{kOurs, 0}, {2, 3}};
+    CHECK(f.Answer(active, 2, 0, 7) == 7u);
+    CHECK(f.Held() == 0);
+
+    // Solo in co-op (only our Link): the game's own answer for our Link, as before.
+    Candidate solo[] = {{kOurs, 5}};
+    CHECK(f.Answer(solo, 1, kOurs, 5) == 5u);
+    CHECK(f.Held() == kOurs);
+    solo[0].state = 0;
+    CHECK(f.Answer(solo, 1, kOurs, 0) == 0u);
+    CHECK(f.Held() == 0);
+
+    // fix-twinrova-0140's case: the target is P2's copy (the copy's own shield 0), P2 charged: P2's state.
+    Candidate copy_target[] = {{kOurs, 0}, {2, 3}};
+    CHECK(f.Answer(copy_target, 2, 2, 0) == 3u);
+    f.Clear();
+
+    // Dyson's case (12-08, log 20261209-060645): the owner's manager targets the owner's own Link, which never
+    // charged; P2 (the other player) charges and fires. Before, every answer was the owner's 0: one hit, then the
+    // sisters circled forever. Now the query sees P2's whole cycle, then the neutral 0 again.
+    Candidate owner_and_p2[] = {{kOurs, 0}, {2, 0}};
+    CHECK(f.Answer(owner_and_p2, 2, kOurs, 0) == 0u);
+    for (std::uint32_t s : {1u, 2u, 3u}) {
+        owner_and_p2[1].state = s;
+        CHECK(f.Answer(owner_and_p2, 2, kOurs, 0) == s);
+        CHECK(f.Held() == 2);
+    }
+    owner_and_p2[1].state = 0;
+    CHECK(f.Answer(owner_and_p2, 2, kOurs, 0) == 0u);
+    CHECK(f.Held() == 0);
+
+    // One cycle at a time: P2 began first; our Link's charge waits until P2's cycle is over (no jump between two
+    // players' states in the middle of one).
+    Candidate both[] = {{kOurs, 0}, {2, 1}};
+    CHECK(f.Answer(both, 2, kOurs, 0) == 1u);
+    both[0].state = 4;
+    CHECK(f.Answer(both, 2, kOurs, 4) == 1u);
+    both[1].state = 2;
+    CHECK(f.Answer(both, 2, kOurs, 4) == 2u);
+    both[1].state = 0;
+    CHECK(f.Answer(both, 2, kOurs, 4) == 4u);  // P2 done: our Link's cycle
+    CHECK(f.Held() == kOurs);
+    both[0].state = 0;
+    CHECK(f.Answer(both, 2, kOurs, 0) == 0u);
+
+    // Two start in the same frame: the target's own first, else the first listed.
+    Candidate two[] = {{kOurs, 6}, {3, 2}};
+    CHECK(f.Answer(two, 2, 3, 0) == 2u);
+    CHECK(f.Held() == 3);
+    f.Clear();
+    CHECK(f.Answer(two, 2, 0x11, 0) == 6u);  // a target with no candidate (a seat not listed): the first active
+    f.Clear();
+
+    // The held player leaves mid-cycle (gone from the candidates): the next active one, else the neutral 0.
+    Candidate p2_only[] = {{kOurs, 0}, {2, 3}};
+    CHECK(f.Answer(p2_only, 2, kOurs, 0) == 3u);
+    Candidate p2_gone[] = {{kOurs, 0}};
+    CHECK(f.Answer(p2_gone, 1, kOurs, 0) == 0u);
+    CHECK(f.Held() == 0);
+
+    // An older player (no carried state, so no candidate) asked about: the copy's own answer, as before.
+    Candidate older[] = {{kOurs, 0}};
+    CHECK(f.Answer(older, 1, 4, 9) == 9u);
+
+    // Local co-op: the manager targets seat 17, seat 18's Link charged: seat 18's state.
+    const auto s17 = static_cast<std::uint8_t>(CoopNativeGuard::kSeatFirst);
+    const auto s18 = static_cast<std::uint8_t>(CoopNativeGuard::kSeatFirst + 1);
+    Candidate seats[] = {{kOurs, 0}, {s17, 0}, {s18, 4}};
+    CHECK(f.Answer(seats, 3, s17, 0) == 4u);
+    CHECK(f.Held() == s18);
+    CHECK(CoopBossShield::kMaxCandidates >= 1 + CoopNativeGuard::kSlots + CoopNativeGuard::kSeatSlots);
 }

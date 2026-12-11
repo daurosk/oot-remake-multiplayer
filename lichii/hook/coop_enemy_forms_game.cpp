@@ -2097,6 +2097,12 @@ void EndForm() noexcept {
     if (s.on.load(std::memory_order_acquire)) {
         s.end_asked.store(true, std::memory_order_release);
         s.toggle.store(true, std::memory_order_release);
+    } else if (s.skip_gate.load(std::memory_order_acquire)) {
+        // fix-pr-430-on-top: a possession's ask (StartFor) that never became a form (refused, or ended first) is
+        // taken back. Left set, it kept the frame running with Enemy forms off (ef::FormRuns) and made the player's
+        // next own form a Villain form at the old take place with no kill gate.
+        s.toggle.store(false, std::memory_order_release);
+        EndPossession(s);
     }
 }
 
@@ -2356,9 +2362,11 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, boo
                               "the game's");
         }
     }
+    // fix-hv-forms: a Heroes vs Villains possession (StartFor) runs with the switch off (ef::FormRuns).
+    const bool runs = ef::FormRuns(wanted, s.skip_gate.load(std::memory_order_acquire));
     // Off: nothing runs, unless our form is still on or being cleared (turned off mid-form: the Session below leaves
     // with Leave::switch_off, the next frames delete it and give the pad back).
-    if (!wanted && !f.session.On() && !f.switching && !f.drawing && !s.on.load(std::memory_order_acquire)) {
+    if (!runs && !f.session.On() && !f.switching && !f.drawing && !s.on.load(std::memory_order_acquire)) {
         return;
     }
     s.main_base.store(main_base, std::memory_order_release);
@@ -2459,7 +2467,7 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, boo
         f.toggle_until_ms = 0;
         in.toggle = true;  // (still unknown: the Session refuses it, with its line)
     }
-    in.start.switch_on = main_base != 0 && wanted;  // (off with a form on: Leave::switch_off, back to Link)
+    in.start.switch_on = main_base != 0 && runs;  // (off with a form on: Leave::switch_off, back to Link)
     // The chosen kind (row 0, the Stalchild, until ChooseKind picks another); kept for the form while it is on.
     const std::size_t chosen = std::min(s.chosen.load(std::memory_order_acquire), ef::kKinds.size() - 1);
     const std::size_t kind_at = f.session.On() ? s.form_kind.load(std::memory_order_acquire) : chosen;

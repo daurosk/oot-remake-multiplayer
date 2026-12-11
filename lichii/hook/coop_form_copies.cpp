@@ -354,6 +354,11 @@ std::vector<Copies::Want> Copies::Plan(const std::optional<std::string>& scene, 
                                        const std::set<std::uint8_t>& pvp) {
     std::vector<Want> out;
     for (auto& [number, p] : players_) {
+        if (p.given_up != 0 && scene && *scene != p.given_up_scene) {
+            // fix-hv-spirit-415-0141: we went elsewhere (a load, an area change, a late join's first scene) since the
+            // give-up: their copy is tried again, as their own scene change does (Form).
+            p.given_up = 0;
+        }
         std::optional<std::string> actor;
         if (p.form && p.form->on && scene && p.form->scene == *scene && now_ms - p.heard_ms < kStaleMs &&
             p.given_up != p.form->epoch) {
@@ -375,6 +380,7 @@ std::vector<Copies::Want> Copies::Plan(const std::optional<std::string>& scene, 
         Want w{number, p.form->epoch, *actor, IsFoeActor(*actor)};
         if (!p.live && now_ms - p.wanted_ms >= kMakeMs) {
             p.given_up = p.form->epoch;
+            p.given_up_scene = *scene;
             p.wanted = false;
             if (gave_up != nullptr) {
                 gave_up->push_back(w);

@@ -3648,7 +3648,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
             if (own.life && *own.life > 0) {
                 Lower(own, 0, now_us, writes, 0);
                 if (quiet_kills_.size() < 64) {
-                    quiet_kills_.push_back(own.position);  // NEXT2-72: its drop was rolled at the copy's death
+                    quiet_kills_.push_back({s->address, own.position});  // NEXT2-72: its drop was rolled at the copy's death
                 }
             } else {
                 own.dead_now = true;
@@ -4970,7 +4970,7 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
                     } else if (o->life && *o->life > 0) {
                         Lower(*o, 0, now_us, writes, remove->player_number);
                         if (had == owners_.end() && quiet_kills_.size() < 64) {
-                            quiet_kills_.push_back(o->position);  // NEXT2-72: no second drop
+                            quiet_kills_.push_back({o->address, o->position});  // NEXT2-72: no second drop
                         }
                     } else if (had == owners_.end() && !o->life) {
                         o->dead_now = true;

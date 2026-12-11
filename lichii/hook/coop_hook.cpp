@@ -2419,6 +2419,9 @@ public:
         for (auto& line : CoopHvSideGame::TakeLines()) {
             chat_.Add(std::move(line), true);
         }
+        for (auto& line : CoopHvGame::TakeLines()) {
+            chat_.Add(std::move(line), true);
+        }
         CoopHvGame::Frame(report.connected ? session_.get() : nullptr);  // POSSESS_ASK / POSSESS_STATE out
         CoopFrameTop::Here("pvp");  // fix-283: the part that just ran (coop_frame_top.h)
         // Native puppets phase 3, lifting another player (docs/native-puppets.md): on unless

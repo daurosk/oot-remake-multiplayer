@@ -41,6 +41,8 @@ void NoteEnemies(std::uint64_t main, std::vector<Seen> enemies, const std::array
 void OnEvent(const coop::net::Event& event, coop::net::Client& client);
 // Present thread, each frame: our POSSESS_ASK and POSSESS_STATE sent (`session` null: not connected).
 void Frame(coop::host::Session* session);
+// Any thread: the chat lines for our player since the last call (a refused take and why).
+std::vector<std::string> TakeLines();
 // Any thread: player `player` struck our form (the killer if it dies within 5 s).
 void NoteFormHit(std::uint8_t player) noexcept;
 

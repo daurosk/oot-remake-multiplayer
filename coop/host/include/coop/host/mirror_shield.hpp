@@ -70,14 +70,12 @@ std::optional<std::uint64_t> target_of(const Read& read, std::uint64_t x0) {
   return link_actor(read, link);
 }
 
-// The actor's Mirror Shield state as main+0x3062350 returns it: 0 with no actor, no EquipmentUser or no shield;
-// nothing when a read failed.
+// fix-twinrova-phase1-stuck-0141: state_of from the actor's component table [actor + 0x270] (what the native guard
+// lists for a local co-op seat's Link). 0 with no EquipmentUser or no shield; nothing when a read failed.
 template <typename Read>
-std::optional<std::uint32_t> state_of(const Read& read, std::uint64_t actor) {
-  if (actor == 0) return std::uint32_t{0};
-  std::uint64_t parts = 0, equipment = 0;
-  if (!read_u64(read, actor + kActorParts, parts)) return std::nullopt;
+std::optional<std::uint32_t> state_of_parts(const Read& read, std::uint64_t parts) {
   if (parts == 0) return std::uint32_t{0};
+  std::uint64_t equipment = 0;
   if (!read_u64(read, parts + kPartsEquipmentUser, equipment)) return std::nullopt;
   if (equipment == 0) return std::uint32_t{0};
   const auto shield = link_actor(read, equipment + kEquipSlots + kSlotStride * kShieldSlot);
@@ -91,6 +89,16 @@ std::optional<std::uint32_t> state_of(const Read& read, std::uint64_t actor) {
   std::uint32_t state = 0;
   if (!read(component + kShieldState, &state, sizeof state)) return std::nullopt;
   return state;
+}
+
+// The actor's Mirror Shield state as main+0x3062350 returns it: 0 with no actor, no EquipmentUser or no shield;
+// nothing when a read failed.
+template <typename Read>
+std::optional<std::uint32_t> state_of(const Read& read, std::uint64_t actor) {
+  if (actor == 0) return std::uint32_t{0};
+  std::uint64_t parts = 0;
+  if (!read_u64(read, actor + kActorParts, parts)) return std::nullopt;
+  return state_of_parts(read, parts);
 }
 
 }  // namespace coop::host::mirror_shield

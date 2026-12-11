@@ -5728,7 +5728,8 @@ TEST_CASE("objects: a kill from before we came dies through our game, deleted on
     // NEXT2-72: its drop was rolled in the killer's game long ago; the drop share drops the one ours rolls here.
     const auto quiet = sync.TakeQuietKills();
     REQUIRE(quiet.size() == 1);
-    CHECK(quiet[0][0] == doctest::Approx(0.0f));
+    CHECK(quiet[0].address == 0x100);  // the enemy's own actor: only its end's roll is taken
+    CHECK(quiet[0].at[0] == doctest::Approx(0.0f));
     CHECK(sync.TakeQuietKills().empty());
     // Still standing after the grace: deleted.
     Tick(sync, 3100 * kMs, {Enemy(0x100, 0x11, 0)}, 2);

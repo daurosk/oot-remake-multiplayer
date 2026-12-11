@@ -449,6 +449,7 @@ private:
         std::optional<float> anim_last_frame;     // its AS frame last read
         std::uint64_t gap_sets = 0;               // sets measured since the last gap line
         float gap_sum_m = 0, gap_max_m = 0;
+        std::uint64_t proof_ms = 0;               // fix-hv-spirit-415-0141: a spirit fairy's last proof line
     };
 
     void Answer(CoopPuppet::Guest& guest, std::uint64_t result) {
@@ -586,6 +587,28 @@ private:
             }
             st.actor = actor;
             st.bsa = bsa;
+            if (actor != 0 && !t.bsa) {
+                // fix-hv-spirit-415-0141 (issue 415: the Heroes saw nothing at the spirit's place, its copy made): every
+                // 5 s a spirit's fairy says where the game has it, its player's place and whether the game draws it
+                // (the actor's two visible bits at +0x4AC, as CoopFairy's proof line and Director::kNativeHideBits).
+                const std::uint64_t now = SteadyMs();
+                if (st.proof_ms == 0 || now - st.proof_ms >= 5000) {
+                    st.proof_ms = now;
+                    constexpr std::uint32_t kVisibleBits = 0x800000u | 0x10000u;
+                    std::uint32_t flags = 0;
+                    const bool flags_ok = guest.Read(actor + 0x4AC, &flags, sizeof flags);
+                    char text[200];
+                    std::snprintf(text, sizeof text,
+                                  "spirit fairy P%u at (%.2f, %.2f, %.2f), their place (%.2f, %.2f, %.2f), drawn %s "
+                                  "(visible bits %#x)",
+                                  unsigned(t.player), st.at[0], st.at[1], st.at[2], t.at[0], t.at[1], t.at[2],
+                                  !flags_ok ? "unread" : (flags & kVisibleBits) == kVisibleBits ? "yes" : "no",
+                                  flags & kVisibleBits);
+                    Say(text);
+                }
+            } else if (actor == 0) {
+                st.proof_ms = 0;
+            }
             if (actor != 0 && !st.rows_want && !st.said_no_rotation) {
                 st.said_no_rotation = true;
                 Say("form copy: player " + std::to_string(t.player) + " has no rotation in the sample: place only");
@@ -1283,8 +1306,8 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, coo
         // its kMakeMs waits: the Link copy stays shown until the form copy is live; given up only with the director.
         using M = CoopSpawn::Director::Making;
         if (const M m = CoopSpawn::TheDirector().CreateState(key);
-            m == M::asking || m == M::loading || m == M::retrying) {
-            s.copies.Delay(w.player, now_ms);
+            m == M::asking || m == M::loading || m == M::retrying || m == M::queued) {
+            s.copies.Delay(w.player, now_ms);  // (fix-hv-spirit-415-0141: queued too, not asked of the game yet)
         }
     }
     s.targets = std::move(targets);

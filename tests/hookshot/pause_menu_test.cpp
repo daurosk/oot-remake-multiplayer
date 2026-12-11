@@ -3564,6 +3564,98 @@ TEST_CASE("pause tab: G2: the first page's rows and first row per state, Your ga
     CHECK(Selected(t) == "Paste code and join");
 }
 
+TEST_CASE("pause tab: fix-host-migration-page-0141: the page role follows the server's host now (RoleOf)") {
+    struct Case {
+        State state;
+        bool hosting, host_now, launcher;
+        Role role;
+    };
+    const std::vector<Case> cases{
+        {State::kOff, false, false, false, Role::kNone},       {State::kFailed, true, false, false, Role::kNone},
+        {State::kOff, false, true, false, Role::kNone},        // (left: a stale host flag is no host)
+        {State::kOff, false, false, true, Role::kGuest},       // (launcher co-op not in yet: as before, in a session)
+        {State::kStarting, true, false, false, Role::kHost},   {State::kHosting, true, false, false, Role::kHost},
+        {State::kHosting, true, true, false, Role::kHost},     // (its own server hosts it: the own-server page)
+        {State::kJoining, false, false, false, Role::kGuest},  {State::kWaitHost, false, false, false, Role::kGuest},
+        {State::kJoined, false, false, false, Role::kGuest},   {State::kJoined, false, true, false, Role::kHostNow},
+        {State::kJoining, false, true, false, Role::kGuest},   // (a reconnect: never the host page for a moment)
+        {State::kWaitHost, false, true, false, Role::kGuest},  {State::kJoined, false, true, true, Role::kHostNow},
+        {State::kJoined, false, false, true, Role::kGuest},
+    };
+    for (const Case& c : cases) {
+        Session s;
+        s.state = c.state;
+        s.hosting = c.hosting;
+        s.host_now = c.host_now;
+        s.by_launcher = c.launcher;
+        INFO(static_cast<int>(c.state), " hosting ", c.hosting, " host_now ", c.host_now, " launcher ", c.launcher);
+        CHECK(RoleOf(s) == c.role);
+    }
+}
+
+TEST_CASE("pause tab: fix-host-migration-page-0141: a migrated host sees a host's rows, without its own server's") {
+    Session moved = Joined();
+    moved.host_now = true;
+    moved.players = 3;
+    moved.rules = true;
+    Menu m;
+    m.Show(CoopTitleMenu::Options{});
+    m.SetSession(moved);
+    // (no Invite a friend: the code was the first host's server's)
+    CHECK(Names(m) == std::vector<std::string>{"Your game", "Local co-op", "Customize Link", "Settings"});
+    CHECK(m.view().rows[0].value == "Hosting");
+    CHECK(m.view().gold == "Hosting: 3 players");
+    m.Press(Input::kDecide);
+    REQUIRE(m.page() == Page::kYourGame);
+    CHECK(Names(m) ==
+          std::vector<std::string>{"You host this game now: its server runs elsewhere.", "Players", "Game rules", "Auto-rejoin", "Leave the game"});
+    CHECK(m.view().rows[1].value == "3");   // (the server's count; no "of N": the player cap is the first host's)
+    CHECK(Selected(m) == "Players");
+    SelectRow(m, "Leave the game");
+    m.Press(Input::kDecide);
+    REQUIRE(m.page() == Page::kQuestion);
+    CHECK(m.view().rows[0].name == "Leave the game?");   // (not Stop hosting: leaving hands hosting on, the game goes on)
+    CHECK(m.view().rows[1].name == "The game goes on without you: the player in it longest hosts it.");
+    // A join asked of it (the server's JoinKnock goes to the host now): the Let in row first
+    moved.asking = {"Saria"};
+    Menu a;
+    a.Show(CoopTitleMenu::Options{});
+    a.SetSession(moved);
+    a.Open(Page::kYourGame);
+    CHECK(Selected(a) == "Saria asks to join");
+    // The rules in force are its to change (the server's hosts_rules), as the first host's; a guest's are values to read
+    const auto pvp_kind = [](const Session& s) {
+        Menu r;
+        r.Show(CoopTitleMenu::Options{});
+        r.SetSession(s);
+        r.Open(Page::kRules);
+        const int i = Index(r, "PvP");
+        REQUIRE(i >= 0);
+        return r.view().rows[static_cast<std::size_t>(i)].kind;
+    };
+    Session first = Hosting(3);
+    first.rules = true;
+    Session guest = Joined();
+    guest.rules = true;
+    CHECK(pvp_kind(moved) == pvp_kind(first));
+    CHECK(pvp_kind(moved) != pvp_kind(guest));
+}
+
+TEST_CASE("pause tab: fix-host-migration-page-0141: the other players keep the guest page, a reconnect never flashes the host's") {
+    Menu m;
+    m.Show(CoopTitleMenu::Options{});
+    m.SetSession(Joined());
+    m.Open(Page::kYourGame);
+    CHECK(Names(m) ==
+          std::vector<std::string>{"In your friend's game", "Resync from host", "Auto-rejoin", "Game rules", "Leave the game"});
+    Session again;
+    again.state = State::kJoining;   // (the host number is 0 or stale while it reconnects)
+    again.host_now = true;
+    m.SetSession(again);
+    CHECK(Names(m) == std::vector<std::string>{"Connecting...", "Leave the game"});
+    CHECK(m.view().gold == "Joining...");
+}
+
 TEST_CASE("pause tab: G2: B goes back one step from every page, to the first page, then closes") {
     for (const bool in_game : {false, true}) {
         for (const Page p : Reachable(in_game)) {
@@ -4040,7 +4132,10 @@ TEST_CASE("pause tab: P2: every page fits 7 rows, opens on its first row to pres
     guest.rules = true;
     Session host = Hosting(3);
     host.rules = true;
-    const std::vector<std::pair<const char*, Session>> states{{"solo", Session{}}, {"host", host}, {"guest", guest}};
+    std::vector<std::pair<const char*, Session>> states;
+    states.emplace_back("solo", Session());
+    states.emplace_back("host", host);
+    states.emplace_back("guest", guest);
     for (const auto& [what, s] : states) {
         for (const Page p : Reachable(s.state != Session{}.state)) {
             INFO(what, " ", PageWord(p));

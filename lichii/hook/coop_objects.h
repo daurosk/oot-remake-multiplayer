@@ -268,7 +268,12 @@ void QueueTestVerb(const std::string& name, std::int32_t verb);
 std::vector<std::uint64_t> OwnedActors();
 
 // Any thread (NEXT2-72): where our game killed its own fresh copy of an enemy killed before we came, since the
-// last call (Sync::TakeQuietKills), as x, y, z. coop_drops deletes the drop our game rolls there (Sync::Quiet).
-std::vector<std::array<float, 3>> TakeQuietKills();
+// last call (Sync::TakeQuietKills): the enemy's actor and where it was. coop_drops deletes the drop our game rolls
+// at that actor's own end (Sync::Quiet), and only that one.
+struct QuietKill {
+    std::uint64_t actor = 0;
+    std::array<float, 3> at{};
+};
+std::vector<QuietKill> TakeQuietKills();
 
 } // namespace CoopObjects

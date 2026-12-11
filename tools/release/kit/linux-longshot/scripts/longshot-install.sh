@@ -424,12 +424,51 @@ for f in sys.argv[1:]:
 # stays off.
 # Run before the build, which reads the pack. Never stops the start (a pack that cannot be made is said).
 # Not here yet (Windows has them): the make beside the build, kept packs for other Character Select sets (data/pack-variants).
-squadala_pack_python() {   # the first python that runs (Windows has a python3 stub that only opens the Store)
+squadala_any_python() {   # the first python that runs (Windows has a python3 stub that only opens the Store)
     local x
     for x in python3 python; do
         command -v "$x" >/dev/null 2>&1 && "$x" -c '' >/dev/null 2>&1 </dev/null && { command -v "$x"; return 0; }
     done
     return 1
+}
+# squadala_pack_python KIT (fix-linux-no-coop-0141): SQUADALA_PACK_PY, the Python that can make the pack. The pack tool needs
+# the zstandard package (tools/puppet_pack/zs.py, nup.py: "this tool needs the 'zstandard' Python package"); the python3 of
+# SteamOS and of most distros has none, so on 0.14.0 every make failed and no pack was ever made (no Multiplayer row on the
+# title, the others' look and your own tunic colour missing: rows 587/642/647/652/653, Discord 12-10). As the 0.13 kit did
+# (build.sh: the pack on Longshot's builder Python, numpy added): that Python first (got once by build.sh --builder-only,
+# about 95 MB, as squadala_charsel), else the PC's python3/python when it has zstandard. None: 1, SQUADALA_PACK_PY_WHY says
+# why. numpy (Character Select's voices only) is pip-installed once into the builder's Python, as squadala_charsel does.
+# OOT_COOP_PACK_PY (tests): used as it is.
+SQUADALA_PACK_PY='' SQUADALA_PACK_PY_WHY=''
+squadala_py_zstd() { "$1" -I -c 'import zstandard' >/dev/null 2>&1 </dev/null; }
+squadala_pack_python() {
+    local kit=$1 bpy=$1/data/builder/image/usr/python/bin/python3 x pc=''
+    SQUADALA_PACK_PY='' SQUADALA_PACK_PY_WHY=''
+    if [[ -n ${OOT_COOP_PACK_PY-} ]]; then SQUADALA_PACK_PY=$OOT_COOP_PACK_PY; return 0; fi
+    if [[ ! -x $bpy ]] || ! squadala_py_zstd "$bpy"; then
+        for x in python3 python; do
+            command -v "$x" >/dev/null 2>&1 && "$x" -c '' >/dev/null 2>&1 </dev/null || continue
+            [[ -n $pc ]] || pc=$(command -v "$x")
+            if squadala_py_zstd "$x"; then SQUADALA_PACK_PY=$(command -v "$x"); return 0; fi
+        done
+        if [[ -f $kit/scripts/build.sh && -f $kit/data/longshot/LINUX.txt ]]; then
+            say "  The puppet pack needs Python's zstandard package${pc:+ ($pc has none)}: using Longshot's builder Python (it has it)."
+            (KIT=$kit bash "$kit/scripts/build.sh" --builder-only) 9>&- || true
+        fi
+        if [[ ! -x $bpy ]] || ! squadala_py_zstd "$bpy"; then
+            if [[ -n $pc ]]; then
+                SQUADALA_PACK_PY_WHY="$pc has no zstandard package and Longshot's builder Python could not be had"
+            else
+                SQUADALA_PACK_PY_WHY="no python3 on this PC and Longshot's builder Python could not be had"
+            fi
+            return 1
+        fi
+    fi
+    SQUADALA_PACK_PY=$bpy
+    if ! "$bpy" -I -c 'import numpy' >/dev/null 2>&1 </dev/null; then
+        "$bpy" -I -m pip install --quiet --disable-pip-version-check --retries 1 --timeout 15 numpy </dev/null >/dev/null 2>&1 || true
+    fi
+    return 0
 }
 squadala_pack_stamp() {   # KIT PROFILE: one line that changes when the pack must be made again
     local tool=$1/data/tools/puppet_pack cs_json cs_name models stamp
@@ -485,15 +524,13 @@ squadala_pack_make() {
         SQUADALA_PACK_WHY='this kit has no pack tool (data/tools/puppet_pack/build.py)'
         return 0
     fi
-    py=$(squadala_pack_python) || {
-        say "  No puppet pack this time (no python3 on this PC): the other players show as names only. The next start tries again."
-        SQUADALA_PACK_WHY='no python3 on this PC (the pack tool needs it)'
-        return 0
-    }
     stamp=$(squadala_pack_stamp "$kit" "$profile") || stamp=
     [[ -f $mod/coop_puppet.json ]] && had=1
     if [[ -z ${SQUADALA_PACK_FRESH-} && -n $stamp && -f $mod/coop_puppet.json && $(cat "$mod/.coop-stamp" 2>/dev/null) == "$stamp" ]]; then
-        gap=$(squadala_pack_gap "$py" "$mod")
+        # (any Python reads the manifest; none: the files are not checked, the pack in place is kept)
+        py=$(squadala_any_python) || py=
+        gap=''
+        [[ -n $py ]] && gap=$(squadala_pack_gap "$py" "$mod")
         if [[ -z $gap ]]; then
             say '  puppet pack: up to date (made again only when the pack tool or the Character Select characters change)'
             SQUADALA_PACK_MADE=1
@@ -501,6 +538,12 @@ squadala_pack_make() {
         fi
         say "  puppet pack: $gap is missing from it, so it is made again."
     fi
+    squadala_pack_python "$kit" || {
+        say "  No puppet pack this time ($SQUADALA_PACK_PY_WHY): the title has no Multiplayer row (press - on the title, View on a Steam Deck, for the Multiplayer tab) and the other players show as names only. Install it (pip install --user zstandard, or your distro's python3-zstandard), or start again to retry."
+        SQUADALA_PACK_WHY="$SQUADALA_PACK_PY_WHY (the pack tool needs zstandard)"
+        return 0
+    }
+    py=$SQUADALA_PACK_PY
     say '  Making the puppet pack (how you see the other players; 1 to 4 minutes; with the Character Select mod about 20 minutes the FIRST time: its characters'\'' voices are made from your game, then kept for later updates) ... The lines below count up: it is working, keep this window open.'
     # (numpy makes Character Select's voices from the game's own clips; without it they are silent, by design)
     "$py" -I -c 'import numpy' 2>/dev/null ||
@@ -519,7 +562,7 @@ squadala_pack_make() {
         rm -f "$rc"
         rm -rf "$new"
         if ((had)); then say '  The puppet pack could not be made (the lines above say why): the one from before stays. Every start tries again.'
-        else say '  The puppet pack could not be made (the lines above say why): the game starts, and the other players show as names only until it is made. Every start tries again.'
+        else say '  The puppet pack could not be made (the lines above say why): the game starts, but until it is made the title has no Multiplayer row (press - on the title, View on a Steam Deck, for the Multiplayer tab) and the other players show as names only. Every start tries again.'
         fi
         return 0
     fi

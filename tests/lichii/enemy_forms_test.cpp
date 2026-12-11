@@ -36,6 +36,16 @@ TEST_CASE("enemy forms: out of 0.13.0, no variable turns them on (forms-off-0131
     CHECK_FALSE(SwitchOn("0", true));
 }
 
+TEST_CASE("enemy forms: a Heroes vs Villains possession's form runs with Enemy forms off (fix-hv-forms)") {
+    // Lane NEXT150: the switch off (the default), the Villain's take was granted and the enemy hidden, but the form
+    // engine's frame went by the switch alone, so StartFor's ask was never seen and the enemy was put back after 5 s.
+    CHECK(FormRuns(false, true, true));                         // the take's form, the switch off
+    CHECK(FormRuns(SwitchOn(nullptr, false, true), true, true));  // (the switch as the default leaves it)
+    CHECK(FormRuns(true, false, true));                          // the player's own forms: the switch
+    CHECK_FALSE(FormRuns(false, false, true));                   // off and no possession: nothing runs
+    CHECK_FALSE(FormRuns(true, true, false));                    // not built: never
+}
+
 TEST_CASE("enemy forms: when built, OFF by default, the Mods tab's Enemy forms turns them on (forms-default-off-0140)") {
     // The tab's value (default off; in co-op the host's) decides when the variable is unset, empty or anything else.
     CHECK_FALSE(SwitchOn(nullptr, false, true));

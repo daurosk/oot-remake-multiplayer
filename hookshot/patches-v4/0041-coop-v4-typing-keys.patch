@@ -9,7 +9,10 @@ module's start and calls them inside enter()/leave() (a stopping module is never
 WM_KEYDOWN / WM_CHAR and host/posix/display_sdl.c (Linux: scancode_vk, SDL's text as code points, SDL text input on while
 the box types) offer each key and character to the module first, before the keyboard row's policy, never while the
 Insert menu or one of its text fields has the keyboard; a taken key lets the mouse capture go once the box has the keys.
-host/nn_hid.c key(): the game reads no keys while hos_coop_keys_taken says the box types.
+host/nn_hid.c key(): the game reads no keys while hos_coop_keys_taken says the box types. host/game_host.c hos_input_taken
+(fix-menu-nits-chat-0141, menu nits L4): the player's input is not the game's while it types either, so a folder mod's
+action key (api/src/services/input.rs reads its key with hos_key_held, so only "taken" holds it back), hos_key_down's
+readers (debug.rs's keys, Shift+F8) and the free camera read no typed letter.
 
 diff --git a/host/coop_bridge.c b/host/coop_bridge.c
 index bdf68d6c8..8eee04a09 100644
@@ -100,6 +103,25 @@ index 385abf184..0fce20e7c 100644
          if (trail) trail = 0;
          else if (IsDBCSLeadByte(c)) trail = 1;
          else if (c >= 0x20 && c != 0x7F) hos_text_put(c);   /* (Backspace, Enter, Esc and Ctrl+letters: WM_KEYDOWN above) */
+diff --git a/host/game_host.c b/host/game_host.c
+index 3836c4bc8..392b81582 100644
+--- a/host/game_host.c
++++ b/host/game_host.c
+@@ -75,9 +75,12 @@ int hos_window_focused(void) {
+ /* Whether the player's input is not the game's now: the Insert menu is open (its option 1), or another window is in front
+    (as the Debug tools' free camera tested before it read a key). On Linux a key the control bridge holds counts as the
+    game's window in front: a scripted run's window has no focus (headless, or unfocused), and its key (a mod's action
+-   key, F8's inspector) must reach hos_key_down as a player's does */
++   key, F8's inspector) must reach hos_key_down as a player's does. Co-op's typing too (oot-remake-multiplayer, patches-v4
++   0041: its chat box, a menu's text field typed into, hos_coop_keys_taken): a typed letter is no folder mod's action
++   (api/src/services/input.rs), no debug key and no free camera's */
++int hos_coop_keys_taken(void);   /* (oot-remake-multiplayer, coop_bridge.c) */
+ int hos_input_taken(void) {
+-    if (hos_input_held()) return 1;
++    if (hos_input_held() || hos_coop_keys_taken()) return 1;
+     HWND front = GetForegroundWindow();
+     DWORD owner = 0;
+ #ifndef _WIN32
 diff --git a/host/nn_hid.c b/host/nn_hid.c
 index f27edf1a4..dd211b8ed 100644
 --- a/host/nn_hid.c

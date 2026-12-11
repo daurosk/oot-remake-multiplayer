@@ -227,6 +227,10 @@ void NoteVetoDropped(std::uint8_t number);
 inline constexpr std::uint64_t kRefusedEvery = 600;
 void NoteRefused(std::uint8_t number, std::string_view event);
 std::vector<std::string> TakeRefusedLines();
+// design-fix-coop-sfx-dropout phase 1: the refusals NoteRefused counted since the last take (all players), with the
+// event asked most in that window ("" none): the sound count line's A (coop_link_sound.h SoundCountDue). Any thread.
+inline constexpr std::size_t kRefusedWindowNames = 64;  // distinct names kept per window (more are counted, unnamed)
+std::pair<std::uint64_t, std::string> TakeRefusedWindow();
 
 // Row 548 (fix-copy-falldown-loop-0141): a copy never judges its own fall. Its own Player code took a pit, water or a
 // void plane under it for a void-out: the action PreAbyss (verb 156, coop_dbno_body.h:199), whose AI node

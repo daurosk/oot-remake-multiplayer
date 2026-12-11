@@ -1245,6 +1245,10 @@ void Director::NewFrame(Guest& guest, std::uint64_t now_ms) {
                     // and step-switch queries (Hookshot patch 0053) never take it for the player. A local
                     // co-op player's copy plays at this PC: not listed.
                     if (RemoteNative(slot)) {
+                        // design-fix-coop-sfx-dropout phase 1: its sound user, for the sound count line's
+                        // "copies' own" (CoopLinkSound::OnEmit); dropped once not listed for kCopyUserStaleMs.
+                        CoopLinkSound::NoteCopyUser(slot.number, CoopPuppetSound::SoundUser(guest, slot.actor),
+                                                    now_ms);
                         std::uint64_t table = 0;
                         std::uint64_t local_table = 0;
                         ReadValue(guest, slot.actor + addr::kActorParts, table);

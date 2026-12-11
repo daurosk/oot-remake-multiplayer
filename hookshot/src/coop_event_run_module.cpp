@@ -17,6 +17,7 @@
 
 #include "coop_event_refused.h"  // phase 3 (appendix D): the actors refused in this event
 #include "coop_event_shield.h"
+#include "coop_link_sound.h"  // design-fix-coop-sfx-dropout: the system-actor pauses kept (the sound count line)
 #include "coop_native_ui.h"
 #include "coop_pause_world_mode.h"
 #include "coop_log_quiet.h"
@@ -136,6 +137,13 @@ int Wrap(std::uint32_t /*id*/, int phase, std::uint64_t* x) {
     // Owner8 minimap: the game's system actors keep the game's pause (coop_event_run.h SystemActorName). An actor
     // whose name cannot be read is refused as before (the walk's NPCs and enemies all have one).
     if (std::string name; SystemActorAt(Read, x[0], &name)) {
+        // design-fix-coop-sfx-dropout phase 1: counted for the sound count line (K; only while a copy is listed),
+        // with the event the pause came under (the last taken request's name; "" when the lock is busy).
+        if (CoopLinkSound::CopyListed()) {
+            std::string event;
+            if (std::unique_lock lock(g_mutex, std::try_to_lock); lock.owns_lock()) event = g_current;
+            CoopLinkSound::NoteSystemPauseKept(name, event);
+        }
         static std::mutex said_lock;
         static std::set<std::string> said;
         if (std::unique_lock lock(said_lock, std::try_to_lock); lock.owns_lock() && said.insert(name).second) {

@@ -512,3 +512,21 @@ TEST_CASE("row 548: a listed copy's PreAbyss (its own void-out judge) is answere
                       "fall (1 time)");
     CHECK(lines[1].find("(600 times)") != std::string::npos);
 }
+
+TEST_CASE("native guard: design-fix-coop-sfx-dropout: the refused event asks per window, the most asked named") {
+    CoopNativeGuard::TakeRefusedWindow();  // (earlier tests' refusals)
+    for (int i = 0; i < 5; ++i) CoopNativeGuard::NoteRefused(2, "DmF_SY_FallDown_windowtest");
+    CoopNativeGuard::NoteRefused(3, "Talk_windowtest");
+    CoopNativeGuard::NoteRefused(3, "Talk_windowtest");
+    auto w = CoopNativeGuard::TakeRefusedWindow();
+    CHECK(w.first == 7);
+    CHECK(w.second == "DmF_SY_FallDown_windowtest");
+    w = CoopNativeGuard::TakeRefusedWindow();
+    CHECK(w.first == 0);
+    CHECK(w.second.empty());
+    CoopNativeGuard::NoteRefused(4, "");
+    w = CoopNativeGuard::TakeRefusedWindow();
+    CHECK(w.first == 1);
+    CHECK(w.second == "(no name)");
+    CoopNativeGuard::TakeRefusedLines();
+}

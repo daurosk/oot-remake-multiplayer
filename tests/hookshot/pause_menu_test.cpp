@@ -4072,7 +4072,8 @@ TEST_CASE("pause tab: P2: every page fits 7 rows, opens on its first row to pres
     guest.rules = true;
     Session host = Hosting(3);
     host.rules = true;
-    const std::vector<std::pair<const char*, Session>> states{{"solo", Session{}}, {"host", host}, {"guest", guest}};
+    const Session solo;
+    const std::vector<std::pair<const char*, Session>> states{{"solo", solo}, {"host", host}, {"guest", guest}};
     for (const auto& [what, s] : states) {
         for (const Page p : Reachable(s.state != Session{}.state)) {
             INFO(what, " ", PageWord(p));

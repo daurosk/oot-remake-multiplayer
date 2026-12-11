@@ -82,5 +82,9 @@ void SetNativeBodies(std::vector<CoopPvpNative::NativeBody> bodies, std::uint32_
 // `strength`: the record's strength word (design-form-damage D3: the Foe hit line).
 std::int32_t OnOurLinkStep(std::uint64_t attacker, const CoopPvpNative::Vec3& from, std::int32_t sum,
                            std::optional<std::int32_t> life_before, std::uint32_t strength = 0);
+// fix-pvp-gate-closed-hits-0142: player `number`'s owed path-B take (CoopPvpNative::OwedTakes) is settled another
+// way: its replay was taken (the game thread, our Link's Life step; 0: every player's, the replay names nobody) or its
+// life written (CoopObjects' pvp_ loop). Any thread.
+void OwedSettled(std::uint8_t number);
 
 } // namespace CoopPvpNativeGame

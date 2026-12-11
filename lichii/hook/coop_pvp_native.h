@@ -967,21 +967,67 @@ inline NativeMatch NativeHitFrom(const std::vector<NativeBody>& bodies, std::uin
 //   CoopHitReplay::ResolveAttacker; the raw +0x240 word is a handle, never the actor), or by place alone;
 // - a place match of a player whose sword is surely on 7 (gate closed, nothing pending): an enemy's hit beside its
 //   copy, untouched. An exact word match while closed is refused all the same.
+// - fix-pvp-gate-closed-hits-0142: a hit that would be refused while that player has a path-B take still OWED
+//   (`owed` > 0, OwedTakes: its strike came first, its replay not taken yet) and the game counted it (sum > 0)
+//   CARRIES that take: the game's own hit deals the strike's amount with its own reaction, once. The caller takes the
+//   owed take off (OwedTakes::Take) and withdraws the replay. A guarded touch (sum 0) is refused as before.
 struct NativeStepCall {
     std::int32_t take = 0;
     bool credit = false;
     bool refused = false;
+    bool carried = false;
 };
 inline NativeStepCall NativeStep(const NativeMatch& m, std::int32_t sum, std::uint32_t open_bits,
-                                 std::uint32_t hot_bits) {
+                                 std::uint32_t hot_bits, std::int32_t owed = 0) {
     // A negative sum is a heal or a raise (pvp-feel's one heal path, CoopActorEvents::HealInStep, writes it as life
     // after us): never a copy's touch, never ours to change.
     if (m.number == 0 || m.number > proto::kMaxPlayers || sum < 0) return {sum, false, false};
     const std::uint32_t bit = 1u << m.number;
     if ((open_bits & bit) != 0) return {sum, true, false};
-    if (m.exact || (hot_bits & bit) != 0) return {0, false, true};
+    if (m.exact || (hot_bits & bit) != 0) {
+        if (owed > 0 && sum > 0) return {owed, false, false, true};
+        return {0, false, true};
+    }
     return {sum, false, false};
 }
+
+// fix-pvp-gate-closed-hits-0142: per player, the sword take path B decided last (DecidePathB took it, the replay is
+// queued) that the replay has not dealt yet. Our copy of that player shows its swing one trip + buffer late, so its
+// sword usually reaches our Link after the strike closed its gate: that hit (NativeStep's refusal) carries the take
+// instead of the game playing a reaction for nothing and the replay landing 0.4 s later. Owed until taken (a carry),
+// cleared when the replay is taken or the life written, gone after kNetPaidUs (the paid window it lives in).
+class OwedTakes {
+public:
+    struct Owed {
+        std::int32_t amount = 0;
+        std::uint32_t seq = 0;  // the strike's
+        std::uint64_t at_us = 0;
+    };
+    void Owe(std::uint8_t number, std::int32_t amount, std::uint32_t seq, std::uint64_t now_us) {
+        if (number < 1 || number > proto::kMaxPlayers) return;
+        owed_[number] = amount > 0 ? Owed{amount, seq, now_us == 0 ? 1 : now_us} : Owed{};
+    }
+    // The take still owed for `number` now (not taken off), or nothing.
+    std::optional<Owed> Peek(std::uint8_t number, std::uint64_t now_us) const {
+        if (number < 1 || number > proto::kMaxPlayers) return std::nullopt;
+        const Owed& o = owed_[number];
+        if (o.amount <= 0 || now_us < o.at_us || now_us - o.at_us >= kNetPaidUs) return std::nullopt;
+        return o;
+    }
+    // Takes it off: a second contact of the same swing finds nothing owed (refused as before).
+    std::optional<Owed> Take(std::uint8_t number, std::uint64_t now_us) {
+        const auto o = Peek(number, now_us);
+        Clear(number);
+        return o;
+    }
+    void Clear(std::uint8_t number) {
+        if (number >= 1 && number <= proto::kMaxPlayers) owed_[number] = Owed{};
+    }
+    void Reset() { owed_.fill(Owed{}); }
+
+private:
+    std::array<Owed, proto::kMaxPlayers + 1> owed_{};
+};
 
 // The victim's ledger (present thread): native hits taken, waiting for the attacker's strike that settles each.
 class NativeLedger {

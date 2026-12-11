@@ -917,6 +917,11 @@ public:
     void AddHit(const Hit& hit) {
         replayer_.Add(hit, SteadyMs());
     }
+    // Present thread (fix-pvp-gate-closed-hits-0142): the newest hit of `amount` on `actor` not written yet is
+    // dropped; false: none waits (written already, or never asked).
+    bool DropQueuedHit(u64 actor, s32 amount) {
+        return replayer_.DropQueued(actor, amount);
+    }
 
     // Present thread: the enemy copies whose AI is held, and how.
     void Hold(std::vector<u64> actors, const CoopHold::Masks& masks) {
@@ -2784,6 +2789,7 @@ struct PvpAsk {
     bool native = false;
     std::optional<CoopHitReplay::Record> record;
     u32 strength = 0;  // pvp-knockdown: the strike's strength word (CoopHitReplay::Hit::strength; 0: none)
+    std::uint8_t player = 0;  // fix-pvp-gate-closed-hits-0142: the striker (0: none named), for CarryPvpHit
 };
 std::mutex& PvpMutex() {
     static std::mutex mutex;
@@ -2809,6 +2815,13 @@ std::vector<LinkStepHit>& TheLinkStepHits() {
 std::vector<PvpAsk>& PvpAsks() {
     static std::vector<PvpAsk> asks;
     return asks;
+}
+// fix-pvp-gate-closed-hits-0142 (CarryPvpHit): per player, the strikes the game's own hit carried since GivePvp last
+// looked (the game thread adds, the walk takes; lock-free: the Life step holds the glue's native lock).
+constexpr std::size_t kCarrySlots = CoopPvpNative::proto::kMaxPlayers + 1;
+std::array<std::atomic<u32>, kCarrySlots>& PvpCarries() {
+    static std::array<std::atomic<u32>, kCarrySlots> carries{};
+    return carries;
 }
 constexpr u64 kLinkLifeStaleMs = 1500;
 constexpr u64 kPvpHitWaitMs = CoopPvpStun::kPvpHitWaitMs;  // the game's own hit, before the life is written (400)
@@ -7108,9 +7121,15 @@ private:
         // A hold read takes no new asks (they wait in PvpAsks for the next read): the held fall is booked next read
         // against the hurts waiting now only, and `life` here already has it in it (review-a38-4).
         std::vector<PvpAsk> asks;
+        std::array<u32, kCarrySlots> carries{};  // fix-pvp-gate-closed-hits-0142 (CarryPvpHit), taken after the asks
         if (!hold) {
-            std::lock_guard lock(PvpMutex());
-            asks.swap(PvpAsks());
+            {
+                std::lock_guard lock(PvpMutex());
+                asks.swap(PvpAsks());
+            }
+            for (std::size_t n = 0; n < kCarrySlots; ++n) {
+                carries[n] = PvpCarries()[n].exchange(0, std::memory_order_relaxed);
+            }
         }
         for (const PvpAsk& ask : asks) {
             if (ask.native && !(replay_ && pvp_replay_)) {
@@ -7132,8 +7151,17 @@ private:
                 LOG_INFO(Core, "coop: pvp native: our Link takes a no-life hit at life {}", life);
                 continue;
             }
+            if (ask.player < kCarrySlots && carries[ask.player] > 0) {
+                // fix-pvp-gate-closed-hits-0142: the copy's sword reached our Link before this ask was given and
+                // carried it: the game's own hit dealt it, so no replay and no write.
+                --carries[ask.player];
+                LOG_INFO(Core, "coop: pvp native: P{}'s strike of {} was carried by the game's own hit: nothing "
+                               "replayed (life {})", ask.player, ask.take, life);
+                continue;
+            }
             CoopPvp::PendingGive h;
             h.take = ask.take;
+            h.player = ask.player;
             // Row 388 (no invincible frames in PvP): a native strike the game's own hit does not take (our Link's
             // invincible frames refused the replay) is written after kPvpHitWaitMs as a 242 hit is; before, it
             // stayed not taken ("the game did not take the hit ...; nothing written", owner rc4 game-out-A).
@@ -7158,6 +7186,32 @@ private:
                      h.replayed ? "the game's hit" : "written");
             pvp_.push_back(h);
         }
+        // fix-pvp-gate-closed-hits-0142: a carry of a give already asked settles it: the game's hit dealt it with its
+        // reaction; the replay still queued or waiting in our Link's Life is withdrawn, so it can never deal the
+        // strike again after the invincible frames, and the life is never written for it.
+        for (std::size_t n = 1; n < kCarrySlots; ++n) {
+            for (auto it = pvp_.begin(); carries[n] > 0 && it != pvp_.end(); ++it) {
+                if (it->player != n || it->carried) {
+                    continue;
+                }
+                --carries[n];
+                it->carried = true;
+                it->write = false;
+                bool queued = false;
+                if (it->replayed) {
+                    queued = TheMover().DropQueuedHit(link, it->take);
+                    if (!queued) {
+                        WithdrawPvpReplay(r, link_life, true);
+                    }
+                }
+                LOG_INFO(Core, "coop: pvp native: P{}'s hit of {} was carried by the game's own hit (life {}): its "
+                               "replay {}", n, it->take, life,
+                         !it->replayed ? "was never asked" : queued ? "dropped before it was written" : "withdrawn");
+            }
+            if (carries[n] > 0) {
+                LOG_INFO(Core, "coop: pvp native: P{}'s carried hit had no give waiting ({} left)", n, carries[n]);
+            }
+        }
         for (auto it = pvp_.begin(); !hold && it != pvp_.end();) {
             if (life <= it->expect) {
                 if (it->replayed) {
@@ -7168,8 +7222,13 @@ private:
             }
             if ((!it->replayed || now >= it->asked_ms + kPvpHitWaitMs) && !it->write) {
                 // Phase 4, path B: the game's own hit only (5.5); one the game did not take stays not taken.
-                LOG_INFO(Core, "coop: pvp native: the game did not take the hit of {} (life {}); nothing written",
-                         it->take, life);
+                // A carried one: the game's hit dealt it (its fall booked as another hit's by the watch).
+                if (it->carried) {
+                    LOG_INFO(Core, "coop: pvp native: the carried hit of {} is settled (life {})", it->take, life);
+                } else {
+                    LOG_INFO(Core, "coop: pvp native: the game did not take the hit of {} (life {}); nothing written",
+                             it->take, life);
+                }
                 it = pvp_.erase(it);
                 continue;
             }
@@ -7190,6 +7249,8 @@ private:
                     life = to;
                     pvp_life_ = to;
                 }
+                // fix-pvp-gate-closed-hits-0142: written (or held back by the guard): never carried after this.
+                CoopPvpNativeGame::OwedSettled(it->player);
                 it = pvp_.erase(it);
                 continue;
             }
@@ -9232,7 +9293,7 @@ CoopHitReplay::Record KindRecord(const std::array<std::uint32_t, kPvpKindWords>&
 } // namespace
 
 void HurtOurLinkNative(std::int32_t quarters, const std::array<float, 3>& at, const std::array<float, 3>& from,
-                       const std::array<std::uint32_t, kPvpKindWords>& kind) {
+                       const std::array<std::uint32_t, kPvpKindWords>& kind, std::uint8_t player) {
     if (quarters < 0) {
         return;
     }
@@ -9245,7 +9306,14 @@ void HurtOurLinkNative(std::int32_t quarters, const std::array<float, 3>& at, co
         ask.native = true;
         ask.record = KindRecord(kind);
         ask.strength = CoopPvpNative::KindStrength(kind);
+        ask.player = player;
         PvpAsks().push_back(ask);
+    }
+}
+
+void CarryPvpHit(std::uint8_t player) {
+    if (player >= 1 && player < kCarrySlots) {
+        PvpCarries()[player].fetch_add(1, std::memory_order_relaxed);
     }
 }
 

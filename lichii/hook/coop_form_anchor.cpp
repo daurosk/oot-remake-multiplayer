@@ -1108,6 +1108,29 @@ std::vector<EntityOff::Body> Anchor::Entities(CoopPuppet::Guest& guest, std::uin
     return out;
 }
 
+std::vector<EntityOff::Body> Anchor::BodiesWithControllerOf(CoopPuppet::Guest& guest, std::uint64_t actor,
+                                                            std::size_t* entities, bool* controller) {
+    std::vector<EntityOff::Body> out = Entities(guest, actor);
+    if (entities) *entities = out.size();
+    if (controller) *controller = false;
+    const std::uint64_t cb = ControllerBody(guest, actor);
+    if (cb == 0 || std::any_of(out.begin(), out.end(), [cb](const EntityOff::Body& b) { return b.body == cb; })) {
+        return out;
+    }
+    EntityOff::Body b;
+    std::uint64_t a = 0, pending = 0, flags = 0;
+    if (!guest.Read(cb + addr::kBodyMask, &b.mask, sizeof b.mask) || !guest.Read(cb + addr::kBodyPendingA, &a, sizeof a) ||
+        !guest.Read(cb + addr::kBodyPendingB, &pending, sizeof pending) ||
+        (pending != 0 && !guest.Read(pending + addr::kBodyPendingFlags, &flags, sizeof flags))) {
+        return out;
+    }
+    b.body = cb;
+    b.settled = a == 0 && (flags & addr::kBodyPendingBit) == 0;
+    out.push_back(b);
+    if (controller) *controller = true;
+    return out;
+}
+
 std::uint64_t Anchor::ControllerBody(CoopPuppet::Guest& guest, std::uint64_t actor) {
     std::uint64_t table = 0, physics = 0, lists = 0, cct = 0, controller = 0, body = 0;
     if (actor == 0 || !guest.Read(actor + kActorComponents, &table, sizeof table) || table == 0 ||

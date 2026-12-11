@@ -6,10 +6,13 @@
 
 #include <array>
 #include <cstdint>
+#include <deque>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "coop/protocol/messages.hpp"
+#include "coop_form_anchor.h"
 
 namespace CoopHvPossess {
 
@@ -145,5 +148,67 @@ private:
 inline constexpr std::uint64_t kReleaseAgainMs = 1000;
 // No answer to our release this long: the possession is taken as over here.
 inline constexpr std::uint64_t kReleaseWaitMs = 5000;
+
+// fix-form-floor: our possessed enemy, hidden, is carried onto our Link's place inside the form (coop_heroes_villains_
+// game.cpp Possessing). Its entity bodies stayed on: the enemy's are on the Character layer, the form's own layer, so
+// the two bodies pushed each other every physics step (coop_form_anchor.h, why our Link's bodies go off under a form),
+// and each carry put it back inside: the form sank into the floor and could not walk. While carried, its entity
+// bodies leave the layers the form and our hidden Link are on (as our Link's do, CoopFormAnchor::EntityOff; the ground
+// and every other layer kept), every frame (the game may write a mask back); at the end the kept masks go back before
+// the enemy is put back.
+inline constexpr std::uint64_t kCarriedOffBits =
+    CoopFormAnchor::addr::LinkOffBits(CoopFormAnchor::addr::kFormPressesSwitches);
+
+class CarriedBodies {
+public:
+    // `carried`: the form is on (the enemy inside it); false: the end. `now`: the enemy's entity bodies read now.
+    // The layer-mask setter calls to make this frame.
+    std::vector<CoopFormAnchor::EntityOff::Set> Step(bool carried,
+                                                     const std::vector<CoopFormAnchor::EntityOff::Body>& now) {
+        return carried ? off_.Off(now) : off_.Back(now);
+    }
+    // Masks still kept: give them back (Step false) before the put-back.
+    bool Kept() const { return off_.Kept() != 0; }
+    // The enemy is gone: nothing to give back.
+    void Reset() {
+        off_.Reset();
+        chain_.clear();
+        back_ = false;
+    }
+
+    // The frame's setter calls as a chain, one call per game call (the frame's call cap can cut it short). Begin
+    // builds it (Step); a back chain cut short last frame is resumed instead: Back cleared the kept masks when it was
+    // built, so rebuilding finds nothing and the bodies not yet called would stay off the layers for good. Returns
+    // the calls now pending.
+    std::size_t Begin(bool carried, const std::vector<CoopFormAnchor::EntityOff::Body>& now) {
+        if (!BackPending()) {
+            const auto calls = Step(carried, now);
+            chain_.assign(calls.begin(), calls.end());
+            back_ = !carried;
+        }
+        return chain_.size();
+    }
+    // The call to make next, none when the chain is done. It leaves the chain until Done (the call is made).
+    std::optional<CoopFormAnchor::EntityOff::Set> Next() const {
+        if (chain_.empty()) return std::nullopt;
+        return chain_.front();
+    }
+    // The call returned: it is made.
+    void Done() {
+        if (!chain_.empty()) chain_.pop_front();
+    }
+    // A give-back chain is cut short and has calls left.
+    bool BackPending() const { return back_ && !chain_.empty(); }
+    // The frame ended with the chain cut short: an Off chain is dropped (the next frame reads the bodies and asks
+    // again), a Back chain stays for Begin to resume.
+    void FrameCut() {
+        if (!back_) chain_.clear();
+    }
+
+private:
+    CoopFormAnchor::EntityOff off_{kCarriedOffBits};
+    std::deque<CoopFormAnchor::EntityOff::Set> chain_;
+    bool back_ = false;
+};
 
 }  // namespace CoopHvPossess

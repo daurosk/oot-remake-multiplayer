@@ -611,6 +611,7 @@ std::optional<Move> Driver::Step(const Pad& pad, std::uint64_t frame, std::optio
         loco_ = 0;  // (the want is asked again now, whatever was asked before the ability)
     }
     // A move the game plays on the form (a hit, Fall, Land) plays whole: nothing asked (no Wait either) until it leaves.
+    // (An InterruptDrown its kind cannot play never reaches the slot: CoopEnemyFormsGame::LeftToGame.)
     if (slot && slot->world) {
         if (press) {
             kept_ = Kept{*press, frame, dir};

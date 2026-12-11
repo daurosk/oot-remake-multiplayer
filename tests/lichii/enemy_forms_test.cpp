@@ -1305,6 +1305,25 @@ TEST_CASE("form move P1: a world verb in the slot: nothing asked, no Wait either
     }
 }
 
+TEST_CASE("form OnRequest: InterruptDrown (157) is left to the game only for a kind whose action root has the move") {
+    using CoopEnemyFormsGame::LeftToGame;
+    // The Moblin (IsDrownWhenInWater, no Drown in its action root): its Drown ask never reaches the slot, so the
+    // stick's Walk is taken in a deep stream. The Stalchild's root has the move: its Drown plays as the game's own.
+    CHECK_FALSE(LeftToGame(verb::kInterruptDrown, Row("CoopForm_Moblin")));
+    CHECK(LeftToGame(verb::kInterruptDrown, Row("CoopForm_Stalchild")));
+    for (const auto& k : kKinds) {
+        CAPTURE(k.actor);
+        CHECK(k.drowns == (k.actor == "CoopForm_Stalchild"));
+        CHECK(LeftToGame(verb::kInterruptSmallHit, k));  // (every other world verb still runs)
+        CHECK(LeftToGame(33 /* Fall */, k));
+        CHECK_FALSE(LeftToGame(verb::kWalk, k));
+    }
+    // The Driver keeps its rule: a world verb in the slot plays whole, nothing asked over it.
+    Driver d(Row("CoopForm_Stalchild"));
+    Run(d, LinkPad(0.0f), 1, 5);
+    CHECK(NoNewAsk(d, LinkPad(0.5f), 6, Slot{verb::kInterruptDrown, true}));
+}
+
 TEST_CASE("form move P1 M3: strip / pause menu / text / cutscene turning on with the stick held: one Wait, no more") {
     for (const char* state : {"strip", "pause menu", "text", "cutscene"}) {
         CAPTURE(state);  // (each reaches the Driver as Pad::no_input)

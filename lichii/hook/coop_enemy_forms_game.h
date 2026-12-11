@@ -74,6 +74,12 @@ constexpr bool WorldVerb(std::int32_t v) {
     return false;
 }
 static_assert(WorldVerb(CoopEnemyForms::verb::kInterruptSmallHit) && WorldVerb(CoopEnemyForms::verb::kInterruptDie));
+// The asks OnRequest leaves to the game for a form of `kind`: every WorldVerb, but InterruptDrown only when the kind's
+// action root has that move (Kind::drowns). Asked of a root without it, the Drown stayed in slot 0 with nothing to play
+// (AS command Wait, result 4/2) and every Walk asked under it was refused (the Moblin in a 1.6 m stream).
+constexpr bool LeftToGame(std::int32_t v, const CoopEnemyForms::Kind& kind) {
+    return WorldVerb(v) && (v != CoopEnemyForms::verb::kInterruptDrown || kind.drowns);
+}
 static_assert(!WorldVerb(40 /* Wait */) && !WorldVerb(112 /* BasicAttack */) && !WorldVerb(1 /* Walk */));
 
 // The pad's buttons as the hook gets them (hookshot/src/coop_pause_tab.h kPad*, coop_dbno.h pad::).

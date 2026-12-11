@@ -2738,12 +2738,15 @@ bool OnRequest(std::uint64_t bsa, const CoopBossNative::Request& request, bool o
         return false;  // (every other actor's, and our caller's own asks: the game's)
     }
     const auto a = bn::ActionFromRequest(request);
-    if (!a || WorldVerb(a->verb)) {
+    const Shared& s = TheShared();
+    if (!a || LeftToGame(a->verb, ef::kKinds[std::min(s.form_kind.load(std::memory_order_acquire),
+                                                      ef::kKinds.size() - 1)])) {
         return false;  // (the body's own hit reactions run, as on any actor)
     }
     // Row 342 P-AI: only our pad asks moves. The form's pack has no AI (enemy_forms.py), so an ask here is a stray
     // one (an AI the pack missed, or the game's own node-less ask of a slot, main+0xc3290); it is answered as taken
-    // and never runs, from the form's first frame to its delete, so the form never moves or attacks by itself.
+    // and never runs, from the form's first frame to its delete, so the form never moves or attacks by itself. So is a
+    // Drown its kind cannot play (LeftToGame).
     *answer = bn::addr::kActionTaken;
     TheShared().strays.Count(static_cast<std::int64_t>(a->verb));  // (design-fix-492 step 4: logged, read only)
     return true;

@@ -2,6 +2,7 @@
 #include <doctest/doctest.h>
 
 #include "coop_enemy_forms.h"
+#include "coop_form_anchor.h"
 #include "coop_hv_possess.h"
 
 namespace hp = CoopHvPossess;
@@ -120,4 +121,103 @@ TEST_CASE("hv possess: a take whose form never started puts the enemy back where
     // Once the form has been on, our Link is on the form's place: the enemy goes back there.
     const std::array<float, 3> form{-10.0f, 100.0f, 5.0f};
     CHECK(hp::FormPlace(at, form, true) == form);
+}
+
+TEST_CASE("heroes villains possess: the carried enemy's bodies leave the form's layers, and get them back") {
+    // fix-form-floor: the hidden enemy is carried onto our Link's place inside the form. With its entity bodies on the
+    // Character layer (the form's) the two pushed each other every physics step and the form sank into the floor.
+    namespace fa = CoopFormAnchor;
+    constexpr std::uint64_t kGround = 1ull << 2;
+    const std::uint64_t enemy = kGround | fa::addr::kCharacterBit | fa::addr::kPlayerBit;
+    hp::CarriedBodies bodies;
+    const auto off = bodies.Step(true, {{0xb0, enemy, true}});
+    REQUIRE(off.size() == 1);
+    CHECK(off[0].first == 0xb0);
+    CHECK((off[0].second & fa::addr::kCharacterBit) == 0);  // (the form's body: no push)
+    CHECK((off[0].second & fa::addr::kPlayerBit) == 0);     // (our hidden Link's, and the form's with F1b)
+    CHECK((off[0].second & kGround) != 0);                  // (the ground kept)
+    CHECK(bodies.Kept());
+    // Every carried frame: a mask the game wrote back is taken off again; one already off asks nothing.
+    CHECK(bodies.Step(true, {{0xb0, off[0].second, true}}).empty());
+    // The end, before the put-back: the kept mask back, nothing kept after.
+    const auto back = bodies.Step(false, {{0xb0, off[0].second, true}});
+    REQUIRE(back.size() == 1);
+    CHECK(back[0] == fa::EntityOff::Set{0xb0, enemy});
+    CHECK_FALSE(bodies.Kept());
+}
+
+TEST_CASE("heroes villains possess: a give-back chain cut by the call cap is resumed, every mask comes back") {
+    // fix-form-floor-2: the frame's call cap (256) can cut a chain. Back cleared the kept masks when it built the
+    // chain, so rebuilding next frame found nothing and the bodies not yet called stayed off the layers for good.
+    namespace fa = CoopFormAnchor;
+    constexpr std::size_t kCap = 256;
+    constexpr std::size_t kBodies = 300;
+    const std::uint64_t enemy = (1ull << 2) | fa::addr::kCharacterBit | fa::addr::kPlayerBit;
+    std::vector<fa::EntityOff::Body> now;
+    for (std::size_t i = 0; i < kBodies; ++i) now.push_back({0x1000 + i * 0x10, enemy, true});
+    hp::CarriedBodies bodies;
+    // Off chain: made in full over frames (a cut one is dropped and asked again from the bodies read).
+    std::size_t made = 0;
+    while (made < kBodies) {
+        const std::size_t n = bodies.Begin(true, now);
+        REQUIRE(n > 0);
+        for (std::size_t c = 0; c < kCap && bodies.Next(); ++c) {
+            const auto set = *bodies.Next();
+            for (auto& b : now) {
+                if (b.body == set.first) b.mask = set.second;
+            }
+            bodies.Done();
+            ++made;
+        }
+        bodies.FrameCut();
+    }
+    CHECK(bodies.Begin(true, now) == 0);  // every body is off: nothing more to ask
+    // Back chain: cut by the cap, frame after frame, until every mask is back.
+    std::size_t back = 0;
+    std::size_t frames = 0;
+    CHECK(bodies.Begin(false, now) == kBodies);
+    while (bodies.BackPending() && frames < 5) {
+        ++frames;
+        for (std::size_t c = 0; c < kCap && bodies.Next(); ++c) {
+            const auto set = *bodies.Next();
+            CHECK(set.second == enemy);
+            for (auto& b : now) {
+                if (b.body == set.first) b.mask = set.second;
+            }
+            bodies.Done();
+            ++back;
+        }
+        bodies.FrameCut();                 // (the cap ended the frame)
+        if (bodies.BackPending()) {        // the next frame: the same chain, not a rebuild from nothing
+            CHECK(bodies.Begin(false, now) == kBodies - back);
+        }
+    }
+    CHECK(back == kBodies);
+    CHECK(frames == 2);
+    for (const auto& b : now) CHECK(b.mask == enemy);
+    CHECK_FALSE(bodies.Kept());
+}
+
+TEST_CASE("heroes villains possess: an enemy that unloads mid give-back chain leaves no call on its bodies") {
+    // fix-form-floor-2: a cut give-back chain is resumed next frame, but only after the glue found the enemy still
+    // there. Gone: Reset (coop_heroes_villains_game.cpp Possessing) drops the chain, so no setter runs on freed bodies.
+    namespace fa = CoopFormAnchor;
+    const std::uint64_t enemy = (1ull << 2) | fa::addr::kCharacterBit | fa::addr::kPlayerBit;
+    std::vector<fa::EntityOff::Body> now;
+    for (std::size_t i = 0; i < 10; ++i) now.push_back({0x2000 + i * 0x10, enemy, true});
+    hp::CarriedBodies bodies;
+    for (const auto& c : bodies.Step(true, now)) {
+        for (auto& b : now) {
+            if (b.body == c.first) b.mask = c.second;
+        }
+    }
+    REQUIRE(bodies.Begin(false, now) == 10);
+    for (int i = 0; i < 4; ++i) bodies.Done();  // (the cap cut the frame after 4 calls)
+    bodies.FrameCut();
+    REQUIRE(bodies.BackPending());
+    bodies.Reset();  // (the enemy unloaded before the next frame)
+    CHECK_FALSE(bodies.BackPending());
+    CHECK_FALSE(bodies.Next());
+    CHECK_FALSE(bodies.Kept());
+    CHECK(bodies.Begin(false, {}) == 0);  // (nothing left to resume, nothing rebuilt)
 }

@@ -421,6 +421,11 @@ public:
     static std::vector<EntityOff::Body> BodiesOf(CoopPuppet::Guest& guest, std::uint64_t actor) {
         return Entities(guest, actor);
     }
+    // fix-form-floor-2: an actor's entity bodies plus its character controller body (a walking enemy's main body is the
+    // controller's, not in the entity list: the bodies that push the form). `controller`: 1 when it was added, 0 when
+    // none was read or it is in the list already; `entities`: the entity bodies read.
+    static std::vector<EntityOff::Body> BodiesWithControllerOf(CoopPuppet::Guest& guest, std::uint64_t actor,
+                                                                std::size_t* entities, bool* controller);
     std::optional<std::int32_t> LinkState(CoopPuppet::Guest& guest) const { return StateNow(guest); }
     // design-fix-492 F1b: whether our form's main body goes on entity layer Player (addr::kFormPressesSwitches; the
     // unit test turns it on).

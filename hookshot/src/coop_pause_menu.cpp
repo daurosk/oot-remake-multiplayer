@@ -873,7 +873,7 @@ std::vector<Menu::Line> Menu::Lines() const {
                                                 : session_.state == State::kJoined ? "Joined" : "Joining..."),
                            Act::kOpenYourGame,
                            session_.hosting ? "The invite code, who is in, the join password, the rules, and Stop hosting."
-                           : host_now       ? "You host now: who is in, the rules, Auto-rejoin, and Leave the game."
+                           : host_now       ? "You host this game: who is in, the rules, Auto-rejoin, and Leave the game."
                                             : "Your friend's game: resync, Auto-rejoin, and Leave the game."});
             if (session_.hosting) {   // (M11: only the host has a code to give; a guest's next button is Local co-op)
                 out.push_back({PageRow("Invite a friend", "Code"), Act::kOpenInvite,
@@ -3859,7 +3859,7 @@ void Menu::YourGameLines(std::vector<Line>& out, bool host) const {
                                       : Action(std::to_string(n) + " ask to join", "Let in"),
                                Act::kOpenLetIn, "Let them in or refuse them: the Lobby's Let in page.", true});
             }
-        if (!own) out.push_back({Note("You host now: the first host left."), Act::kNone, {}});
+        if (!own) out.push_back({Note("You host this game now: its server runs elsewhere."), Act::kNone, {}});
         if (own && session_.state != State::kHosting) out.push_back({Note("Starting..."), Act::kNone, {}});
         // (owner8: no invite code in a session that makes none, local co-op's: no row that only says "Starting...")
         if (own && (session_.public_game || !session_.no_code)) {

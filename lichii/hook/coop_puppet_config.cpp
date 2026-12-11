@@ -453,6 +453,16 @@ bool PackNativeCopies() {
     return false;
 }
 
+// Row 707 phase 2: a manifest whose native copies step by themselves ("native_footsteps": "puppet").
+bool PackNativeOwnSteps() {
+    for (const auto& text : PackManifests()) {
+        if (CoopNativePlayer::PackNativeOwnSteps(text)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // rc17 (native-pvp-0130): a manifest that also lists both CoopNative_<Age>_Pvp.
 bool PackNativePvpCopies() {
     for (const auto& text : PackManifests()) {
@@ -547,6 +557,15 @@ void Configure(bool perceived_safe) {
     // rc17 (native-pvp-0130): PvP is on by default; the native copy's _Pvp twin keeps the real Player under PvP.
     const bool native_pvp = settings.native_player && PackNativePvpCopies();
     CoopPuppet::SetNativePvpCopies(native_pvp);
+    // Row 707 phase 2: copies with their own footstep param get no relayed step names (one source per step).
+    const bool own_steps = settings.native_player && PackNativeOwnSteps();
+    CoopPuppet::SetNativeOwnSteps(own_steps);
+    if (settings.native_player) {
+        lines.push_back(own_steps ? "coop: native player: the copies step by themselves (the pack's own footstep "
+                                    "param): their player's relayed steps are not started on them"
+                                  : "coop: native player: the copies keep the player's footstep param: their "
+                                    "player's relayed steps play on them");
+    }
     if (settings.native_player) {
         lines.push_back(native_pvp ? "coop: native player: the pack has CoopNative_<Age>_Pvp: with PvP on, a player's "
                                      "copy stays the real Player (its _Pvp twin)"

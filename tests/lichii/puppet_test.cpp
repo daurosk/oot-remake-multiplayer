@@ -3672,6 +3672,10 @@ TEST_CASE("native player G2: the pack's native_copies list, both ages or none") 
     CHECK_FALSE(PackNativeCopies(R"({"actors": ["CoopNative_Adult", "CoopNative_Child"]})"));  // a pack before G2
     CHECK_FALSE(PackNativeCopies(R"({"native_copies": ["CoopNative_Adult", ], "a": ["CoopNative_Child"]})"));
     // rc17 (native-pvp-0130): the PvP twins, both ages, beside the plain copies.
+    using CoopNativePlayer::PackNativeOwnSteps;  // row 707 phase 2 (build.py json.dumps)
+    CHECK(PackNativeOwnSteps(R"({"footsteps": "puppet", "native_footsteps": "puppet", "perception": true})"));
+    CHECK_FALSE(PackNativeOwnSteps(R"({"footsteps": "player", "native_footsteps": "player"})"));
+    CHECK_FALSE(PackNativeOwnSteps(R"({"footsteps": "puppet"})"));  // a pack made before phase 2
     using CoopNativePlayer::PackNativePvpCopies;
     CHECK(PackNativePvpCopies(R"({"native_copies": ["CoopNative_Adult", "CoopNative_Adult_Pvp", "CoopNative_Child",
                                   "CoopNative_Child_Pvp"], "pvp": true})"));

@@ -2521,6 +2521,12 @@ std::uint32_t NativeAllowed();
 // the puppet's _Pvp copy. Set once by CoopPuppetConfig::Configure. Any thread.
 void SetNativePvpCopies(bool on);
 bool NativePvpCopies();
+// Row 707 phase 2: the pack's native copies have their own footstep param (CoopNativePlayer::PackNativeOwnSteps), so
+// a shown copy steps by itself and Director::HeardCall starts none of its player's relayed step names on it
+// (CoopLinkSound::Player::own_steps). False (the default, --player-footsteps, an older pack): relayed, as before.
+// Set once by CoopPuppetConfig::Configure. Any thread.
+void SetNativeOwnSteps(bool on);
+bool NativeOwnSteps();
 // fix-discord-u12: the game's player id M+0x480 names our Link (1), another or none (0), not read yet / no Link (-1):
 // the main Director's last KeepOurPlayerId frame. Any thread (the quick-switch menu's status line says it).
 int PlayerIdOurs();

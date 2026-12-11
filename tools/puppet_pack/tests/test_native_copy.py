@@ -310,7 +310,7 @@ class NativeCopyTest(unittest.TestCase):
         self.assertEqual(row, {"__RowId": "CoopNative_Adult", "ModelProjectName": "CoopLink_Adult"})
 
     def _add(self, projects, characters=None, members=None, made_names=None, game=None, pvp=False,
-             attention_members=None):
+             attention_members=None, own_steps=False):
         made_names = made_names or ("CoopNative_Adult",) + (("CoopNative_Adult_Pvp",) if pvp else ())
         # add_native_copies over a made-up romfs (one age, no compression): its pack, rows and size table.
         import tempfile
@@ -347,8 +347,9 @@ class NativeCopyTest(unittest.TestCase):
             new_ai, new_gai, log=lambda *_: None, projects=projects, characters=characters,
             pvp_clients=CLIENTS if pvp else None,
             client_chains={build._client_src(c): [build._client_src(c), "Attention/ClientParam/Base.bgyml"]
-                           for c in CLIENTS} if pvp else None, attention_members=attention_members)
+                           for c in CLIENTS} if pvp else None, attention_members=attention_members, own_steps=own_steps)
         self.assertEqual([c["actor"] for c in made], list(made_names))
+        self.made, self.out = made, out  # row 707 phase 2: every copy's pack is read back
         self.assertEqual([r["__RowId"] for r in new_ai], list(made_names))
         self.assertEqual([r["__RowId"] for r in new_gai], list(made_names))
         name = made_names[-1]
@@ -421,6 +422,69 @@ class NativeCopyTest(unittest.TestCase):
         for p in own:
             self.assertIsNotNone(table.get(p), p)
         self.assertFalse([p for p in files if p.split("/")[-1].startswith("CoopNative_Adult_Player")])
+
+    # Row 707 phase 2 (design-fix-coop-sfx-dropout, design-fix-510 F1): the player's footstep param as the romfs has it
+    # (Player_<Age> -> $parent Player); the copy's own file is the puppet's (build.puppet_footstep).
+    FS = "Component/SoundFootStepParam/Player_Adult.game__component__SoundFootStepParam.bgyml"
+    FS_BASE = "Component/SoundFootStepParam/Player.game__component__SoundFootStepParam.bgyml"
+
+    def _step_members(self, m):
+        base = byml.loads(m[BASE])
+        base["Components"]["SoundFootStepRef"] = "?" + self.FS
+        m[BASE] = byml.dumps(base)
+        m[self.FS_BASE] = byml.dumps({"IsUseRayCast": True, "ProcType": byml.UInt(1)})
+        m[self.FS] = byml.dumps({"$parent": work(self.FS_BASE), "LandInterval": 5.0})
+        return m
+
+    def test_own_footstep_param(self):
+        m = self._step_members(fake_members())
+        files, doc, report = native_copy.build_native_copy(m, "Adult", build.collect_members, build.flatten_actor_param,
+                                                           footstep=build.puppet_footstep)
+        own = "Component/SoundFootStepParam/CoopNative_Adult.game__component__SoundFootStepParam.bgyml"
+        self.assertEqual(doc["Components"]["SoundFootStepRef"], "?" + own)
+        self.assertEqual(byml.loads(files[own]), {"$parent": work(self.FS), **build.FOOTSTEP_OVERRIDES})
+        self.assertIn(self.FS, files)  # its $parent and that one's stay in the pack
+        self.assertIn(self.FS_BASE, files)
+        self.assertIn("SoundFootStepRef", report["components"])
+        self.assertEqual(report["footstep"], {own: self.FS})
+
+    def test_player_footsteps_keep_the_players_file(self):
+        # --player-footsteps / --no-sound (footstep None): the copy is the one made before phase 2.
+        m = self._step_members(fake_members())
+        files, doc, report = native_copy.build_native_copy(m, "Adult", build.collect_members, build.flatten_actor_param)
+        self.assertEqual(doc["Components"]["SoundFootStepRef"], "?" + self.FS)
+        self.assertFalse([p for p in files if p.split("/")[-1].startswith("CoopNative_Adult.")])
+        self.assertNotIn("footstep", report)
+        self.assertNotIn("SoundFootStepRef", report["components"])
+
+    def test_own_footstep_param_every_copy_name(self):
+        # Link's copy, its _Pvp twin, a character's copy and that one's _Pvp twin: each its own file with the
+        # puppet's three changes, its ref, and a size-table entry as the puppet's (the player's file's room).
+        mine = byml.dumps({"AnimationResources": [{"ModelProjectName": "Player_Adult_04_Animation_C005"}]})
+        chars = {"Adult": [{"file": 5, "project": "Player_Adult_C005", "params": {ANIM: mine},
+                            "cloth_path": "Work/Phive/Cloth/Player_Adult_CAF.phcl", "heaps": {}}]}
+        names = ("CoopNative_Adult", "CoopNative_Adult_Pvp", "CoopNative_Adult_C005", "CoopNative_Adult_C005_Pvp")
+        m = self._step_members(self._character_members())
+        _, _, _, table = self._add({"Adult": "CoopLink_Adult"}, chars, m, names, game={self.FS: 5584}, pvp=True,
+                                   own_steps=True)
+        for entry in self.made:
+            name = entry["actor"]
+            with open(os.path.join(self.out, "Pack", "Actor", f"{name}.pack.zs"), "rb") as f:
+                files = build.sarc.read(f.read())
+            doc = byml.loads(files[build.actor_param_path(name)])
+            own = build.footstep_path(name)
+            self.assertEqual(doc["Components"]["SoundFootStepRef"], "?" + own, name)
+            self.assertEqual(byml.loads(files[own]), {"$parent": work(self.FS), **build.FOOTSTEP_OVERRIDES}, name)
+            size = 5584 + max(0, len(files[own]) - len(m[self.FS]))
+            self.assertEqual(table.get(own), max(size, len(files[own]) + build.PACK_SIZE_MARGIN), name)
+            self.assertEqual(entry["footstep"], {"param": own, "size": table.get(own)}, name)
+
+    def test_own_footstep_param_off_keeps_every_copy(self):
+        m = self._step_members(fake_members())
+        _, doc, _, table = self._add(None, members=m, game={self.FS: 5584})
+        self.assertEqual(doc["Components"]["SoundFootStepRef"], "?" + self.FS)
+        self.assertIsNone(table.get(build.footstep_path("CoopNative_Adult")))
+        self.assertNotIn("footstep", self.made[0])
 
     def test_character_copy_keeps_the_heap_when_bigger(self):
         row = native_copy.native_info_row({"__RowId": "Player_Adult", "InstanceHeapSize": 50}, "Adult",

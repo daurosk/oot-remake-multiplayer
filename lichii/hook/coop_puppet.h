@@ -2619,6 +2619,9 @@ void OnEvent(const coop::net::Event& event);
 // none or are not known; and ours (SetOwnColor, from the settings). For the
 // co-op window's names (coop_window.cpp). Any thread.
 std::optional<std::uint32_t> PlayerColor(std::uint8_t number);
+// fix-donor-tunic-flash-0142: whether that player's PLAYER_EQUIP came since they (or we) joined: until then
+// PlayerColor knows nothing of them (unset is not yet "by player number"), so no colour of theirs is painted.
+bool EquipHeard(std::uint8_t number);
 // 0.11.9: the tunic copies given out (CoopColors::AssignTunicCopies, by the look worker): each player's puppet wears
 // its copy, the one the worker repaints in their exact colour. Any thread.
 void SetTunicCopies(std::map<std::uint8_t, std::string> copies);

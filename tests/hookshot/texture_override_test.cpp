@@ -19,6 +19,7 @@ int hos_coop_textures(std::uint64_t size_min, std::uint64_t size_max, HosCoopTex
 int hos_coop_texture_override(std::uint64_t address, std::uint64_t serial, const void* bytes, std::uint64_t n);
 int hos_coop_texture_overridden(std::uint64_t address, std::uint64_t n);
 int hos_coop_texture_overlay(std::uint64_t address, std::uint8_t* data, std::uint64_t n);
+int hos_coop_texture_paint(const void* from, const void* to, std::uint64_t n);
 
 // Stand-ins: the guest's base is null here, so a marked page's pointer is its guest address.
 static std::vector<std::pair<std::uint64_t, std::size_t>> g_marked;
@@ -123,4 +124,70 @@ TEST_CASE("texture overrides: a texture finalized or made again takes its overri
     CHECK(hos_coop_texture_overridden(at, kSize) == 1);
     hos_coop_texture_gone(&b);
     CHECK(hos_coop_texture_overridden(at, kSize) == 0);
+}
+
+TEST_CASE("texture paintings (fix-donor-tunic-flash-0142): a texture made with a painting's texels is drawn so from the start") {
+    // The guest's base is null here: a texture's storage is real memory, its address the pointer.
+    constexpr std::size_t kN = 0x400;
+    std::vector<std::uint8_t> from(kN), to(kN), again(kN);
+    for (std::size_t i = 0; i < kN; ++i) {
+        from[i] = static_cast<std::uint8_t>(i * 7 + 1);
+        to[i] = static_cast<std::uint8_t>(i * 3 + 2);
+        again[i] = static_cast<std::uint8_t>(i * 5 + 3);
+    }
+    std::vector<std::uint8_t> one(kSize, 0), two(kSize, 0), other(kSize, 0);
+    std::memcpy(one.data(), from.data(), kN);
+    std::memcpy(two.data(), from.data(), kN);
+    const auto addr = [](std::vector<std::uint8_t>& v) { return static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(v.data())); };
+    const auto drawn = [&](std::vector<std::uint8_t>& v) {
+        std::vector<std::uint8_t> d(v.begin(), v.begin() + kN);
+        if (hos_coop_texture_overridden(addr(v), kSize)) hos_coop_texture_overlay(addr(v), d.data(), kN);
+        return d;
+    };
+    int a = 0, b = 0, c = 0;
+
+    // A texture the game has when the painting is asked for: painted at once.
+    hos_coop_texture_made(&a, addr(one), kSize, 64, 64, 1, 0);
+    REQUIRE(hos_coop_texture_paint(from.data(), to.data(), kN) == 1);
+    CHECK(drawn(one) == to);
+    CHECK(std::memcmp(one.data(), from.data(), kN) == 0);   // (the guest's memory left as it is)
+    // Made again (nvnTextureInitialize over the same storage, 0.14.0: hundreds of times a session): painted with it,
+    // before any upload, no module call in between.
+    hos_coop_texture_made(&a, addr(one), kSize, 64, 64, 1, 0);
+    CHECK(drawn(one) == to);
+    // A new texture with those texels (a puppet's copy made anew): painted from its making.
+    hos_coop_texture_made(&b, addr(two), kSize, 64, 64, 1, 0);
+    CHECK(drawn(two) == to);
+    // Other texels: never.
+    hos_coop_texture_made(&c, addr(other), kSize, 64, 64, 1, 0);
+    CHECK(hos_coop_texture_overridden(addr(other), kSize) == 0);
+    // Its texels came after the making: painted at its upload (the renderer asks overridden first).
+    std::memcpy(other.data(), from.data(), kN);
+    CHECK(hos_coop_texture_overridden(addr(other), kSize) == 1);
+    CHECK(drawn(other) == to);
+    // Then the game put something else there: the painting is not laid over it.
+    other[5] ^= 0xFF;
+    std::vector<std::uint8_t> guest(other.begin(), other.begin() + kN);
+    CHECK(drawn(other) == guest);
+    // A module's own override over a painted texture replaces the painting there.
+    const std::uint8_t red[16] = {9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9};
+    REQUIRE(hos_coop_texture_override(addr(two), Listed(addr(two)).serial, red, 16) == 1);
+    CHECK(drawn(two)[0] == 9);
+    CHECK(drawn(two)[16] == from[16]);
+    // Painted anew: what it lies on follows.
+    g_marked.clear();
+    REQUIRE(hos_coop_texture_paint(from.data(), again.data(), kN) == 1);
+    CHECK(drawn(one) == again);
+    CHECK_FALSE(g_marked.empty());
+    // Taken away: the game's own texels again, and a texture made since is not painted.
+    REQUIRE(hos_coop_texture_paint(from.data(), nullptr, kN) == 1);
+    CHECK(drawn(one) == from);
+    hos_coop_texture_made(&a, addr(one), kSize, 64, 64, 1, 0);
+    CHECK(hos_coop_texture_overridden(addr(one), kSize) == 0);
+    hos_coop_texture_override(addr(two), Listed(addr(two)).serial, nullptr, kSize);
+    hos_coop_texture_gone(&a);
+    hos_coop_texture_gone(&b);
+    hos_coop_texture_gone(&c);
+    CHECK(hos_coop_texture_overridden(addr(one), kSize) == 0);
+    CHECK(hos_coop_texture_overridden(addr(two), kSize) == 0);
 }

@@ -1,0 +1,36 @@
+coop: v4 texture paintings in host_sym (fix-donor-tunic-flash-0142): hos_coop_texture_paint
+
+Base: Longshot v4.1.0 (73526462e) + patches-v4 0001-0047. Apply with: git apply hookshot/patches-v4/0048-coop-v4-texture-paint.patch
+
+host/coop_texture.c (0024, v3 0020) has a third module function since fix-donor-tunic-flash-0142,
+hos_coop_texture_paint(from, to, n): every texture whose storage starts with `from` is drawn with `to`, laid by
+coop_texture.c itself when the game makes the texture (and at its upload when its texels came later), so a texture the
+game makes again or a puppet's copy made anew is never drawn in the pack's colour until the module's next look. The
+module finds it through HosCoopApi.host_sym like hos_coop_textures / hos_coop_texture_override (on Windows the exe's
+export works too); one row and its declaration here. A game without it: the module goes without (as before).
+
+ host/coop_bridge.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/host/coop_bridge.c b/host/coop_bridge.c
+index 1331025ef..40c8a5413 100644
+--- a/host/coop_bridge.c
++++ b/host/coop_bridge.c
+@@ -193,6 +193,7 @@ static int bridge_setting_set(const char *key, int value, HosCoopSetting *out) {
+ /* (patch-v4 0024) host/coop_texture.c's two module functions (hos_coop_texture.h has their types only) */
+ int hos_coop_textures(uint64_t size_min, uint64_t size_max, HosCoopTexture *out, int max, uint64_t *generation);
+ int hos_coop_texture_override(uint64_t address, uint64_t serial, const void *bytes, uint64_t n);
++int hos_coop_texture_paint(const void *from, const void *to, uint64_t n);   /* (patch-v4 0048) */
+ /* (patch-v4 0029, design-longshot4-p4 2.3) pads, local co-op: host/pad_sdl.c (0015) and host/nn_hid.c (0016), the
+    module's hookshot/src/hos_coop_pads.h types */
+ void hos_coop_input_select(int pad, int keyboard);
+@@ -247,6 +248,9 @@ static const struct { const char *name; void *fn; } host_syms[] = {
+     /* (patch-v4 0045) the pause menu's Longshot Settings button opens the Insert menu (game/game.h; v3's patch 0037
+        HOS_COOP_MENU_WANT_LONGSHOT has no reader in v4: no hos_coop_menu tabs there) */
+     {"game_insert_menu_show", (void *)game_insert_menu_show},
++    /* (patch-v4 0048) host/coop_texture.c's paintings (hos_coop_texture.h): a pack texture drawn in a player's colour
++       from the moment the game makes it (fix-donor-tunic-flash-0142) */
++    {"hos_coop_texture_paint", (void *)hos_coop_texture_paint},
+ };
+ /* (patch-v4 0024, design-longshot4-p4 2.5) The renderer (longshot_vk, a library of its own) reads a texture's storage
+    through host/coop_texture.c's overlay, found by name in the executable (gpu/vk/vk_texture.cpp coop_texture::fns). On

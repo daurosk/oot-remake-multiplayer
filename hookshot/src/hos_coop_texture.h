@@ -18,6 +18,13 @@
      storage has another serial, so a module's late call never lands on it. When the game finalizes that texture (or
      makes it again), its overrides go with it (the memory may hold something else next). One texture's override:
      another texture over the same storage (an alias) shows it too while it lasts, and loses it with that texture.
+   - hos_coop_texture_paint (fix-donor-tunic-flash-0142): from now on every texture whose storage starts with the n
+     bytes `from` is drawn with the n bytes `to` (both copied), as an override of its own, set by Longshot itself the
+     moment the game makes the texture, or at its upload when its texels came later, and when the call is made for
+     those the game has: nothing of the game's is drawn for a frame in between (a texture the game makes again, a
+     puppet's copy made anew). Laid only while the storage still holds `from`. Painting the same `from` again
+     repaints what it lies on; `to` NULL takes the painting and its overrides away. An override the module sets
+     over one replaces it. 1 when done; 0 out of memory.
    For the renderers (host/coop_texture.c): hos_coop_texture_overridden(address, n), whether any override overlaps that
    range, and hos_coop_texture_overlay(address, data, n), the overrides laid over `data` (guest memory of that range).
    Generic: any module, any texture, with no further Longshot build. The Vulkan renderer takes them.
@@ -27,7 +34,7 @@
 #define HOS_COOP_TEXTURE_H
 #include <stdint.h>
 
-#define HOS_COOP_TEXTURE_VERSION 1
+#define HOS_COOP_TEXTURE_VERSION 2   /* 2: hos_coop_texture_paint */
 
 typedef struct HosCoopTexture {
     uint64_t address;   /* the storage's guest address (where its texels start) */
@@ -39,5 +46,6 @@ typedef struct HosCoopTexture {
 typedef int (*hos_coop_textures_fn)(uint64_t size_min, uint64_t size_max, HosCoopTexture *out, int max,
                                     uint64_t *generation);
 typedef int (*hos_coop_texture_override_fn)(uint64_t address, uint64_t serial, const void *bytes, uint64_t n);
+typedef int (*hos_coop_texture_paint_fn)(const void *from, const void *to, uint64_t n);
 
 #endif

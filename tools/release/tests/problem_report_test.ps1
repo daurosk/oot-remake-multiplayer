@@ -110,7 +110,7 @@ foreach ($l in @(
     '[hos host] coop: host: refused a connection, reason 9: the host left before answering')) { Check (-not (Test-ProblemLine $l)) "routine: $l" }
 foreach ($l in @(
     '[hos host] coop: host: refused a connection, reason 9: the host did not like it',
-    '[hos host] coop: host: refused a connection, reason 4',
+    '[hos host] coop: host: refused a connection, reason 4: name taken',
     '[hos host] coop: puppet: P2 real Player''s poses, last 60 frames: 60 seen, 5 refused',
     '[hos host] warning: coop: flags: a load window open for 12 s (title menu up: no)',
     '[hos host] warning: coop: flags: a load window open for 12 s',
@@ -297,6 +297,19 @@ foreach ($l in @(
     'boss watch: BossGoma end win: drifts anim=2 verb=0 life=0 parts=0 worst=anim 40 ms')) { Check (Test-ProblemLine $l) "still a problem: $l" }
 Check (-not (Test-ProblemLine 'boss end: InsideTheDekuTree (boss 0): players 2 intro 2 outro 2 beaten 2')) 'a complete boss end is no problem'
 Check (-not (Test-ProblemLine 'boss watch: BossGoma end win: drifts anim=0 verb=0 life=0 parts=0 worst=none 0 ms')) 'a boss watch end with no drift is no problem'
+# filter-12 (0142): routine forms quiet, their kept neighbours still problems
+foreach ($l in @(
+    '[hos host] coop: refused',
+    '[hos host] coop: cutscene: our game started the story cutscene Cs_DekuTree: not sent',
+    '[hos host] coop: save: resync from host: refused (not a guest in a session)',
+    '[hos host] coop: host: refused a connection, reason 4',
+    '[hos host] coop: hearts: save check: MaxLife 12 expected 12 -> refused: no one-time list')) { Check (-not (Test-ProblemLine $l)) "routine: $l" }
+foreach ($l in @(
+    '[hos host] coop: refused: server refused: name taken',
+    '[hos host] coop: save: resync from host: refused (race mode)',
+    '[hos host] coop: save: resync from host: refused (save folder not writable)',
+    '[hos host] coop: host: refused a connection, reason 9: not let in',
+    '[hos host] coop: hearts: save check: MaxLife 64 expected 12 -> refused: no one-time list')) { Check (Test-ProblemLine $l) "still a problem: $l" }
 $seenLog = New-Log 'seen_log.txt' '55555555555555555555555555555555' @(
     '[hos host] coop: seen: p2 hidden (other area)', '[hos host] coop: seen: p3 hidden (other area)',
     '[hos host] coop: seen: floor Obj_Floor_A_03 fell 6.0 m in 1200 ms, from p2')

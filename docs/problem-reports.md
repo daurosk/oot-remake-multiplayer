@@ -51,7 +51,7 @@ report of only older sessions is not made. Also left out since filter-10: a pick
 (`not sent`), a scrub hit echo not sent back, a boss's `Dm_*_BossOut` asked again once its death cutscene played here
 (`one per game`), a boss that left its pre-battle phase, a copy's PreAbyss left to its player's game (`its player's game judges
 its fall`), a host refusing flag changes just after its save load, a seed-gate refusal, a wrong join password (reason 6), a
-duplicate drop deleted. Carried since filter-10: `boss end: ...: missing` and a `boss watch: ... end ...: drifts` line with a drift,
+duplicate drop deleted. Left out since filter-12: the client's bare `coop: refused` state line (the reason is in `server refused: ...`), a story cutscene our game started (`not sent`), a Resync pressed outside a session, the host's `refused a connection, reason 4` with no text (a joiner's name-taken retries), and a hearts save check whose two MaxLife numbers are equal (`no one-time list`). Carried since filter-10: `boss end: ...: missing` and a `boss watch: ... end ...: drifts` line with a drift,
 and `coop: seen:` lines as a tally (the first line of each kind with its count, 40 kinds a session).
 
 Filter-14 (0142) quiets five more by-design lines: the lift probe's `the manager refused our Link's request` dump, a boss copy key line with `0 refused` (above 0 stays a problem), `another game's life 0 not written: our Link moves it`, the autosave gate's cooldown refusal info line (the two save warnings stay), and `server refused: the host restarted its server` (a turn-away with its advice).

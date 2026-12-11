@@ -989,6 +989,11 @@ squadala_install() {
         [[ -f $SQUADALA_PROGRAM.previous ]] && say "Squadala's program from before this update is kept beside it until the new game is built."
         return 1
     fi
+    # Seeds older than the other mods' size tables (a puppet pack made again), built again in their own folders from
+    # the profile's game file now that every size-table mod of this start is in place, before play (Windows:
+    # longshot-install.ps1 Update-SquadalaRandoSeeds; a stale seed aborts the game while it loads).
+    f=$(KIT_SEED_MODS=$profile/mods rando_tables | while IFS= read -r t; do printf '%s\t%s\n' "$(stat -c %Y "$t" 2>/dev/null || echo 0)" "$t"; done | sort -rn | head -n 1 | cut -f2-)
+    [[ -z $f ]] || kit_rebuild_stale_seeds "$profile/mods" "$sq/tools/ootrr/ootrr" "$game" "$f" || true
     if [[ -f $SQUADALA_PROGRAM.previous ]]; then
         rm -f "$SQUADALA_PROGRAM.previous"
         say 'The new game is built: the program from before this update was removed.'

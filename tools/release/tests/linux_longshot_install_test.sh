@@ -621,5 +621,29 @@ rm -f "$rr/kit/data/longshot/OOTRR.txt"
 squadala_rando_step "$rr/kit" "$rsq" "$rr/bin/Squadala" "$rprof" "$rr/cache"
 check 'rando v4: a kit without OOTRR.txt brings none and changes nothing' bash -c '[[ $(cat "$1/tools/ootrr/coop-ootrr.txt") == "v0.6.0 "* ]]' _ "$rsq"
 
+# --- fix-rando-npcmod-linux-win-0142: Longshot 4 seeds older than the pack built again from the .nup (kit_rebuild_stale_seeds) --
+rs=$tmp/rseed
+rm_=$rs/profile/mods
+mkdir -p "$rm_/coop-puppet/romfs/System/Resource" "$rm_/randomizer-c/romfs/System/Resource" "$rm_/oot-remake-randomizer" "$rs/tools"
+cat >"$rs/tools/ootrr" <<'STUB'
+#!/usr/bin/env bash
+# (build SEED GAME STAGE NAME --host hookshot)
+printf '%s\n' "$*" >>"$(dirname "$0")/calls.txt"
+[[ $1 == build ]] || exit 1
+mkdir -p "$4/$5/romfs/System/Resource" && echo new >"$4/$5/coop-seed.txt" && echo t >"$4/$5/romfs/System/Resource/a.rsizetable.zs"
+STUB
+chmod +x "$rs/tools/ootrr"
+echo old >"$rm_/randomizer-c/romfs/System/Resource/a.rsizetable.zs"; touch -d '2026-12-01 10:00' "$rm_/randomizer-c/romfs/System/Resource/a.rsizetable.zs"
+echo w >"$rm_/randomizer-c/coop-seed.txt"; echo p >"$rm_/randomizer-c/coop-rando.txt"; echo s >"$rm_/randomizer-c/spoiler.txt"
+echo seed >"$rm_/oot-remake-randomizer/randomizer-c.ootrr"
+echo pack >"$rm_/coop-puppet/romfs/System/Resource/a.rsizetable.zs"
+printf 'NUP\001' >"$rs/game.nup"
+newest=$(KIT_SEED_MODS=$rm_ rando_tables | head -n 1)
+check 'rando v4: the profile'"'"'s pack table is one of the other size tables (KIT_SEED_MODS)' eq "$newest" "$rm_/coop-puppet/romfs/System/Resource/a.rsizetable.zs"
+out=$(kit_rebuild_stale_seeds "$rm_" "$rs/tools/ootrr" "$rs/game.nup" "$newest" 2>&1)
+check 'rando v4: a seed older than the pack is built again from the .nup, keeps its preset and spoiler, notes its tables' bash -c '[[ $1 == *"seed randomizer-c built again"* && $(cat "$2/randomizer-c/coop-seed.txt") == new && -f $2/randomizer-c/coop-rando.txt && -f $2/randomizer-c/spoiler.txt && $(cat "$2/randomizer-c/coop-seed-tables.txt") == "coop-puppet/romfs/System/Resource/a.rsizetable.zs "* && $(cat "$3") == "build $2/oot-remake-randomizer/randomizer-c.ootrr $4 "* ]]' _ "$out" "$rm_" "$rs/tools/calls.txt" "$rs/game.nup"
+out=$(kit_rebuild_stale_seeds "$rm_" "$rs/tools/ootrr" "$rs/game.nup" "$newest" 2>&1)
+check 'rando v4: the next start builds nothing again (same tables)' bash -c '[[ -z $1 && $(wc -l <"$2") == 1 ]]' _ "$out" "$rs/tools/calls.txt"
+
 ((failed == 0)) || { echo "$failed failed"; exit 1; }
 echo 'All passed.'

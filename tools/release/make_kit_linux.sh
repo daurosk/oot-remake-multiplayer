@@ -26,7 +26,7 @@
 #   points the menu and Steam entries at start-squadala.sh), revert.sh (back to the version before the last update), uninstall-character-select.sh and reinstall-character-select.sh
 #   (Snail's mod out of the game, or made again: scripts/character-select.sh sets the answer, then the start runs), README.txt, VERSION.txt, MANIFEST.txt
 #   scripts/      start.sh, build.sh, charsel.sh, update.sh, collect-logs.sh, lib.sh, longshot-find.sh, longshot-install.sh, local-coop.sh,
-#                 apply_patch.py, coop.ini.template, squadala-builders.json and zstd (with --builders)
+#                 local_place.py, apply_patch.py, coop.ini.template, squadala-builders.json and zstd (with --builders)
 #   data/         coop-options.ini, server/coop_server, longshot/ (PIN, LINUX.txt, patches/, hookshot_coop.so),
 #                 tools/puppet_pack/, docs/ (SETUP-LINUX.md, KNOWN-ISSUES.md), licenses/
 set -euo pipefail
@@ -118,6 +118,7 @@ fi
 text "$repo/tools/release/kit/scripts/apply_patch.py" "$kit/scripts/apply_patch.py"
 text "$repo/tools/release/kit/scripts/discord_status.py" "$kit/scripts/discord_status.py"
 text "$src/scripts/problem_report.py" "$kit/scripts/problem_report.py"
+text "$src/scripts/local_place.py" "$kit/scripts/local_place.py"   # (local co-op window places: design-linux-local-coop P2)
 text "$repo/tools/release/kit/scripts/problem-send-url.txt" "$kit/scripts/problem-send-url.txt"
 text "$repo/tools/release/kit/scripts/game-core-files.txt" "$kit/scripts/game-core-files.txt"   # (C2-3: the core build, build.sh game_mismatch)
 text "$repo/tools/release/kit/coop.ini.template" "$kit/scripts/coop.ini.template"

@@ -243,9 +243,11 @@ bool HostService::start(std::string& error) {
     c.bind = config_.helper_bind;
     c.log = config_.log;
     mapping_ = std::make_unique<upnp::Mapping>(c);
+    bool taken = false;   // (UPnP error 718: an old forward of this port; PCP / NAT-PMP cannot help either)
     if (mapping_->open()) {
       if (const auto ip = upnp::parse_ipv4(mapping_->external_address())) forwarded_ = nat::Addr{*ip, server_->port()};
     } else {
+      taken = mapping_->failure() == upnp::Failure::kPortTaken;
       mapping_.reset();
       // Routers without UPnP (or with it off) often take PCP or NAT-PMP.
       pcp::Config p;
@@ -262,7 +264,11 @@ bool HostService::start(std::string& error) {
         pcp_.reset();
       }
     }
-    if (!mapping_ && !pcp_) {
+    if (!mapping_ && !pcp_ && taken) {
+      set_message("the router did not open the port: it already forwards it to another device (or to an old address "
+                  "of this PC)",
+                  HostProblem::kUpnpPortTaken);
+    } else if (!mapping_ && !pcp_) {
       set_message("the router did not open the port (UPnP, PCP and NAT-PMP are off on it, or it said no)",
                   HostProblem::kUpnp);
     } else {

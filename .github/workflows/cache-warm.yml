@@ -17,6 +17,12 @@ name: Cache warm
 #   when that key is missing, so main's scope gets at most one copy per job per week (368 MB each). No extra key
 #   suffix and no asan/tsan: more copies overflow the 10 GB Actions cache and evict the windows sccache objects.
 #
+# Who reads them (ci-queue-3, 12-11): only HOSTED legs. Our own dev/main/tag pushes run their linux legs on the WSL
+# runners (squadala-wsl), which read the shared local ccache /var/cache/squadala-ccache, never the Actions cache. The
+# Actions ccache serves outside pull requests (linux gcc; all four to main) and every leg while COOP_SELF_HOSTED_LINUX
+# is off (dev FAST: clang; Build full: gcc), the windows sccache serves every hosted windows / MSVC module job.
+# The schedule fires only once this file is on main (it is not there yet).
+#
 # A manual run on another ref writes caches under that ref's scope, not main's: dispatch it on main.
 on:
   schedule:

@@ -213,8 +213,8 @@ TEST_CASE("local start: row R2: the note's order and every line within 46 letter
     // lost > failed > ask > restarted (+started) > started > notrefit > placed
     CHECK(note("started=4\nfailed=3\nrestart=2\nrestarted=2\nlost=2,3,4\nnotrefit=1\n") == "Did not come back: player 2, 3, 4.");
     CHECK(note("started=4\nfailed=3\nrestart=2\nrestarted=2\nnotrefit=1\n") == "Did not start: player 3.");
-    CHECK(note("started=4\nrestart=2,3,4\nrestarted=2\nnotrefit=1\n") == "Everyone save, press again: restarts 2, 3, 4.");
-    CHECK(note("started=\nrestart=1,2,3\n") == "Everyone save, press again: all games restart.");
+    CHECK(note("started=4\nrestart=2,3,4\nrestarted=2\nnotrefit=1\n") == "Everyone save, then Yes: restarts 2, 3, 4.");
+    CHECK(note("started=\nrestart=1,2,3\n") == "Everyone save, then Yes: all games restart.");
     CHECK(note("started=4\nrestarted=2,3\nnotrefit=1\n") == "Restarted 2, 3; started 4. They join soon.");
     CHECK(note("started=\nrestarted=2,3\nnotrefit=1\n") == "Restarted to fit: player 2, 3.");
     CHECK(note("started=2\nnotrefit=1\n") == "Started: player 2. They join soon.");
@@ -246,6 +246,7 @@ TEST_CASE("local start: row R2: Place's confirming press, -Reshape, -KeepHost in
     Session s;
     s.port = 27560;
     s.password = "pw";
+#ifdef _WIN32   // (the powershell lines; the Linux kit's: "the Linux launcher's line" below)
     LineFlags place;   // (a plain Place: the first press)
     LauncherLines l = Lines("k", "e", 3, s, 4242, "r", place);
     CHECK(l.line.find("-Reshape") == std::string::npos);
@@ -272,6 +273,52 @@ TEST_CASE("local start: row R2: Place's confirming press, -Reshape, -KeepHost in
     CHECK(l.line.find("-Reshape") == std::string::npos);
     CHECK(l.line.find("-Restart") == std::string::npos);
     CHECK(l.in_job.find(" -PlaceOnly -KeepHost") != std::string::npos);
+#else
+    LineFlags only;   // (the same rules in the Linux kit's words)
+    only.place_only = true;
+    only.reshape = {1, 2};
+    only.restart = true;
+    const LauncherLines l = Lines("k/data", "e", 3, s, 4242, "r", only);
+    CHECK(l.line.find(" '--place-only'") != std::string::npos);
+    CHECK(l.line.find("--reshape") == std::string::npos);
+    CHECK(l.line.find("--restart") == std::string::npos);
+    CHECK(l.in_job == l.line + " '--keep-host'");
+#endif
+}
+
+TEST_CASE("local start: the Linux launcher's line: local-coop.sh --add beside the kit's data folder, every argument one word") {
+    Session s;
+    s.port = 27561;
+    s.password = "it's \"x\" $(no)";
+    const std::filesystem::path kit("/home/a b/Squadala files/data");
+    CHECK(ShellScript(kit) == std::filesystem::path("/home/a b/Squadala files/scripts/local-coop.sh"));
+    CHECK(ShellScript(std::filesystem::path("/k/data/")) == std::filesystem::path("/k/scripts/local-coop.sh"));
+    LineFlags restart;
+    restart.restart = true;
+    restart.reshape = {2, 3};
+    const std::vector<std::string> args = ShellArgs(kit, "/x/longshot-game", 9, s, 4242, "/r/start-result.txt", restart);
+    const std::vector<std::string> want = {"bash", "/home/a b/Squadala files/scripts/local-coop.sh", "--add", "--exe",
+                                           "/x/longshot-game", "--players", "4", "--port", "27561", "--password",
+                                           "it's \"x\" $(no)", "--host-pid", "4242", "--result", "/r/start-result.txt",
+                                           "--restart", "--reshape", "2,3"};
+    CHECK(args == want);
+    CHECK(ShellArgs(kit, "e", 2, s, 0, "r", restart).end()[-3] == "r");   // (no pid: no --restart)
+    // the line and back: the same words (spaces, quotes, $ and an empty one), never a shell's reading
+    std::vector<std::string> odd = args;
+    odd.emplace_back("");
+    odd.emplace_back("''");
+    odd.emplace_back("a'b'c");
+    const std::string line = ShellLine(odd);
+    CHECK(line.rfind("'bash' '/home/a b/Squadala files/scripts/local-coop.sh' '--add'", 0) == 0);
+    CHECK(line.find("'it'\\''s \"x\" $(no)'") != std::string::npos);
+    CHECK(SplitShellLine(line) == odd);
+    CHECK(SplitShellLine("bash  'a b'   c") == std::vector<std::string>{"bash", "a b", "c"});
+    // anything ShellLine never writes: nothing (Launch starts nothing)
+    CHECK(SplitShellLine("'open").empty());
+    CHECK(SplitShellLine("a \"b c\"").empty());
+    CHECK(SplitShellLine("a $(b)").empty());
+    CHECK(SplitShellLine("a \\b").empty());
+    CHECK(SplitShellLine("").empty());
 }
 
 TEST_CASE("local start: row R2 [R1]: the auto move-only order fires once when a game dropped and came back") {

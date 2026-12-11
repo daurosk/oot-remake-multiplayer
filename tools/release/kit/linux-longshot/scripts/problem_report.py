@@ -55,11 +55,12 @@ except ImportError:  # (not Linux: the unit tests on Windows; nothing runs at th
 PROBLEM_LINE = re.compile(
     r"(?i:warning|error): coop|coop: .*\b(?:fail\w*|could not|couldn't|refus\w*|not taken|gave up|"
     r"giving up|stuck|lost|timed out|not written|not sent|damaged|mismatch\w*|wrong)\b|coop: guard: a fault|"
-    r"\bCRASH\b|\bcrash record\b|\b(?i:fatal error|unhandled exception)\b")
+    r"\bCRASH\b|\bcrash record\b|\b(?i:fatal error|unhandled exception)\b"
+    r"|\bboss end: .*: missing |\bboss watch: .* end .*: drifts (?!anim=0 verb=0 life=0 parts=0)")
 PROBLEM_ROUTINE = re.compile(
     r"coop: host: boss fight: .* owner changes \d+ \(|coop: pose: |coop: actors: in \d+ s|invite code is made|camera lost, markers off|"
     r"coop: flags: (by the game's events|native)|so far; |coop: objects: list head|/s.*/s|"
-    r"coop: flags: traffic:|coop: host: (stopping; relayed|flags relayed)|coop: event run: .*non-member pauses? refused|the first non-member pause refused|coop: bosses: (boss )?shots?:|coop: objects: copies: \d+ own plays refused|coop: pvp native: (?!the client refused)|coop: pvp stun: ended|coop: drops: .*unloaded here, not taken|server refused: server full|server the host ended the session|coop: actors: '.*' not made: a copy enemy's own shot|coop: save: our game's gate took the autosave ask( \(an earlier ask was still marked\))? after 0 refusals|coop: stuck load: it ended after all|coop: title: a load never ended last time|coop: puppet: P\d+ real Player's poses, last \d+ frames: .*\b0 refused\b|coop: host: refused a connection, reason 11\b|coop: host: refused a connection, reason \d+: the host left before answering|a load window open for \d+ s(?=.*title menu up: (?!no))|CRASH:\s+(?:x\d+\b|\[x\d+)|coop: host: UPnP: could not remove the forward of UDP port \d+: the router drops it by itself|local co-op: launcher: \d+ started, \d+ ran already, 0 did not start; [^:]*\blost \[\], [^:]*$|coop: lift: P\d+'s copy is left to our Link's lift \(.*\), not asked: asked already in this lift|coop: drops: .* lost, actor deleted|coop: puppet: P\d+: create refused \d+ times; trying again every 5 s|coop: hearts: save check: .*-> refused: a (?:randomizer seed|mod's saved values list) is served|coop: multiplayer tab: host: a pasted answer code was not taken: (?!.*could not be used)|coop: puppet: P\d+ lift: our Link's lift would take it, but its game is known to refuse \(.*\): not left to the game, placed again|coop: puppet: P\d+.s real Player is taken out from under our thrown Link|coop: drops: .*, actor kept|coop: puppet: P\d+: Ocarina module 0x|worn again \(gear-refused-0130\)|coop: world: .*sign word .* not written: holds .*\(a pointer or two floats\)|coop: frame: \d+ of \d+ calls of our frame work took over| frame: [\d.]+ ms ours=[\d.]+ ms top=", re.I)
+    r"coop: flags: traffic:|coop: host: (stopping; relayed|flags relayed)|coop: event run: .*non-member pauses? refused|the first non-member pause refused|coop: bosses: (boss )?shots?:|coop: objects: copies: \d+ own plays refused|coop: pvp native: (?!the client refused)|coop: pvp stun: ended|coop: drops: .*unloaded here, not taken|server refused: server full|server the host ended the session|coop: actors: '.*' not made: a copy enemy's own shot|coop: save: our game's gate took the autosave ask( \(an earlier ask was still marked\))? after 0 refusals|coop: stuck load: it ended after all|coop: title: a load never ended last time|coop: puppet: P\d+ real Player's poses, last \d+ frames: .*\b0 refused\b|coop: host: refused a connection, reason (?:6|11)\b|coop: host: refused a connection, reason \d+: the host left before answering|a load window open for \d+ s(?=.*title menu up: (?!no))|CRASH:\s+(?:x\d+\b|\[x\d+)|coop: host: UPnP: could not remove the forward of UDP port \d+: the router drops it by itself|local co-op: launcher: \d+ started, \d+ ran already, 0 did not start; [^:]*\blost \[\], [^:]*$|coop: lift: P\d+'s copy is left to our Link's lift \(.*\), not asked: asked already in this lift|coop: drops: .* lost, actor deleted|coop: puppet: P\d+: create refused \d+ times; trying again every 5 s|coop: hearts: save check: .*-> refused: a (?:randomizer seed|mod's saved values list) is served|coop: multiplayer tab: host: a pasted answer code was not taken: (?!.*could not be used)|coop: puppet: P\d+ lift: our Link's lift would take it, but its game is known to refuse \(.*\): not left to the game, placed again|coop: puppet: P\d+.s real Player is taken out from under our thrown Link|coop: drops: .*, actor kept|coop: puppet: P\d+: Ocarina module 0x|worn again \(gear-refused-0130\)|coop: world: .*sign word .* not written: holds .*\(a pointer or two floats\)|coop: frame: \d+ of \d+ calls of our frame work took over| frame: [\d.]+ ms ours=[\d.]+ ms top=|coop: world: .*: the mover's break came: ours not sent|coop: teleport: .* asked to come here: refused(?: \(off\)|, reason [123]\b)|coop: host: UPnP: the router refused to forward UDP port \d+|coop: flags: count 0x[0-9a-f]+ \+\d+ here was a pickup another player had taken|coop: scrubs: .* hit by another game's hit given here: not sent back|coop: boss: Dm_\w+_BossOut: our game asked it again, not taken .*\(one per game\)|coop: boss: our boss left its pre-battle phase or lost life here|coop: native player: P\d+'s copy's own PreAbyss .*its player's game judges its fall|coop: host: player \d+: \d+ flag change\(s\) refused just after the host's save load|coop: seed gate: the host's game refused this one for the randomizer seed|coop: flags: reward .* got here while another player's copy of the same reward had come: put back, not sent|coop: drops: .* listed again but taken or lost meanwhile: deleted", re.I)
 # The multiplayer tab's lock line: not a line of its own, one line with the largest N from 150 ms
 PROBLEM_LOCK = re.compile(r"multiplayer tab: the menu's lock (?:held|waited) (\d+) ms")
 PROBLEM_LOCK_MIN = 150
@@ -351,6 +352,7 @@ def read_run(path, mask, user, pc, known, names=None):
     if key in known:
         return key, None
     lines = {}
+    seen_kinds = {}
     lock_max, lock_line = 0, ""
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
@@ -361,6 +363,15 @@ def read_run(path, mask, user, pc, known, names=None):
                 ms = int(lm.group(1))
                 if ms >= PROBLEM_LOCK_MIN and ms > lock_max:
                     lock_max, lock_line = ms, line.strip()
+                continue
+            if "coop: seen: " in line:   # (report-seen-tally: the first line of each kind with its count, 40 kinds at most)
+                t = line.strip()
+                kind = re.sub(r"\d+(?:\.\d+)?", "#", t.split("coop: seen: ", 1)[1])
+                if kind in seen_kinds:
+                    lines[seen_kinds[kind]] += 1
+                elif len(seen_kinds) < 40 and t not in lines:
+                    seen_kinds[kind] = t
+                    lines[t] = 1
                 continue
             if not is_problem(line):
                 continue
@@ -400,16 +411,34 @@ def write_zip(files, out):
     return out
 
 
-def new_report(logs, state, out_dir, version="", user="", pc="", names=None):
+def installed_time(kit_dir):
+    """When the kit was installed (VERSION.txt's mtime, epoch seconds), or None when unknown."""
+    try:
+        return (Path(kit_dir) / "VERSION.txt").stat().st_mtime
+    except OSError:
+        return None
+
+
+def new_report(logs, state, out_dir, version="", user="", pc="", names=None, installed=None):
     """The new problems of the logs not read before: (zip path, count, text) or None. state is brought up to date;
     names gets the players' names met (the crash records are masked with them)."""
     names = set() if names is None else names
     mask = Mask()
     new = {}
     read = []
+    older = []   # filter-10: sessions last written before the kit was installed: an earlier kit's games, not read
     for log in logs:
         if not os.path.isfile(log):
             continue
+        if installed is not None:
+            try:
+                if os.path.getmtime(log) < installed:
+                    okey = run_key(log)
+                    if okey not in state["runs"] and okey not in read and okey not in older:
+                        older.append(okey)
+                    continue
+            except OSError:
+                pass
         try:
             key, events = read_run(log, mask, user, pc, set(state["runs"]) | set(read), names)
         except OSError:
@@ -424,12 +453,14 @@ def new_report(logs, state, out_dir, version="", user="", pc="", names=None):
                 new[fp]["count"] += e["count"]
             else:
                 new[fp] = e
-    state["runs"] = state["runs"] + read
+    state["runs"] = state["runs"] + older + read
     if not new:
         return None
     lines = [f"Squadala! problem report: {len(new)} new problem(s) from {len(read)} session(s)",
              f"Kit: {protect(version, mask, user, pc)}",
              "Addresses, names, codes and passwords are masked (as collect-logs masks them). Send with /bugreport.", ""]
+    if older:
+        lines += [f"{len(older)} older session(s) of an earlier kit not sent.", ""]
     for e in sorted(new.values(), key=lambda e: -e["count"]):
         lines.append(f"{e['count']}x {e['line']}")
     text = "\r\n".join(lines) + "\r\n"
@@ -796,12 +827,9 @@ def add_report(kit, version="", logs=None, game_dirs=None, user="", pc="", wait=
         rs = read_report_state(kit.report_state)
         ss = read_send_state(kit.send_state)
         names = set()
-        rep = new_report(logs, rs, kit.logs, version, user, pc, names)
+        installed = installed_time(kit.kit)
+        rep = new_report(logs, rs, kit.logs, version, user, pc, names, installed)
         old = []
-        try:
-            installed = (kit.kit / "VERSION.txt").stat().st_mtime
-        except OSError:
-            installed = None
         crashes = crash_records(game_dirs, ss["crashes"], version, installed, old)
         if old:   # (known from now on: counted in one zip's header at most, never read again)
             ss["crashes"] = ss["crashes"] + [c.name for c in old]
@@ -1261,7 +1289,7 @@ def main(argv=None):
     # at-start with local reports on, or now: the local report
     with Lock(kit.logs, "reports", 30):
         rs = read_report_state(kit.report_state)
-        rep = new_report(kit.logs_to_read(), rs, kit.logs, version, user, pc)
+        rep = new_report(kit.logs_to_read(), rs, kit.logs, version, user, pc, None, installed_time(kit.kit))
         write_report_state(kit.report_state, rs)
     if rep:
         print(f"Problem report: {rep[1]} new problem(s) in {rep[0]}")

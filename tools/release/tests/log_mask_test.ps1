@@ -193,7 +193,12 @@ try {
     [System.IO.File]::WriteAllText((Join-Path $ver 'game.txt'), $gameDir)
     Add-Type -OutputType ConsoleApplication -OutputAssembly (Join-Path $ver 'Longshot.exe') -TypeDefinition @'
 public static class FakeLongshotInfo {
+    // (never an unhandled exception: it would raise a Windows crash dialog that keeps the process alive; rc-kit-0141-2)
     public static int Main(string[] a) {
+        try { return Run(a); }
+        catch (System.Exception e) { System.Console.Error.WriteLine("fake Longshot: " + e.GetType().Name + ": " + e.Message); return 97; }
+    }
+    static int Run(string[] a) {
         if (a.Length < 1 || a[0] != "info") { return 2; }
         string dir = System.IO.Path.GetDirectoryName(System.Reflection.Assembly.GetExecutingAssembly().Location);
         string game = System.IO.File.ReadAllText(System.IO.Path.Combine(dir, "game.txt")).Replace("\\", "\\\\");

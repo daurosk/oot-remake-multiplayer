@@ -801,7 +801,19 @@ if (-not $Game -and (-not $gameReady -or $Rebuild -or $CheckOnly)) {
             $refused = if (Test-Path -LiteralPath $gameRejected) { "$(Get-Content -LiteralPath $gameRejected -TotalCount 1)".Trim() } else { '' }
             if ($refused -and $refused -ieq $remembered) { $a = @{ Why = 'Longshot''s check refused it the last time.' } }
             if ($a.Why) { Write-Host "The game files from the last time cannot be taken: $($a.Why)" -ForegroundColor Yellow }
-            else { $Game = $remembered; Write-Host "Your game (from the last time): $Game" }
+            else {
+                $Game = $remembered; Write-Host "Your game (from the last time): $Game"
+                # (0.14.1: a newer .nup beside it, the kit or the kit's parent is asked about once; kit-paths.ps1
+                # Request-KitNewerNup, the answers in hookshot\game-file-answers.txt; game-files.txt keeps its format)
+                $dumpCheck = Join-Path $kit 'tools\puppet_pack\dumpcheck.py'
+                if ($remembered -like '*.nup' -and (Test-Path -LiteralPath $dumpCheck) -and (Test-Path -LiteralPath $python) -and (Get-Command Request-KitNewerNup -ErrorAction SilentlyContinue)) {
+                    $note = Join-Path $hs 'game-file-answers.txt'
+                    if (@(Find-KitNewerNups $remembered $kit $note).Count -gt 0) {
+                        $n = Request-KitNewerNup $remembered $kit (New-KitNupCheck $python $dumpCheck (Join-Path $kit 'emulator\user')) $note
+                        if ($n) { $a = Resolve-KitGameAnswer $n; if ($a.Why) { Write-Host "  Not taken: $($a.Why)" -ForegroundColor Yellow } else { $Game = $a.Path } }
+                    }
+                }
+            }
         }
     }
     if (-not $Game) {

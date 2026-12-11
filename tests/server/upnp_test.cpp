@@ -140,6 +140,7 @@ struct FakeRouter {
   std::uint16_t http_port = 0;
   std::atomic<bool> stop{false};
   std::atomic<bool> only_permanent{false};
+  std::atomic<int> add_error{0};  // every AddPortMapping refused with this UPnP error (718: the port is forwarded already)
   std::mutex lock;
   std::vector<std::string> actions;  // "AddPortMapping lease=600", ...
   std::thread thread;
@@ -192,6 +193,14 @@ struct FakeRouter {
       line += " lease=" + lease + " port=" + value(request, "NewExternalPort") + " to=" +
               value(request, "NewInternalClient") + ":" + value(request, "NewInternalPort") + " " +
               value(request, "NewProtocol");
+      if (const int error = add_error.load(); error != 0) {
+        std::lock_guard<std::mutex> g(lock);
+        actions.push_back(line + " refused " + std::to_string(error));
+        const std::string fault = "<s:Envelope><s:Body><s:Fault><detail><UPnPError><errorCode>" +
+                                  std::to_string(error) + "</errorCode></UPnPError></detail></s:Fault></s:Body></s:Envelope>";
+        return "HTTP/1.1 500 Internal Server Error\r\nContent-Length: " + std::to_string(fault.size()) +
+               "\r\n\r\n" + fault;
+      }
       if (only_permanent && lease != "0") {
         std::lock_guard<std::mutex> g(lock);
         actions.push_back(line + " refused");
@@ -330,6 +339,43 @@ TEST_CASE("upnp loopback: a router with only permanent mappings gets one") {
   CHECK(actions[0].find("refused") != std::string::npos);
   CHECK(actions[1].find("lease=0") != std::string::npos);
   CHECK(actions[2] == "DeletePortMapping");
+  CHECK(mapping.failure() == Failure::kNone);  // (725 then a permanent one: no failure)
+}
+
+TEST_CASE("upnp loopback: a port the router forwards already (718) is its own reason, said as a problem line") {
+  EnetLife enet;
+  FakeRouter router;
+  router.add_error = 718;
+  std::vector<std::string> log;
+  Mapping mapping(fake_config(router, log));
+  CHECK_FALSE(mapping.open());
+  CHECK_FALSE(mapping.is_open());
+  CHECK(mapping.failure() == Failure::kPortTaken);
+  const auto actions = router.seen();
+  REQUIRE(actions.size() == 1);  // (no retry: another lease does not free the port)
+  CHECK(actions[0].find("refused 718") != std::string::npos);
+  bool said = false;
+  for (const auto& line : log) {
+    // "could not": a problem report's filter carries it (tools/release/kit/scripts/problem-report.ps1 ProblemLine)
+    said = said || line.rfind("UPnP: could not forward UDP port 27510: the router already forwards it to another device", 0) == 0;
+    CHECK(line.find("refused") == std::string::npos);
+  }
+  CHECK(said);
+}
+
+TEST_CASE("upnp loopback: any other refusal stays the plain refused reason") {
+  EnetLife enet;
+  FakeRouter router;
+  router.add_error = 501;
+  std::vector<std::string> log;
+  Mapping mapping(fake_config(router, log));
+  CHECK_FALSE(mapping.open());
+  CHECK(mapping.failure() == Failure::kRefused);
+  bool said = false;
+  for (const auto& line : log) {
+    said = said || line.find("the router refused to forward UDP port 27510 (HTTP 500, UPnP error 501)") != std::string::npos;
+  }
+  CHECK(said);
 }
 
 TEST_CASE("upnp loopback: no router answers, so nothing is opened and it says why") {
@@ -355,4 +401,5 @@ TEST_CASE("upnp loopback: no router answers, so nothing is opened and it says wh
   enet_socket_destroy(quiet);
   REQUIRE(log.size() == 1);
   CHECK(log[0].find("no router answered") != std::string::npos);
+  CHECK(mapping.failure() == Failure::kNoRouter);
 }

@@ -1362,6 +1362,7 @@ private:
         int refused = 0;                    // creates refused in a row
         std::string anim_name;        // played on it; "" none yet
         CoopOcarina::HandBind ocarina_hand;  // issue 152: Ocarina in hand while it plays
+        CoopOcarina::LookLine ocarina_look;  // design-ocarina-songs-heard phase 3: the "ocarina look" line
         std::string their_anim;              // their last AS command (debug log)
         std::uint64_t seen_gear = 0;         // the tunic, boots and age last said in a seen line (0 none)
         std::uint32_t anim_serial = 0;

@@ -1277,7 +1277,15 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, coo
     std::lock_guard lock(s.mutex);
     s.main_base = main_base;
     for (const auto& w : wants) {
-        s.copies.Live(w.player, w.epoch, s.live.contains(KeyOf(w.player, w.epoch, w.foe)));
+        const std::uint64_t key = KeyOf(w.player, w.epoch, w.foe);
+        s.copies.Live(w.player, w.epoch, s.live.contains(key));
+        // design-copy-giveup-retry-0141 phase 2: while the director still makes the copy (asking, loading, retrying),
+        // its kMakeMs waits: the Link copy stays shown until the form copy is live; given up only with the director.
+        using M = CoopSpawn::Director::Making;
+        if (const M m = CoopSpawn::TheDirector().CreateState(key);
+            m == M::asking || m == M::loading || m == M::retrying) {
+            s.copies.Delay(w.player, now_ms);
+        }
     }
     s.targets = std::move(targets);
 }
@@ -1382,9 +1390,8 @@ std::vector<proto::PvpHurt> TakeFoeHurts() {
         }
         // fix-owner8-form-attacks: the enemy's own state on our Link with the hit (fc::HitStatusOf: an ice attack
         // freezes, a fire attack burns), held as the Player's own reaction; the hit's flinch passes first (after_hit).
-        const fc::HitStatus status = fc::HitStatusOf(kind, h.verb);
-        if (status != fc::HitStatus::none && !h.miss && h.amount > 0 && !h.on_form &&
-            h.life_after.value_or(1) > 0) {
+        const fc::HitStatus status = fc::HeldStatusOf(h, kind);  // (test-owner-fix-revert-proof-0141: moved there)
+        if (status != fc::HitStatus::none) {
             const auto reaction = status == fc::HitStatus::frozen ? CoopPvpStun::Reaction::frozen
                                                                   : CoopPvpStun::Reaction::burning;
             const bool held = CoopPvpStunGame::Start(h.player, 0, CoopEnemyFormsGame::OurFormOn(), true, reaction);

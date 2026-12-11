@@ -96,7 +96,8 @@ struct HostServiceConfig {
 
 enum class HostState { kOff, kHosting, kStopped, kFailed };
 // What `message` is about, for a menu that says it in its own words.
-enum class HostProblem { kNone, kNoPassword, kPortTaken, kUpnp, kRelay, kNoInvite, kSymmetric };
+// kUpnpPortTaken: the router did not open the port because it already forwards it to another device (UPnP error 718).
+enum class HostProblem { kNone, kNoPassword, kPortTaken, kUpnp, kRelay, kNoInvite, kSymmetric, kUpnpPortTaken };
 
 // What a menu or a window shows. Strings are empty until known.
 struct HostStatus {

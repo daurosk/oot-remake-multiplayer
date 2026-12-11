@@ -209,31 +209,6 @@ class MinusPageTest(unittest.TestCase):
             pm.shown_page(overlay())   # (no System page)
 
 
-class PageTest(unittest.TestCase):
-    def test_the_page_where_a_shown_page_sits(self):
-        d = pages()
-        n = pm.add_page(d)
-        panes, parts = ui_pack.read_layout(n)
-        # (0.11.9: Longshot Settings' page only; co-op's pages are the - menu's, no Multiplayer page on +)
-        self.assertEqual([p.name for p in panes[-1:]], ["Pa_Settings_00"])
-        self.assertEqual([p.name for p in parts[-1:]], ["Pa_Settings_00"])
-        self.assertNotIn("Pa_Coop_00", [p.name for p in panes])
-        # under N_InOut_00, x 0 (the strip's slide taken off), the System page's y there
-        self.assertEqual(pane(n, "Pa_Settings_00"), (0.0, -70.0 - 30.0, "N_InOut_00", len(PAGES) + 1))
-        self.assertEqual(pane(n, "Pa_System_00"), pane(d, "Pa_System_00"))
-        self.assertEqual(ui_pack._cstr(n, struct.unpack_from("<Q", n, parts[-1].record)[0]), "PaSystemMenu_00")
-        self.assertEqual(struct.unpack_from("<I", n, panes[-1].record + 0x38)[0] & 1, 0)   # stored hidden
-        # N_InOut_00 and its ancestors reach the copies; P_Black_00, the last pane before, as it was
-        self.assertEqual([pane(n, p)[3] for p in ("RootPane", "N_All_00", "N_InOut_00", "P_Black_00")],
-                         [len(PAGES) + 1] * 3 + [len(PAGES)])
-
-    def test_refusals(self):
-        with self.assertRaises(pm.PauseMenuError):
-            pm.add_page(pm.add_page(pages()))
-        with self.assertRaises(pm.PauseMenuError):
-            pm.add_page(make_layout(PAGES[:7], {k: v for k, v in PAGES_PARTS.items() if k != "Pa_System_00"}))
-
-
 class RowsTest(unittest.TestCase):
     def test_systems_one_button_of_ours_a_row_below_the_last_stored_hidden(self):
         d = system()
@@ -465,8 +440,10 @@ class BuildTest(unittest.TestCase):
         common = dict(sarc.read_entries(written[pm.COMMON_ARCHIVE]))
         self.assertIn("Pa_Category_04", [p.name for p in ui_pack.read_layout(common[pm.OVERLAY_LAYOUT])[0]])
         self.assertNotIn("Pa_Category_07", [p.name for p in ui_pack.read_layout(common[pm.OVERLAY_LAYOUT])[0]])
-        self.assertIn("Pa_Settings_00", [p.name for p in ui_pack.read_layout(common[pm.PAGES_LAYOUT])[0]])
+        # (native-tabs P5b, P5c: the + menu's pages are the game's own, no old page of ours in them)
+        self.assertNotIn("Pa_Settings_00", [p.name for p in ui_pack.read_layout(common[pm.PAGES_LAYOUT])[0]])
         self.assertNotIn("Pa_Coop_00", [p.name for p in ui_pack.read_layout(common[pm.PAGES_LAYOUT])[0]])
+        self.assertEqual(common[pm.PAGES_LAYOUT], pages())
         self.assertIn(pm.TITLE, [p.name for p in ui_pack.read_layout(common[pm.SYSTEM_LAYOUT])[0]])   # (frame_layout stubbed)
         self.assertIn(pm.SETTINGS_BUTTON, [p.name for p in ui_pack.read_layout(common[pm.SYSTEM_LAYOUT])[0]])
         self.assertNotIn("Pa_Button_06", [p.name for p in ui_pack.read_layout(common[pm.SYSTEM_LAYOUT])[0]])
@@ -476,9 +453,7 @@ class BuildTest(unittest.TestCase):
         self.assertEqual(msbt.read(msgs[pm.OVERLAY_MSG]).text("SystemMenu"), ["System"])   # (as it was)
         self.assertEqual(msbt.read(msgs[pm.OVERLAY_MSG]).text("Pa_Category_04-T_Text_00"), ["Multiplayer"])
         page = msbt.read(msgs[pm.PAGES_MSG])
-        for i in range(5):
-            label = "Pa_Settings_00-Pa_Button_%02d-T_Btn_00" % i
-            self.assertEqual(page.text(label), [ours[pm.PAGES_MSG][label]])
+        self.assertFalse([k for k in ours[pm.PAGES_MSG] if k.startswith("Pa_Settings_00")])
         self.assertEqual(page.text("Pa_System_00-Pa_Button_00-T_Btn_00"), ["Save"])
         self.assertEqual(page.text("Pa_System_00-Pa_Button_05-T_Btn_00"), ["Longshot Settings"])
         # The module's live texts (coop_pause_tab_module.cpp, kLiveSlots / kLivePlaceholder): Coop_Live_00..47 (the
@@ -515,7 +490,7 @@ class BuildTest(unittest.TestCase):
             fr = msbt.read(sarc.read(written["Mals/EUfr.Product.110.sarc.zs"])[pm.PAGES_MSG])
             self.assertEqual(fr.text("Pa_System_00-Pa_Button_05-T_Btn_00"), ["Options Longshot"])
             en_page = msbt.read(sarc.read(written["Mals/EUfr.Product.110.sarc.zs"])[pm.PAGES_MSG])
-            self.assertEqual(en_page.text("Pa_Settings_00-Pa_Button_04-T_Btn_00"), ["Motion"])   # English kept
+            self.assertEqual(en_page.text("Coop_Live_00"), ["." * 64])   # English kept
 
     def test_the_title_rows_then_the_tab_keep_both_label_sets_and_grow_once(self):
         """title_menu.build then pause_menu.build on one made-up romfs with one ui_pack.PackRun (as build.py
@@ -557,7 +532,6 @@ class BuildTest(unittest.TestCase):
                 self.assertEqual(msbt.read(msgs[title_menu.MSG_FILE]).text("0100"), ["Host a game"])   # the title's rows
                 self.assertEqual(msbt.read(msgs[pm.PAGES_MSG]).text("Pa_System_00-Pa_Button_05-T_Btn_00"),
                                  ["Longshot Settings"])
-                self.assertEqual(msbt.read(msgs[pm.PAGES_MSG]).text("Pa_Settings_00-Pa_Button_04-T_Btn_00"), ["Motion"])
                 grown = len(written[rel]) - len(files[rel])
                 self.assertEqual(table.sizes[rel[:-3]], before[rel[:-3]] + grown + 0x1000)   # once, from the original
             self.assertEqual(table.sizes[pm.COMMON_ARCHIVE[:-3]],
@@ -566,7 +540,7 @@ class BuildTest(unittest.TestCase):
 
     def test_the_last_runs_files_are_not_read(self):
         """The mod's folder holds the last run's files: this step starts from the game's again (a second run made the
-        page twice: "the layout has Pa_Settings_00 already")."""
+        page twice: "the layout has Pa_Settings_00 already", when that page was made)."""
         with tempfile.TemporaryDirectory() as root:
             src, out = os.path.join(root, "romfs"), os.path.join(root, "out")
             self.romfs(src)

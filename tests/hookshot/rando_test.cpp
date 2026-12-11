@@ -407,6 +407,97 @@ TEST_CASE("rando: a failed build is said once and not tried again until the sett
     CHECK(On(loader, "randomizer-GOOD2"));
 }
 
+TEST_CASE("rando: seed gate (row 643): a Yes builds a seed that failed before, and its outcome is never a stale line") {
+    World w;
+    w.fail_at = 1;  // the first build only
+    CoopMods::Loader loader(w.mods, {nullptr, 1, nullptr, nullptr});
+    loader.Start();
+    Rando rando(loader, w.Hooks());
+    rando.Start();
+    w.Settings(loader);
+    REQUIRE(loader.Set(kFolder, "seed", "FAIL1"));
+    REQUIRE(loader.Set(kFolder, "on", "1"));
+    rando.Wait();
+    REQUIRE(w.runs.size() == 2);
+    const std::string folder = FolderFor("FAIL1", "default");
+    // Another setting, the same seed: not built again, and For says the build's own failure (not the last line said).
+    REQUIRE(loader.Set(kFolder, "game_folder", CoopMods::ToUtf8(w.game) + "/"));
+    rando.Wait();
+    CHECK(w.runs.size() == 2);
+    Rando::Outcome o = rando.For(folder);
+    CHECK_FALSE(o.building);
+    CHECK(o.why.find("OOTRR could not build the seed (exit 3)") != std::string::npos);
+    // The Mods tab's note is the reason, not "Randomizer on: ... restart" (Discord 12-10: "restart needed randomizer on"
+    // stayed while no seed was made).
+    {
+        const auto why = loader.RestartNeeded().why;
+        const bool reason = std::any_of(why.begin(), why.end(), [](const std::string& l) {
+            return l.find("its seed could not be made") != std::string::npos && l.find("exit 3") != std::string::npos;
+        });
+        const bool stale = std::any_of(why.begin(), why.end(),
+                                       [](const std::string& l) { return l == SwitchLine(true); });
+        CHECK(reason);
+        CHECK_FALSE(stale);
+    }
+    // Another seed asked for: the plan says so.
+    o = rando.For(FolderFor("OTHER", "default"));
+    CHECK(o.why.find("another seed: " + folder) != std::string::npos);
+    // A Yes (AdoptSeed: Retry, then off / on; row 643 showed AdoptSeed's off line 4x because this folder was passed
+    // over): built again, and switched on.
+    rando.Retry();
+    REQUIRE(loader.Set(kFolder, "on", "0"));
+    REQUIRE(loader.Set(kFolder, "on", "1"));
+    rando.Wait();
+    CHECK(w.runs.size() == 4);
+    CHECK(rando.Status().find("the randomizer is off") == std::string::npos);
+    CHECK(On(loader, folder));
+    {
+        const auto why = loader.RestartNeeded().why;
+        CHECK(std::none_of(why.begin(), why.end(), [](const std::string& l) {
+            return l.find("its seed could not be made") != std::string::npos;
+        }));
+    }
+    // The randomizer off: For gives the plan's own reason.
+    REQUIRE(loader.Set(kFolder, "on", "0"));
+    rando.Wait();
+    o = rando.For(folder);
+    CHECK_FALSE(o.building);
+    CHECK_FALSE(o.why.empty());
+}
+
+TEST_CASE("rando: a player's own switch turned on again builds a seed that failed before (settings string or default)") {
+    // Discord 12-10: "keeps saying in the mods menu restart needed randomizer on", "even on default settings i cant get
+    // rando to enable a seed": the failed folder was never tried again and the note said only "restart".
+    for (const std::string settings : {std::string(), std::string("OOTRR1-AbC_def-123")}) {
+        CAPTURE(settings);
+        World w;
+        w.fail_at = 1;  // the first build only
+        CoopMods::Loader loader(w.mods, {nullptr, 1, nullptr, nullptr});
+        loader.Start();
+        auto hooks = w.Hooks();
+        hooks.probe_presets = false;
+        Rando rando(loader, hooks);
+        rando.Start();
+        w.Settings(loader);
+        REQUIRE(loader.Set(kFolder, "seed", "OWN1"));
+        if (!settings.empty()) REQUIRE(loader.Set(kFolder, "settings", settings));
+        REQUIRE(loader.Set(kFolder, "on", "1"));
+        rando.Wait();
+        REQUIRE(w.runs.size() == 2);
+        const std::string folder = FolderFor("OWN1", settings.empty() ? "default" : settings);
+        CHECK_FALSE(fs::exists(w.mods / folder));
+        const auto why = loader.RestartNeeded().why;
+        CHECK(std::any_of(why.begin(), why.end(), [](const std::string& l) {
+            return l.find("its seed could not be made") != std::string::npos;
+        }));
+        REQUIRE(loader.Set(kFolder, "on", "0"));
+        REQUIRE(loader.Set(kFolder, "on", "1"));
+        rando.Wait();
+        CHECK(w.runs.size() == 4);
+        CHECK(On(loader, folder));
+    }
+}
+
 TEST_CASE("rando: without OOTRR or the game folder it says what to set") {
     World w;
     CoopMods::Loader loader(w.mods, {nullptr, 1, nullptr, nullptr});

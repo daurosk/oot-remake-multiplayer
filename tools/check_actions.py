@@ -51,7 +51,7 @@ def check_text(text):
 RUNNER_WORDS = re.compile(r"self-hosted|daurosk-pc|squadala-wsl")
 RUNNER_TEST = "runner.environment == 'self-hosted'"
 RUNNER_TEST_NOT = "runner.environment != 'self-hosted'"
-# The one gate (docs/ci-runner.md): daurosk's own push to main, integrate-*, release-* or a tag, or daurosk's
+# The one gate (docs/ci-runner.md): daurosk's own push to main, dev, integrate-*, release-* or a tag, or daurosk's
 # manual run, in daurosk's repo, while the repo variable is on. pull_request (forks included) never matches.
 def _gate(var):
     return (
@@ -59,7 +59,7 @@ def _gate(var):
         " && github.actor == 'daurosk' && github.triggering_actor == 'daurosk'"
         f" && vars.{var} == 'on'"
         " && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push'"
-        " && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/integrate-')"
+        " && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/integrate-')"
         " || startsWith(github.ref, 'refs/heads/release-') || startsWith(github.ref, 'refs/tags/')))))"
     )
 

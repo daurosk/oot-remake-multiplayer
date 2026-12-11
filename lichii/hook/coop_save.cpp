@@ -438,6 +438,7 @@ void AskAtTitle() {
     const fs::path own = save::is_coop_dir(g_dir) ? save::own_dir_of(g_dir) : g_dir;
     g_guest = save::GuestSession{};
     g_lines = save::GuestNotices{g_in_game};   // (the file played now was loaded before this ask: never "too early")
+    g_lines.quiet_wait();   // (each caller says the save is coming: kJoinedPlaying, kTitleAsked, Resync's line)
     g_own_race = false;
     g_use = true;
     g_pending = save::coop_dir_of(own);
@@ -677,6 +678,16 @@ bool AskOwnAutoSave() {
 void EndSaveRoundCooldown() {
     std::lock_guard lock(g_mutex);
     g_planner.end_round_cooldown(fs::file_time_type::clock::now());
+}
+
+void NoteSaveTaken() {
+    std::lock_guard lock(g_mutex);
+    g_planner.extend_round();
+}
+
+void NoteSaveOff() {
+    std::lock_guard lock(g_mutex);
+    g_planner.end_round_off();
 }
 
 bool HostSaveComing() {
@@ -1371,6 +1382,7 @@ void OnFrame(coop::net::Client& client, bool host_reset, bool host_kept) {
             if (client.send(proto::Message{proto::SaveAsk{}})) {
                 g_guest.asked = true;
                 g_guest.asked_us = now;
+                g_lines.on_asked(now);   // (the first ask starts kWaiting's clock)
                 ++g_guest.asks;
                 LOG_INFO(Core, "coop: save: asked the host (player {}) for its save{}", client.host_number(),
                          again ? fmt::format(" again ({} in {} s; ask {} of {})",
@@ -1385,6 +1397,8 @@ void OnFrame(coop::net::Client& client, bool host_reset, bool host_kept) {
             LOG_WARNING(Core, "coop: save: the host's save did not come after {} asks; playing on without it",
                         g_guest.asks);
         }
+        // row 600/620: once, the host's round may wait on its game's own save (a talk or a cutscene)
+        if (want && g_guest.asked && !g_guest.gave_up) Say(g_lines.on_wait(now));
         return;
     }
     if (host_reset || host_kept) {
@@ -1416,7 +1430,9 @@ void OnFrame(coop::net::Client& client, bool host_reset, bool host_kept) {
         const auto sends = g_planner.due(newest, CoopEvery::NowUs());
         if (round && !g_planner.round_open() && !sends.empty() && !sends.front().no_save &&
             sends.front().reason == proto::SaveReason::join) {
-            if (g_planner.last_round_cooled()) {
+            const auto waited_s = g_planner.last_round_waited_us() / 1'000'000;
+            switch (g_planner.last_round_ended()) {
+            case save::Planner::RoundEnd::cooled:
                 // row 583: the game's cooldown after its own save outlasts the wait: that save is (nearly) the game now
                 if (sends.front().fresh) {
                     LOG_INFO(Core, "coop: save: our game is in its cooldown after its own save (at most {} s ago): "
@@ -1428,13 +1444,28 @@ void OnFrame(coop::net::Client& client, bool host_reset, bool host_kept) {
                                       "not the game as it is now",
                                 save::Planner::kRecentSaveUs / 1'000'000);
                 }
-            } else if (sends.front().fresh) {
-                LOG_INFO(Core, "coop: save: our game saved after the ask: the guests get the game as it is now");
-            } else {
-                LOG_WARNING(Core, "coop: save: our game did not save within {} s of the ask (it refused: a cutscene, "
-                                  "a boss room, just saved at a door, or a state it does not save in): sending our "
-                                  "last save on disk, not the game as it is now",
+                break;
+            case save::Planner::RoundEnd::saved:
+                LOG_INFO(Core, "coop: save: our game saved after the ask ({} s): the guests get the game as it is now",
+                         waited_s);
+                break;
+            case save::Planner::RoundEnd::off:
+                LOG_WARNING(Core, "coop: save: our game's autosave is off (its own setting): sending our last save on "
+                                  "disk at once, not the game as it is now");
+                break;
+            case save::Planner::RoundEnd::cap:
+                // row 600/620: the game took the ask, or only its player state refused (a talk or a cutscene)
+                LOG_WARNING(Core, "coop: save: our game did not save within {} s of the ask (it took the ask or was in "
+                                  "a talk or a cutscene the whole wait): sending our last save on disk, not the game "
+                                  "as it is now",
+                            save::Planner::kFreshSaveCapUs / 1'000'000);
+                break;
+            case save::Planner::RoundEnd::limit:
+                LOG_WARNING(Core, "coop: save: our game did not save within {} s of the ask (it refused: a boss room, "
+                                  "just saved at a door, or its own off bits): sending our last save on disk, not the "
+                                  "game as it is now",
                             save::Planner::kFreshSaveUs / 1'000'000);
+                break;
             }
         }
         for (const auto& send : sends) {

@@ -682,14 +682,15 @@ squadala_is_nup() {
 # squadala_install KIT [--game FILE] [--repair]: find, say, install, build. Leaves SQUADALA_PROGRAM, SQUADALA_PROFILE
 # and SQUADALA_CACHE for the start. Fails (said) when the game is not ready.
 squadala_install() {
-    local kit=$1 repair=0 game_arg= sq list bases was_from= none= asked= found line how base= facts= theirs tag version_dir
+    local kit=$1 repair=0 choose=0 game_arg= sq list bases was_from= none= asked= found line how base= facts= theirs tag version_dir
     local base_exe= base_sha= base_tag= base_profile= base_upscalers= base_game= cache= profile game= stored= v3= built=0 code=0
-    local kit_release module_sha was_release was_module was_sha info build_dir record free was_retry= retry_key=
+    local kit_release module_sha was_release was_module was_sha info build_dir record free was_retry= retry_key= f
     shift
     while (($#)); do
         case $1 in
             --repair) repair=1 ;;
             --game) game_arg=${2-}; shift ;;
+            --choose-game) choose=1 ;;
         esac
         shift
     done
@@ -760,8 +761,52 @@ squadala_install() {
     # (a file is the game only when it is a .nup, NUP 01 at its start, as Longshot's builder reads it: report Sammy-Sama
     # 12-10 (0.14.0, Windows) gave longshot.exe, which was stored and built from; Test-SquadalaNupFile on Windows)
     stored=$(squadala_profile_game "$profile") || stored=
+    # (--choose-game, the Windows kit's Tools\Choose Game File.bat: the PC's .nup files in a numbered list even when there
+    # is one, or another dragged in; nothing chosen keeps the stored one; Select-SquadalaAnotherGame on Windows)
+    if [[ -z $game ]] && ((choose)); then
+        if ! kit_tty; then
+            say '--choose-game needs a terminal to answer in: nothing changed.'
+        else
+            say 'Choose another game file for Squadala.'
+            [[ -n $stored ]] && say "  The one you use now: $stored"
+            kit_nup_check "$kit/data/builder/image/usr/python/bin/python3" "$kit/data/tools/puppet_pack" "$kit/data"
+            say 'Looking for game files (.nup) on this PC...'
+            kit_find_nups "$kit" "$stored" "${KIT_NUP_CHECK[@]}"
+            KIT_NUP_PICK=''
+            if ((${#KIT_NUPS[@]})); then KIT_NUP_LIST=1 kit_pick_nup; else say '  No other game file found on this PC.'; fi
+            game=$KIT_NUP_PICK
+            if [[ -z $game ]]; then
+                read -r -p 'Drag your game file (the .nup) into this window, then press Enter (Enter alone = keep the one you have): ' game || game=
+                game=${game#[\"\']}; game=${game%[\"\' ]}; game=${game%[\"\']}
+            fi
+            if [[ -n $game ]] && squadala_is_nup "$game"; then
+                game=$(cd "$(dirname "$game")" && pwd)/${game##*/}
+                if [[ $game == "$stored" ]]; then say '  That is the one you use now: nothing changed.'
+                else
+                    kit_newer_nups "$game" "$kit" "$sq/game-file-answers.txt"
+                    for f in ${KIT_NEWER[@]+"${KIT_NEWER[@]}"}; do kit_nup_answered "$sq/game-file-answers.txt" "$f"; done
+                    say "  Using $game from now on: the game is built from it."
+                fi
+            elif [[ -n $game ]]; then
+                say "$game is not your game file (not a .nup). $SQUADALA_NUP_WORDS"; game=
+            fi
+        fi
+    fi
     if [[ -z $game && -n $stored ]]; then
-        if squadala_is_nup "$stored"; then game=$stored
+        if squadala_is_nup "$stored"; then
+            game=$stored
+            # (0.14.1: a newer .nup beside it, the kit or the kit's parent is asked about once, lib.sh kit_ask_newer_nup;
+            # names only until a new file is there, then dumpcheck.py; no Python yet: not asked, as before)
+            if ((!choose)) && declare -F kit_ask_newer_nup >/dev/null && kit_tty; then
+                kit_newer_nups "$stored" "$kit" "$sq/game-file-answers.txt"
+                if ((${#KIT_NEWER[@]})); then
+                    kit_nup_check "$kit/data/builder/image/usr/python/bin/python3" "$kit/data/tools/puppet_pack" "$kit/data"
+                    if [[ ${KIT_NUP_CHECK[0]} != true ]]; then
+                        kit_ask_newer_nup "$stored" "$kit" "$sq/game-file-answers.txt" "${KIT_NUP_CHECK[@]}"
+                        [[ -n $KIT_NUP_PICK ]] && squadala_is_nup "$KIT_NUP_PICK" && game=$(cd "$(dirname "$KIT_NUP_PICK")" && pwd)/${KIT_NUP_PICK##*/}
+                    fi
+                fi
+            fi
         elif [[ -f $stored ]]; then say "Squadala's stored game file is wrong: $stored is not a .nup. $SQUADALA_NUP_WORDS"
         else say "Your game file is not at $stored any more (moved, renamed, or its drive is not mounted)."; fi
     fi

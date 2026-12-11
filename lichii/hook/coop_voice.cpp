@@ -278,6 +278,15 @@ Settings ForLocalSeat(Settings s, int player) {
     return s;
 }
 
+std::string OffAtStartLine(int local_seat) {
+    if (local_seat >= 2) {
+        return "coop: voice: off: local seat, game 1 has voice (player " + std::to_string(local_seat) +
+               " of this PC's local co-op: the settings rows do not turn it on in this game)";
+    }
+    return "coop: voice: off (LICHII_COOP_VOICE=off or no line, the default: no microphone, nothing heard) until it is "
+           "turned on in the co-op settings";
+}
+
 Icon IconFor(bool voice_on, bool muted, bool active, bool self) {
     if (!voice_on) {
         return Icon::none;
@@ -523,8 +532,7 @@ void SetBackend(Backend backend) {
                           "microphone is used");
     }
     if (g_settings.mode == coop::voice::Mode::off) {
-        LOG_INFO(Core, "coop: voice: off (LICHII_COOP_VOICE=off or no line, the default: no microphone, nothing heard) until it is turned "
-                       "on in the co-op settings");
+        LOG_INFO(Core, "{}", OffAtStartLine(g_local_seat));   // (a seat: SetLocalSeat ran first, coop_voice_hookshot.cpp)
     } else {
         LOG_INFO(Core, "coop: voice: on ({}, key {:#x}{}, range {} m, volume {}%)", ModeName(g_settings.mode),
                  g_settings.key, g_settings.pad != 0 ? ", pad " + PadButtonName(g_settings.pad) : std::string(),

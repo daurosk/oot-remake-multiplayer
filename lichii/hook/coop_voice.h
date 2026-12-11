@@ -162,6 +162,9 @@ std::string TurnedOnTip(const Settings& s);
 // this PC's one microphone is opened by game 1 alone and a remote voice is heard once, not once per game. player 0
 // or 1: s as it is.
 Settings ForLocalSeat(Settings s, int player);
+// The start's line while voice is off (SetBackend): a local seat (player 2 to 9, ForLocalSeat) says game 1 has voice,
+// since turning it on in the co-op settings changes nothing in that game; else the generic off line.
+std::string OffAtStartLine(int local_seat);
 
 // The voice icon by a name in the player HUD (docs/voice.md, "Who is
 // talking"). Voice off here: none for anyone (nothing is heard or sent).

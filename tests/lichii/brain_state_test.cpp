@@ -1888,3 +1888,37 @@ TEST_CASE("bsc-miniboss-rows: the Lizalfos pair's partner call pending at a whol
     (void)Frame(t, g);
     CHECK(g.Bool(kMiniBoard, 0));
 }
+
+TEST_CASE("design-boss-part-targets 6a: Bongo Bongo's two-hand order is out while both hands have the clap and no end") {
+    const std::uint32_t left = KeyId("Enemy_DungeonBoss_BongoBongo_LeftHandState");
+    const std::uint32_t right = KeyId("Enemy_DungeonBoss_BongoBongo_RightHandState");
+    const std::uint32_t end = KeyId("Enemy_DungeonBoss_BongoBongo_ActionEnd");
+    const auto board = [](std::uint32_t a, std::int32_t av, std::uint32_t b, std::int32_t bv) {
+        BrainState s;
+        s.values.push_back({std::min(a, b), a < b ? av : bv});
+        s.values.push_back({std::max(a, b), a < b ? bv : av});
+        return s;
+    };
+    const BrainState clap = board(left, kBongoClapState, right, kBongoClapState);
+    const BrainState going{{{end, 0}}};
+    const BrainState ended{{{end, 1}}};
+    const char* bongo = "Enemy_DungeonBoss_BongoBongo";
+    CHECK(TwoHandOrderOut(bongo, clap, going));
+    CHECK_FALSE(TwoHandOrderOut(bongo, clap, ended));  // a hand's action end (0x34260001): over
+    CHECK_FALSE(TwoHandOrderOut(bongo, board(left, kBongoClapState, right, 1), going));  // one hand punches
+    CHECK_FALSE(TwoHandOrderOut(bongo, board(left, 1, right, 1), going));
+    CHECK_FALSE(TwoHandOrderOut(bongo, clap, BrainState{}));  // ActionEnd not read: no bit
+    CHECK_FALSE(TwoHandOrderOut(bongo, BrainState{}, going));
+    // Every other boss never sets it (Morpha's tentacles and Twinrova's sisters are own parts too).
+    for (const char* other : {"Enemy_DungeonBoss_Morpha", "Enemy_KotakeKoumeBattleManager", "Enemy_DungeonBoss_Twinrova",
+                              "Enemy_DungeonBoss_BongoBongo_LeftHand"}) {
+        CHECK_FALSE(TwoHandOrderOut(other, clap, going));
+    }
+    // ActionEnd is read only: never carried (KeysOf), so no hand-over or copy write changes.
+    const auto keys = KeysOf(bongo);
+    CHECK(std::none_of(keys.begin(), keys.end(), [&](const Key& k) { return k.id == end; }));
+    const auto reads = ReadKeysOf(bongo);
+    REQUIRE(reads.size() == 1);
+    CHECK(reads[0].id == end);
+    CHECK(ReadKeysOf("Enemy_DungeonBoss_Morpha").empty());
+}

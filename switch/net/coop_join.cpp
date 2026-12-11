@@ -217,6 +217,26 @@ void on_challenge(const uint8_t* packet, size_t len, R& r) {
     Line().s("coop-join: JOIN_CHALLENGE answered, JOIN_PROOF sent; traffic sealed from here");
 }
 
+// RefuseReason (coop/protocol messages.hpp), so the module says why in the server's own terms; a newer server's
+// reason is "unknown".
+const char* refuse_reason_name(uint8_t r) {
+    switch (r) {
+        case 1: return "wrong_protocol_version";
+        case 2: return "wrong_game_build";
+        case 3: return "server_full";
+        case 4: return "name_taken";
+        case 5: return "bad_name";
+        case 6: return "bad_password";
+        case 7: return "kicked";
+        case 8: return "banned";
+        case 9: return "not_let_in";
+        case 10: return "wrong_coop_version";
+        case 11: return "wrong_world";
+        case 12: return "world_not_ready";
+        default: return "unknown";
+    }
+}
+
 void on_message(uint8_t channel, const uint8_t* d, size_t len, bool was_sealed) {
     R r{d, len};
     uint16_t type = 0, body = 0;
@@ -229,7 +249,8 @@ void on_message(uint8_t channel, const uint8_t* d, size_t len, bool was_sealed) 
     if (type == kRefused) {
         b.u8(g.st.refuse_reason);
         g.st.state = JoinState::refused;
-        Line().s("coop-join: REFUSED reason ").dec(g.st.refuse_reason).s(was_sealed ? " (sealed)" : " (plain)");
+        Line().s("coop-join: REFUSED reason ").dec(g.st.refuse_reason).s(" ").s(refuse_reason_name(g.st.refuse_reason))
+            .s(was_sealed ? " (sealed)" : " (plain)");
         return;
     }
     if (!was_sealed) {
@@ -283,8 +304,11 @@ void on_message(uint8_t channel, const uint8_t* d, size_t len, bool was_sealed) 
         w.u64(t);
         w.u64(coop_plat_ms() * 1000);
         if (send_sealed(kChannelSession, msg, w.n)) ++g.st.pings_answered;
+    } else {
+        // Everything else (game traffic, host options such as DIFFICULTY or PARTY_WAIT_MODE, message types of a newer
+        // protocol) is not for this proof: skipped whole, by its length, so the next message still reads.
+        ++g.st.others_skipped;
     }
-    // Everything else (game traffic) is not for this proof.
 }
 
 }  // namespace

@@ -123,6 +123,11 @@ inline constexpr std::uint32_t kEquipArrow = 0x3615e379;      // PlayerStatus.Eq
 // 0x7f7690 reads it (QueryEquipmentUserIsEquipStateDrawnAny, 0x29f1f90).
 // Checked.
 inline constexpr std::uint64_t kComponentsEquipmentUser = 0x200;
+// [dump] EquipmentUser +0x13a0: a u32 whose bit 5 is the game's guard (QueryTargetIsGuarding, main+0x2af2b30 ->
+// 0x2d0aae0), set each frame by the EquipmentUser step (main+0x20f5e8) from the shield in hand and a guard command in
+// any AS slot (reports/pvp-guard.md). The same word lichii's CoopObjects::OurLinkGuardWords packs (kGuardEuWord).
+inline constexpr std::uint64_t kEquipmentUserGuardWord = 0x13a0;
+inline constexpr std::uint32_t kEquipmentUserGuarding = 1u << 5;
 // [dump] EquipmentUser: 8 dynamic equipment slots at +0x20, 0x18 bytes each,
 // holding a link to the equipment actor (holder pointer +0x8, u32 id +0x10,
 // ~0 empty; the holder as in the player link above). A byte per slot at

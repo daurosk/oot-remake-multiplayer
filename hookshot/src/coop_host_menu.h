@@ -26,6 +26,9 @@
 namespace coop::protocol {
 struct DifficultyChoice;
 }
+namespace coop::server {
+enum class HostProblem;   // (host_service.hpp)
+}
 
 namespace CoopHostMenu {
 
@@ -70,6 +73,10 @@ struct Hooks {
 // Most players at once for a server the title menu's Host starts: the options' number (1 to 16, more taken as 16),
 // or with 0 the server's own default (coop::server::kDefaultMaxPlayers, as coop_server without --max-players).
 std::uint8_t HostMaxPlayers(std::uint8_t asked);
+
+// The server's problem as the menu's number (HOS_COOP_PROBLEM_*): the router's port forward already taken (UPnP error
+// 718) has its own, as its fix is not "turn on UPnP".
+int ProblemOf(coop::server::HostProblem p);
 
 // The server's start difficulty from HosCoopHostOptions::difficulty and its custom values (life, damage, enemies):
 // 0 or a code past custom is Normal, scaled; custom values kept within the sliders' ends. (Declared with the protocol type

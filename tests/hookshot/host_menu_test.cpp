@@ -28,6 +28,7 @@
 #include "coop_host_menu.h"
 #include "coop_off_frame.h"
 #include "coop_title_menu.h"
+#include "host_service.hpp"
 #include "nat_codes.hpp"
 #include "nat_net.hpp"
 #include "relay.hpp"
@@ -866,4 +867,17 @@ TEST_CASE("host menu: a Host stopped before the old session ended never starts")
     CHECK(game.connects == 1);
     CHECK(game.disconnects == 1);
     CHECK(status_of(menu).state == HOS_COOP_IDLE);
+}
+
+TEST_CASE("host menu: the server's problem as the menu's number: a port the router forwards already is its own") {
+    using coop::server::HostProblem;
+    using CoopHostMenu::ProblemOf;
+    CHECK(ProblemOf(HostProblem::kNone) == HOS_COOP_PROBLEM_NONE);
+    CHECK(ProblemOf(HostProblem::kNoPassword) == HOS_COOP_PROBLEM_NO_PASSWORD);
+    CHECK(ProblemOf(HostProblem::kPortTaken) == HOS_COOP_PROBLEM_PORT_TAKEN);
+    CHECK(ProblemOf(HostProblem::kUpnp) == HOS_COOP_PROBLEM_UPNP_REFUSED);
+    CHECK(ProblemOf(HostProblem::kUpnpPortTaken) == HOS_COOP_PROBLEM_UPNP_PORT_TAKEN);
+    CHECK(ProblemOf(HostProblem::kRelay) == HOS_COOP_PROBLEM_RELAY_FAILED);
+    CHECK(ProblemOf(HostProblem::kNoInvite) == HOS_COOP_PROBLEM_NO_INVITE_CODE);
+    CHECK(ProblemOf(HostProblem::kSymmetric) == HOS_COOP_PROBLEM_SYMMETRIC_NAT);
 }

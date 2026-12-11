@@ -7,6 +7,7 @@
 // Take(ticket) (coop_pause.cpp Delivered, on Tick), and the page that asked checks it is still the one shown.
 #pragma once
 
+#include <algorithm>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -15,6 +16,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <utility>
@@ -67,6 +69,26 @@ public:
         return d;
     }
 
+    // Nobody will take this job's result (an SDL copy answered for it, coop_clipboard_posix.cpp Take): a stored one
+    // goes now, a job still queued or running stores none when it ends. A ticket already done and taken: nothing.
+    void Forget(std::uint64_t ticket) {
+        std::lock_guard lock(state_->mutex);
+        if (state_->done.erase(ticket) != 0) {
+            return;
+        }
+        const bool queued = std::any_of(state_->jobs.begin(), state_->jobs.end(),
+                                        [ticket](const Job& j) { return j.ticket == ticket; });
+        if (queued || state_->running == ticket) {
+            state_->forgotten.insert(ticket);
+        }
+    }
+
+    // Results stored and not taken yet (tests: a forgotten job leaves none).
+    std::size_t Stored() const {
+        std::lock_guard lock(state_->mutex);
+        return state_->done.size();
+    }
+
     // At unload the thread is told to stop (queued jobs are dropped). Linux waits for a job still running (at most
     // one tool's 2 s). Windows lets go of it (coop_exit_thread.h: ExitProcess has ended it already, and a join under
     // the loader lock could hang); the thread holds the state itself, so nothing it touches is gone.
@@ -96,6 +118,8 @@ private:
         std::condition_variable wake;
         std::deque<Job> jobs;
         std::map<std::uint64_t, Done> done;
+        std::set<std::uint64_t> forgotten;   // Forget: queued or running, its result is not stored
+        std::uint64_t running = 0;           // the job running now (0: none)
         std::uint64_t last = 0;
         bool stop = false;
     };
@@ -111,6 +135,7 @@ private:
                 }
                 job = std::move(s.jobs.front());
                 s.jobs.pop_front();
+                s.running = job.ticket;
             }
             Done d;
             try {
@@ -118,8 +143,9 @@ private:
             } catch (...) {
                 d = Done{};
             }
-            if (job.keep) {
-                std::lock_guard lock(s.mutex);
+            std::lock_guard lock(s.mutex);
+            s.running = 0;
+            if (s.forgotten.erase(job.ticket) == 0 && job.keep) {
                 s.done[job.ticket] = std::move(d);
             }
         }

@@ -1,0 +1,120 @@
+coop: v4 NVIDIA draw markers on by default again (3.2's rule): RX_VK_CHECKPOINTS=0 turns them off
+
+Base: Longshot v4.1.0 + patches-v4 0001-0045. Apply with: git apply hookshot/patches-v4/0046-coop-v4-nv-draw-markers.patch
+
+Longshot 3.2 asked for VK_NV_device_diagnostic_checkpoints unless RX_VK_CHECKPOINTS=0, so on NVIDIA a marker went
+before each draw and dispatch: without them the device was lost every run shortly after OoT's first gameplay frames
+(nvlddmkm event 153); the race they hide is not found. Upstream 53ab0ceb9 (#2836, in v4.1.0) turned them off by default
+for about +8 % fps "within the runs' spread", and 0.14.0 (the first Squadala release on 4.1.0) has players' games
+closing by themselves in the first minutes (device lost). This patch puts 3.2's rule back in create_device:
+the NVIDIA extension is asked for unless RX_VK_CHECKPOINTS=0; checkpoint_markers() already writes markers when the
+switch is unset, so the device flag alone decides. The AMD buffer-marker line is untouched (still only with an explicit
+value), so AMD, Intel and the Steam Deck are byte-for-byte 4.1. One start line, only where the NVIDIA extension is listed:
+"vk: NVIDIA draw markers: on (RX_VK_CHECKPOINTS=0: off)" / "extension only (ext)" / "off (RX_VK_CHECKPOINTS=0)".
+checkpoint_markers() moves out of vk_draw.cpp's unnamed namespace and is declared in vk_internal.h for that line.
+The switch row goes back to kind kill (on for every NVIDIA PC); the "vk: device lost: reading " prefix is not changed.
+
+diff --git a/docs/dev/reference/switches.md b/docs/dev/reference/switches.md
+index 887231e8c..1c3373f06 100644
+--- a/docs/dev/reference/switches.md
++++ b/docs/dev/reference/switches.md
+@@ -485,7 +485,7 @@ the vibration's stream (`hos_pad_speaker_fill`); otherwise the speaker opens its
+ | Switch | What it does |
+ |---|---|
+ | `RX_VK_VALIDATION=1` | The Khronos validation layer |
+-| `RX_VK_CHECKPOINTS=1` | A marker before each draw and dispatch (NVIDIA's diagnostic checkpoints; AMD buffer markers where NV's are missing): after a lost device they name the draw, and the ray tracing work: its builds (bottom levels, top level, micromaps), mesh captures and alpha bits, and each pass by name (`rt pass rt gi: rays`). Off by default, since each costs recording time; `ext` enables the NVIDIA extension without the markers |
++| `RX_VK_CHECKPOINTS` | A marker before each draw and dispatch (NVIDIA's diagnostic checkpoints; AMD buffer markers where NV's are missing): after a lost device they name the draw, and the ray tracing work: its builds (bottom levels, top level, micromaps), mesh captures and alpha bits, and each pass by name (`rt pass rt gi: rays`). On by default on NVIDIA (Squadala patch; `0` turns them off, each costs recording time; the AMD ones only with `1`); `ext` enables the NVIDIA extension without the markers |
+ | `RX_VK_FAULT_INFO=1` | At a device loss, also query the driver's fault info |
+ | `RX_VK_GPU_HANG_SEC=<s>` | GPU work that finishes nothing for this long (30) is a hang that ends the game; `0` only logs |
+ | `RX_VK_HANG_DUMP=<file>` | Every thread's stack to the file once no frame was shown for `RX_VK_HANG_SEC` seconds |
+diff --git a/gpu/vk/device_policy.h b/gpu/vk/device_policy.h
+index f2f0f6057..41834c325 100644
+--- a/gpu/vk/device_policy.h
++++ b/gpu/vk/device_policy.h
+@@ -531,8 +531,8 @@ struct DevicePolicy {
+     // Guest memory tried as dma-bufs: off Windows, and not on NVIDIA's own driver, which refuses the mapping for every
+     // pool. RX_VK_NO_DMABUF turns it off. Site (vk_memory.cpp import_dma_buf), step 4
+     bool dma_buf_imports = false;
+-    // Where VK_NV_device_diagnostic_checkpoints is listed (NVIDIA; the markers are off unless RX_VK_CHECKPOINTS asks):
+-    // a marker before each draw once kept the device from being lost on NVIDIA Windows; the race they hide is not found.
++    // Where VK_NV_device_diagnostic_checkpoints is listed (NVIDIA; the markers are on unless RX_VK_CHECKPOINTS=0):
++    // a marker before each draw, without which the device was lost every run; the race they hide is not found.
+     // Site (create_device), step 5
+     bool nv_checkpoints = false;
+     // Retired imports: 1 given back at once; 2 after a wait, on Windows with AMD's and Intel's drivers, which lost the
+diff --git a/gpu/vk/switches.def b/gpu/vk/switches.def
+index 9606aba64..e5dc3cb8d 100644
+--- a/gpu/vk/switches.def
++++ b/gpu/vk/switches.def
+@@ -338,7 +338,7 @@ SW(RX_VK_CAP_BLOCKS, attempt, bool, "off: capture buffers of 16 MB and up each g
+ SW(RX_VK_CAP_FREE_ASYNC, kill, bool, "on: the capture free thread destroys retired arena buffers and buffers past the spares", "Arena space is reusable after the worker destroys the buffer. =0 destroys buffers synchronously on the retiring thread.")
+ SW(RX_VK_CAP_PREFAULT, kill, bool, "on: a capture buffer made ahead has its pages touched on the worker that made it", "=0 leaves its pages to fault in on the first capture that copies into it, as before.")
+ SW(RX_VK_CAP_READY, hw, bool, "on on Linux, off on Windows: every capture buffer's pages mapped before its copy (touched where it is made), spares under 32 MB kept in places of their own, a large capture takes a larger spare before it makes a buffer", "=0: capture buffers made as before (a buffer made at a capture faults its pages in on the copy threads); =1 turns it on where it is off.")
+-SW(RX_VK_CHECKPOINTS, diag, enum, "off: no marker before each draw", "1 writes a marker before each draw and dispatch, NVIDIA's diagnostic checkpoints (AMD buffer markers where NV's are missing), so a lost device names the draw; ext enables the NVIDIA extension only; 0 off.")
++SW(RX_VK_CHECKPOINTS, kill, enum, "on where NVIDIA's extension is listed: a marker before each draw", "0 off: no marker before each draw and dispatch (NVIDIA's diagnostic checkpoints, which name the draw after a lost device); ext enables the NVIDIA extension only; 1 also uses AMD buffer markers where NV's are missing.")
+ SW(RX_VK_CHECK_BANKS, diag, bool, "off: no check", "Compares each constant-bank fill against the per-word path and logs up to 20 mismatches.")
+ SW(RX_VK_CMD_FAST, kill, bool, "on: descriptor update templates, push-constant dedup, pass target serial fast-paths, and sliced vertex buffer tracking", "=0 turns off the command recording fast paths (templates, push-constant dedup, pass target serials, and vertex state slice), falling back to the earlier per-draw paths (HOS_AB may flip).")
+ SW(RX_VK_COMPACT, kill, bool, "on: sampled textures in a pool of their own, compacted", "=0 (or empty) turns off the texture pool's compaction and its separate pool.")
+diff --git a/gpu/vk/vk_draw.cpp b/gpu/vk/vk_draw.cpp
+index f37f5de7b..46c48cd45 100644
+--- a/gpu/vk/vk_draw.cpp
++++ b/gpu/vk/vk_draw.cpp
+@@ -6990,11 +6990,16 @@ std::atomic<uint32_t> checkpoint_n{0};
+ VkBuffer marker_buffer = VK_NULL_HANDLE;
+ volatile uint32_t* marker_words = nullptr;
+ 
++} // namespace
++
+ // (RX_VK_CHECKPOINTS=ext: the extension on, no markers: which of the two keeps the device from being lost)
++// (Squadala: outside the unnamed namespace, vk_internal.h, for vk_main.cpp's "vk: NVIDIA draw markers:" start line)
+ bool checkpoint_markers() {
+     static const bool on = !getenv("RX_VK_CHECKPOINTS") || strcmp(getenv("RX_VK_CHECKPOINTS"), "ext") != 0;
+     return on;
+ }
++
++namespace {
+ bool checkpoints_on() {
+     return ((dev.checkpoints && vkCmdSetCheckpointNV) || marker_words) && checkpoint_markers();
+ }
+diff --git a/gpu/vk/vk_internal.h b/gpu/vk/vk_internal.h
+index 73a18a0e1..1247a405a 100644
+--- a/gpu/vk/vk_internal.h
++++ b/gpu/vk/vk_internal.h
+@@ -346,6 +346,8 @@ void memory_end_submission(VkCommandBuffer cmd, uint64_t part = 0);   // (part:
+ /// The game made a memory pool (gpu address, bytes): imported in the background, before it is used
+ /// RX_VK_CHECKPOINTS: the draws the GPU reached, logged once the device is lost (vk_draw.cpp)
+ void checkpoints_report();
++/// (Squadala) false only with RX_VK_CHECKPOINTS=ext: the extension on, no markers (vk_draw.cpp)
++bool checkpoint_markers();
+ /// The device is lost: that report once, then the process ends (vk_replay.cpp). why: the FATAL line, when it is not that the
+ /// driver returned VK_ERROR_DEVICE_LOST (a hang it never reported: gpu_hang_watch_start)
+ [[noreturn]] void device_lost(const char* why = nullptr);
+diff --git a/gpu/vk/vk_main.cpp b/gpu/vk/vk_main.cpp
+index 593ce5538..5a5fe358a 100644
+--- a/gpu/vk/vk_main.cpp
++++ b/gpu/vk/vk_main.cpp
+@@ -528,16 +528,18 @@ bool create_device() {
+     // (longshot, RX_VK_MEMORY_PRIORITY, off by default: memory_priority.h. The extension is asked for only with the switch on)
+     if (memory_priority::parse(getenv("RX_VK_MEMORY_PRIORITY")).on) optional(VK_EXT_MEMORY_PRIORITY_EXTENSION_NAME, dev.memory_priority);
+     optional(VK_EXT_IMAGE_2D_VIEW_OF_3D_EXTENSION_NAME, dev.view_2d_of_3d);
+-    // (longshot) off by default: a marker before each draw and dispatch costs recording time on every draw (an A/B on
+-    // an RTX 3090 at 1080p, Hyrule Field: +8 % fps with them off, within the runs' spread). They once kept the device from being lost on
+-    // NVIDIA Windows (nvlddmkm event 153, every run without them; the extension alone, RX_VK_CHECKPOINTS=ext, did not
+-    // keep it): the race they hide is not found yet, so a device lost there is the thing to look for first.
+-    // RX_VK_CHECKPOINTS=1 (or ext: the extension alone): on
+-    if (const char* c = getenv("RX_VK_CHECKPOINTS"); c && strcmp(c, "0") != 0)
++    // (longshot, Squadala) on by default where the NVIDIA extension is listed: with a marker before each draw and dispatch
++    // the device has not been lost (five runs); without them it was, every run, shortly after OoT's first gameplay frames
++    // (nvlddmkm event 153; the extension alone, RX_VK_CHECKPOINTS=ext, did not keep it). The race they hide is not found yet.
++    // RX_VK_CHECKPOINTS=0: off; ext: extension only
++    if (const char* c = getenv("RX_VK_CHECKPOINTS"); !c || strcmp(c, "0") != 0)
+         optional(VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME, dev.checkpoints);
+     // (asked for only: a marker written twice a draw, where the NV ones are not there to hide a race)
+     if (const char* c = getenv("RX_VK_CHECKPOINTS"); !dev.checkpoints && c && strcmp(c, "0") != 0 && strcmp(c, "ext") != 0)
+         optional(VK_AMD_BUFFER_MARKER_EXTENSION_NAME, dev.buffer_marker);
++    // (Squadala: which state an NVIDIA run is in; no line where the extension is not listed)
++    if (has_extension(exts, VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME))
++        logf("vk: NVIDIA draw markers: %s", dev.checkpoints ? (checkpoint_markers() ? "on (RX_VK_CHECKPOINTS=0: off)" : "extension only (ext)") : "off (RX_VK_CHECKPOINTS=0)");
+     optional(VK_EXT_DEVICE_FAULT_EXTENSION_NAME, dev.device_fault);
+     optional(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME, dev.coop_matrix);
+     // (longshot) f16 pair dot products into f32 (v_dot2_f32_f16 on RADV): the software multiplies' Dot2 form, vk_coopmat.cpp

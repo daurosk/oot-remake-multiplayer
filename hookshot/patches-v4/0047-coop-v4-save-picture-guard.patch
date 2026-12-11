@@ -1,0 +1,130 @@
+coop: v4 save picture guard (v3 0088, row 651): coop.screens.savePicture, a save slot's picture with no decode heap takes the game's no-picture path
+
+Base: Longshot v4.1.0 (73526462e) + patches-v4 0001-0045 (0046 too: no shared lines). Apply with: git apply hookshot/patches-v4/0047-coop-v4-save-picture-guard.patch
+
+patches/0088-coop-save-picture-guard on v4: one `jump` site before `ldr x1, [x19, #0x240]` at f_833ed200 +0x60
+(main+0x33cd260, the save slot picture's decode). host/coop_bridge.c hos_coop_site_save_picture answers 1 when the
+picture's decode heap [x19+0x240] is 0 (the screen's heap had no room when it was made), a jump to +0x1bc, the game's own
+no-picture path (the same target as its tbz at +0x54 and cbz at +0x5c); else 0 and the decode runs as shipped. Without
+it the JPEG decoder f_809ea090 takes the thread's sead heap, which a ModuleSystemWorker thread does not have, and reads
+guest 0 (row 651, v3; v4 lifts the same game code). Build e0f3ccfa only; words checked against the game's main (e0f3ccfa):
+the same words as v3.
+
+diff --git a/builder/crates/sites/tests/site_owners.txt b/builder/crates/sites/tests/site_owners.txt
+index 0be364dc5..df8fcf18d 100644
+--- a/builder/crates/sites/tests/site_owners.txt
++++ b/builder/crates/sites/tests/site_owners.txt
+@@ -437,3 +437,4 @@ coop.status.tickReqClear	core
+ coop.status.makeZero	core
+ coop.status.partFlag	core
+ coop.screens.charselFree	core
++coop.screens.savePicture	core
+diff --git a/game/crates/game-core/src/engine.rs b/game/crates/game-core/src/engine.rs
+index 0dda5e6ae..598dff6e8 100644
+--- a/game/crates/game-core/src/engine.rs
++++ b/game/crates/game-core/src/engine.rs
+@@ -159,6 +159,7 @@ pub fn callbacks() -> Vec<EngineCallback> {
+         EngineCallback { site: "coop.status.makeZero", handler: Handler::C(host_sys::sites::coop_status_make_zero()) },
+         EngineCallback { site: "coop.status.partFlag", handler: Handler::C(host_sys::sites::coop_status_part_flag()) },
+         EngineCallback { site: "coop.screens.charselFree", handler: Handler::C(host_sys::sites::coop_charsel_free()) },
++        EngineCallback { site: "coop.screens.savePicture", handler: Handler::C(host_sys::sites::coop_save_picture()) },
+         EngineCallback { site: "coop.padOffButtons", handler: Handler::C(host_sys::sites::coop_pad_off_buttons()) },
+         EngineCallback { site: "coop.padButtons", handler: Handler::C(host_sys::sites::coop_pad_buttons()) },
+         EngineCallback { site: "coop.padOffSticks", handler: Handler::C(host_sys::sites::coop_pad_off_sticks()) },
+diff --git a/game/crates/host-sys/src/ffi.rs b/game/crates/host-sys/src/ffi.rs
+index ad286678a..467a8a015 100644
+--- a/game/crates/host-sys/src/ffi.rs
++++ b/game/crates/host-sys/src/ffi.rs
+@@ -183,6 +183,9 @@ unsafe extern "C" {
+     /// host/coop_bridge.c: `coop.screens.charselFree`, Character Select's closed menu screens unloaded before another
+     /// screen is made (then the replaced mov).
+     pub fn hos_coop_site_charsel_free(c: *mut Ctx) -> c_int;
++    /// host/coop_bridge.c: `coop.screens.savePicture`, 1 (to the game's no-picture path) when a save slot's picture has
++    /// no decode heap.
++    pub fn hos_coop_site_save_picture(c: *mut Ctx) -> c_int;
+     /// host/coop_bridge.c: `coop.padOffButtons`, the Player's pad read handed to the co-op module (pad site 22); 0.
+     pub fn hos_coop_site_pad_off_buttons(c: *mut Ctx) -> c_int;
+     /// host/coop_bridge.c: `coop.padButtons`, the Player's pad read handed to the co-op module (pad site 20); 0.
+diff --git a/game/crates/host-sys/src/sites.rs b/game/crates/host-sys/src/sites.rs
+index 62f2ede6e..39b9698f0 100644
+--- a/game/crates/host-sys/src/sites.rs
++++ b/game/crates/host-sys/src/sites.rs
+@@ -81,6 +81,8 @@ site_fns! {
+     coop_status_part_flag => hos_coop_site_status_part_flag;
+     /// `coop.screens.charselFree`: Character Select's closed screens let go before another is made (host/coop_bridge.c).
+     coop_charsel_free => hos_coop_site_charsel_free;
++    /// `coop.screens.savePicture`: a save slot's picture with no decode heap is not decoded (host/coop_bridge.c).
++    coop_save_picture => hos_coop_site_save_picture;
+     /// `coop.padOffButtons`: the Player's pad read, to the co-op module (host/coop_bridge.c).
+     coop_pad_off_buttons => hos_coop_site_pad_off_buttons;
+     /// `coop.padButtons`: the Player's pad read, to the co-op module (host/coop_bridge.c).
+diff --git a/game/sites/sites.toml b/game/sites/sites.toml
+index 20da3a7e0..db66b90ed 100644
+--- a/game/sites/sites.toml
++++ b/game/sites/sites.toml
+@@ -5619,3 +5619,26 @@ guards = [{ offset = 0x0, signature = "d503237f a9bc7bfd" }, { offset = 0x28, si
+ offset = 0x18
+ at = "replace"
+ builds.e0f3ccfa = { fn = "f_809e1670" }
++
++# Co-op: a save slot's picture with no decode heap takes the game's own no-picture path (oot-remake-multiplayer's v3 patch
++# 0088, row 651: a crash in ModuleSystemWorker1, a read of guest 0 in the JPEG decoder f_809ea090). The save screen
++# UISystemSaveLoadScreen makes each slot's picture decode heap in its own heap and keeps it in [picture+0x240] unchecked
++# (0 when there was no room); f_833ed200 decodes the slot's picture (bl f_809ea090 at +0x78) with that heap, and with 0
++# the decoder takes the running thread's sead heap, which a ModuleSystemWorker thread does not have. The site is before
++# +0x60 (ldr x1, [x19, #0x240]); host/coop_bridge.c answers 1 when that heap is 0: a jump to +0x1bc, where the game's own
++# tbz (no picture found, +0x54) and cbz (no picture data, +0x5c) go.
++
++[[site]]
++name = "coop.screens.savePicture"
++engine = "hos_coop_site_save_picture"
++doc = "A save slot's picture (x19) is about to be decoded with its decode heap [x19+0x240]; with none made it goes to the game's no-picture path"
++shape = "data"
++thread = "worker"
++args = ["x19:ptr:picture"]
++signature = "36000b40 f9412a62 b4000b02 f9412261"   # (tbz w0, #0, +0x1bc; ldr x2, [x19, #0x250]; cbz x2, +0x1bc; ldr x1, [x19, #0x240])
++signature_offset = 0x54
++guards = [{ offset = 0x0, signature = "d503237f" }, { offset = 0x78, signature = "9757f386" }, { offset = 0x1bc, signature = "f9402660" }]   # (pacibsp / bl the JPEG decode / ldr x0, [x19, #0x48]: the no-picture path)
++offset = 0x60
++to = 0x1bc
++at = "jump"
++builds.e0f3ccfa = { fn = "f_833ed200" }
+diff --git a/host/coop_bridge.c b/host/coop_bridge.c
+index d69d7b870..1331025ef 100644
+--- a/host/coop_bridge.c
++++ b/host/coop_bridge.c
+@@ -1377,3 +1377,22 @@ int hos_coop_site_charsel_free(Ctx *c) {
+     c->x[19] = c->x[0];   /* the replaced mov x19, x0 */
+     return 0;
+ }
++
++/* coop.screens.savePicture (v3 patch 0088, oot-remake-multiplayer's row 651: a crash reading guest 0 in the JPEG decoder,
++   ModuleSystemWorker1). The save screen UISystemSaveLoadScreen's set-up (main+0x3404eb0) makes one picture object per
++   save slot; main+0x33cb610 makes the picture's decode heap in the screen's own heap and stores it in [picture+0x240]
++   with no check (main+0x33cb808), 0 when that heap has no room. f_833ed200 (main+0x33cd200) decodes the slot's picture
++   with the JPEG decoder f_809ea090 and passes [picture+0x240] as its heap; with 0 the decoder takes the running thread's
++   sead heap, and a ModuleSystemWorker thread has none: a read of guest 0. The site is before +0x60 (ldr x1,
++   [x19, #0x240]); 1 jumps to +0x1bc, the game's own path when there is no picture (its tbz and cbz just before go there
++   too): that slot shows no picture. A made heap runs as shipped. One log line each time, at most 8 a run. */
++int hos_coop_site_save_picture(Ctx *c) {
++    static volatile long said;
++    const uint64_t pic = c->x[19];
++    if (pic < 0x100000ull || COOP_U64(pic + 0x240)) return 0;
++    if (__atomic_fetch_add(&said, 1, __ATOMIC_RELAXED) < 8)
++        hos_log("coop: screens: a save slot's picture is not decoded: its decode heap was not made (no room in"
++                " UISystemSaveLoadScreen's heap; picture %#llx): the game's no-picture path taken (patches-v4 0047, v3 0088)",
++                (unsigned long long)pic);
++    return 1;
++}
+diff --git a/host/game_host.h b/host/game_host.h
+index 63b56590e..f6280cdf9 100644
+--- a/host/game_host.h
++++ b/host/game_host.h
+@@ -232,6 +232,7 @@ int hos_coop_site_status_tick_req_clear(Ctx *c);
+ int hos_coop_site_status_make_zero(Ctx *c);
+ int hos_coop_site_status_part_flag(Ctx *c);
+ int hos_coop_site_charsel_free(Ctx *c);       /* (coop.screens.charselFree: Character Select's closed screens let go) */
++int hos_coop_site_save_picture(Ctx *c);       /* (coop.screens.savePicture: 1 when a save slot's picture has no decode heap) */
+ int hos_coop_site_pad_buttons(Ctx *c);       /* (coop.pad*: the Player's pad read to the module, ids 20-23; 0) */
+ int hos_coop_site_pad_sticks(Ctx *c);
+ int hos_coop_site_pad_off_buttons(Ctx *c);

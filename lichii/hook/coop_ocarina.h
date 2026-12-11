@@ -178,4 +178,58 @@ private:
     bool refused_ = false;     // logged once per play
 };
 
+// design-ocarina-songs-heard phase 3: one proof line per Ocarina session on the watcher, always on, no behaviour
+// change. `P<n> ocarina look: hand <to the hand|not moved: why>, armor8 '<name>', slot4 '<cmd>' slot5 '<cmd>', pose bones
+// this second N (hand chain K, finger F, face E)`, then the skeleton's own counts of each group. It says what the
+// look's fixes (i) to (iii) of the design wait for: a bind not moved (a Character Select skeleton), no finger bones in
+// the poses (StillPicker), no face bones (a texture face, not bones).
+// The groups, by the puppet's own skeleton (its bone names and parents, read from the model): the hand chain is
+// Weapon_R and every bone above it (what the hand's place hangs on); the fingers every bone below Weapon_R's parent (the
+// hand) except Weapon_R's own branch; the face the bones named Face_*, Mouth_*, Eyelid_*, Eyeball_* and every bone
+// below one (design-anim-sync-all: the face is those bones).
+inline constexpr std::uint8_t kGroupHand = 1, kGroupFinger = 2, kGroupFace = 4;
+struct BoneGroups {
+    std::vector<std::uint8_t> kind;  // per bone, kGroup* bits
+    std::size_t hand = 0, finger = 0, face = 0;
+};
+// `parents`: per bone its parent's index, -1 none; a parent always comes before its child (bfres).
+BoneGroups GroupBones(const std::vector<std::string>& names, const std::vector<int>& parents);
+
+struct LookFacts {
+    std::string hand;    // "to the hand" or "not moved: <why>"
+    std::string armor8;  // armor link 8's actor ('' none): the Ocarina
+    std::string slot4, slot5;  // the AS slots' commands (the face, the fingers); "" none
+    bool named = false;  // the skeleton's bone names were read (else no groups)
+    std::size_t bones = 0, hand_chain = 0, finger = 0, face = 0;  // pose bones heard in the last second
+    std::size_t hand_total = 0, finger_total = 0, face_total = 0;  // the skeleton's own
+};
+std::string LookText(std::uint8_t number, const LookFacts& f);
+
+// The name of the actor in an EquipmentUser armor link of `actor` ("" none or unreadable).
+std::string ArmorLinkName(const HoldProbe::ReadWord& read, std::uint64_t actor, std::uint32_t link);
+// The commands of `actor`'s AS slots (OcarinaProbe's chain), "?" for one unreadable; empty without an AS.
+std::vector<std::string> AsSlotCommands(const HoldProbe::ReadWord& read, std::uint64_t actor);
+
+// When the line is due: once per session, kAfterMs into the play (the bind and a second of poses have come); a
+// new session after kQuietMs without playing.
+class LookLine {
+public:
+    static constexpr std::uint64_t kAfterMs = 1500;
+    static constexpr std::uint64_t kWindowMs = 1000;  // "this second"
+    static constexpr std::uint64_t kQuietMs = 12000;  // = the sender's session tail
+    // Once a frame for one puppet, with HandBind's playing flag. True: say the line now.
+    bool Due(bool playing, std::uint64_t now_ms);
+    // HandBind::Step's line, when it said one this frame.
+    void Hand(const std::string& line);
+    // The hand field: held -> "to the hand"; else the bind's own refusal, or why none was tried.
+    std::string HandText(bool held) const;
+
+private:
+    bool said_ = false;
+    bool playing_ = false;
+    std::uint64_t since_ms_ = 0;      // this play's start
+    std::uint64_t last_play_ms_ = 0;  // last frame playing
+    std::string refused_;             // "not moved: ..." this session
+};
+
 } // namespace CoopOcarina

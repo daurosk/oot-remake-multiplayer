@@ -131,6 +131,8 @@ class FrameTest(unittest.TestCase):
         self.assertEqual(new["Pa_ArrowR_00"][0], "N_Content_00")
         for n in ("T_Option_00", "T_Text_00", "W_Base_01", "W_Base_03"):
             self.assertIn(n, new)
+        # (#363 step 7: the value's words live in the box, so CoopTabLayout::LookOf shows the box with every value)
+        self.assertEqual(new["T_Text_00"][0], "W_Base_01")
 
     def test_not_proven_2_the_footer_is_below_the_panel(self):
         strip = self.common[pm.OVERLAY_LAYOUT]

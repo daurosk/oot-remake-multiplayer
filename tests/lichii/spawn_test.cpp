@@ -69,6 +69,9 @@ public:
         }
     }
     bool Read(std::uint64_t address, void* out, std::size_t size) override {
+        if (forbidden_.count(address & ~0xfffULL) != 0) {
+            forbidden_read = true;  // design-copy-giveup-retry-0141: a request a load ended is never read again
+        }
         auto* o = static_cast<std::uint8_t*>(out);
         for (std::size_t i = 0; i < size; ++i) {
             const auto it = pages_.find((address + i) & ~0xfffULL);
@@ -96,9 +99,12 @@ public:
     void Set(std::uint64_t address, const T& v) {
         REQUIRE(Write(address, &v, sizeof(T)));
     }
+    void Forbid(std::uint64_t address) { forbidden_.insert(address & ~0xfffULL); }
+    bool forbidden_read = false;
 
 private:
     std::map<std::uint64_t, std::array<std::uint8_t, 0x1000>> pages_;
+    std::set<std::uint64_t> forbidden_;
 };
 
 } // namespace
@@ -3302,4 +3308,397 @@ TEST_CASE("spawn: fix-owner5b-u4: our bombchu that touches another player's pupp
     CHECK_FALSE(CoopBombShare::ChuTouches({0.0f, 0.0f, 0.0f}, {0.7f, 0.0f, 0.0f}));
     CHECK_FALSE(CoopBombShare::ChuTouches({0.0f, 2.5f, 0.0f}, {0.0f, 0.0f, 0.0f}));
     CHECK(CoopBombShare::ChuTouches({0.0f, 1.5f, 0.2f}, {0.0f, 0.0f, 0.0f}));
+}
+
+
+// Row 622 (fix-spawn-create-giveup-0141): a create asked over a load was given up 3 s of WALL time later, before our
+// game could make any actor, and never asked again: the copy (a green rupee) never showed here.
+namespace {
+struct GiveUpRig {
+    static constexpr std::uint64_t base = 0x8000000;
+    static constexpr std::uint64_t block = 0x30000000;
+    static constexpr std::uint64_t request = 0x50000000;
+    static constexpr std::uint64_t actor = 0x60000000;
+    static constexpr std::uint64_t kForm = CoopSpawn::Director::kFormKeyBit | 1;
+    FakeGuest guest;
+    std::vector<std::string> said;
+    CoopSpawn::Director d{[this](const std::string& s) { said.push_back(s); }};
+    int creates = 0;
+    std::vector<std::uint64_t> takes;  // the requests a take was asked for
+    std::vector<std::uint64_t> deletes;
+    CoopSpawn::Copy copy;
+    bool form = false;
+    explicit GiveUpRig(bool own_form = false) : form(own_form) {
+        namespace addr = CoopPuppet::addr;
+        guest.Map(base + addr::kActorManagerPtr, 8);
+        guest.Map(base + addr::kGotCreateDefault, 8);
+        guest.Set(base + addr::kActorManagerPtr, std::uint64_t{0x20000000});
+        guest.Map(block, CoopSpawn::Director::kSlots * CoopSpawn::Director::kSlotSize);
+        guest.Map(request, 0x10);
+        guest.Map(actor, 0x10);
+        guest.Set(actor, std::uint64_t{0x9000000});  // its vtable
+        copy.key = form ? kForm : 7;
+        copy.actor = form ? "CoopForm_Stalchild" : "Obj_Rupee_Green";
+        copy.real = true;
+        Want(true);
+    }
+    void Want(bool on) {
+        if (form) {
+            d.SetForms(base, on ? std::vector<CoopSpawn::Copy>{copy} : std::vector<CoopSpawn::Copy>{});
+        } else {
+            d.SetInput(base, on ? std::vector<CoopSpawn::Copy>{copy} : std::vector<CoopSpawn::Copy>{});
+        }
+    }
+    void Ready(std::uint64_t handle, std::uint32_t state) {
+        guest.Set(handle, request);
+        guest.Set(request, state);
+    }
+    std::size_t Count(std::string_view what) const {
+        return std::size_t(std::count_if(said.begin(), said.end(),
+                                         [&](const std::string& s) { return s.find(what) != std::string::npos; }));
+    }
+    bool Said(std::string_view what) const {
+        return std::any_of(said.begin(), said.end(),
+                           [&](const std::string& s) { return s.find(what) != std::string::npos; });
+    }
+    // Frames every 16 ms from `from` to `to`; true when one of them asked a create (its handle in `handle`).
+    bool Frames(std::uint64_t from, std::uint64_t to, std::uint64_t* handle = nullptr) {
+        namespace addr = CoopPuppet::addr;
+        bool asked = false;
+        for (std::uint64_t t = from; t <= to; t += 16) {
+            auto c = d.Step(guest, false, 0, t);
+            for (int n = 0; c && n < 16; ++n) {
+                std::uint64_t result = 0;
+                if (c->function == base + addr::kMalloc) {
+                    result = block;
+                } else if (c->function == base + addr::kCreate) {
+                    asked = true;
+                    ++creates;
+                    if (handle != nullptr) *handle = c->x[3];
+                } else if (c->function == base + addr::kTakeCreated) {
+                    takes.push_back(c->x[0]);
+                    result = actor;  // the game gives the actor
+                } else if (c->function == base + addr::kRequestDelete) {
+                    deletes.push_back(c->x[0]);
+                }
+                c = d.Step(guest, true, result, t);
+            }
+        }
+        return asked;
+    }
+};
+}  // namespace
+
+TEST_CASE("spawn: no create is asked while our Link is not in the world, it is once he is (row 622)") {
+    GiveUpRig r;
+    r.d.SetOurLink(0);  // a load, the title
+    CHECK_FALSE(r.Frames(0, 2000));
+    r.d.SetOurLink(0x7000000);
+    std::uint64_t handle = 0;
+    CHECK(r.Frames(2016, 2100, &handle));
+    CHECK(handle != 0);
+}
+
+TEST_CASE("spawn: a create asked before a load is not given up over the load, made after it (row 622)") {
+    namespace addr = CoopPuppet::addr;
+    GiveUpRig r;
+    r.d.SetOurLink(0x7000000);
+    std::uint64_t handle = 0;
+    REQUIRE(r.Frames(0, 1000, &handle));
+    // A load: the main thread held (one long gap), then frames with no Link for 10 s.
+    r.d.SetOurLink(0);
+    CHECK_FALSE(r.Frames(30000, 40000));
+    // A held main thread with our Link still told: the 60 s gap is no play either.
+    r.d.SetOurLink(0x7100000);
+    CHECK_FALSE(r.Frames(100000, 101500));
+    CHECK_FALSE(r.Said("timed out"));
+    // The game answers: taken.
+    r.guest.Set(handle, GiveUpRig::request);
+    r.guest.Set(GiveUpRig::request, std::uint32_t{addr::kRequestReady});
+    const auto c = r.d.Step(r.guest, false, 0, 101516);
+    REQUIRE(c);
+    CHECK(c->function == GiveUpRig::base + addr::kTakeCreated);
+}
+
+TEST_CASE("spawn: a real no-answer is said after 3 s of play and asked again 1 s later (row 622, copy-giveup-retry)") {
+    GiveUpRig r;
+    r.d.SetOurLink(0x7000000);
+    REQUIRE(r.Frames(0, 2900));
+    CHECK_FALSE(r.Said("timed out"));
+    r.Frames(2916, 3200);
+    CHECK(r.Said("Obj_Rupee_Green: create timed out (no request after 3 s of play): copy 7: the create made no "
+                 "request (call returned 0"));
+    CHECK(r.Said("asked again after 1 s of play (re-ask 1 of 3)"));
+    CHECK(r.d.CreateState(7) == CoopSpawn::Director::Making::retrying);
+    CHECK_FALSE(r.Frames(3216, 3900));
+    CHECK(r.Frames(3916, 4400));  // the re-ask, in the same slot
+    CHECK(r.creates == 2);
+    CHECK(r.Said("Obj_Rupee_Green: create copy 7 (try 2, last: no request)"));
+}
+
+// design-copy-giveup-retry-0141 phase 0: the two causes of "no actor after 3 s" are told apart.
+TEST_CASE("spawn: an empty cell and a request still loading give two different lines (copy-giveup-retry P0)") {
+    GiveUpRig empty;
+    empty.d.SetOurLink(0x7000000);
+    empty.Frames(0, 3200);
+    CHECK(empty.Said("the create made no request"));
+    CHECK_FALSE(empty.Said("still loading"));
+
+    GiveUpRig loading;
+    loading.d.SetOurLink(0x7000000);
+    std::uint64_t handle = 0;
+    REQUIRE(loading.Frames(0, 0, &handle));
+    loading.Ready(handle, 2);
+    loading.Frames(16, 3200);
+    CHECK(loading.Said("Obj_Rupee_Green: copy 7 still loading after 3 s of play (request state 2"));
+    CHECK(loading.Said("our Link in an event: no"));
+    CHECK_FALSE(loading.Said("timed out"));
+    CHECK(loading.d.CreateState(7) == CoopSpawn::Director::Making::loading);
+}
+
+TEST_CASE("spawn: a request loading for 60 s of play is waited on and taken: one create (copy-giveup-retry P1)") {
+    namespace addr = CoopPuppet::addr;
+    GiveUpRig r;
+    r.d.SetOurLink(0x7000000);
+    std::uint64_t handle = 0;
+    REQUIRE(r.Frames(0, 0, &handle));
+    r.Ready(handle, 2);
+    r.Frames(16, 60000);
+    CHECK(r.creates == 1);
+    CHECK(r.Count("still loading") == 2);  // at 3 s and 33 s of play
+    r.guest.Set(GiveUpRig::request, std::uint32_t{addr::kRequestReady});
+    r.Frames(60016, 60200);
+    CHECK(r.creates == 1);
+    REQUIRE(r.takes.size() == 1);
+    CHECK(r.takes[0] == GiveUpRig::request);
+    CHECK(r.d.CreateState(7) == CoopSpawn::Director::Making::live);
+}
+
+TEST_CASE("spawn: an empty cell is asked again after 1, 2, 4 s of play, then given up once (copy-giveup-retry P1)") {
+    GiveUpRig r;
+    r.d.SetScene("A");
+    r.d.SetOurLink(0x7000000);
+    r.Frames(0, 60000);
+    CHECK(r.creates == 4);
+    CHECK(r.Count("given up after 3 re-asks (last: no request)") == 1);
+    CHECK(r.d.CreateState(7) == CoopSpawn::Director::Making::given_up);
+    // A scene change: one fresh round.
+    r.d.SetScene("B");
+    CHECK(r.Frames(60016, 60100));
+    CHECK(r.creates == 5);
+    CHECK(r.Said("1 given-up copies asked again (the scene changed to B)"));
+}
+
+TEST_CASE("spawn: a request filled just before the re-ask is taken, no new create (copy-giveup-retry P1)") {
+    namespace addr = CoopPuppet::addr;
+    GiveUpRig r;
+    r.d.SetOurLink(0x7000000);
+    std::uint64_t handle = 0;
+    REQUIRE(r.Frames(0, 3200, &handle));
+    REQUIRE(r.Said("re-ask 1 of 3"));
+    r.Ready(handle, addr::kRequestReady);
+    r.Frames(3216, 8000);
+    CHECK(r.creates == 1);
+    CHECK(r.Said("its request came after all"));
+    CHECK(r.takes.size() == 1);
+}
+
+TEST_CASE("spawn: a create the game refused (state 5) is asked again after 5 s of play (copy-giveup-retry P1)") {
+    GiveUpRig r;
+    r.d.SetOurLink(0x7000000);
+    std::uint64_t handle = 0;
+    REQUIRE(r.Frames(0, 0, &handle));
+    r.Ready(handle, 5);
+    r.Frames(16, 4900);
+    CHECK(r.creates == 1);
+    CHECK(r.Said("create failed (the game's request state 5"));
+    CHECK(r.Said("asked again after 5 s of play (re-ask 1 of 3)"));
+    CHECK(r.guest.Get<std::uint64_t>(handle) == 0);  // cleared
+    r.Frames(4916, 5300);
+    CHECK(r.creates == 2);
+}
+
+TEST_CASE("spawn: a copy that leaves the list while it waits is not asked again (copy-giveup-retry P1)") {
+    GiveUpRig r;
+    r.d.SetOurLink(0x7000000);
+    r.Frames(0, 3200);
+    REQUIRE(r.Said("re-ask 1 of 3"));
+    r.Want(false);
+    r.Frames(3216, 20000);
+    CHECK(r.creates == 1);
+    CHECK(r.Said("no longer wanted; not asked again"));
+}
+
+TEST_CASE("spawn: a copy that leaves while loading is taken and deleted when it lands (copy-giveup-retry P1)") {
+    namespace addr = CoopPuppet::addr;
+    GiveUpRig r;
+    r.d.SetOurLink(0x7000000);
+    std::uint64_t handle = 0;
+    REQUIRE(r.Frames(0, 0, &handle));
+    r.Ready(handle, 2);
+    r.Frames(16, 5000);
+    r.Want(false);
+    r.guest.Set(GiveUpRig::request, std::uint32_t{addr::kRequestReady});
+    r.Frames(5016, 5200);
+    CHECK(r.creates == 1);
+    CHECK(r.takes.size() == 1);
+    REQUIRE(r.deletes.size() == 1);
+    CHECK(r.deletes[0] == GiveUpRig::actor);
+}
+
+TEST_CASE("spawn: a scene change ends a creating copy, asked once in the new scene (copy-giveup-retry P1 rule E)") {
+    namespace addr = CoopPuppet::addr;
+    GiveUpRig r;
+    r.d.SetScene("A");
+    r.d.SetOurLink(0x7000000);
+    std::uint64_t handle = 0;
+    REQUIRE(r.Frames(0, 0, &handle));
+    r.Ready(handle, 2);
+    r.Frames(16, 1000);
+    r.guest.Forbid(GiveUpRig::request);  // the load freed it
+    r.d.SetScene("B");
+    std::uint64_t again = 0;
+    CHECK(r.Frames(1016, 1100, &again));
+    CHECK(r.creates == 2);
+    CHECK(r.Said("copy 7: asked in A, not made before the scene changed to B: the load ends its request; asked again here"));
+    CHECK(r.guest.Get<std::uint64_t>(again) == 0);
+    r.Frames(1116, 2000);
+    CHECK_FALSE(r.guest.forbidden_read);
+    CHECK(r.takes.empty());
+}
+
+TEST_CASE("spawn: an empty scene and back to the same one ends nothing (copy-giveup-retry P0/P1)") {
+    namespace addr = CoopPuppet::addr;
+    GiveUpRig r;
+    r.d.SetScene("A");
+    r.d.SetOurLink(0x7000000);
+    std::uint64_t handle = 0;
+    REQUIRE(r.Frames(0, 0, &handle));
+    r.Ready(handle, 2);
+    r.Frames(16, 500);
+    r.d.SetScene("");
+    r.Frames(516, 1000);
+    r.d.SetScene("A");
+    r.Frames(1016, 1500);
+    CHECK(r.Said("the scene went unknown and came back as A while 1 copies were being made (Obj_Rupee_Green)"));
+    r.guest.Set(GiveUpRig::request, std::uint32_t{addr::kRequestReady});
+    r.Frames(1516, 1600);
+    CHECK(r.creates == 1);
+    CHECK(r.takes.size() == 1);
+}
+
+TEST_CASE("spawn: our Link gone 10 s inside one scene while loading: one create in total, taken (copy-giveup-retry)") {
+    namespace addr = CoopPuppet::addr;
+    GiveUpRig r;
+    r.d.SetScene("A");
+    r.d.SetOurLink(0x7000000);
+    std::uint64_t handle = 0;
+    REQUIRE(r.Frames(0, 0, &handle));
+    r.Ready(handle, 2);
+    r.Frames(16, 1000);
+    r.d.SetOurLink(0);
+    r.Frames(1016, 11000);
+    CHECK(r.Said("our Link left the world in A while 1 copies were being made (Obj_Rupee_Green): waited on, not ended"));
+    r.d.SetOurLink(0x7000000);
+    r.Frames(11016, 12000);
+    r.guest.Set(GiveUpRig::request, std::uint32_t{addr::kRequestReady});
+    r.Frames(12016, 12100);
+    CHECK(r.creates == 1);
+    CHECK(r.takes.size() == 1);
+    CHECK(r.Said("made after our Link left the world in the same scene"));
+}
+
+TEST_CASE("spawn: our Link gone and back in one scene with a create waiting: a line, nothing ended (copy-giveup-retry P0)") {
+    GiveUpRig r;
+    r.d.SetScene("A");
+    r.d.SetOurLink(0x7000000);
+    REQUIRE(r.Frames(0, 0));
+    r.d.SetOurLink(0);
+    CHECK_FALSE(r.Frames(16, 500));
+    r.d.SetOurLink(0x7000000);
+    CHECK_FALSE(r.Frames(516, 1000));
+    CHECK(r.Said("our Link left the world in A"));
+    CHECK(r.creates == 1);
+    CHECK(r.d.CreateState(7) == CoopSpawn::Director::Making::asking);
+}
+
+TEST_CASE("spawn: a create asked with no scene told takes the first scene told, not ended (copy-giveup-retry P1)") {
+    GiveUpRig r;
+    r.d.SetOurLink(0x7000000);
+    std::uint64_t handle = 0;
+    REQUIRE(r.Frames(0, 0, &handle));
+    r.Ready(handle, 2);
+    r.d.SetScene("A");
+    r.Frames(16, 1000);
+    CHECK_FALSE(r.Said("not made before the scene changed"));
+    CHECK(r.creates == 1);
+}
+
+// design-copy-giveup-retry-0141 4.4 Solo (review Change 2 + the builder rule): our own form's key keeps its one create.
+TEST_CASE("spawn: our own form's create is never asked twice (copy-giveup-retry 4.4 Solo)") {
+    namespace addr = CoopPuppet::addr;
+    const std::uint64_t key = GiveUpRig::kForm;
+    SUBCASE("empty cell 10 s") {
+        GiveUpRig r(true);
+        r.d.SetOurLink(0x7000000);
+        r.Frames(0, 10000);
+        CHECK(r.creates == 1);
+        CHECK(r.Said("the create made no request"));
+        CHECK(r.Said("own form: not asked again"));
+        CHECK_FALSE(r.Said("given up"));
+        CHECK(r.d.CreateState(key) == CoopSpawn::Director::Making::none);
+    }
+    SUBCASE("state 5") {
+        GiveUpRig r(true);
+        r.d.SetOurLink(0x7000000);
+        std::uint64_t handle = 0;
+        REQUIRE(r.Frames(0, 0, &handle));
+        r.Ready(handle, 5);
+        r.Frames(16, 20000);
+        CHECK(r.creates == 1);
+        CHECK(r.Said("own form: not asked again"));
+    }
+    SUBCASE("loading past 3 s, dropped from the list at 4 s, then ready") {
+        GiveUpRig r(true);
+        r.d.SetOurLink(0x7000000);
+        std::uint64_t handle = 0;
+        REQUIRE(r.Frames(0, 0, &handle));
+        r.Ready(handle, 2);
+        r.Frames(16, 4000);
+        r.Want(false);
+        r.Frames(4016, 4500);
+        r.guest.Set(GiveUpRig::request, std::uint32_t{addr::kRequestReady});
+        r.Frames(4516, 4700);
+        CHECK(r.creates == 1);
+        CHECK(r.takes.size() == 1);
+        CHECK(r.deletes.size() == 1);
+    }
+    SUBCASE("scene A to B, no longer listed in B") {
+        GiveUpRig r(true);
+        r.d.SetScene("A");
+        r.d.SetOurLink(0x7000000);
+        std::uint64_t handle = 0;
+        REQUIRE(r.Frames(0, 0, &handle));
+        r.Ready(handle, 2);
+        r.Frames(16, 500);
+        r.Want(false);
+        r.d.SetScene("B");
+        r.Frames(516, 3000);
+        CHECK(r.creates == 1);
+        CHECK(r.guest.Get<std::uint64_t>(handle) == 0);
+    }
+    SUBCASE("scene A to B, still listed in B (builder rule: the key stays started)") {
+        GiveUpRig r(true);
+        r.d.SetScene("A");
+        r.d.SetOurLink(0x7000000);
+        std::uint64_t handle = 0;
+        REQUIRE(r.Frames(0, 0, &handle));
+        r.Ready(handle, 2);
+        r.Frames(16, 500);
+        r.d.SetScene("B");
+        r.Frames(516, 10000);
+        CHECK(r.creates == 1);
+        CHECK(r.guest.Get<std::uint64_t>(handle) == 0);
+        CHECK(r.Said("the load ends its request; own form: not asked again"));
+    }
 }

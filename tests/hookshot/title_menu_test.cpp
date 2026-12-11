@@ -205,6 +205,13 @@ TEST_CASE("title menu: Host and Join in plain words, nothing about ports or pass
     h.problem = HOS_COOP_PROBLEM_UPNP_REFUSED;   // (what no row says stays)
     CHECK(PlainStatus(h) == std::vector<std::string>{
                                 "Your router may block friends: if they cannot join, turn on UPnP in the router's settings."});
+    // UPnP error 718: UPnP is on, an old forward of the port is in the way, so not "turn on UPnP". No longer than the
+    // refused line it stands in for (the page's lines fit it).
+    const std::string refused_line = PlainStatus(h)[0];
+    h.problem = HOS_COOP_PROBLEM_UPNP_PORT_TAKEN;
+    CHECK(PlainStatus(h) == std::vector<std::string>{
+                                "Your router already forwards this port to another device: remove that in its settings."});
+    CHECK(PlainStatus(h)[0].size() <= refused_line.size());
     h.state = HOS_COOP_STARTING;
     h.problem = HOS_COOP_PROBLEM_NONE;
     CHECK(PlainStatus(h).empty());
@@ -241,7 +248,7 @@ TEST_CASE("title menu: Host and Join in plain words, nothing about ports or pass
     CHECK(s[2] == "QWERT-YUPAS");
     CHECK(s[3].rfind("If they pasted it and nothing happens", 0) == 0);
     CHECK(s[3].find("Radmin VPN or Tailscale") != std::string::npos);
-    CHECK(s[3].find("\"VPN\" on their Host page") != std::string::npos);
+    CHECK(s[3].find("their VPN line (Your game, Connection)") != std::string::npos);
     j.problem = HOS_COOP_PROBLEM_NONE;
     for (const auto& st : {HOS_COOP_STARTING, HOS_COOP_HOSTING, HOS_COOP_JOINING, HOS_COOP_WAIT_HOST, HOS_COOP_CONNECTED,
                            HOS_COOP_FAILED}) {
@@ -761,6 +768,12 @@ TEST_CASE("title menu: a join told to connect says joining until the session's w
     CHECK(ShownState(HOS_COOP_CONNECTED, false, true) == HOS_COOP_CONNECTED);
     CHECK(ShownState(HOS_COOP_HOSTING, true, false) == HOS_COOP_HOSTING);
     CHECK(ShownState(HOS_COOP_JOINING, false, false) == HOS_COOP_JOINING);
+    // Kit2 lanes (2026-12-11): a guest from the game's start (coop.ini) left the menu idle: its Your game page said
+    // "Connecting..." while it was in. The session took it in: joined. Its host keeps the menu's state.
+    CHECK(LauncherState(HOS_COOP_IDLE, true, false) == HOS_COOP_CONNECTED);
+    CHECK(LauncherState(HOS_COOP_IDLE, true, true) == HOS_COOP_IDLE);
+    CHECK(LauncherState(HOS_COOP_IDLE, false, false) == HOS_COOP_IDLE);
+    CHECK(LauncherState(HOS_COOP_HOSTING, true, false) == HOS_COOP_HOSTING);
     HostView h;
     h.state = HOS_COOP_CONNECTED;
     h.in_session = false;

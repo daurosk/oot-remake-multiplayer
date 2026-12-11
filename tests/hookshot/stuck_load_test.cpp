@@ -306,18 +306,34 @@ TEST_CASE("load window line: a new file's opening (rows 557/621: 240 s) is one i
     CHECK(l.warn == 1);
 }
 
-TEST_CASE("load window line: an opening that runs past its allowance warns again") {
-    Lines l;
-    l.For(1, kOpeningWindowFrames + kLongWindowFrames + 1, true);
+TEST_CASE("load window line: a slow opening (300 s, past the old 280 s) is still one info line, no warning") {
+    Lines l;   // (review note 2: the allowance ends when the opening ends, not after a fixed time)
+    l.For(1, 300 * 60 + 1, true);
     CHECK(l.opening == 1);
-    CHECK(l.warn >= 1);
+    CHECK(l.warn == 0);
+    l.For(300 * 60 + 1, 600 * 60 + 1, true);   // (a very slow reader: ten minutes)
+    CHECK(l.warn == 0);
 }
 
-TEST_CASE("load window line: the allowance counts from the opening, not from the window's start") {
+TEST_CASE("load window line: the settle after the opening never warns, a window stuck a minute after it does") {
+    Lines l;
+    l.For(1, 179 * 60 + 30, true);   // the opening ends half a second before a minute mark
+    l.For(179 * 60 + 30, 179 * 60 + 30 + 150, false);   // Link read: the flags' settle (2.5 s) crosses 180 s
+    CHECK(l.warn == 0);
+    CHECK(l.opening == 1);
+    l.For(179 * 60 + 30 + 150, 179 * 60 + 30 + kLongWindowFrames + 1, false);   // still open a minute after the opening
+    CHECK(l.warn == 1);
+    l.log.Frame(0, false);   // the window closed: a later stuck load after the opening warns as any window
+    l.For(1, 2 * kLongWindowFrames + 1, false);
+    CHECK(l.warn == 3);
+    CHECK(l.opening == 1);
+}
+
+TEST_CASE("load window line: minutes at the title before the opening warn as before, the opening then does not") {
     Lines l;
     l.For(1, 3 * kLongWindowFrames + 1, false);   // three minutes at the title / file select first: warned as before
     CHECK(l.warn == 3);
-    l.For(3 * kLongWindowFrames + 1, 3 * kLongWindowFrames + kOpeningWindowFrames - 1, true);
+    l.For(3 * kLongWindowFrames + 1, 3 * kLongWindowFrames + 300 * 60, true);
     CHECK(l.warn == 3);
     CHECK(l.opening == 1);
 }

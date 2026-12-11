@@ -156,6 +156,7 @@ struct Glue {
     std::optional<std::uint32_t> test_drift;
     std::uint64_t test_drift_delay_us = 60'000'000;
     bool nudges_off_logged = false;
+    bool held_logged = false;  // clock-gate
     std::uint64_t catch_ups_logged = 0;
     std::uint64_t catch_ups_dropped_logged = 0;
     // fix-time-night-days: the game's own time locks, logged when they change.
@@ -223,6 +224,7 @@ struct Glue {
         locks.deku_quest = flags.get_enum(kDekuQuest);
         locks.stamp = flags.get_uint(kBiggoronStamp);
         locks.trade_step = flags.get_enum(kTradeStep);
+        sync.SetGateMayHold(ClockGateMayHold(locks));  // clock-gate: a host whose gate holds says "held"
         if (locks_logged && *locks_logged == locks) {
             return;
         }
@@ -423,6 +425,13 @@ struct Glue {
             catch_ups_dropped_logged = sync.CatchUpsDropped();
             LOG_INFO(Core, "coop: time: our clock jumped inside a pause or an event: the time it stood before is not "
                            "made up on the new time (pause-run-v2 phase 3; {} so far)", catch_ups_dropped_logged);
+        }
+        if (sync.Held() != held_logged) {
+            held_logged = sync.Held();
+            LOG_INFO(Core, "coop: time: {} (clock-gate, docs/time.md \"Clock gate\")",
+                     !held_logged ? "the clock gate no longer holds the host's clock"
+                     : host       ? "our clock gate holds our clock: every guest's clock is held to ours"
+                                  : "the host's clock gate holds its clock: ours is held to it");
         }
         if (sync.NudgesOff() && !nudges_off_logged) {
             nudges_off_logged = true;

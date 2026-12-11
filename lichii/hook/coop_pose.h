@@ -193,6 +193,15 @@ std::uint64_t OurNavi();
 // The name of the actor's model ("Player_Child", "Player_Adult") when it has
 // a skeleton and an FMDL model resource; nothing when not (yet).
 std::optional<std::string> ModelNameOf(CoopPuppet::Guest& guest, std::uint64_t actor);
+// An actor's skeleton as its model resource names it (FMDL +0x18 the FSKL: +0x10 its bones, 0x58 each, the name
+// first, u16 parent at +0x22; u16 count at +0x38, tools/puppet_pack/bfres.py): its skeleton id (the poses'), each
+// bone's name and parent (-1 none). nullopt when unreadable or the count is not the skeleton object's.
+struct BoneTable {
+    std::uint32_t skeleton = 0;
+    std::vector<std::string> names;
+    std::vector<int> parents;
+};
+std::optional<BoneTable> BoneTableOf(CoopPuppet::Guest& guest, std::uint64_t actor);
 
 // jitter-3: a pose with its sample time is shown at the place's own time:
 // presence shows the place Settings::show_delay_us (100 ms) behind the server
@@ -393,6 +402,9 @@ std::vector<coop::protocol::PlayerPose> TakeOutgoing(std::uint64_t server_now_us
 // Network thread: keep a received PLAYER_POSE.
 void OnEvent(const coop::net::Event& event, std::uint64_t now_ms);
 void Receive(const coop::protocol::PlayerPose& pose, std::uint64_t now_ms);
+// design-ocarina-songs-heard phase 3 (the "ocarina look" line): the bones player `number`'s received poses of
+// `skeleton` carried since `since_ms` (each once, in bone order).
+std::vector<std::uint16_t> BonesHeard(std::uint8_t number, std::uint32_t skeleton, std::uint64_t since_ms);
 // jitter-3: the client's server clock at our steady `now_ms` (Send sets it);
 // received poses are then shown at their sample time (Track::Push made_ms).
 void SetClock(std::uint64_t server_now_us, std::uint64_t now_ms);

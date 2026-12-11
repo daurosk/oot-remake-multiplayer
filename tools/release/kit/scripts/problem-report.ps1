@@ -17,13 +17,13 @@ param([Parameter(Position = 0)][ValidateSet('on', 'off', 'send', 'nosend', 'note
 # scene's name (Lost Woods) or a note that only mentions a crash is not a problem. Matched case-sensitively (-cmatch).
 $script:ProblemLine = '(?i:warning|error): coop|coop: .*\b(?:fail\w*|could not|couldn''t|refus\w*|not taken|gave up|' +
     'giving up|stuck|lost|timed out|not written|not sent|damaged|mismatch\w*|wrong)\b|coop: guard: a fault|' +
-    '\bCRASH\b|\bcrash record\b|\b(?i:fatal error|unhandled exception)\b'
+    '\bCRASH\b|\bcrash record\b|\b(?i:fatal error|unhandled exception)\b|\bboss end: .*: missing |\bboss watch: .* end .*: drifts (?!anim=0 verb=0 life=0 parts=0)'
 # Routine status lines that only contain such words (counters a second or every 10 s, notes of normal states; 0.14.1: the
 # traffic, relay, boss-shot, copy and end-of-session notes, a load window with the title menu up, a crash's register and
 # stack dump lines; the lock line is read apart, ProblemLockRx)
 $script:ProblemRoutine = 'coop: host: boss fight: .* owner changes \d+ \(|coop: pose: |coop: actors: in \d+ s|invite code is made|camera lost, markers off|' +
     'coop: flags: (by the game''s events|native)|so far; |coop: objects: list head|/s.*/s|' +
-    'coop: flags: traffic:|coop: host: (stopping; relayed|flags relayed)|coop: event run: .*non-member pauses? refused|the first non-member pause refused|coop: bosses: (boss )?shots?:|coop: objects: copies: \d+ own plays refused|coop: pvp native: (?!the client refused)|coop: pvp stun: ended|coop: drops: .*unloaded here, not taken|server refused: server full|server the host ended the session|coop: actors: ''.*'' not made: a copy enemy''s own shot|coop: save: our game''s gate took the autosave ask( \(an earlier ask was still marked\))? after 0 refusals|coop: stuck load: it ended after all|coop: title: a load never ended last time|coop: puppet: P\d+ real Player''s poses, last \d+ frames: .*\b0 refused\b|coop: host: refused a connection, reason 11\b|coop: host: refused a connection, reason \d+: the host left before answering|a load window open for \d+ s(?=.*title menu up: (?!no))|CRASH:\s+(?:x\d+\b|\[x\d+)|coop: host: UPnP: could not remove the forward of UDP port \d+: the router drops it by itself|local co-op: launcher: \d+ started, \d+ ran already, 0 did not start; [^:]*\blost \[\], [^:]*$|coop: lift: P\d+''s copy is left to our Link''s lift \(.*\), not asked: asked already in this lift|coop: drops: .* lost, actor deleted|coop: puppet: P\d+: create refused \d+ times; trying again every 5 s|coop: hearts: save check: .*-> refused: a (?:randomizer seed|mod''s saved values list) is served|coop: multiplayer tab: host: a pasted answer code was not taken: (?!.*could not be used)|coop: puppet: P\d+ lift: our Link''s lift would take it, but its game is known to refuse \(.*\): not left to the game, placed again|coop: puppet: P\d+''s real Player is taken out from under our thrown Link|coop: drops: .*, actor kept|coop: puppet: P\d+: Ocarina module 0x|worn again \(gear-refused-0130\)|coop: world: .*sign word .* not written: holds .*\(a pointer or two floats\)|coop: frame: \d+ of \d+ calls of our frame work took over| frame: [\d.]+ ms ours=[\d.]+ ms top='
+    'coop: flags: traffic:|coop: host: (stopping; relayed|flags relayed)|coop: event run: .*non-member pauses? refused|the first non-member pause refused|coop: bosses: (boss )?shots?:|coop: objects: copies: \d+ own plays refused|coop: pvp native: (?!the client refused)|coop: pvp stun: ended|coop: drops: .*unloaded here, not taken|server refused: server full|server the host ended the session|coop: actors: ''.*'' not made: a copy enemy''s own shot|coop: save: our game''s gate took the autosave ask( \(an earlier ask was still marked\))? after 0 refusals|coop: stuck load: it ended after all|coop: title: a load never ended last time|coop: puppet: P\d+ real Player''s poses, last \d+ frames: .*\b0 refused\b|coop: host: refused a connection, reason (?:6|11)\b|coop: host: refused a connection, reason \d+: the host left before answering|a load window open for \d+ s(?=.*title menu up: (?!no))|CRASH:\s+(?:x\d+\b|\[x\d+)|coop: host: UPnP: could not remove the forward of UDP port \d+: the router drops it by itself|local co-op: launcher: \d+ started, \d+ ran already, 0 did not start; [^:]*\blost \[\], [^:]*$|coop: lift: P\d+''s copy is left to our Link''s lift \(.*\), not asked: asked already in this lift|coop: drops: .* lost, actor deleted|coop: puppet: P\d+: create refused \d+ times; trying again every 5 s|coop: hearts: save check: .*-> refused: a (?:randomizer seed|mod''s saved values list) is served|coop: multiplayer tab: host: a pasted answer code was not taken: (?!.*could not be used)|coop: puppet: P\d+ lift: our Link''s lift would take it, but its game is known to refuse \(.*\): not left to the game, placed again|coop: puppet: P\d+''s real Player is taken out from under our thrown Link|coop: drops: .*, actor kept|coop: puppet: P\d+: Ocarina module 0x|worn again \(gear-refused-0130\)|coop: world: .*sign word .* not written: holds .*\(a pointer or two floats\)|coop: frame: \d+ of \d+ calls of our frame work took over| frame: [\d.]+ ms ours=[\d.]+ ms top=|coop: world: .*: the mover''s break came: ours not sent|coop: teleport: .* asked to come here: refused(?: \(off\)|, reason [123]\b)|coop: host: UPnP: the router refused to forward UDP port \d+|coop: flags: count 0x[0-9a-f]+ \+\d+ here was a pickup another player had taken|coop: scrubs: .* hit by another game''s hit given here: not sent back|coop: boss: Dm_\w+_BossOut: our game asked it again, not taken .*\(one per game\)|coop: boss: our boss left its pre-battle phase or lost life here|coop: native player: P\d+''s copy''s own PreAbyss .*its player''s game judges its fall|coop: host: player \d+: \d+ flag change\(s\) refused just after the host''s save load|coop: seed gate: the host''s game refused this one for the randomizer seed|coop: flags: reward .* got here while another player''s copy of the same reward had come: put back, not sent|coop: drops: .* listed again but taken or lost meanwhile: deleted'
 # The multiplayer tab's lock line (held or waited N ms): not a line of its own, one line with the largest N from 150 ms
 $script:ProblemLock = 'multiplayer tab: the menu''s lock (?:held|waited) (\d+) ms'
 $script:ProblemLockMin = 150
@@ -176,6 +176,7 @@ function Read-ProblemRun([string]$Path, [hashtable]$Mask, [string]$UserName = $e
         $isRoutine = $script:ProblemRoutineRx
         $lockRx = $script:ProblemLockRx
         $lockMax = 0; $lockLine = ''
+        $seenKinds = @{}   # (report-seen-tally: 'coop: seen:' lines, the first of each kind with its count, 40 kinds at most)
         try {
             while ($null -ne ($line = $reader.ReadLine())) {
                 # (Test-ProblemLine, inline: a call a line is most of the time on a large log)
@@ -187,6 +188,13 @@ function Read-ProblemRun([string]$Path, [hashtable]$Mask, [string]$UserName = $e
                         if ($ms -ge $script:ProblemLockMin -and $ms -gt $lockMax) { $lockMax = $ms; $lockLine = $line.Trim() }
                         continue
                     }
+                }
+                if ($line.Contains('coop: seen: ')) {
+                    $t = $line.Trim()
+                    $kind = [regex]::Replace($t, '^.*?coop: seen: ', '') -replace '\d+(?:\.\d+)?', '#'
+                    if ($seenKinds.ContainsKey($kind)) { $lines[$seenKinds[$kind]]++ }
+                    elseif ($seenKinds.Count -lt 40 -and -not $lines.Contains($t)) { $seenKinds[$kind] = $t; $lines[$t] = 1 }
+                    continue
                 }
                 if (-not $isProblem.IsMatch($line) -or $isRoutine.IsMatch($line)) { continue }
                 $t = $line.Trim()
@@ -212,13 +220,29 @@ function Read-ProblemRun([string]$Path, [hashtable]$Mask, [string]$UserName = $e
 # $Names: the players' names met (filled; problem-send.ps1 masks the crash records with them).
 function New-ProblemReport([string[]]$Logs, [hashtable]$State, [string]$OutDir, [string]$Version = '',
                            [string]$UserName = $env:USERNAME, [string]$PcName = $env:COMPUTERNAME,
-                           [System.Collections.Generic.HashSet[string]]$Names = $null) {
+                           [System.Collections.Generic.HashSet[string]]$Names = $null, $Installed = $null) {
     if ($null -eq $Names) { $Names = New-Object 'System.Collections.Generic.HashSet[string]' }
     $mask = New-MaskState
     $new = [ordered]@{}
     $read = @()
+    $older = @()
     foreach ($log in $Logs) {
         if (-not (Test-Path -LiteralPath $log)) { continue }
+        # (filter-10: a session last written before the kit was installed is an earlier kit's game: not read for problems,
+        # its key known from now on, counted in the header)
+        if ($null -ne $Installed) {
+            $okey = $null
+            try {
+                if ((Get-Item -LiteralPath $log -ErrorAction Stop).LastWriteTimeUtc -lt $Installed) {
+                    $os = Open-ProblemLog $log
+                    try { $okey = Get-ProblemRunKey $os } finally { $os.Dispose() }
+                }
+            } catch { $okey = $null }
+            if ($okey) {
+                if ((@($State.runs) + $read + $older) -notcontains $okey) { $older += $okey }
+                continue
+            }
+        }
         try { $run = Read-ProblemRun $log $mask $UserName $PcName (@($State.runs) + $read) $Names }
         catch { continue }
         if ($null -eq $run.Events) { continue }
@@ -229,7 +253,7 @@ function New-ProblemReport([string[]]$Logs, [hashtable]$State, [string]$OutDir, 
             else { $new[$fp] = $run.Events[$fp] }
         }
     }
-    $State.runs = @($State.runs) + $read
+    $State.runs = @($State.runs) + $older + $read
     if ($new.Count -eq 0) { return $null }
     if (-not (Test-Path -LiteralPath $OutDir)) { New-Item -ItemType Directory -Path $OutDir -Force | Out-Null }
     $stage = Join-Path ([System.IO.Path]::GetTempPath()) ("coop-report-" + [guid]::NewGuid().ToString('N'))
@@ -238,6 +262,7 @@ function New-ProblemReport([string[]]$Logs, [hashtable]$State, [string]$OutDir, 
         $lines = @("Squadala! problem report: $($new.Count) new problem(s) from $($read.Count) session(s)",
             "Kit: $(Protect-LogText $Version $mask $UserName $PcName)",
             'Addresses, names, codes and passwords are masked (as collect-logs masks them). Send with /bugreport.', '')
+        if ($older.Count) { $lines += "$($older.Count) older session(s) of an earlier kit not sent."; $lines += '' }
         foreach ($e in @($new.Values | Sort-Object { -$_.Count })) { $lines += ('{0}x {1}' -f $e.Count, $e.Line) }
         [System.IO.File]::WriteAllText((Join-Path $stage 'problem-report.txt'), ($lines -join "`r`n") + "`r`n",
             (New-Object System.Text.UTF8Encoding $false))
@@ -251,6 +276,12 @@ function New-ProblemReport([string[]]$Logs, [hashtable]$State, [string]$OutDir, 
         Remove-Item -Force -ErrorAction SilentlyContinue
     foreach ($fp in $new.Keys) { $State.sent[$fp] = (Get-Date -Format 'yyyy-MM-dd') }
     @{ Zip = $zip; Count = $new.Count }
+}
+
+# When this kit was installed (VERSION.txt's last write, UTC), or $null when unknown: problem-send.ps1 judges its crash
+# records by it too (Test-ProblemCrashCurrent), New-ProblemReport its session logs.
+function Get-ProblemInstalled([string]$Kit) {
+    try { (Get-Item -LiteralPath (Join-Path $Kit 'VERSION.txt') -ErrorAction Stop).LastWriteTimeUtc } catch { $null }
 }
 
 # The game's finished sessions' logs, where collect-logs looks (Get-KitLogGameExes, Get-KitHookshotLogDirs; on v4 each
@@ -308,7 +339,7 @@ if ($AtStart -and $state.choice -ne 'on') { return }
 $version = ''
 try { $version = (Get-Content -LiteralPath (Join-Path $kit 'VERSION.txt') -TotalCount 1 -ErrorAction Stop) } catch { }
 try {
-    $report = New-ProblemReport @(Get-ProblemLogs $kit) $state (Join-Path $kit 'logs') $version
+    $report = New-ProblemReport @(Get-ProblemLogs $kit) $state (Join-Path $kit 'logs') $version $env:USERNAME $env:COMPUTERNAME $null (Get-ProblemInstalled $kit)
     Write-ProblemState $stateFile $state
 } finally { try { $lock.ReleaseMutex() } catch { } }
 if ($report) {

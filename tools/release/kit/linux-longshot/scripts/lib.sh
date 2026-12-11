@@ -107,8 +107,9 @@ kit_pick_nup() {
     local i a f
     KIT_NUP_PICK=''
     ((${#KIT_NUPS[@]})) || return 0
-    if ((${#KIT_NUPS[@]} == 1)); then KIT_NUP_PICK=${KIT_NUPS[0]}; say "Found your game file: $KIT_NUP_PICK"; return 0; fi
-    say 'Found more than one copy of your game file (.nup):'
+    if ((${#KIT_NUPS[@]} == 1)) && [[ -z ${KIT_NUP_LIST-} ]]; then KIT_NUP_PICK=${KIT_NUPS[0]}; say "Found your game file: $KIT_NUP_PICK"; return 0; fi
+    # (KIT_NUP_LIST=1: --choose-game, one found is listed and asked about too)
+    if [[ -n ${KIT_NUP_LIST-} ]]; then say 'Game files (.nup) found on this PC:'; else say 'Found more than one copy of your game file (.nup):'; fi
     for i in "${!KIT_NUPS[@]}"; do
         f=${KIT_NUPS[$i]}
         say "  $((i + 1)). $f  ($(du -h -- "$f" 2>/dev/null | cut -f1), $(date -r "$f" +%F 2>/dev/null))"
@@ -138,6 +139,77 @@ kit_find_game_answer() {
     fi
     kit_pick_nup
 }
+# --- A new game file beside the stored one (0.14.1; player report 12-10: a fresh .nup put on the PC was ignored while the
+# old one was still there; Windows kit-paths.ps1 Find-KitNewerNups / Request-KitNewerNup). At each start with a good
+# stored .nup only three folders are looked at, names and dates, no subfolders and no check program: the stored file's
+# own folder, the kit folder and its parent. A .nup there that is not the stored one, is newer than it and was not
+# answered before is checked and asked about once. The answers (NOTE, beside the stored answer, never in it): one line
+# per file, "<path><TAB><size><TAB><write time>", so a file replaced later is new again.
+kit_nup_answer_key() { printf '%s\t%s\t%s' "$1" "$(stat -c %s -- "$1" 2>/dev/null)" "$(stat -c %Y -- "$1" 2>/dev/null)"; }
+kit_nup_answered() { mkdir -p -- "$(dirname -- "$1")" 2>/dev/null; printf '%s\n' "$(kit_nup_answer_key "$2")" >>"$1" 2>/dev/null || true; }
+# kit_newer_nups STORED KIT NOTE: KIT_NEWER (array): the new .nup files beside STORED, newest first (see above). Links
+# are never taken (a file only); () when STORED is no file. Read only.
+kit_newer_nups() {
+    local stored=$1 kit=$2 note=$3 d f key
+    local -a dirs=() rows=()
+    local -A seen=() answered=()
+    KIT_NEWER=()
+    [[ -n $stored && -f $stored ]] || return 0
+    if [[ -f $note ]]; then while IFS= read -r key; do [[ -n $key ]] && answered[$key]=1; done <"$note"; fi
+    dirs=("$(dirname -- "$stored")")
+    [[ -n $kit ]] && dirs+=("$kit" "$(dirname -- "$kit")")
+    for d in "${dirs[@]}"; do
+        d=$(cd -- "$d" 2>/dev/null && pwd -P) || continue
+        [[ -z ${seen[$d]-} ]] || continue
+        seen[$d]=1
+        for f in "$d"/*; do
+            [[ -f $f && ! -L $f && ${f,,} == *.nup ]] || continue
+            [[ $f -ef $stored ]] && continue
+            [[ $f -nt $stored ]] || continue
+            key=$(kit_nup_answer_key "$f")
+            [[ -n ${answered[$key]-} ]] && continue
+            rows+=("$(stat -c %Y -- "$f" 2>/dev/null || echo 0)"$'\t'"$f")
+        done
+    done
+    ((${#rows[@]})) || return 0
+    while IFS=$'\t' read -r _ f; do KIT_NEWER+=("$f"); done < <(printf '%s\n' "${rows[@]}" | sort -t $'\t' -k1,1nr)
+    return 0
+}
+# kit_ask_newer_nup STORED KIT NOTE CHECK...: the one question per new file: "Found another game file: <path> (<size>,
+# <date>). Use it?" y -> KIT_NUP_PICK is it (the caller stores it as every answer is stored); Enter or anything else ->
+# kept, remembered in NOTE, never asked again; no answer in KIT_NUP_ASK_SECONDS (60) -> kept, asked again next start. A
+# file CHECK names as another game or version is said in its own words and remembered, never offered. No terminal (Game
+# Mode, a shortcut): nothing checked, asked or remembered. KIT_NUP_PICK '' when the stored file stays.
+kit_ask_newer_nup() {
+    local stored=$1 kit=$2 note=$3 f out why a
+    shift 3
+    KIT_NUP_PICK=''
+    kit_tty || return 0
+    kit_newer_nups "$stored" "$kit" "$note"
+    for f in ${KIT_NEWER[@]+"${KIT_NEWER[@]}"}; do
+        if ! out=$("$@" "$f" 2>&1); then
+            why=$(printf '%s\n' "$out" | sed -n 's/^ *- //p' | head -n 1)
+            # (only the check's own reason is remembered: a check that could not run asks again next start)
+            [[ -n $why ]] && { say "Another .nup beside your game file is not the one co-op needs: $why"; kit_nup_answered "$note" "$f"; }
+            continue
+        fi
+        say "Found another game file: $f ($(du -h -- "$f" 2>/dev/null | cut -f1), $(date -r "$f" '+%F %R' 2>/dev/null))."
+        say "  The one you use now: $stored"
+        a=''
+        if ! read -r -t "${KIT_NUP_ASK_SECONDS:-60}" -p 'Use the new one? Type y and press Enter to use it (Enter alone = keep the one you have): ' a; then
+            say ''
+            say '  Kept the one you have (asked again at the next start).'
+            return 0
+        fi
+        case ${a,,} in
+            y | yes) KIT_NUP_PICK=$f; say "  Using $f from now on."; return 0 ;;
+        esac
+        kit_nup_answered "$note" "$f"
+        say '  Kept the one you have. Not asked about that file again (start-squadala.sh --choose-game picks another one any time).'
+    done
+    return 0
+}
+
 # kit_nup_check PY TOOLS USERDIR: KIT_NUP_CHECK (array): the check kit_find_nups runs on each file: dumpcheck.py --romfs
 # with PY (else the PC's python3). No Python or no dumpcheck.py: names only (as before 0.14.1; the build checks the
 # file itself and says why it cannot use it).

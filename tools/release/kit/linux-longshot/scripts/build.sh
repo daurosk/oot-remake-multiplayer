@@ -42,6 +42,7 @@ while (($#)); do
         --game) game=$2; shift ;;
         --exefs) exefs=$2; shift ;;
         --rebuild) rebuild=1 ;;
+        --choose-game) warn '--choose-game is for Squadala on Longshot 4: this kit builds the 0.13 game; start with --rebuild --game <your .nup> for another game file.' ;;
         --check-only) check_only=1 ;;
         --builder-only) builder_only=1 ;;
         --dlss) dlss=1 ;;
@@ -590,6 +591,18 @@ if [[ -z $game ]] && ((!ready || rebuild || check_only)); then
     if [[ -f $remembered ]]; then
         IFS= read -r line <"$remembered" || true
         [[ -n $line && -e $line ]] && { game=$line; say "Your game (from the last time): $game"; }
+    fi
+    # (0.14.1: a newer .nup beside it, the kit or the kit's parent is asked about once, lib.sh kit_ask_newer_nup; the
+    # answers in data/game-file-answers.txt, game-files.txt keeps its format; no Python: not asked, as before)
+    if [[ -n $game && -f $game && ${game,,} == *.nup ]] && kit_tty; then
+        kit_newer_nups "$game" "$KIT" "$DATA/game-file-answers.txt"
+        if ((${#KIT_NEWER[@]})); then
+            kit_nup_check "$PY" "$DATA/tools/puppet_pack" "$DATA"
+            if [[ ${KIT_NUP_CHECK[0]} != true ]]; then
+                kit_ask_newer_nup "$game" "$KIT" "$DATA/game-file-answers.txt" "${KIT_NUP_CHECK[@]}"
+                [[ -n $KIT_NUP_PICK ]] && game=$KIT_NUP_PICK
+            fi
+        fi
     fi
 fi
 if [[ -z $game ]] && ((!ready || rebuild || check_only)); then

@@ -14,8 +14,10 @@
 # Examples
 #   tools\dev\dev-build.ps1 -Ref origin/release-0140                 # move wt-dev, incremental build of everything
 #   tools\dev\dev-build.ps1 -Targets hookshot_coop,coop_server       # module + server only
-#   tools\dev\dev-build.ps1 -Test                                    # build + ctest -j <logical CPUs>
+#   tools\dev\dev-build.ps1 -Test                                    # build + ctest -j 8
 #   tools\dev\dev-build.ps1 -Worktree ..\wt-fix-x -Test               # a fixer's worktree, own build dir, shared cache
+# -Jobs: build jobs when given (else ninja's default). -TestJobs: ctest -j, default min(8, -Jobs or logical CPUs):
+# 32 test processes per gate, several gates at once, exhausts the desktop heap (0xc0000142 popups).
 # Prints one line at the end: DEV-BUILD <worktree> <sha> build=<s>s test=<s>s total=<s>s sccache=<hits>/<requests>
 # Exit: 0 ok, 1 usage/worktree, 2 configure, 3 build, 4 test, 5 lock busy.
 param(
@@ -25,6 +27,7 @@ param(
     [string[]]$Targets = @(),
     [switch]$Test,
     [int]$Jobs = 0,
+    [int]$TestJobs = 0,
     [string]$TestArgs = '',
     [switch]$Reconfigure,
     [switch]$Quiet,
@@ -41,7 +44,9 @@ $wtName = Split-Path -Leaf $Worktree
 if (-not $BuildDir) { $BuildDir = Join-Path $Root ('build-' + ($wtName -replace '^wt-', '')) }
 $BuildDir = [IO.Path]::GetFullPath($BuildDir)
 $Targets = @($Targets | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })   # -File passes 'a,b' as one string
+$buildJobs = $Jobs
 if ($Jobs -le 0) { $Jobs = [Environment]::ProcessorCount }
+if ($TestJobs -le 0) { $TestJobs = [Math]::Min(8, $Jobs) }
 function Say($t) { if (-not $Quiet) { Write-Host $t } }
 
 # ---------- worktree ----------
@@ -144,7 +149,7 @@ try {
     # ---------- build ----------
     $buildLog = "$BuildDir-build.log"
     $t0 = $sw.Elapsed.TotalSeconds
-    $na = @('-C', $BuildDir) + $Targets
+    $na = @('-C', $BuildDir) + $(if ($buildJobs -gt 0) { @('-j', $buildJobs) }) + $Targets
     & ninja @na *> $buildLog
     $buildRc = $LASTEXITCODE
     $buildS = $sw.Elapsed.TotalSeconds - $t0
@@ -159,7 +164,15 @@ try {
     if ($Test) {
         $testLog = "$BuildDir-test.log"
         $t0 = $sw.Elapsed.TotalSeconds
-        $ta = @('--test-dir', $BuildDir, '--output-on-failure', '-j', $Jobs) + @($TestArgs -split ' ' | Where-Object { $_ })
+        $ta = @('--test-dir', $BuildDir, '--output-on-failure', '--interactive-debug-mode', '0', '-j', $TestJobs) + @($TestArgs -split ' ' | Where-Object { $_ })
+        # No Windows hard-error boxes (they take focus from the owner's game): ctest and every test exe inherit this process's
+        # error mode, so an exe that cannot start (0xc0000142, a missing DLL) or crashes just returns its exit code.
+        # 0x8003 = SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX
+        $k32 = Add-Type -Name ErrMode -Namespace Coop -PassThru -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetErrorMode(uint mode);'
+        $prevMode = $k32::SetErrorMode(0x8003)
+        [void]$k32::SetErrorMode($prevMode -bor 0x8003)
+        # ctest does NOT hand this on to tests (they start with mode 0): --interactive-debug-mode 0 above gives them 0x0003.
+        Say "ctest -j $TestJobs"
         & ctest @ta *> $testLog
         $testRc = $LASTEXITCODE
         $testS = $sw.Elapsed.TotalSeconds - $t0

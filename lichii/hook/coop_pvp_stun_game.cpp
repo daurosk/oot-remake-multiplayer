@@ -115,8 +115,7 @@ void LogEnded(State& s) {
 void ShowLooks(State& s, CoopPuppet::Guest& guest, std::uint64_t now_ms) {
     // (fix-owner8-form-attacks: the blue stun look is the nut's Paralyze only; a scream, the ice and the fire are the
     // game's own reaction poses, no look of ours on them)
-    if (s.round.On() && s.round.mode() == CoopPvpStun::Mode::link &&
-        s.round.reaction() == CoopPvpStun::Reaction::paralyze) {
+    if (CoopPvpStun::LinkStunLook(s.round)) {
         s.stuns.Keep(0);
     } else {
         s.stuns.End(0);

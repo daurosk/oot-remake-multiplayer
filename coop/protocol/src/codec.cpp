@@ -502,6 +502,9 @@ Error encode_body(const PlayerSample& m, Writer& w) {
     }
   }
 
+  // build-pvp-shield-block-p1: component 12 carries only its known bits.
+  if (m.guard_state && (*m.guard_state & ~kGuardStateBits) != 0) return Error::bad_value;
+
   auto component = [&w](SampleComponent id, auto&& write) {
     w.u16(static_cast<std::uint16_t>(id));
     const std::size_t at = w.begin_length();
@@ -547,6 +550,7 @@ Error encode_body(const PlayerSample& m, Writer& w) {
     }
   }
   if (m.shield_state) component(SampleComponent::shield_state, [&] { w.u32(*m.shield_state); });
+  if (m.guard_state) component(SampleComponent::guard_state, [&] { w.u8(*m.guard_state); });
   return Error::none;
 }
 
@@ -1786,6 +1790,12 @@ Error decode_component(SampleComponent id, Reader& c, PlayerSample& m, bool& kno
     case SampleComponent::shield_state:
       COOP_READ(c.u32(m.shield_state.emplace()));
       return Error::none;
+    case SampleComponent::guard_state:
+      COOP_READ(c.u8(m.guard_state.emplace()));
+      // Bits this build does not know are dropped, not refused: a later build may add some under no bump, and a
+      // refusal here (game or server) would drop that player's whole sample.
+      *m.guard_state &= kGuardStateBits;
+      return Error::none;
   }
   known = false;
   return Error::none;
@@ -2466,10 +2476,10 @@ Error read_s16s(Reader& r, std::array<std::int16_t, N>& v) {
 }
 
 // u8 player, u32 seconds since midnight (below one day), u8 flags (bit 0
-// jump, the others 0).
+// jump, bit 1 held, the others 0).
 Error encode_body(const TimeOfDay& m, Writer& w) {
   if (!valid_player_or_self(m.player_number)) return Error::bad_value;
-  if (m.seconds >= kSecondsPerDay || (m.flags & ~time_of_day::jump) != 0) return Error::bad_value;
+  if (m.seconds >= kSecondsPerDay || (m.flags & ~(time_of_day::jump | time_of_day::held)) != 0) return Error::bad_value;
   w.u8(m.player_number);
   w.u32(m.seconds);
   w.u8(m.flags);
@@ -2634,7 +2644,7 @@ Error decode_body(Reader& r, TimeOfDay& m) {
   if (!valid_player_or_self(m.player_number)) return Error::bad_value;
   COOP_READ(r.u32(m.seconds));
   COOP_READ(r.u8(m.flags));
-  if (m.seconds >= kSecondsPerDay || (m.flags & ~time_of_day::jump) != 0) return Error::bad_value;
+  if (m.seconds >= kSecondsPerDay || (m.flags & ~(time_of_day::jump | time_of_day::held)) != 0) return Error::bad_value;
   return Error::none;
 }
 

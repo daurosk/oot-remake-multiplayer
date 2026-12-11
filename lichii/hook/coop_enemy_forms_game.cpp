@@ -201,14 +201,9 @@ struct Shared {
     float look_stick = 0;               // (pad_mutex) owner8 form control N6: the right stick's length
     // A pressed in a form, for the frame's Session (World::a_pressed: a do-action prompt ends the form only with A).
     std::atomic<bool> a_leave{false};
-    // fix-493 R3.3 (CoopFormAnchor::GroundWindow): the Anchor's ground window as told by it (on / close waiting for
-    // Free), and the pad side's answer: neutral reads in a row, input seen while on (kPad*, cleared at each open), the
-    // read count (the Anchor's "pad side unread" guard).
-    std::atomic<bool> ground_on{false};
-    std::atomic<bool> ground_closing{false};
-    std::atomic<int> ground_neutral{0};
-    std::atomic<std::uint8_t> ground_close{0};
-    std::atomic<std::uint64_t> pad_reads{0};
+    // design-forms-known-issues-0141 phase 1: ZL as the last pad read gave it to Link in a form (pad::FormZl; false
+    // when OnPad gives the form no input: forms off, no form live); the frame adds menu / event (Anchor::SetZl).
+    std::atomic<bool> zl_held{false};
 
     // The kind (coop_enemy_forms_kinds.h kKinds row): `chosen` by ChooseKind (any thread), `form_kind` the one the
     // frame asked the current form copy as (with `key`), read by the caller when the key changes.
@@ -289,17 +284,6 @@ void EndPossession(Shared& s) noexcept {
 bool SwitchOnNow() {
     const Shared& s = TheShared();
     return Wanted() || s.on.load(std::memory_order_acquire) || s.switching.load(std::memory_order_acquire);
-}
-
-// fix-493 R4.1: the Anchor's ground window, told to the pad thread (before the open's call is made). An open starts
-// with no input seen.
-void GroundOut(bool on, bool closing) {
-    Shared& s = TheShared();
-    if (on) {
-        s.ground_close.store(0, std::memory_order_release);
-    }
-    s.ground_closing.store(closing, std::memory_order_release);
-    s.ground_on.store(on, std::memory_order_release);
 }
 
 // The frame to the gameplay view hook (row 458: CameraEvent): an event or cutscene runs.
@@ -732,18 +716,25 @@ private:
                               : std::nullopt);
         }
         const bool keep_hidden = s.switching.load(std::memory_order_acquire);
+        std::optional<std::uint32_t> live_lock;
+        std::optional<std::array<float, 3>> live_at;  // the live lock's target place (read once, before Begin)
         if (form != 0) {
             // design-fix-493-2 phase 1: the live lock = our Navi's LockingOn 1 (read by ShareNavi earlier this frame,
             // no session needed) AND the Navi manager's target id; never the cursor link (our own Link by default).
             const auto read = [&guest](std::uint64_t a, void* o, std::size_t n) { return guest.Read(a, o, n); };
             const std::uint32_t navi_id = CoopNaviState::NaviTarget(read, main, {}).navi_id;
-            anchor_.SetLiveLock(CoopFormAnchor::LiveLock(CoopFairy::OwnLockingOn(), navi_id));
-            // fix-493 R3.2 / R3.3: the same id for the ground window (enemies, P2 or nothing near alike), and the
-            // pad side's answer for it.
-            anchor_.SetNaviTarget(navi_id);
-            anchor_.SetGroundPad({s.ground_neutral.load(std::memory_order_acquire),
-                                  s.ground_close.load(std::memory_order_acquire),
-                                  s.pad_reads.load(std::memory_order_acquire)});
+            live_lock = CoopFormAnchor::LiveLock(CoopFairy::OwnLockingOn(), navi_id);
+            anchor_.SetLiveLock(live_lock);
+            // design-forms-known-issues-0141 phase 1: while ZL is held our hidden Link stands outside the form's body
+            // (the kind's own radius + 0.25 m, cap 2.5 m), on the line to the live lock's target when there is one.
+            // ZL counts only as it reaches Link (OnPad), never under a menu, an event or a cutscene.
+            anchor_.SetZl(s.zl_held.load(std::memory_order_acquire) && !g_menu.load(std::memory_order_acquire) &&
+                          !g_event.load(std::memory_order_acquire));
+            anchor_.SetLockR(CoopFormAnchor::LockR(kind_->camera_radius_m));
+            if (live_lock) {
+                live_at = LockPlace(guest, main, *live_lock);
+                anchor_.SetLockTarget(live_at);
+            }
         }
         // fix-form-attack-direction-0141: an aimed move (an attack, the jump) plays: our hidden Link, the target its
         // own attack turns and runs to, is held along the player's aim from the press, not the form's turning facing;
@@ -780,8 +771,8 @@ private:
         s.loss_owed.store(lethal_.Wanted());
         if (form != 0) {
             NoteBrain(guest);
-            if (const auto id = anchor_.LockTarget()) {
-                lock_at_ = LockPlace(guest, main, *id);
+            if (const auto id = anchor_.LockTarget(); id && id == live_lock) {
+                lock_at_ = live_at;  // (LockTarget is the live lock or none: its place was read before Begin)
             }
         }
     }
@@ -1789,7 +1780,7 @@ private:
     std::uint64_t link_ = 0;
     bool child_ = false;
     bool prompt_hidden_ = false;  // carry-form: FormHides' last word (for its log line)
-    CoopFormAnchor::Anchor anchor_{Say, GroundOut};  // our Link carried on the form (design-form-move P1 (1))
+    CoopFormAnchor::Anchor anchor_{Say};  // our Link carried on the form (design-form-move P1 (1))
     CoopFormAnchor::FirstAnchor first_{anchor_};
     std::uint64_t key_ = 0;
     std::uint64_t form_ = 0;
@@ -2223,22 +2214,11 @@ void SayStrip(const ui::Strip::Out& o) {
 
 std::uint64_t OnPad(std::uint64_t buttons, std::int32_t stick[4], std::uint64_t now_ms) noexcept {
     if (!SwitchOnNow() || stick == nullptr) {
+        TheShared().zl_held.store(false, std::memory_order_release);  // (design-forms-known-issues-0141)
         return buttons;
     }
     Shared& s = TheShared();
     std::lock_guard lock(s.pad_mutex);
-    // fix-493 R3.3: the ground window first (a read it eats is nobody's: not the strip's, the form's or Link's).
-    {
-        const bool on = s.ground_on.load(std::memory_order_acquire);
-        const auto g = pad::Ground(buttons, stick, on, s.ground_closing.load(std::memory_order_acquire));
-        buttons = g.buttons;
-        const int n = s.ground_neutral.load(std::memory_order_relaxed);
-        s.ground_neutral.store(g.neutral ? std::min(n + 1, 1 << 20) : 0, std::memory_order_release);
-        if (g.close != 0 && s.ground_close.load(std::memory_order_acquire) == 0) {
-            s.ground_close.store(g.close, std::memory_order_release);
-        }
-        s.pad_reads.fetch_add(1, std::memory_order_release);
-    }
     // design-ootrr-buttons: the forms button is the left stick press; no D-pad bit is ours unless the strip is open.
     const bool held = (buttons & pad::stick_l) != 0;
     const bool armed = s.armed.load(std::memory_order_acquire);
@@ -2268,15 +2248,10 @@ std::uint64_t OnPad(std::uint64_t buttons, std::int32_t stick[4], std::uint64_t 
         // (forms-strip-fix: the D-pad from the hold's first read while it may become the strip's, and what the strip
         // kept until it is let go, so Navi's talk (D-pad) / the ocarina (D-pad Left) never fire under it)
         buttons &= ~o.eat_mask;
-        if (o.eat) {
-            // (the hold is the strip's: its B, the D-pad and the left stick are not the game's)
-            stick[0] = stick[1] = 0;
-            stick[2] = stick[3] = 0;  // (row 467: the right stick moves the strip, not the camera)
-        }
-        if (o.keep_right) {
-            // (fix-owner8-swap-camera: the hold before it opens, and the right stick still out after the let go)
-            stick[2] = stick[3] = 0;
-        }
+        // (o.eat: the hold is the strip's: its B, the D-pad and the left stick are not the game's, row 467: the right
+        // stick moves the strip, not the camera; o.keep_right, fix-owner8-swap-camera: the hold before it opens, and
+        // the right stick still out after the let go)
+        ui::StickToGame(o, true, stick);
         // P1's toggle stays idle meanwhile, unarmed with the real button: a hold under way when the banner goes is
         // never counted as a new one (review-a105-4 b).
         s.stick.Step(held, now_ms, false);
@@ -2291,7 +2266,7 @@ std::uint64_t OnPad(std::uint64_t buttons, std::int32_t stick[4], std::uint64_t 
         const auto o = s.strip.Step(p, now_ms, false, s.entries.size(), s.in_form, s.current);
         SayStrip(o);
         buttons &= ~o.eat_mask;
-        if (o.keep_right) stick[2] = stick[3] = 0;  // (a hold begun armed, as above: fix-owner8-swap-camera)
+        ui::StickToGame(o, false, stick);  // (keep_right: a hold begun armed, as above: fix-owner8-swap-camera)
         s.strip_open = false;
     }
     // Row 483: the hook only ever takes the stick press away, never adds one the pad did not have.
@@ -2312,6 +2287,7 @@ std::uint64_t OnPad(std::uint64_t buttons, std::int32_t stick[4], std::uint64_t 
         s.sink_held = (buttons & pad::a) != 0;
         s.evade_held = (buttons & pad::r) != 0;
         s.pose_held = (buttons & pad::l) != 0;
+        s.zl_held.store(false, std::memory_order_release);  // (no form: the game's own lock-on, nothing of ours)
         return buttons;
     }
     // A form is on (design-form-move P1 (2)): the left stick steers the form (the Driver), Link keeps the camera stick,
@@ -2335,7 +2311,9 @@ std::uint64_t OnPad(std::uint64_t buttons, std::int32_t stick[4], std::uint64_t 
         s.pose_held = pose;
         stick[0] = stick[1] = 0;
         s.move_stick = s.move_x = s.move_y = 0;  // (design-form-move P1: the Driver walks the form by this stick)
-        return pad::StunnedInForm(buttons);
+        buttons = pad::StunnedInForm(buttons);
+        s.zl_held.store(pad::FormZl(buttons), std::memory_order_release);  // (a held form still locks on, 4.4)
+        return buttons;
     }
     s.attack = s.attack || (attack && !s.attack_held);
     s.attack2 = s.attack2 || (attack2 && !s.attack2_held);
@@ -2357,7 +2335,9 @@ std::uint64_t OnPad(std::uint64_t buttons, std::int32_t stick[4], std::uint64_t 
     s.pose_held = pose;
     // Link is carried on the body: he gets stick 0 (as row 467's strip line), the enemy walks itself.
     stick[0] = stick[1] = 0;
-    return pad::LinkInForm(buttons);
+    buttons = pad::LinkInForm(buttons);
+    s.zl_held.store(pad::FormZl(buttons), std::memory_order_release);  // (design-forms-known-issues-0141 phase 1)
+    return buttons;
 }
 
 void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, bool event, bool menu,

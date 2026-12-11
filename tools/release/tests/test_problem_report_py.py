@@ -101,6 +101,12 @@ class Masking(unittest.TestCase):
                      "[hos host] warning: coop: flags: a load window open for 12 s (title menu up: yes)",
                      "[hos host] CRASH:   x0 0000000000000001 x1 0000000000000002",
                      "[hos host] coop: host: UPnP: could not remove the forward of UDP port 7777: the router drops it by itself within 60 minutes",
+                     "[hos Presentation Thread] coop: world: b47325837019c730 Obj_LiftRock_A_01: the mover's break came: ours not sent",
+                     "[hos host] coop: teleport: B asked to come here: refused, reason 1",
+                     "[hos host] coop: teleport: B asked to come here: refused, reason 2",
+                     "[hos host] coop: teleport: B asked to come here: refused, reason 3",
+                     "[hos host] coop: teleport: B asked to come here: refused (off)",
+                     "[hos host] coop: host: UPnP: the router refused to forward UDP port 27510 (HTTP 500, UPnP error 403)",
                      "[hos host] coop: multiplayer tab: local co-op: launcher: 2 started, 0 ran already, 0 did not start; restart asked [], restarted [], lost [], not refit []",
                      "[hos host] coop: lift: P2's copy is left to our Link's lift (carrying Pot), not asked: asked already in this lift (refused or ended)",
                      "[hos host] coop: drops: P2 Rupee lost, actor deleted",
@@ -126,6 +132,10 @@ class Masking(unittest.TestCase):
                       ("lane-0141", False), ("", False), (None, False), ("v0.14", False)]:
             self.assertEqual(pr.is_release_version(v), ok, v)
         for line in ["[hos host] coop: host: UPnP: could not remove the forward of UDP port 7777: remove it in the router's page",
+                     "[hos host] coop: world: b47325837019c730 Obj_LiftRock_A_01: sign word 3 not written",
+                     "[hos host] coop: teleport: B asked to come here: refused, reason 4",
+                     "[hos host] coop: teleport: B asked to come here: refused, reason 11",
+                     "[hos host] coop: multiplayer tab: the invite code is on the clipboard (it could not be)",
                      "[hos host] coop: multiplayer tab: local co-op: launcher: 1 started, 0 ran already, 1 did not start; restart asked [], restarted [], lost [], not refit []",
                      "[hos host] coop: multiplayer tab: local co-op: launcher: 2 started, 0 ran already, 0 did not start; restart asked [], restarted [], lost [2], not refit []",
                      "[hos host] coop: multiplayer tab: local co-op: launcher: 2 started, 0 ran already, 0 did not start; restart asked [], restarted [], lost [], not refit []: the launcher failed",
@@ -147,6 +157,33 @@ class Masking(unittest.TestCase):
                      "[hos host] coop: world: efdc0a94a9a0cc67 sign word c+0x268+0x98 not written: the component moved",
                      "[hos host] coop: pvp native: the client refused to send message type 12 (1 so far)"]:
             self.assertTrue(pr.is_problem(line), line)
+
+    def test_filter10_lines(self):
+        for line in [
+                     "[hos host] coop: flags: count 0x04735978 +1 here was a pickup another player had taken: put back, not sent",
+                     "[hos host] coop: scrubs: brother One 9b04ae25f50c7fca hit by another game's hit given here: not sent back",
+                     "[hos host] coop: boss: Dm_Deku_BossOut: our game asked it again, not taken (refused at the request once its event is over): its death cutscene played here already (one per game)",
+                     "[hos host] coop: boss: Dm_DodongoCave_BossOut: our game asked it again, not taken (refused at the request once its event is over): its death cutscene played here already (one per game)",
+                     "[hos host] coop: boss: our boss left its pre-battle phase or lost life here: ready to own it without our intro",
+                     "[hos host] coop: native player: P2's copy's own PreAbyss (the game's void-out reaction) not taken: its player's game judges its fall (600 times)",
+                     "[hos host] coop: host: player 2: 1 flag change(s) refused just after the host's save load (sent before its game had the reset; report 138)",
+                     "[hos host] coop: seed gate: the host's game refused this one for the randomizer seed: Mido plays randomizer seed 5",
+                     "[hos host] coop: host: refused a connection, reason 6: wrong join password",
+                     "[hos host] coop: flags: reward Bottle (0x12) got here while another player's copy of the same reward had come: put back, not sent",
+                     "[hos host] coop: drops: P1#12 Obj_DekuNut listed again but taken or lost meanwhile: deleted"]:
+            self.assertFalse(pr.is_problem(line), line)
+        for line in [
+                     "[hos host] coop: no packets from the server for 10 s: stuck",
+                     "[hos host] coop: connection lost; reconnecting",
+                     "[hos host] coop: puppet: P1: actor 0x12 is a stray (its create timed out)",
+                     "[hos host] coop: look: row 198 cross guard refused",
+                     "[hos host] coop: boss: Dm_Deku_BossOut: our game asked it again, not taken (its death cutscene is not over)",
+                     "[hos host] coop: native player: our held Link's own PreAbyss (x) not taken: lift",
+                     "[hos host] coop: host: refused a connection, reason 7: wrong thing",
+                     "boss end: InsideTheDekuTree (boss 0): missing outro from player 3",
+                     "boss watch: BossGoma end win: drifts anim=2 verb=0 life=0 parts=0 worst=anim 40 ms"]:
+            self.assertTrue(pr.is_problem(line), line)
+        self.assertFalse(pr.is_problem("boss watch: BossGoma end win: drifts anim=0 verb=0 life=0 parts=0 worst=none 0 ms"))
 
     def test_lock_line_one_largest_0141(self):
         mask = pr.Mask()
@@ -431,6 +468,31 @@ class Kit(unittest.TestCase):
         self.assertNotIn("testuser", rec)
         self.assertEqual(pr.check_zip(z, USER, PC), "")
         self.assertIsNone(self.add([log]))
+
+    def test_seen_lines_tally_filter10(self):
+        log = self.log("longshot_log.7.txt", "7" * 32, ["[hos host] coop: seen: p2 hidden (other area)",
+                       "[hos host] coop: seen: p3 hidden (other area)", "[hos host] coop: seen: web Obj_Web burned"])
+        rep = pr.new_report([log], pr.read_report_state(self.kit.report_state), self.kit.logs, "", USER, PC)
+        self.assertIn("2x ", rep[2].split("coop: seen: p2 hidden")[0].splitlines()[-1] + "2x ")
+        self.assertEqual(rep[1], 2)
+
+    def test_older_sessions_not_read_filter10(self):
+        old = self.log("longshot_log.8.txt", "8" * 32, ["[hos host] coop: net: CRASH: exception 0xc0000005 at longshot.exe+0xf9f3dae"])
+        new = self.log("longshot_log.9.txt", "9" * 32, ["[hos host] coop: flags: could not apply a flag of this kit"])
+        now = time.time()
+        os.utime(old, (now - 3 * 86400, now - 3 * 86400))
+        state = pr.read_report_state(self.kit.report_state)
+        rep = pr.new_report([old, new], state, self.kit.logs, "", USER, PC, None, now - 86400)
+        self.assertEqual(rep[1], 1)
+        self.assertIn("1 older session(s) of an earlier kit not sent.", rep[2])
+        self.assertNotIn("0xc0000005", rep[2])
+        self.assertIn("8" * 32, state["runs"])
+        self.assertIsNone(pr.new_report([old, new], state, self.kit.logs, "", USER, PC, None, now - 86400))
+        both = pr.new_report([old, new], pr.read_report_state(self.root / "none.json"), self.kit.logs, "", USER, PC)
+        self.assertEqual(both[1], 2)   # (no install time known: both read)
+        s2 = pr.read_report_state(self.root / "none2.json")
+        self.assertIsNone(pr.new_report([old], s2, self.kit.logs, "", USER, PC, None, now - 86400))
+        self.assertIn("8" * 32, s2["runs"])
 
     def test_name_before_join(self):
         log = self.log("longshot_log.4.txt", "4" * 32, [

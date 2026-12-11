@@ -530,7 +530,7 @@ std::optional<Done> Take(std::uint64_t ticket) {
         Done d = it->second;
         g_sdl_done.erase(it);
         if ((ticket & kOwnTicket) == 0) {
-            (void)TheWorker().Take(ticket);   // (the job's own Done, when it was not taken yet: dropped)
+            TheWorker().Forget(ticket);   // (the job's own Done: dropped now, or when it is stored later)
         }
         return d;
     }

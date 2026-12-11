@@ -219,9 +219,10 @@ int join(int argc, char** argv) {
         std::this_thread::sleep_for(std::chrono::milliseconds(16));
     }
     const auto s = coopnet::join_status();
-    std::printf("join: state %s, player %u, others seen %u, pings answered %u, MOD_LIST %s\n",
+    std::printf("join: state %s, player %u, others seen %u, pings answered %u, MOD_LIST %s, skipped %u, refused %u\n",
                 coopnet::to_string(s.state), s.player_number, s.players_seen, s.pings_answered,
-                s.mod_list_sent ? "sent" : "not sent");
+                s.mod_list_sent ? "sent" : "not sent", static_cast<unsigned>(s.others_skipped),
+                static_cast<unsigned>(s.refuse_reason));
     coopnet::join_stop();
     return s.state == coopnet::JoinState::welcomed && s.players_seen >= want_others && s.mod_list_sent ? 0 : 1;
 }

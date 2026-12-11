@@ -273,6 +273,20 @@ TEST_CASE("voice: local co-op on one PC: voice only in game 1 (design-voice-linu
     CHECK(seat.mode == coop::voice::Mode::off);
 }
 
+TEST_CASE("voice: the start's off line: a local seat says game 1 has voice, never the settings rows (review note 1a)") {
+    for (const int player : {0, 1}) {
+        const std::string line = OffAtStartLine(player);
+        CHECK(line.find("LICHII_COOP_VOICE=off or no line") != std::string::npos);
+        CHECK(line.find("turned on in the co-op settings") != std::string::npos);
+    }
+    for (int player = 2; player <= 9; ++player) {
+        const std::string line = OffAtStartLine(player);
+        CHECK(line.rfind("coop: voice: off: local seat, game 1 has voice", 0) == 0);
+        CHECK(line.find("player " + std::to_string(player)) != std::string::npos);
+        CHECK(line.find("until it is turned on") == std::string::npos);   // (turning it on there does nothing)
+    }
+}
+
 TEST_CASE("voice: the HUD icon: none while voice is off, muted wins, lit while talking, ours dim when quiet") {
     for (const bool self : {false, true}) {
         CHECK(IconFor(false, true, true, self) == Icon::none);   // voice off here: nothing for anyone

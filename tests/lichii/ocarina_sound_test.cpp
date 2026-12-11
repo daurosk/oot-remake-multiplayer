@@ -116,14 +116,10 @@ TEST_CASE("the ocarina's notes are the game's table") {
     CHECK(AssetName(19) == "Ocarina_HighF");
     CHECK(AssetName(0).empty());
     CHECK(AssetName(20).empty());
-    // What the game plays for each key (run epona-seen-keys-fec750ad: the game's own emits; tools/autotest/ocarina_notes.py,
-    // whose test checks this table against it). Not the prompt's order (L R Y X A is not low to high).
-    CHECK(AssetName(NoteOf(kButtonL)) == "Ocarina_D");
-    CHECK(AssetName(NoteOf(kButtonR)) == "Ocarina_F");
-    CHECK(AssetName(NoteOf(kButtonY)) == "Ocarina_B");
-    CHECK(AssetName(NoteOf(kButtonX)) == "Ocarina_HighD");
-    CHECK(AssetName(NoteOf(kButtonA)) == "Ocarina_A");
-    CHECK(NoteOf(1u << 1) == 0);  // B puts the Ocarina away
+    // A note's id is its emit's place in the table, both ways (phase 2: the note sent is the one the game emitted).
+    for (std::uint8_t id = 1; id <= kNoteCount; ++id) {
+        CHECK(SoundId(AssetName(id)) == id);
+    }
 }
 
 TEST_CASE("only the playing command counts as playing") {
@@ -133,31 +129,93 @@ TEST_CASE("only the playing command counts as playing") {
     CHECK_FALSE(Playing(""));
 }
 
-TEST_CASE("a note is sent when pressed and 0 when let go") {
-    NoteSender s;
-    CHECK_FALSE(s.Update(true, 0).has_value());
-    CHECK(s.Update(true, kButtonL) == std::optional<std::uint8_t>(4));
-    CHECK_FALSE(s.Update(true, kButtonL).has_value());  // held: nothing new
-    CHECK(s.Update(true, 0) == std::optional<std::uint8_t>(0));
-    CHECK_FALSE(s.Update(true, 0).has_value());
+TEST_CASE("notes come from the caught emits: the newest wins, 0 when it left the list, nothing when not playing") {
+    constexpr std::uint64_t kU = 0x6000;
+    NoteSender n;
+    CHECK_FALSE(n.Catch(4, kU, false, 0));  // not playing (song teaching, put away): never
+    CHECK(n.sounding() == 0);
+    CHECK_FALSE(n.Catch(0, kU, true, 0));
+    CHECK_FALSE(n.Catch(32, kU, true, 0));  // a song is no note
+    CHECK(n.Catch(4, kU, true, 100));
+    CHECK(n.sounding() == 4);
+    CHECK_FALSE(n.Watch(kU, Events{{0xA, "Ocarina_D"}}, 150));  // bound to 0xA
+    CHECK(n.Catch(7, kU, true, 200));                            // a newer note wins
+    CHECK(n.sounding() == 7);
+    CHECK_FALSE(n.Watch(kU, Events{{0xA, "Ocarina_D"}, {0xB, "Ocarina_F"}}, 250));
+    CHECK_FALSE(n.Watch(kU, Events{{0xB, "Ocarina_F"}}, 300));  // the old D's end is not ours any more
+    CHECK_FALSE(n.Watch(kU + 8, Events{}, 350));                // another user's list: not ours
+    CHECK(n.Watch(kU, Events{}, 400));                           // F left the list: 0
+    CHECK(n.sounding() == 0);
+    CHECK_FALSE(n.unseen());
+    CHECK_FALSE(n.Watch(kU, Events{}, 500));                     // once
 }
 
-TEST_CASE("a newer press wins and letting it go goes back to the one held") {
-    NoteSender s;
-    CHECK(s.Update(true, kButtonY) == std::optional<std::uint8_t>(13));
-    CHECK(s.Update(true, kButtonY | kButtonX) == std::optional<std::uint8_t>(16));
-    CHECK(s.Update(true, kButtonY) == std::optional<std::uint8_t>(13));  // X let go, Y still down
-    CHECK_FALSE(s.Update(true, kButtonY | (1u << 1)).has_value());     // B is no note
-    CHECK(s.Update(true, 0) == std::optional<std::uint8_t>(0));
+TEST_CASE("a note's end: a replay of the same note already sounding is not ours, a note never listed ends") {
+    constexpr std::uint64_t kU = 0x6000;
+    NoteSender n;
+    CHECK_FALSE(n.Watch(kU, Events{{0xC, "Ocarina_D"}}, 500));  // another player's D replayed on the game-wide user
+    CHECK(n.Catch(4, kU, true, 600));
+    CHECK_FALSE(n.Watch(kU, Events{{0xC, "Ocarina_D"}}, 650));  // known before: never bound as ours
+    CHECK_FALSE(n.Watch(kU, Events{{0xC, "Ocarina_D"}, {0xD, "Ocarina_D"}}, 700));
+    CHECK(n.Watch(kU, Events{{0xC, "Ocarina_D"}}, 750));        // ours (0xD) gone, the replay plays on
+    // Never seen in the list: ended after kNoteBindMs (the risk line's case).
+    CHECK(n.Catch(11, kU, true, 2000));
+    CHECK_FALSE(n.Watch(kU, Events{}, 2000 + kNoteBindMs - 1));
+    CHECK(n.Watch(kU, Events{}, 2000 + kNoteBindMs));
+    CHECK(n.unseen());
+    // Stopped (put away, session closed): 0 once.
+    CHECK(n.Catch(13, kU, true, 5000));
+    CHECK(n.Stop());
+    CHECK_FALSE(n.Stop());
 }
 
-TEST_CASE("no notes unless the Ocarina is played, and stopping lets the note go") {
-    NoteSender s;
-    CHECK_FALSE(s.Update(false, kButtonA).has_value());
-    CHECK(s.Update(true, kButtonA) == std::optional<std::uint8_t>(11));
-    CHECK(s.Update(false, kButtonA) == std::optional<std::uint8_t>(0));
-    // Pressed again only once playing again, and as a new press.
-    CHECK(s.Update(true, kButtonA) == std::optional<std::uint8_t>(11));
+TEST_CASE("the note sent is the game's emit, whatever key played it, and no puppet-block cell is ever sent") {
+    // Phase 2 (OcarinaKeyAssign): no pad bit is read. A layout that plays F on any key sends F because the game
+    // emitted Ocarina_F; the sender has no button input at all.
+    ResetSender();
+    constexpr std::uint64_t kU = 0x6000;
+    Caught("Ocarina_F", kU, false, 50);  // closed session (co-op idle): nothing
+    CHECK(Step(std::string("Wait"), "s", false, 50).notes.empty());
+    Step(std::string("DemoOcarina"), "s", false, 100);
+    Caught("Ocarina_F", kU, false, 110);
+    Caught("Ocarina_HighF", kU, true, 111);  // a replay (puppet block): never
+    auto out = Step(std::string("DemoOcarina"), "s", false, 120);
+    CHECK(out.notes == std::vector<std::uint8_t>{7});
+    CHECK(out.sends.empty());
+    Caught("Ocarina_B", kU, false, 130);
+    Caught("Ocarina_HighD", kU, false, 131);  // two in one frame: both, in order (the newest last)
+    CHECK(Step(std::string("DemoOcarina"), "s", false, 140).notes == std::vector<std::uint8_t>{13, 16});
+    // Put away (the 12 s tail still open): 0, and a note emitted now is not ours to send.
+    CHECK(Step(std::string("Wait"), "s", false, 150).notes == std::vector<std::uint8_t>{0});
+    Caught("Ocarina_D", kU, false, 160);
+    out = Step(std::string("Wait"), "s", false, 170);
+    CHECK(out.notes.empty());
+    REQUIRE(out.lines.size() == 1);
+    CHECK(out.lines[0].ends_with("'Ocarina_D' on user 0x6000 (cmd 'Wait'): note, not sent (our command is not playing "
+                                 "the Ocarina)"));
+    // A scene change mid-note (area change, reload, a late joiner never gets a stuck note): 0 and stop all.
+    Step(std::string("DemoOcarina"), "s", false, 200);
+    Caught("Ocarina_A", kU, false, 210);
+    CHECK(Step(std::string("DemoOcarina"), "s", false, 220).notes == std::vector<std::uint8_t>{11});
+    out = Step(std::string("DemoOcarina"), "t", false, 230);
+    CHECK(out.notes == std::vector<std::uint8_t>{0});
+    REQUIRE(out.sends.size() == 1);
+    CHECK(out.sends[0].what == coop::protocol::ocarina_sound::stop_all);
+    // Never listed: 0 after kNoteBindMs, and the risk line once a session.
+    Caught("Ocarina_E", kU, false, 300);
+    CHECK(Step(std::string("DemoOcarina"), "t", false, 310).notes == std::vector<std::uint8_t>{6});
+    Watch(kU, Events{}, 300 + kNoteBindMs);
+    out = Step(std::string("DemoOcarina"), "t", false, 320 + kNoteBindMs);
+    CHECK(out.notes == std::vector<std::uint8_t>{0});
+    REQUIRE(out.lines.size() == 1);
+    CHECK(out.lines[0] == "ocarina heard: note 'Ocarina_E' never seen in user 0x6000's running list: note 0 sent after "
+                          "1000 ms (said once a session)");
+    // Down or a form closes it: 0 with the stop all.
+    Caught("Ocarina_G", kU, false, 2000);
+    Step(std::string("DemoOcarina"), "t", false, 2010);
+    out = Step(std::string("DemoOcarina"), "t", true, 2020);
+    CHECK(out.notes == std::vector<std::uint8_t>{0});
+    ResetSender();
 }
 
 TEST_CASE("a note on a puppet: search the asset, then emit it on the sound user") {
@@ -747,7 +805,7 @@ TEST_CASE("the sender: a listed emit in an open session is sent once, replays, u
     CHECK(SessionOpen());
     CHECK(out.lines == std::vector<std::string>{"ocarina heard: session open (cmd 'DemoOcarina')"});
     CHECK(WatchedUsers().empty());                        // no note heard yet: nothing to read
-    Caught("Ocarina_D", kU, false, 210);                  // a note: logged, not sent (the pad path)
+    Caught("Ocarina_D", kU, false, 210);                  // a note: sent as OCARINA_NOTE (phase 2)
     CHECK(WatchedUsers() == std::vector<std::uint64_t>{kU});  // our Ocarina user: read before any song is caught
     Caught("System_Ocarina_D", kU + 8, false, 211);       // the score window: never
     Caught("ExampleMelody_ZeldaLullaby", kU, false, 212);
@@ -760,9 +818,9 @@ TEST_CASE("the sender: a listed emit in an open session is sent once, replays, u
     REQUIRE(out.sends.size() == 1);
     CHECK(out.sends[0].id == 32);
     CHECK(out.sends[0].what == os::start);
+    CHECK(out.notes == std::vector<std::uint8_t>{4});
     REQUIRE(out.lines.size() == 6);
-    CHECK(out.lines[0] == "ocarina heard: our game started 'Ocarina_D' on user 0x6000 (cmd 'DemoOcarina'): note, still "
-                          "sent by the pad path");
+    CHECK(out.lines[0] == "ocarina heard: our game started 'Ocarina_D' on user 0x6000 (cmd 'DemoOcarina'): note, sent");
     CHECK(out.lines[1].ends_with("'System_Ocarina_D' on user 0x6008 (cmd 'DemoOcarina'): not on the list"));
     CHECK(out.lines[4].ends_with("'Ocarina_SariaSong' on user 0x6000 (cmd 'DemoOcarina'): a replay (its cell is in a "
                                  "puppet block): not sent"));

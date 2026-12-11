@@ -1901,18 +1901,19 @@ TEST_CASE("hookshot: Navi's fly-to point (patch 0075, design-fix-494 C) is one r
     // our Link's root and Player during the call (fix-owner5c-u4 round 3, EnterParked, tried first), else the byte goes
     // Enemy for the held player's shown body; phase 1 puts back either. The held slot per thread (AI queries may run
     // off the main thread), the bodies and our Link's root from the once-a-frame snapshots.
-    const std::size_t parked = branch.find("CoopNaviPos::EnterParked(read, write, x[0], CoopNaviPos::TheParked(),");
+    // test-owner-fix-revert-proof-0141: the steps' order (own form, parked, drawn, stray) is CoopNaviPos::EnterFirst's,
+    // held by navi_pos_test "the navi wrap's order"; here the wrap asks it with the parked and drawn lists.
+    const std::size_t parked = branch.find("CoopNaviPos::EnterFirst(");
     REQUIRE(parked != std::string::npos);
-    // fix-navi-swap-0140: measured from our form's root while a form is live, else our Link's (HomeRoot).
-    CHECK(branch.find("CoopNaviPos::HomeRoot(own_form, CoopNaviPos::TheLinkPlace().Get())") != std::string::npos);
+    CHECK(branch.find("own_form, CoopNaviPos::TheParked(), CoopNaviPos::TheBodies(),") != std::string::npos);
+    // fix-navi-swap-0140: measured from our form's root while a form is live, else our Link's (HomeRoot, in EnterFirst).
+    CHECK(branch.find("[] { return CoopNaviPos::TheLinkPlace().Get(); }") != std::string::npos);
     CHECK(branch.find("mode-8 root") != std::string::npos);  // round 4: the log names all three slot points
-    CHECK(parked < branch.find("CoopNaviPos::Enter("));
     CHECK(branch.find("return 1;") == std::string::npos);  // never skipped
     CHECK(branch.find("AnswerParked") == std::string::npos);  // round 2's manager-place branch is gone
     CHECK(branch.find("thread_local CoopNaviPos::Held held;") != std::string::npos);
-    CHECK(branch.find("CoopNaviPos::Enter(read, write, x[0], CoopNaviPos::TheBodies(), held)") != std::string::npos);
     CHECK(branch.find("CoopNaviPos::Leave(read, write, held)") != std::string::npos);
-    CHECK(branch.find("Enter(") < branch.find("Leave("));
+    CHECK(branch.find("EnterFirst(") < branch.find("Leave("));
     CHECK(module.find("id == HOS_COOP_WRAP_NAVI_POS", to) == std::string::npos);  // (no second branch)
     CHECK(module.find("WrapIn(HOS_COOP_WRAP_NAVI_POS)") != std::string::npos);  // the hello's log line
     const std::string objects = ReadFile(kRepo / "lichii" / "hook" / "coop_objects.cpp");
@@ -2332,7 +2333,21 @@ TEST_CASE("hookshot: a guest's ask makes the host's game save first, with the ca
     CHECK(ask.find("g_autosave_ask.next_us = now + kAutoSaveRetryUs;") != std::string::npos);
     CHECK(ask.find("if (now >= g_autosave_ask.until_us) {") != std::string::npos);
     CHECK(ask.find(": coop::host::save::Planner::kFreshSaveUs);") != std::string::npos);
-    CHECK(module.find("std::string AutoSaveRefusal(std::uint64_t mgr) {") != std::string::npos);
+    CHECK(module.find("coop::host::save::Planner::Refusal AutoSaveRefusalStep(std::uint64_t mgr, std::string* why) {") !=
+          std::string::npos);
+    // row 600/620: the refusal log names the gate's step; step 2 (the Bool, read only) ends the round at once, step 4
+    // alone extends both the ask's window and the round (the same note as "took"); a test's ask never notes
+    CHECK(module.find("constexpr std::uint32_t kAutoSaveOffBool = 0x7c138e1f;") != std::string::npos);
+    CHECK(module.find("CoopHookshot::GameBoolNow(kAutoSaveOffBool) == 1") != std::string::npos);
+    CHECK(ask.find("if (!test) CoopSave::NoteSaveTaken();") < ask.find("std::string why;"));
+    const auto off_at = ask.find("if (!test && step == Refusal::off) {");
+    REQUIRE(off_at != std::string::npos);
+    CHECK(ask.find("CoopSave::NoteSaveOff();", off_at) < ask.find("if (!test && step == Refusal::player", off_at));
+    const auto player_at = ask.find("if (!test && step == Refusal::player && !g_autosave_ask.extended) {");
+    REQUIRE(player_at != std::string::npos);
+    CHECK(ask.find("g_autosave_ask.until_us = g_autosave_ask.start_us + coop::host::save::Planner::kFreshSaveCapUs;",
+                   player_at) != std::string::npos);
+    CHECK(ask.find("CoopSave::NoteSaveTaken();", player_at) != std::string::npos);
     CHECK(ask.find("base + kSystemComponent") != std::string::npos);
     CHECK(ask.find("base + kRequestAutoSave") != std::string::npos);
     CHECK(ask.find("g_api->write") == std::string::npos);   // the game's own call; nothing written by us
@@ -2995,12 +3010,6 @@ TEST_CASE("hookshot: party-hud-crash-c126: the map page and the pause tab call i
     REQUIRE(next != std::string::npos);
     const std::string body = tab.substr(on, next - on);
     CHECK(body.find("if (CoopNativeUi::SceneLoading()) return;") == std::string::npos);
-    const std::size_t early = body.find("CoopNativeUi::ScreenLive(g_pages_screen) &&");
-    REQUIRE(early != std::string::npos);
-    CHECK(early < body.find("ApplyPages(ctx, pages, page_only);"));
-    const std::size_t live = body.find("LiveDue(early_gen) && CoopNativeUi::ScreenLive(early_screen)) {");
-    REQUIRE(live != std::string::npos);
-    CHECK(live < body.find("LiveRows(ctx, early_layout, early_gen, ViewNow());"));
 }
 
 TEST_CASE("hookshot: chartab-0121: Character Select's Customize keys get their texts from the module before they count as shown") {

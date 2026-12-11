@@ -250,6 +250,10 @@ struct FoeHit {
 // - Bomb (Dodongo, Baby Dodongo bites) and every other kind: plain damage, no state.
 enum class HitStatus : std::uint8_t { none, frozen, burning };
 HitStatus HitStatusOf(std::string_view enemy, std::int32_t verb);
+// test-owner-fix-revert-proof-0141: the Foe hit that holds our Link in that state (coop_form_copies_game.cpp
+// NoteFoeStepHit, fix-owner8-form-attacks), moved here unchanged: HitStatusOf for a hit that landed (no miss), took
+// life, struck our Link (not our form) and left him alive; none otherwise.
+HitStatus HeldStatusOf(const FoeHit& h, std::string_view kind);
 std::string_view HitStatusName(HitStatus s);
 // The PVP_HURT it sends (attacker = that player; died at life 0: a form's last life downs our Link, D1): none for a
 // hit that took nothing or names no player, except a guarded touch (design-owner5c-u10): amount 0, flags guarded, so

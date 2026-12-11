@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -214,6 +215,36 @@ class Steps(unittest.TestCase):
         for l in lines:
             self.assertIn(re.sub(r"\s+#.*$", "", l), runs)
         self.assertIn("tools/dev/tests/test_code_tree.py", runs)
+
+
+class RunStep(unittest.TestCase):
+    """rc-kit-0141-2: a step that leaves a process behind must not hang pysteps; a timeout kills the whole tree."""
+
+    def _step(self, code):
+        return {"name": "t", "run": '"%s" -c "%s"' % (sys.executable.replace("\\", "/"), code), "shell": "bash", "env": {}}
+
+    def setUp(self):
+        if not shutil.which("bash"):
+            self.skipTest("no bash")
+
+    def test_leftover_child_holding_output_does_not_hang(self):
+        # the step's python starts a sleeper that inherits its stdout, prints, and exits at once
+        code = ("import subprocess,sys; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(40)']); "
+                "print('done here')")
+        t0 = time.time()
+        r = ct.run_step(self._step(code), HERE, sys.executable, 60)
+        self.assertLess(time.time() - t0, 20)
+        self.assertEqual(r["exit"], 0)
+
+    def test_timeout_kills_the_tree_and_keeps_the_output(self):
+        code = ("import subprocess,sys; print('started', flush=True); "
+                "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(40)']).wait()")
+        t0 = time.time()
+        r = ct.run_step(self._step(code), HERE, sys.executable, 3)
+        self.assertLess(time.time() - t0, 25)
+        self.assertEqual(r["exit"], 124)
+        self.assertIn("timeout after 3 s", r["tail"])
+        self.assertIn("started", r["tail"])
 
 
 class Flags(unittest.TestCase):

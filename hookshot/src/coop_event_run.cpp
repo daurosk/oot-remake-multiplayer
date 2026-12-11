@@ -26,6 +26,10 @@ bool SystemActorName(std::string_view actor_name) {
            actor_name.substr(actor_name.size() - kSuffix.size()) == kSuffix;
 }
 
+bool SystemActorAt(const ReadFn& read, std::uint64_t actor, std::string* name) {
+    return ReadActorName(read, actor, name) && SystemActorName(*name);
+}
+
 bool ReadActorName(const ReadFn& read, std::uint64_t actor, std::string* name) {
     std::uint64_t text = 0;
     char buf[64] = {};

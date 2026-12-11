@@ -189,6 +189,14 @@ HitStatus HitStatusOf(std::string_view enemy, std::int32_t verb) {
     return HitStatus::none;
 }
 
+HitStatus HeldStatusOf(const FoeHit& h, std::string_view kind) {
+    const HitStatus status = HitStatusOf(kind, h.verb);
+    if (status != HitStatus::none && !h.miss && h.amount > 0 && !h.on_form && h.life_after.value_or(1) > 0) {
+        return status;
+    }
+    return HitStatus::none;
+}
+
 std::string_view HitStatusName(HitStatus s) {
     switch (s) {
     case HitStatus::none: return "none";

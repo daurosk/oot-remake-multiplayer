@@ -2133,3 +2133,140 @@ TEST_CASE("owner5c-u10: ReplayFormHurt replays a landed form hit on the attacker
     g.attacker = proto::kMaxPlayers + 1;
     CHECK_FALSE(ReplayFormHurt(g, 3, true, 0, true, kNow, true, 0));
 }
+
+// --- build-pvp-shield-block-p1 (reports/design-native-puppets-next.md PART 2, phase 1) ---
+
+namespace {
+Vec3 BlockAtDeg(float deg, float r = 2.0f) {  // a place r m from the origin, deg off +z (toward +x)
+    const float rad = deg * 3.14159265f / 180.0f;
+    return Vec3{r * std::sin(rad), 0.0f, r * std::cos(rad)};
+}
+proto::PvpResult BlockResult(std::uint8_t victim, std::uint8_t attacker, std::uint32_t seq, proto::PvpOutcome o) {
+    proto::PvpResult r;
+    r.player_number = victim;
+    r.attacker = attacker;
+    r.seq = seq;
+    r.outcome = o;
+    r.amount = o == proto::PvpOutcome::taken ? 4 : 0;
+    return r;
+}
+}  // namespace
+
+TEST_CASE("pvp shield block: a copy's guard holds within 120 degrees, 90 while Z-targeting, never behind") {
+    const proto::Quat ahead{0, 0, 0, 1};  // facing +z
+    const Vec3 self{0, 0, 0};
+    CopyGuards g;
+    g.Push(2, 1'000'000, proto::kGuardStateGuarding, ahead, self);
+    CHECK(WithholdsFlinch(g, 2, 1'000'000, BlockAtDeg(0)));
+    CHECK(WithholdsFlinch(g, 2, 1'000'000, BlockAtDeg(110)));
+    CHECK_FALSE(WithholdsFlinch(g, 2, 1'000'000, BlockAtDeg(130)));
+    CHECK_FALSE(WithholdsFlinch(g, 2, 1'000'000, BlockAtDeg(180)));  // from behind: the hit lands at once
+    g.Push(2, 1'050'000, proto::kGuardStateGuarding | proto::kGuardStateLockOn, ahead, self);
+    CHECK(WithholdsFlinch(g, 2, 1'050'000, BlockAtDeg(75)));
+    CHECK_FALSE(WithholdsFlinch(g, 2, 1'050'000, BlockAtDeg(100)));  // Z-targeting: 90 at most
+    // The state in force at the SHOWN time: the earlier sample still rules a time before the newer one.
+    CHECK(WithholdsFlinch(g, 2, 1'040'000, BlockAtDeg(100)));
+    // Lowered: no withhold from then on; held until the next sample (the sender sends on change).
+    g.Push(2, 1'100'000, 0, ahead, self);
+    CHECK_FALSE(WithholdsFlinch(g, 2, 1'400'000, BlockAtDeg(0)));
+    CHECK(WithholdsFlinch(g, 2, 1'060'000, BlockAtDeg(0)));
+    // A sample without rotation keeps the last one.
+    g.Push(2, 1'200'000, proto::kGuardStateGuarding, std::nullopt, self);
+    CHECK(WithholdsFlinch(g, 2, 1'200'000, BlockAtDeg(0)));
+    // A guard held still past the ring's length still rules (the trim keeps the state in force).
+    g.Push(2, 5'000'000, proto::kGuardStateGuarding, ahead, self);
+    CHECK(WithholdsFlinch(g, 2, 4'900'000, BlockAtDeg(0)));
+}
+
+TEST_CASE("pvp shield block: an empty ring, an unknown time, a bad place never withhold") {
+    const proto::Quat ahead{0, 0, 0, 1};
+    CopyGuards g;
+    CHECK(g.Empty(2));
+    CHECK_FALSE(WithholdsFlinch(g, 2, 1'000'000, BlockAtDeg(0)));  // an older peer, a late join before its sample
+    g.Push(2, 1'000'000, proto::kGuardStateGuarding, ahead, Vec3{});
+    CHECK_FALSE(WithholdsFlinch(g, 2, 999'000, BlockAtDeg(0)));    // shown before any guard sample
+    CHECK_FALSE(WithholdsFlinch(g, 2, 0, BlockAtDeg(0)));
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    CHECK_FALSE(WithholdsFlinch(g, 2, 1'000'000, Vec3{nan, 0, 1}));
+    CHECK_FALSE(WithholdsFlinch(g, 3, 1'000'000, BlockAtDeg(0)));  // each player its own
+    CHECK_FALSE(WithholdsFlinch(g, 0, 1'000'000, BlockAtDeg(0)));
+    CHECK_FALSE(WithholdsFlinch(g, proto::kMaxPlayers + 1, 1'000'000, BlockAtDeg(0)));
+    // A guard with no rotation ever known is no guard (no facing).
+    CopyGuards h;
+    h.Push(2, 1'000'000, proto::kGuardStateGuarding, std::nullopt, Vec3{});
+    CHECK_FALSE(WithholdsFlinch(h, 2, 1'000'000, BlockAtDeg(0)));
+}
+
+TEST_CASE("pvp shield block: forget (a scene change, a leave) and reset drop the guard") {
+    const proto::Quat ahead{0, 0, 0, 1};
+    CopyGuards g;
+    g.Push(2, 1'000'000, proto::kGuardStateGuarding, ahead, Vec3{});
+    g.Push(3, 1'000'000, proto::kGuardStateGuarding, ahead, Vec3{});
+    g.Forget(2);
+    CHECK_FALSE(WithholdsFlinch(g, 2, 1'000'000, BlockAtDeg(0)));
+    CHECK(WithholdsFlinch(g, 3, 1'000'000, BlockAtDeg(0)));
+    g.Reset();
+    CHECK_FALSE(WithholdsFlinch(g, 3, 1'000'000, BlockAtDeg(0)));
+    // A clock step back starts the ring again.
+    g.Push(2, 2'000'000, proto::kGuardStateGuarding, ahead, Vec3{});
+    g.Push(2, 1'000'000, 0, ahead, Vec3{});
+    CHECK_FALSE(WithholdsFlinch(g, 2, 2'000'000, BlockAtDeg(0)));
+}
+
+TEST_CASE("pvp shield block: the guard flags the Life step reads") {
+    CopyGuardFlags f;
+    CHECK_FALSE(f.Guards(2));
+    f.Set(1u << 2);
+    CHECK(f.Guards(2));
+    CHECK_FALSE(f.Guards(3));
+    CHECK_FALSE(f.Guards(0));
+    f.Set(0);
+    CHECK_FALSE(f.Guards(2));
+}
+
+TEST_CASE("pvp shield block: the victim's result settles a withheld strike") {
+    using O = proto::PvpOutcome;
+    Withheld w;
+    // Withheld + guarded: nothing more (the block shows by the streams).
+    w.Note(2, 7);
+    CHECK(SettleWithheld(w, BlockResult(2, 1, 7, O::guarded), 1) == WithheldSettle::nothing);
+    CHECK(w.Size() == 0);
+    // Withheld + taken / guard_broken: replayed, once.
+    w.Note(2, 8);
+    w.Note(2, 9);
+    CHECK(SettleWithheld(w, BlockResult(2, 1, 8, O::taken), 1) == WithheldSettle::replay);
+    CHECK(SettleWithheld(w, BlockResult(2, 1, 8, O::taken), 1) == WithheldSettle::none);  // once
+    CHECK(SettleWithheld(w, BlockResult(2, 1, 9, O::guard_broken), 1) == WithheldSettle::replay);
+    // Withheld + refused (kept off, late): nothing (the hit was never judged a hit).
+    w.Note(2, 10);
+    CHECK(SettleWithheld(w, BlockResult(2, 1, 10, O::kept_off), 1) == WithheldSettle::nothing);
+    // Not withheld + guarded: a mismatch (we showed a hit, the victim blocked); not withheld + taken: as before.
+    CHECK(SettleWithheld(w, BlockResult(2, 1, 11, O::guarded), 1) == WithheldSettle::mismatch);
+    CHECK(SettleWithheld(w, BlockResult(2, 1, 12, O::taken), 1) == WithheldSettle::none);
+    // Another victim's seq is not ours; a result about someone else's strike is none.
+    w.Note(3, 13);
+    CHECK(SettleWithheld(w, BlockResult(2, 1, 13, O::taken), 1) == WithheldSettle::none);
+    CHECK(SettleWithheld(w, BlockResult(3, 4, 13, O::taken), 1) == WithheldSettle::none);  // a third game
+    CHECK(w.Size() == 1);
+    CHECK(SettleWithheld(w, BlockResult(3, 1, 13, O::taken), 0) == WithheldSettle::none);  // no self
+}
+
+TEST_CASE("pvp shield block: forget and the bound drop withheld strikes, a third game's PlayResult is unchanged") {
+    using O = proto::PvpOutcome;
+    Withheld w;
+    w.Note(2, 1);
+    w.Note(3, 2);
+    w.Forget(2);
+    CHECK(SettleWithheld(w, BlockResult(2, 1, 1, O::taken), 1) == WithheldSettle::none);
+    CHECK(SettleWithheld(w, BlockResult(3, 1, 2, O::taken), 1) == WithheldSettle::replay);
+    for (std::uint32_t s = 1; s <= kWithheldMax + 4; ++s) w.Note(2, s);
+    CHECK(w.Size() == kWithheldMax);
+    CHECK(SettleWithheld(w, BlockResult(2, 1, 1, O::taken), 1) == WithheldSettle::none);  // pushed out
+    CHECK(SettleWithheld(w, BlockResult(2, 1, kWithheldMax + 4, O::taken), 1) == WithheldSettle::replay);
+    w.Reset();
+    CHECK(w.Size() == 0);
+    // Third games: no replay on guarded, a replay on taken, as before.
+    CHECK(PlayResult(BlockResult(2, 1, 5, O::guarded), 3) == ResultPlay::none);
+    CHECK(PlayResult(BlockResult(2, 1, 5, O::taken), 3) == ResultPlay::replay_on_copy);
+    CHECK(PlayResult(BlockResult(2, 1, 5, O::guarded), 1) == ResultPlay::attacker_recoil);
+}

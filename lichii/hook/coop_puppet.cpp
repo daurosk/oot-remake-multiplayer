@@ -1550,17 +1550,44 @@ void Director::NewFrame(Guest& guest, std::uint64_t now_ms) {
                 }
                 slot.their_anim = their;
                 const bool was_held = slot.ocarina_hand.Held();
+                const auto read_word = [&guest](std::uint64_t a) -> std::optional<std::uint64_t> {
+                    std::uint64_t w = 0;
+                    return guest.Read(a, &w, 8) ? std::optional<std::uint64_t>(w) : std::nullopt;
+                };
+                const bool ocarina_plays =
+                    t->show != Show::hide && CoopOcarina::HandBind::Playing(their.empty() ? slot.anim_name : their);
                 const std::string hand = slot.ocarina_hand.Step(
-                    [&guest](std::uint64_t a) -> std::optional<std::uint64_t> {
-                        std::uint64_t w = 0;
-                        return guest.Read(a, &w, 8) ? std::optional<std::uint64_t>(w) : std::nullopt;
-                    },
-                    [&guest](std::uint64_t a, std::uint64_t w) { return guest.Write(a, &w, 8); },
-                    slot.actor,
-                    t->show != Show::hide &&
-                        CoopOcarina::HandBind::Playing(their.empty() ? slot.anim_name : their));
+                    read_word, [&guest](std::uint64_t a, std::uint64_t w) { return guest.Write(a, &w, 8); },
+                    slot.actor, ocarina_plays);
                 if (!hand.empty()) {
                     Say("P" + std::to_string(slot.number) + " " + hand + " ('" + their + "')");
+                    slot.ocarina_look.Hand(hand);
+                }
+                // design-ocarina-songs-heard phase 3: once per Ocarina session, what the look rests on (reads only).
+                if (slot.ocarina_look.Due(ocarina_plays, now_ms)) {
+                    CoopOcarina::LookFacts f;
+                    f.hand = slot.ocarina_look.HandText(slot.ocarina_hand.Held());
+                    f.armor8 = CoopOcarina::ArmorLinkName(read_word, slot.actor, 8);
+                    const auto commands = CoopOcarina::AsSlotCommands(read_word, slot.actor);
+                    f.slot4 = commands.size() > 4 ? commands[4] : std::string();
+                    f.slot5 = commands.size() > 5 ? commands[5] : std::string();
+                    if (const auto table = CoopPose::BoneTableOf(guest, slot.actor)) {
+                        const auto groups = CoopOcarina::GroupBones(table->names, table->parents);
+                        f.named = true;
+                        f.hand_total = groups.hand;
+                        f.finger_total = groups.finger;
+                        f.face_total = groups.face;
+                        const std::uint64_t since =
+                            now_ms - std::min<std::uint64_t>(now_ms, CoopOcarina::LookLine::kWindowMs);
+                        for (const std::uint16_t b : CoopPose::BonesHeard(slot.number, table->skeleton, since)) {
+                            ++f.bones;
+                            const std::uint8_t k = b < groups.kind.size() ? groups.kind[b] : 0;
+                            f.hand_chain += (k & CoopOcarina::kGroupHand) != 0;
+                            f.finger += (k & CoopOcarina::kGroupFinger) != 0;
+                            f.face += (k & CoopOcarina::kGroupFace) != 0;
+                        }
+                    }
+                    Say(CoopOcarina::LookText(slot.number, f));
                 }
                 if (seen_player != 0 && !was_held && slot.ocarina_hand.Held()) {
                     Seen(CoopSeen::OcarinaHand(seen_player));

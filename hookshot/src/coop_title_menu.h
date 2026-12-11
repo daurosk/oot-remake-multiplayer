@@ -262,6 +262,11 @@ std::optional<std::string> LocalSeatJoinLine(std::string_view coop_ini);
 // The HOS_COOP_* state the menus show: a join told to connect is still joining until the session took it in, so
 // the Multiplayer tab and the Lobby tab agree.
 int ShownState(int state, bool host, bool in_session);
+// Co-op that came with the game's start (coop.ini's server line: a launcher's or a test kit's Join): the menu started
+// nothing, so its own state stays idle. A guest the session took in is joined; its Your game page said only
+// "Connecting..." for ever (kit2 lanes, 2026-12-11). The launcher's host keeps the menu's state (its page is the
+// launcher's).
+int LauncherState(int state, bool launcher_live, bool self_hosts);
 // A refusal reason for one menu row: the part before its first ':' (the full text is in the chat and the log).
 std::string ShortReason(const std::string& reason);
 // The menus' line for a refusal: "Your friend's game turned this one away: <ShortReason>."

@@ -74,13 +74,24 @@ building the older game described on the rest of this page. **Your Longshot is o
   made again when a file in it is missing. Without python3 the other players show as their names without a Link. Each
   start switches it on if it is not on yet; if you switch it off in the Mods tab it stays off.
   `--game <your .nup>` names the game file. `--dlss` and `--fsr4` do nothing there yet.
+- **A new game file** (from 0.14.1): put a new `.nup` beside the one Squadala uses (or in the kit folder, or the folder
+  the kit is in) and the next start from a terminal asks once: `Found another game file: <path> (<size>, <date>). Use
+  it?` Type **y** and Enter to build from it from then on; Enter alone keeps yours, and that file is not asked about
+  again. Only a newer file of this game in the right version is offered; a start without a terminal (Game Mode, the
+  menu entry) never asks. `bash start-squadala.sh --choose-game` lists the `.nup` files found on this PC (or takes
+  one you drag in) and builds from the one you choose; `--game <your .nup>` names one directly. Longshot's build
+  cache knows a `.nup` by the file itself (its size and its table of contents' SHA-256), not its name or place, so nothing built from the old file is reused for a different one.
 - To remove it: delete the kit folder, `~/.local/share/applications/oot-coop.desktop` and `~/.local/share/squadala`
   (keep `squadala/profile/saves` if you want your saves).
 
 ## Local co-op on one PC
 
-2 to 4 players on this PC, a game window and a controller each: `bash start-squadala-local-coop.sh` (Longshot 4 kits;
-Steam Deck: Desktop Mode). See [local-coop.md](local-coop.md#on-linux-and-steam-deck).
+2 to 4 players on this PC, a game window and a controller each: `bash start-squadala-local-coop.sh` or the menu entry
+**Squadala Local Co-op** (Longshot 4 kits). It shows your last setup: Enter starts it, `c` changes it (players, layout,
+a monitor per player, names and tunic colours, Save as); from the menu entry the same as kdialog or zenity dialogs.
+In a game started alone, Multiplayer > Local co-op > Start the games opens the others, joined to it.
+Steam Deck: Desktop Mode, and start Steam first so the controllers work. See
+[local-coop.md](local-coop.md#on-linux-and-steam-deck).
 
 ## Voice chat
 

@@ -256,16 +256,22 @@ TEST_CASE("minimap: each map by its own capture (field, town, dungeon): its cent
   }
 }
 
-TEST_CASE("picture: the capture's centre is the picture's centre, its height the picture's height") {
+TEST_CASE("picture: the capture's centre is the picture's centre, its square height the picture's long side") {
   const Table t(parse_captures(kText));
   const Capture& field = *t.find("HyruleField");
-  const Box pic{100, 50, 1000, 500};  // 2:1, so 1472 m across
+  const Box pic{100, 50, 1000, 500};  // 2:1: the 736 m square capture's middle, 736 m across, 368 m tall
   auto c = to_picture(pic, field, {-23, 0, 197});
   CHECK(c[0] == doctest::Approx(600));
   CHECK(c[1] == doctest::Approx(300));
-  c = to_picture(pic, field, {-23 + 368, 0, 197 - 184});  // a quarter across right, a quarter up
+  c = to_picture(pic, field, {-23 + 184, 0, 197 - 92});  // a quarter across right, a quarter up
   CHECK(c[0] == doctest::Approx(850));
   CHECK(c[1] == doctest::Approx(175));
+  // NEXT116: the field page's pane (2600 x 1872): a metre is as far across as up, 2600 / 736 units each way (with the
+  // height on the short side every icon sat 1872 / 2600 of its way from the centre, up-left of the player).
+  const Box page{640, 185, 2600, 1872};
+  c = to_picture(page, field, {-23 + 100, 0, 197 + 100});
+  CHECK(c[0] - 1940 == doctest::Approx(100 * 2600 / 736.0f));
+  CHECK(c[1] - 1121 == doctest::Approx(100 * 2600 / 736.0f));
 
   std::vector<Icon> out;
   picture_icons(pic, field, 0,

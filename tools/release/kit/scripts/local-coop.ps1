@@ -11,7 +11,7 @@
 #    controller and the look: the module reads the kit's coop-options.ini with it over it, so a setting changed in the
 #    kit reaches every game) and player-key.txt. They join game 1 at their start (the game keeps trying until it is up).
 #  - Controllers (patch 0015, read behind other windows): game 1 pad 1 and the keyboard/mouse, game N pad N with no
-#    keyboard. A player's own choice in Multiplayer > Settings > Controller stays (coop-player.ini).
+#    keyboard. A player's own choice in Multiplayer > Settings > Controls > Controller stays (coop-player.ini).
 #  - Every game in a window, side by side (2: each the whole height of its half) or in quarters (3, 4) of the primary
 #    monitor, placed in physical pixels (DPI aware), each drawing a picture of its window's own shape and size
 #    (HOS_ASPECT + HOS_OUTPUT_RES on v3 / LONGSHOT_SET output_res on v4, patch 0047 / patch-v4 0029: no bars, no 16:9 band in a tall half); games 2..N open without

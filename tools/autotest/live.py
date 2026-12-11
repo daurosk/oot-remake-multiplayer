@@ -709,8 +709,8 @@ def server_cmd(a, alive=None, killer=None, popen=None, sleep=time.sleep, holder=
         proc = (popen or lanes.hs.popen_quiet)(sargs, stdout=so, stderr=subprocess.STDOUT, env=env)
     write_pids(d, server=proc.pid)
     plan(d, "server", None)
-    sleep(1)
     if holder and hasattr(proc, "poll"):
+        hookshot.server_settle(proc, int(r["port"]), sargs, holder=holder, sleep=sleep)
         try:
             hookshot.server_alive(proc, so.name, int(r["port"]), sargs, holder=holder)
         except RuntimeError as e:

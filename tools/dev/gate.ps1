@@ -5,7 +5,7 @@
 # commit has the same hash and the same receipt: it needs no new gate (-Force runs it anyway).
 #
 # Tiers
-#   fix      incremental build of every target + ctest -j <CPUs> (tools/dev/dev-build.ps1 -Test, shared sccache);
+#   fix      incremental build of every target + ctest -j 8 (-TestJobs; tools/dev/dev-build.ps1 -Test, shared sccache);
 #            python tests for the changed paths (tools/dev/pytools.py --changed <base> when it exists, else build.yml's
 #            python-tools steps whose tools area changed; ALL of them when anything outside tools/ changed or the diff
 #            is unknown); check_content on the changed files; brace-scan --grown when a C/C++ file changed; YAML load of
@@ -28,6 +28,7 @@ param(
     [string]$BuildDir = '',
     [string]$Base = 'auto',
     [int]$Jobs = 0,
+    [int]$TestJobs = 0,
     [switch]$Force,
     [switch]$NoBuild,          # skip build + ctest (only for trying the gate itself; such a run writes NO receipt)
     [string]$LogName = '',
@@ -46,6 +47,13 @@ if (-not $BuildDir) { $BuildDir = Join-Path $Root ('build-' + ($wtName -replace 
 $BuildDir = [IO.Path]::GetFullPath($BuildDir)
 if (-not $ReceiptDir) { $ReceiptDir = Join-Path $Root 'gate' }
 if ($Jobs -le 0) { $Jobs = [Environment]::ProcessorCount }
+if ($TestJobs -le 0) { $TestJobs = [Math]::Min(8, $Jobs) }
+# No Windows hard-error boxes (they take focus from the owner's game): ctest and every test exe inherit this process's
+# error mode, so an exe that cannot start (0xc0000142, a missing DLL) or crashes just returns its exit code.
+# 0x8003 = SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX
+$k32 = Add-Type -Name ErrMode -Namespace Coop -PassThru -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetErrorMode(uint mode);'
+$prevMode = $k32::SetErrorMode(0x8003)
+[void]$k32::SetErrorMode($prevMode -bor 0x8003)
 if (-not (Test-Path $py)) { Write-Host "gate: no python at $py"; exit 1 }
 if (-not (Test-Path -LiteralPath (Join-Path $Worktree '.git'))) { Write-Host "gate: $Worktree is not a worktree (tools\dev\dev-build.ps1 -Ref <ref> makes wt-dev)"; exit 1 }
 function Say($t) { Write-Host $t }
@@ -118,18 +126,18 @@ try {
     $move = ((& git -C $Worktree rev-parse HEAD) -join '').Trim() -ne $sha
     if ($NoBuild) { Skip 'build-test' '-NoBuild (no receipt)'; if ($move) { & git -C $Worktree checkout -q --detach $sha } }
     else {
-        $dba = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $db, '-Worktree', $Worktree, '-BuildDir', $BuildDir, '-Test', '-Jobs', $Jobs)
+        $dba = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $db, '-Worktree', $Worktree, '-BuildDir', $BuildDir, '-Test', '-Jobs', $Jobs, '-TestJobs', $TestJobs)
         if ($move) { $dba += @('-Ref', $sha) }
-        Step 'build-test' ("dev-build.ps1 -Test -Jobs $Jobs" + $(if ($move) { " -Ref $short" } else { '' })) { & powershell @dba 2>&1 }
+        Step 'build-test' ("dev-build.ps1 -Test -Jobs $Jobs -TestJobs $TestJobs" + $(if ($move) { " -Ref $short" } else { '' })) { & powershell @dba 2>&1 }
     }
     if (((& git -C $Worktree rev-parse HEAD) -join '').Trim() -ne $sha) { throw "worktree is not at $sha" }
 
     # 2. python tests
     $pyt = Join-Path $Worktree 'tools\dev\pytools.py'
-    $pyJobs = [Math]::Max(4, [int]($Jobs / 2))
+    $pyJobs = [Math]::Min(8, [Math]::Max(4, [int]($Jobs / 2)))
     if (Test-Path $pyt) {
-        $a = @('-B', $pyt); if ($Tier -eq 'fix' -and $known) { $a += @('--changed', $info.merge_base) }
-        Step 'python' ("pytools.py" + $(if ($a.Count -gt 2) { " --changed $($info.merge_base.Substring(0, 9))" } else { ' (all)' })) { & $py @a 2>&1 }
+        $a = @('-B', $pyt, '--jobs', $pyJobs); if ($Tier -eq 'fix' -and $known) { $a += @('--changed', $info.merge_base) }
+        Step 'python' ("pytools.py" + $(if ($a.Count -gt 4) { " --changed $($info.merge_base.Substring(0, 9))" } else { ' (all)' })) { & $py @a 2>&1 }
     } else {
         $a = @('-B', $ctPy, '--repo', $Worktree, 'pysteps', '--run', '--jobs', $pyJobs, '--json', (Join-Path $work 'python.json'))
         if ($Tier -eq 'fix' -and $known) { $a += @('--changed', "@$listFile") }
@@ -143,11 +151,12 @@ try {
         Step 'content' 'check_content.py (whole tree)' { & $py -B (Join-Path $Worktree 'tools\check_content.py') 2>&1 }
     }
 
-    # 4. brace-scan: a struct that grew and a short aggregate init of it (gcc/clang -Werror, B #209/#219)
+    # 4. brace-scan: a struct that grew and a short aggregate init of it (gcc/clang -Werror, B #209/#219); only hits
+    # the merge base does not already have fail the step
     $bs = Join-Path $coord 'tools\brace-scan.py'
     if (-not $known -or $cpp.Count -eq 0) { Skip 'brace-scan' 'no C/C++ file in a known diff' }
     elseif (-not (Test-Path $bs)) { Step 'brace-scan' $bs { "brace-scan.py not found at $bs"; $global:LASTEXITCODE = 1 } }
-    else { Step 'brace-scan' "brace-scan.py --grown $($info.merge_base.Substring(0, 9))" { & $py -B $bs $Worktree --grown $info.merge_base --head $sha 2>&1 } }
+    else { Step 'brace-scan' "brace-scan.py --grown $($info.merge_base.Substring(0, 9)) --new-vs" { & $py -B $bs $Worktree --grown $info.merge_base --head $sha --new-vs $info.merge_base 2>&1 } }
 
     # 5. workflows load as YAML (B #220; tools-venv has no pyyaml)
     if ($Tier -eq 'release') { $wf = @(Get-ChildItem (Join-Path $Worktree '.github\workflows') -Filter *.yml | ForEach-Object { ".github/workflows/$($_.Name)" }) }

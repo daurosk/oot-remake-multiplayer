@@ -69,6 +69,7 @@ add_executable(coop_tests
   lichii/navi_state_test.cpp
   lichii/navi_override_test.cpp
   lichii/navi_pos_test.cpp
+  lichii/owner_fix_revert_proof_test.cpp
   lichii/navi_probe_test.cpp
   lichii/map_refresh_test.cpp
   lichii/life_gauge_test.cpp
@@ -288,6 +289,7 @@ target_sources(coop_tests PRIVATE hookshot/module_test.cpp hookshot/draw_test.cp
   hookshot/ui_heap_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_ui_heap.cpp
   hookshot/pause_world_module_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_pause_world_module.cpp
   hookshot/event_run_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_event_run.cpp
+  hookshot/owner_fix_revert_proof_test.cpp
   hookshot/chatbox_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_chatbox.cpp
   hookshot/players_open_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_players_open.cpp
   hookshot/cheats_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_cheats_panel.cpp
@@ -367,6 +369,9 @@ target_include_directories(coop_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../hoo
 if(NOT WIN32)   # the module's Linux clipboard (wl-copy, xclip, xsel), tried with stand-in tools
   target_sources(coop_tests PRIVATE hookshot/clipboard_posix_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_clipboard_posix.cpp)
+  # local co-op started from the game on Linux (design-linux-local-coop phase 4): port, /proc seats, Launch
+  target_sources(coop_tests PRIVATE hookshot/local_start_os_test.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_local_start_os.cpp)
   target_link_libraries(coop_tests PRIVATE ${CMAKE_DL_LIBS})   # (coop_host_sym.cpp's dlsym, as the module's)
 endif()
 if(WIN32)   # the Squadala window's pipe DACL (coop_ui_ipc_os.cpp)
@@ -381,6 +386,22 @@ add_subdirectory(server)
 
 # The test tool runs a server and two clients for 3 s and loses nothing.
 add_test(NAME coop_test_two_clients COMMAND coop_test --clients 2 --seconds 3 --port 0 --report-every 0)
+
+# The ExeFS module's join (switch/net), built for this PC as the module builds it, joins this build's coop_server at
+# the CURRENT kProtocolVersion (net_host.py reads it from messages.hpp): with host options set, as the session's host
+# next to a coop_test player (seed gate: its empty MOD_LIST), and one protocol behind (refused, no crash). Fails the day
+# a protocol bump changes HELLO, WELCOME or MOD_LIST without switch/net following. Needs clang and Python (fetches the
+# ENet + Monocypher pins of cmake/*.cmake once); left out where either is missing or when cross-compiling.
+find_package(Python3 COMPONENTS Interpreter QUIET)
+find_program(COOP_EXEFS_CLANG NAMES clang HINTS "$ENV{ProgramFiles}/LLVM/bin")
+if(Python3_Interpreter_FOUND AND COOP_EXEFS_CLANG AND NOT CMAKE_CROSSCOMPILING)
+  get_filename_component(coop_exefs_llvm "${COOP_EXEFS_CLANG}" DIRECTORY)
+  add_test(NAME exefs_join_current_protocol
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/switch_mod/net_host.py"
+      --llvm "${coop_exefs_llvm}" --out "${CMAKE_CURRENT_BINARY_DIR}/switch-net-host"
+      --server $<TARGET_FILE:coop_server> --client $<TARGET_FILE:coop_test>)
+  set_tests_properties(exefs_join_current_protocol PROPERTIES TIMEOUT 300 LABELS exefs)
+endif()
 
 # Where the test data files are (source paths are trimmed out of __FILE__, cmake/trim_paths.cmake). No absolute path
 # is compiled in (a compile definition holding one is served from the shared sccache to other worktrees with the first

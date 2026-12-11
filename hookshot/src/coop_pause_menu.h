@@ -51,12 +51,8 @@ const std::vector<Command>& Commands();
 // The help of the main page's rows that open a page (Local co-op, Settings, Customize Link, Commands): the same words
 // on the - page's Settings and look rows (CoopPauseTab::MenuTabHelp), one source.
 inline constexpr const char* kLocalHelp = "Two players on this PC.";
-inline constexpr const char* kSettingsHelp =
-    "Your name, Link's look, how many players can join your game, voice chat, the chat key, which controller this "
-    "game reads, and players on the map.";
-inline constexpr const char* kCustomizeHelp =
-    "A colour for each part of your tunics, shields, swords, boots and gauntlets, with a picture. Your Link wears it "
-    "when you close the menu.";
+inline constexpr const char* kSettingsHelp = "Your name, Link's look, players, voice, the chat key, controls and the map.";
+inline constexpr const char* kCustomizeHelp = "A colour for each part of your gear. Left and Right try colours; A picks your own.";
 inline constexpr const char* kCommandsHelp = "The chat's commands, and the key that opens the chat.";
 // The word the play-test bridge's `menu` state member shows for a page (docs/playtest.md): "main", "host", "join",
 // "local", "settings", "commands", "customize", "find", and G2b's "your-game", "invite", "connection", "rules",
@@ -345,6 +341,9 @@ public:
     // design-longshot4-ui 0028: Longshot's Skip title screen is on (CoopLongshotSettings::kSkipTitleKey): the title's
     // Host and Join are passed by at the start, so the Settings page says where they are (kSkipTitleNotes).
     void SetSkipTitle(bool on);
+    // Player 2 to 9 of this PC's local co-op (CoopLocalStart::LocalSeat): game 1 has voice, this game's is off for the
+    // run (coop_voice.cpp ForLocalSeat), so the Voice page shows it off as a value to read with kGame1HasVoice.
+    void SetLocalSeat(bool on) { local_seat_ = on; }
     // Row 229: what the voice's microphone gives now (CoopVoice::MicStatus): the Microphone row's words after its
     // name ("(Off in Longshot)", MicStatusWords) and one sentence after the Proximity voice chat row's help
     // (MicStatusNote); both "" when it reaches the others or is not known yet.
@@ -366,15 +365,17 @@ public:
     void SetDifficulty(const DifficultyState& state, int players);
     // Character Select (coop_char_colours.h ShownCharacter): this game shows a character, not Link, so the
     // Customize page says Link's colours wait for Link (#308's live display; the character keeps its own).
-    void SetCharacter(bool picked) { character_ = picked; }
+    void SetCharacter(bool picked);
     // Character Select's code is in the game (coop_pause_tab.h SnailCodeBuiltIn): his Customize screen, with co-op's
     // rows (coop_snail_custom.h), is the one home of Link's look (the owner, 0.11.9: "one home per thing"). The Customize
     // page keeps Your name and says where the colours are; the main page's Customize Link row says it too.
     void SetSnailHome(bool on) { snail_home_ = on; }
     bool SnailHome() const { return snail_home_; }
-    static constexpr const char* kSnailHomeNote = "Link's colours are not on this page: press L until the Characters tab (the first tab of the - menu), pick Link, then Customize.";
-    static constexpr const char* kCharacterNote =
-        "A Character Select character is picked: it keeps its own colours (X on its Characters page); these colours show on Link when you pick Link again.";
+    static constexpr const char* kSnailHomeNote = "Link's colours are on the Characters tab: press L, pick Link, then Customize.";
+    // (fix-menu-help-fit-0141-2: two note lines on the page, each within a list line; after every row's help they ran
+    // past the - page's 4 lines)
+    static constexpr const char* kCharacterNote = "A character is picked: these show on Link.";
+    static constexpr const char* kCharacterOwnNote = "Its own colours: X on its Characters page.";
     // The Find a game page's list (the Join page's first row): the games on this network or the relay's public
     // rooms, as the module hears them while the page shows (find_online() says which). A game picked fills the Join
     // page: `join` its room name or its address, `port` its port (0: the default), then Join.
@@ -513,6 +514,7 @@ private:
     int FindPage(std::size_t games) const;   // find_page_ within the pages `games` take now
     void UpdateJoinFromIpPort();
     bool InSession() const;
+    bool Guest() const;   // in a friend's game, by the menu or the launcher
 
     Page page_ = Page::kMain;
     std::size_t selected_ = 0;
@@ -550,6 +552,7 @@ private:
     std::string controller_row_, keyboard_row_;
     std::optional<std::vector<std::string>> microphones_;
     bool skip_title_ = false;   // SetSkipTitle
+    bool local_seat_ = false;   // SetLocalSeat
     std::string voice_words_, voice_note_;   // SetVoiceStatus
     int ngplus_level_ = 0, ngplus_unlocked_ = 0, ngplus_hearts_ = 0;   // (Navi) New Game+ (SetNgPlus)
     struct CharAges {   // SetCharacterAges

@@ -1624,6 +1624,68 @@ void Sync::SendReflected(const std::vector<std::uint64_t>& keys, std::vector<pro
     }
 }
 
+// design-copy-giveup-retry-0141 phase 0: the words every create line carries: whether creates are held (and why) and
+// whether our Link is in an event (not proven to matter: measured).
+static std::string CreateWords(bool in_event) {
+    std::string words;
+    if (CoopPuppet::CreatesHeld()) {
+        words += ", creates held: " + std::string(CoopPuppet::CreatesHeldWhy());
+    }
+    words += in_event ? ", our Link in an event: yes" : ", our Link in an event: no";
+    return words;
+}
+
+void Director::Ended(Slot& slot, const std::string& reason, std::string line, bool no_request) {
+    slot.reason = reason;
+    if (slot.link_gap) {
+        line += " (after our Link left the world in the same scene)";
+    }
+    const std::string key = std::to_string(slot.key);
+    if (slot.stand_in || slot.effects || slot.trail || CoopProjectiles::IsImpact(slot.copy_of)) {
+        // Their own rules (the done branches of NewFrame): made again as before, or not.
+        Say(line);
+        slot.phase = Phase::done;
+        return;
+    }
+    if ((slot.key & kFormKeyBit) != 0) {
+        // Our own form or spirit fairy: one create per form epoch, as before (its Session's kMakeMs is its clock).
+        Say(line + "; own form: not asked again");
+        slot.phase = Phase::done;
+        return;
+    }
+    const int retries = slot.tries - 1;
+    if (retries >= kCreateRetries) {
+        Say(line);
+        Say(slot.actor + ": copy " + key + " given up after " + std::to_string(kCreateRetries) +
+            " re-asks (last: " + reason + "); asked again after the next scene change");
+        given_up_.insert(slot.key);  // the key stays in started_
+        slot.phase = Phase::done;
+        return;
+    }
+    slot.retry_after_ms = no_request ? (std::uint64_t{1000} << retries) : kCreateRefusedMs;
+    slot.retry_played_ms = 0;
+    slot.request = 0;
+    slot.phase = Phase::waiting;
+    Say(line + "; asked again after " + std::to_string(slot.retry_after_ms / 1000) + " s of play (re-ask " +
+        std::to_string(retries + 1) + " of " + std::to_string(kCreateRetries) + ")");
+}
+
+Director::Making Director::CreateState(std::uint64_t key) const {
+    std::lock_guard lock(mutex_);
+    const auto it = making_.find(key);
+    return it == making_.end() ? Making::none : it->second;
+}
+
+std::map<std::uint64_t, Director::Making> Director::CreateStates() const {
+    std::lock_guard lock(mutex_);
+    return making_;
+}
+
+std::size_t Director::LateFills() const {
+    std::lock_guard lock(mutex_);
+    return late_fills_;
+}
+
 bool Director::Due(const Copy& c, std::uint64_t now_ms) const {
     if (c.act != Act::show || started_.count(c.key) != 0) {
         return false;
@@ -1669,11 +1731,13 @@ std::optional<CoopPuppet::Call> Director::Step(CoopPuppet::Guest& guest, bool af
                 Say("block at " + Hex(result));
             }
             break;
+        case Pending::create:
+            slot.call_result = result;  // design-copy-giveup-retry-0141 phase 0: the call's answer, for its line
+            break;
         case Pending::take:
             WriteValue(guest, handle, std::uint64_t{0});
             if (result == 0 || !ReadValue(guest, result, slot.vtable)) {
-                Say(slot.actor + ": request gave no actor");
-                slot.phase = Phase::done;
+                Ended(slot, "the take gave no actor", slot.actor + ": request gave no actor", false);
             } else {
                 slot.taken = result;
                 slot.phase = Phase::live;
@@ -1687,6 +1751,13 @@ std::optional<CoopPuppet::Call> Director::Step(CoopPuppet::Guest& guest, bool af
                     stand_in_fails_[slot.copy_of] = 0;
                 }
                 Say(slot.actor + ": copy " + std::to_string(slot.key) + " is actor " + Hex(result));
+                if (slot.tries > 1) {
+                    Say(slot.actor + ": copy " + std::to_string(slot.key) + " made on try " +
+                        std::to_string(slot.tries) + (slot.link_gap ? " (after our Link left the world in the same scene)" : ""));
+                } else if (slot.link_gap) {
+                    Say(slot.actor + ": copy " + std::to_string(slot.key) +
+                        " made after our Link left the world in the same scene (its request lived on)");
+                }
                 if (on_made_) {
                     on_made_(slot.key);  // (issue 337: the CrawlAnchor live; SetOnMade)
                 }
@@ -1695,8 +1766,8 @@ std::optional<CoopPuppet::Call> Director::Step(CoopPuppet::Guest& guest, bool af
             break;
         case Pending::drop:
             WriteValue(guest, handle, std::uint64_t{0});
-            slot.phase = Phase::done;
-            Say(slot.actor + ": request dropped");
+            slot.request = 0;
+            Ended(slot, "the game dropped the request", slot.actor + ": request dropped", false);
             break;
         case Pending::search:
             // (the game's search answers a bool: the key is in the user's table)
@@ -2139,6 +2210,13 @@ std::optional<CoopPuppet::Call> Director::EmitCall(CoopPuppet::Guest& guest, std
 
 void Director::NewFrame(CoopPuppet::Guest& guest, std::uint64_t now_ms) {
     namespace addr = CoopPuppet::addr;
+    // Row 622: the play since the last frame. A longer gap (a load, the main thread held) and a frame without our
+    // Link (a load, the title) are not play: our game makes no actor then, so no create waits on that time.
+    frame_played_ms_ = InWorld() && last_frame_ms_ != 0 && now_ms >= last_frame_ms_ &&
+                               now_ms - last_frame_ms_ <= kPlayStepMs
+                           ? now_ms - last_frame_ms_
+                           : 0;
+    last_frame_ms_ = now_ms;
     calls_ = 0;
     setters_.clear();
     plays_.clear();
@@ -2212,6 +2290,63 @@ void Director::NewFrame(CoopPuppet::Guest& guest, std::uint64_t now_ms) {
         no_effects_.clear();
         trail_fails_.clear();
         no_trails_.clear();
+        given_up_.clear();
+    }
+    // design-copy-giveup-retry-0141: the told scene (rule E, in the slot loop) and phase 0's edges.
+    {
+        std::lock_guard lock(mutex_);
+        scene_now_ = scene_;
+    }
+    const auto being_made = [this] {
+        std::size_t n = 0;
+        std::string names;
+        for (const Slot& s : slots_) {
+            if (s.key != 0 && (s.phase == Phase::creating || s.phase == Phase::waiting)) {
+                names += (n++ == 0 ? "" : ", ") + s.actor;
+            }
+        }
+        return std::pair{n, names};
+    };
+    bool scene_changed = false;
+    if (!scene_now_.empty()) {
+        if (!last_scene_.empty() && scene_now_ != last_scene_) {
+            scene_changed = true;
+        } else if (scene_went_empty_) {
+            if (const auto [n, names] = being_made(); n != 0) {
+                Say("the scene went unknown and came back as " + scene_now_ + " while " + std::to_string(n) +
+                    " copies were being made (" + names + "): no scene change, their requests are waited on");
+            }
+        }
+        last_scene_ = scene_now_;
+        scene_went_empty_ = false;
+    } else if (!last_scene_.empty()) {
+        scene_went_empty_ = true;
+    }
+    const bool in_world = InWorld();
+    if (was_in_world_ && !in_world) {
+        if (const auto [n, names] = being_made(); n != 0) {
+            // Not a load signal (a Link read can fail inside one scene): waited on, never ended here.
+            Say("our Link left the world in " + (last_scene_.empty() ? std::string("an unknown scene") : last_scene_) +
+                " while " + std::to_string(n) + " copies were being made (" + names +
+                "): waited on, not ended (only a scene change ends a request)");
+            for (Slot& s : slots_) {
+                if (s.key != 0 && (s.phase == Phase::creating || s.phase == Phase::waiting)) {
+                    s.link_gap = true;
+                }
+            }
+        }
+    }
+    was_in_world_ = in_world;
+    const bool held = CoopPuppet::CreatesHeld();
+    const bool held_ended = held_last_ && !held;
+    held_last_ = held;
+    if ((scene_changed || held_ended) && !given_up_.empty()) {
+        for (const std::uint64_t key : given_up_) {
+            started_.erase(key);
+        }
+        Say(std::to_string(given_up_.size()) + " given-up copies asked again (" +
+            (scene_changed ? "the scene changed to " + scene_now_ : std::string("creates are no longer held")) + ")");
+        given_up_.clear();
     }
     std::erase_if(remade_, [this](const auto& e) { return Wanted(e.first) == nullptr; });
     // Row 392: followed copies (Copy::velocity) no longer wanted or followed: they start again when they are.
@@ -2249,24 +2384,99 @@ void Director::NewFrame(CoopPuppet::Guest& guest, std::uint64_t now_ms) {
             continue;
         }
         const std::uint64_t handle = SlotBase(i) + 0x110;
+        if (slot.phase == Phase::creating || slot.phase == Phase::waiting) {
+            // design-copy-giveup-retry-0141 rule E (CoopPuppet's CreateEndedByLoad): only a told scene, not empty and
+            // other than the one the create was asked in, ends it. Our Link gone or an empty scene is no load.
+            if (slot.scene.empty()) {
+                slot.scene = scene_now_;  // asked while the scene was not known: the first scene told is its own
+            } else if (!scene_now_.empty() && scene_now_ != slot.scene) {
+                WriteValue(guest, handle, std::uint64_t{0});  // the load ended its request: never read again
+                const bool own_form = (slot.key & kFormKeyBit) != 0;
+                Say(slot.actor + ": copy " + std::to_string(slot.key) + ": asked in " + slot.scene +
+                    ", not made before the scene changed to " + scene_now_ + ": the load ends its request; " +
+                    (own_form ? "own form: not asked again" : "asked again here"));
+                if (!own_form) {
+                    started_.erase(slot.key);  // a fresh want in the new scene (not a try)
+                }
+                slot = Slot{};
+                continue;
+            }
+        }
         if (slot.phase == Phase::creating) {
+            ++slot.frames;
             std::uint64_t request = 0;
             std::uint32_t word = 0;
-            if (slot.request == 0 && ReadValue(guest, handle, request) && request != 0 &&
-                ReadValue(guest, request, word)) {
+            const bool filled = slot.request == 0 && ReadValue(guest, handle, request) && request != 0;
+            if (filled && !slot.cell_seen) {
+                slot.cell_seen = true;
+                if (slot.frames > 1) {
+                    std::size_t n = 0;
+                    {
+                        std::lock_guard lock(mutex_);
+                        n = ++late_fills_;
+                    }
+                    if (n <= 8) {
+                        Say(slot.actor + ": copy " + std::to_string(slot.key) + ": its request was first seen " +
+                            std::to_string(slot.frames) + " frames after the create call (" + std::to_string(n) +
+                            " late so far)");
+                    }
+                }
+            }
+            if (filled && ReadValue(guest, request, word)) {
                 const std::uint32_t state = word & 0xffff;
                 if (state == addr::kRequestReady || state == addr::kRequestDrop) {
                     slot.request = request;
                 } else if (state == 5 || state == 6) {
                     WriteValue(guest, handle, std::uint64_t{0});
-                    Say(slot.actor + ": create failed (state " + std::to_string(state) + ")");
-                    slot.phase = Phase::done;
+                    Ended(slot, "refused, state " + std::to_string(state),
+                          slot.actor + ": create failed (the game's request state " + std::to_string(state) +
+                              ", not ready or dropped: refused here" + CreateWords(in_event_.load()) + ")",
+                          false);
+                } else {
+                    slot.loading_state = int(state);
                 }
             }
-            if (slot.phase == Phase::creating && slot.request == 0 &&
-                now_ms - slot.since_ms > kCreateTimeoutMs) {
-                Say(slot.actor + ": create timed out");
-                slot.phase = Phase::done;
+            if (slot.phase == Phase::creating && slot.request == 0) {
+                slot.played_ms += frame_played_ms_;
+            }
+            if (slot.phase == Phase::creating && slot.request == 0 && slot.played_ms > kCreateTimeoutMs) {
+                if (filled) {
+                    // Case A: the game is still working on it (state 0-2): the request IS the copy; no second create.
+                    if (slot.played_ms >= slot.loading_said_ms) {
+                        Say(slot.actor + ": copy " + std::to_string(slot.key) + " still loading after " +
+                            std::to_string(slot.played_ms / 1000) + " s of play (request state " +
+                            (slot.loading_state < 0 ? std::string("unread") : std::to_string(slot.loading_state)) +
+                            CreateWords(in_event_.load()) + "): waited on, no second create");
+                        slot.loading_said_ms = slot.played_ms + kLoadingSayMs;
+                    }
+                } else {
+                    // Case B: the create call made no request.
+                    Ended(slot, "no request",
+                          slot.actor + ": create timed out (no request after " +
+                              std::to_string(kCreateTimeoutMs / 1000) + " s of play): copy " +
+                              std::to_string(slot.key) + ": the create made no request (call returned " +
+                              Hex(slot.call_result) + CreateWords(in_event_.load()) + ")",
+                          true);
+                }
+            }
+        } else if (slot.phase == Phase::waiting) {
+            const Copy* c = Wanted(slot.key);
+            std::uint64_t request = 0;
+            if (c == nullptr || c->act != Act::show) {
+                Say(slot.actor + ": copy " + std::to_string(slot.key) + " no longer wanted; not asked again");
+                slot = Slot{};  // its key stays in started_
+                continue;
+            }
+            if (ReadValue(guest, handle, request) && request != 0) {
+                // A request that came after its wait (case B's residue): it is the copy, no second create.
+                Say(slot.actor + ": copy " + std::to_string(slot.key) +
+                    ": its request came after all; taken as the copy (no second create)");
+                slot.phase = Phase::creating;
+                slot.played_ms = 0;
+                slot.cell_seen = true;
+                slot.loading_said_ms = 0;
+            } else {
+                slot.retry_played_ms += frame_played_ms_;
             }
         } else if (slot.phase == Phase::live) {
             std::uint64_t vtable = 0;
@@ -2473,7 +2683,21 @@ void Director::NewFrame(CoopPuppet::Guest& guest, std::uint64_t now_ms) {
         }
     }
     lifted_said_ = lifted_by_us;
+    // design-copy-giveup-retry-0141: where each key's create is, for the consumers (CreateState).
+    std::map<std::uint64_t, Making> making;
+    for (const Slot& s : slots_) {
+        if (s.key != 0) {
+            making[s.key] = s.phase == Phase::creating ? (s.cell_seen ? Making::loading : Making::asking)
+                            : s.phase == Phase::waiting ? Making::retrying
+                            : s.phase == Phase::live    ? Making::live
+                                                        : Making::none;
+        }
+    }
+    for (const std::uint64_t key : given_up_) {
+        making[key] = Making::given_up;
+    }
     std::lock_guard lock(mutex_);
+    making_ = std::move(making);
     live_ = std::move(live);
     held_stand_ins_ = std::move(held_stand_ins);
     lifted_by_us_ = std::move(lifted_by_us);
@@ -2577,9 +2801,19 @@ std::optional<CoopPuppet::Call> Director::Next(CoopPuppet::Guest& guest, std::ui
         }
     }
     std::uint64_t manager = 0, create_default = 0;
-    if (!any_new || !ReadValue(guest, base_ + addr::kActorManagerPtr, manager) || manager == 0 ||
+    // design-copy-giveup-retry-0141: a slot whose create ended without an actor, its wait over, is asked again.
+    const auto retry = std::find_if(slots_.begin(), slots_.end(), [this](const Slot& s) {
+        return s.key != 0 && s.phase == Phase::waiting && s.retry_played_ms >= s.retry_after_ms &&
+               Wanted(s.key) != nullptr;
+    });
+    // Row 622: no create while our Link is not in the world (a load, the title): asked once he is.
+    if ((!any_new && retry == slots_.end()) || !InWorld() || !ReadValue(guest, base_ + addr::kActorManagerPtr, manager) || manager == 0 ||
         !ReadValue(guest, base_ + addr::kGotCreateDefault, create_default)) {
         return std::nullopt;
+    }
+    if (retry != slots_.end()) {
+        const std::size_t i = std::size_t(retry - slots_.begin());
+        return CreateIn(guest, *Wanted(retry->key), i, manager, create_default, now_ms, retry->tries + 1);
     }
     for (const Copy& copy : copies_) {
         if (!Due(copy, now_ms)) {
@@ -2615,92 +2849,122 @@ std::optional<CoopPuppet::Call> Director::Next(CoopPuppet::Guest& guest, std::ui
         const auto free = std::find_if(slots_.begin(), slots_.end(),
                                        [](const Slot& s) { return s.key == 0; });
         if (free == slots_.end()) {
+            // design-copy-giveup-retry-0141 (case F): asked the frame a slot frees; a long wait is said once.
+            if (slots_full_since_ == 0) {
+                slots_full_since_ = now_ms;
+            } else if (!slots_full_said_ && now_ms - slots_full_since_ > kSlotsFullSayMs) {
+                slots_full_said_ = true;
+                const auto busy = [this](std::initializer_list<Phase> phases) {
+                    return std::count_if(slots_.begin(), slots_.end(), [&](const Slot& s) {
+                        return std::find(phases.begin(), phases.end(), s.phase) != phases.end();
+                    });
+                };
+                const auto waiting = std::count_if(copies_.begin(), copies_.end(),
+                                                   [&](const Copy& w) { return Due(w, now_ms); });
+                Say(std::to_string(waiting) + " copies wait for a free slot (" + std::to_string(kSlots) + " busy: " +
+                    std::to_string(busy({Phase::creating, Phase::waiting})) + " being made, " +
+                    std::to_string(busy({Phase::live})) + " live)");
+            }
             return std::nullopt;  // all busy: next frame
         }
-        const std::size_t i = std::size_t(free - slots_.begin());
-        const std::uint64_t b = SlotBase(i);
-        // The create argument as the puppet director fills it (docs/puppet.md).
-        std::array<std::uint8_t, 0x100> arg{};
-        const std::array<float, 9> rotation =
-            copy.rotation.value_or(std::array<float, 9>{1, 0, 0, 0, 1, 0, 0, 0, 1});
-        const Vec3 scale{1.0f, 1.0f, 1.0f};
-        std::memcpy(arg.data() + 0x00, copy.position.data(), 12);
-        std::memcpy(arg.data() + 0x0c, rotation.data(), 36);
-        std::memcpy(arg.data() + 0x30, scale.data(), 12);
-        std::memcpy(arg.data() + 0x40, &create_default, 8);
-        arg[0x98] = 1;
-        // (issue 166: Copy::real is the game's own actor whatever the pack has)
-        // Row 414 step 2: a held bomb is the game's own Item_Bomb when its holder's real Player's Lifter can hold it
-        // (the held stand-in is not liftable: CoopLiftPlayer::object_hold::HeldBombIsGameBomb).
-        // fix-owner5c-u6: a bomb only; no Lifter holds a bombchu copy (the hold candidate is Item_Bomb), so a held
-        // bombchu is always its stand-in.
-        const bool held_game_bomb =
-            copy.held && CoopBombShare::IsBomb(copy.actor) && CoopLiftPlayer::object_hold::HeldBombIsGameBomb(
-                             !HeldStandIn(copy.actor).empty(), CoopPuppet::ObjectHoldReady(copy.holder));
-        std::string_view stand_in = copy.real || held_game_bomb || no_stand_in_.count(copy.actor) != 0
-                                        ? std::string_view{}
-                                    : copy.held ? HeldStandIn(copy.actor)
-                                                : StandIn(copy.actor);
-        if (!stand_in.empty()) {
-            std::lock_guard lock(mutex_);
-            if (stand_ins_.count(std::string(stand_in)) == 0) {
-                stand_in = {};  // the pack has none: never ask for an unknown actor
-            }
-        }
-        // Issue 166: the stand-in that keeps the shootable's effect users,
-        // when the pack has it and the game made it so far.
-        bool effects = false;
-        if (!stand_in.empty() && !copy.held && no_effects_.count(copy.actor) == 0) {
-            const std::string_view with_effects = EffectStandIn(copy.actor);
-            std::lock_guard lock(mutex_);
-            if (!with_effects.empty() && stand_ins_.count(std::string(with_effects)) != 0) {
-                stand_in = with_effects;
-                effects = true;
-            }
-        }
-        // Issue 198 (row 8): before it, the one that also plays the trail.
-        bool trail = false;
-        if (effects && no_trails_.count(copy.actor) == 0) {
-            const std::string_view with_trail = TrailStandIn(copy.actor);
-            std::lock_guard lock(mutex_);
-            if (!with_trail.empty() && stand_ins_.count(std::string(with_trail)) != 0) {
-                stand_in = with_trail;
-                trail = true;
-            }
-        }
-        const std::string name = stand_in.empty() ? copy.actor : std::string(stand_in);
-        std::array<char, 0x40> text{};
-        std::memcpy(text.data(), name.data(), std::min<std::size_t>(name.size(), 0x3f));
-        if (!guest.Write(b, arg.data(), arg.size()) ||
-            !guest.Write(b + 0x118, text.data(), text.size()) ||
-            !WriteValue(guest, b + 0x100, b + 0x118) ||
-            !WriteValue(guest, b + 0x108, std::uint64_t{0x40}) ||
-            !WriteValue(guest, b + 0x110, std::uint64_t{0})) {
-            return std::nullopt;
-        }
-        started_.insert(copy.key);
-        *free = Slot{};
-        free->key = copy.key;
-        free->actor = name;
-        free->copy_of = copy.actor;
-        free->stand_in = !stand_in.empty();
-        free->effects = effects;
-        free->trail = trail;
-        free->phase = Phase::creating;
-        free->since_ms = now_ms;
-        CoopPuppet::Call c;
-        c.function = base_ + addr::kCreate;
-        c.x[0] = manager;
-        c.x[1] = b + 0x100;
-        c.x[2] = b;
-        c.x[3] = b + 0x110;
-        c.x[4] = 1;
-        pending_ = Pending::create;
-        pending_slot_ = i;
-        Say(name + ": create copy " + std::to_string(copy.key));
-        return c;
+        slots_full_since_ = 0;
+        slots_full_said_ = false;
+        return CreateIn(guest, copy, std::size_t(free - slots_.begin()), manager, create_default, now_ms, 1);
     }
     return std::nullopt;
+}
+
+// design-copy-giveup-retry-0141: one create call of a copy into slot i (Next's first ask, or a re-ask in its own slot).
+std::optional<CoopPuppet::Call> Director::CreateIn(CoopPuppet::Guest& guest, const Copy& copy, std::size_t i,
+                                                   std::uint64_t manager, std::uint64_t create_default,
+                                                   std::uint64_t now_ms, int tries) {
+    namespace addr = CoopPuppet::addr;
+    const std::uint64_t b = SlotBase(i);
+    // The create argument as the puppet director fills it (docs/puppet.md).
+    std::array<std::uint8_t, 0x100> arg{};
+    const std::array<float, 9> rotation =
+        copy.rotation.value_or(std::array<float, 9>{1, 0, 0, 0, 1, 0, 0, 0, 1});
+    const Vec3 scale{1.0f, 1.0f, 1.0f};
+    std::memcpy(arg.data() + 0x00, copy.position.data(), 12);
+    std::memcpy(arg.data() + 0x0c, rotation.data(), 36);
+    std::memcpy(arg.data() + 0x30, scale.data(), 12);
+    std::memcpy(arg.data() + 0x40, &create_default, 8);
+    arg[0x98] = 1;
+    // (issue 166: Copy::real is the game's own actor whatever the pack has)
+    // Row 414 step 2: a held bomb is the game's own Item_Bomb when its holder's real Player's Lifter can hold it
+    // (the held stand-in is not liftable: CoopLiftPlayer::object_hold::HeldBombIsGameBomb).
+    // fix-owner5c-u6: a bomb only; no Lifter holds a bombchu copy (the hold candidate is Item_Bomb), so a held
+    // bombchu is always its stand-in.
+    const bool held_game_bomb =
+        copy.held && CoopBombShare::IsBomb(copy.actor) && CoopLiftPlayer::object_hold::HeldBombIsGameBomb(
+                         !HeldStandIn(copy.actor).empty(), CoopPuppet::ObjectHoldReady(copy.holder));
+    std::string_view stand_in = copy.real || held_game_bomb || no_stand_in_.count(copy.actor) != 0
+                                    ? std::string_view{}
+                                : copy.held ? HeldStandIn(copy.actor)
+                                            : StandIn(copy.actor);
+    if (!stand_in.empty()) {
+        std::lock_guard lock(mutex_);
+        if (stand_ins_.count(std::string(stand_in)) == 0) {
+            stand_in = {};  // the pack has none: never ask for an unknown actor
+        }
+    }
+    // Issue 166: the stand-in that keeps the shootable's effect users,
+    // when the pack has it and the game made it so far.
+    bool effects = false;
+    if (!stand_in.empty() && !copy.held && no_effects_.count(copy.actor) == 0) {
+        const std::string_view with_effects = EffectStandIn(copy.actor);
+        std::lock_guard lock(mutex_);
+        if (!with_effects.empty() && stand_ins_.count(std::string(with_effects)) != 0) {
+            stand_in = with_effects;
+            effects = true;
+        }
+    }
+    // Issue 198 (row 8): before it, the one that also plays the trail.
+    bool trail = false;
+    if (effects && no_trails_.count(copy.actor) == 0) {
+        const std::string_view with_trail = TrailStandIn(copy.actor);
+        std::lock_guard lock(mutex_);
+        if (!with_trail.empty() && stand_ins_.count(std::string(with_trail)) != 0) {
+            stand_in = with_trail;
+            trail = true;
+        }
+    }
+    const std::string name = stand_in.empty() ? copy.actor : std::string(stand_in);
+    std::array<char, 0x40> text{};
+    std::memcpy(text.data(), name.data(), std::min<std::size_t>(name.size(), 0x3f));
+    if (!guest.Write(b, arg.data(), arg.size()) ||
+        !guest.Write(b + 0x118, text.data(), text.size()) ||
+        !WriteValue(guest, b + 0x100, b + 0x118) ||
+        !WriteValue(guest, b + 0x108, std::uint64_t{0x40}) ||
+        !WriteValue(guest, b + 0x110, std::uint64_t{0})) {
+        return std::nullopt;
+    }
+    started_.insert(copy.key);
+    Slot& slot = slots_[i];
+    const std::string last = slot.reason;  // a re-ask's last end
+    slot = Slot{};
+    slot.key = copy.key;
+    slot.actor = name;
+    slot.copy_of = copy.actor;
+    slot.stand_in = !stand_in.empty();
+    slot.effects = effects;
+    slot.trail = trail;
+    slot.phase = Phase::creating;
+    slot.since_ms = now_ms;
+    slot.tries = tries;
+    slot.scene = scene_now_;
+    CoopPuppet::Call c;
+    c.function = base_ + addr::kCreate;
+    c.x[0] = manager;
+    c.x[1] = b + 0x100;
+    c.x[2] = b;
+    c.x[3] = b + 0x110;
+    c.x[4] = 1;
+    pending_ = Pending::create;
+    pending_slot_ = i;
+    Say(name + ": create copy " + std::to_string(copy.key) +
+        (tries > 1 ? " (try " + std::to_string(tries) + ", last: " + last + ")" : ""));
+    return c;
 }
 
 #ifndef LICHII_COOP
@@ -2766,7 +3030,14 @@ class Glue {
 public:
     void Frame(Core::System& system, coop::host::Session* session,
                const std::optional<std::string>& scene, u64 now_us) {
+        // design-copy-giveup-retry-0141 rule E: the director's creates end on a scene change, solo too (before any
+        // early return; "" = no scene read this frame, which ends nothing).
+        TheDirector().SetScene(scene.value_or(std::string{}));
+        TheDirector().SetInEvent(CoopObjects::LocalEvent());
         if (session == nullptr || !scene || scene->empty() || now_us == 0 || !Ready(system)) {
+            if (!scene || scene->empty()) {
+                TheDirector().SetOurLink(0);  // row 622: no scene, so our Link is not in the world (no stale actor)
+            }
             if (active_) {
                 sync_.Reset();
                 CoopShotReflect::TheQueue().Reset();

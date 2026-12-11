@@ -901,11 +901,12 @@ function Find-KitGameNup([string]$Remembered, [string]$Kit, [scriptblock]$Check,
 # One game file from what the search found: one -> it, said ("Found your game file: <path>"); several -> a numbered list
 # (path, size, date), Enter = 1, a number, or another .nup dragged in; a window nobody sits at (input redirected, or the
 # question timed out after $Seconds) -> number 1, said. '' when $Found is empty. $ReadLine / $Redirected: tests.
-function Select-KitGameNup($Found, [int]$Seconds = 0, $ReadLine = $null, $Redirected = $null) {
+# $List (Choose Game File, Request-KitNewerNup's menu way): one found is listed and asked about too.
+function Select-KitGameNup($Found, [int]$Seconds = 0, $ReadLine = $null, $Redirected = $null, [switch]$List) {
     $f = @($Found | Where-Object { $_ })
     if ($f.Count -eq 0) { return '' }
-    if ($f.Count -eq 1) { Write-Host "Found your game file: $($f[0].Path)"; return [string]$f[0].Path }
-    Write-Host 'Found more than one copy of your game file (.nup):'
+    if ($f.Count -eq 1 -and -not $List) { Write-Host "Found your game file: $($f[0].Path)"; return [string]$f[0].Path }
+    if ($List) { Write-Host 'Game files (.nup) found on this PC:' } else { Write-Host 'Found more than one copy of your game file (.nup):' }
     for ($i = 0; $i -lt $f.Count; $i++) {
         $when = ''
         try { $when = ([datetime]$f[$i].Date).ToString('yyyy-MM-dd') } catch { }
@@ -957,6 +958,99 @@ function New-KitNupCheck([string]$Python, [string]$DumpCheck, [string]$UserDir) 
         if ($LASTEXITCODE -eq 0) { return $true }
         return [string](($o | Where-Object { $_ -match '^\s*-\s' }) -join ' ')
     }.GetNewClosure()
+}
+
+# A new game file beside the stored one (0.14.1; player report 12-10: a fresh .nup put on the PC was ignored while the
+# old one was still there, and only an edit of profile.json or deleting the old file changed it). At each start with a
+# good stored .nup only three folders are looked at, names, size and date, no subfolders and no check program (a few
+# ms): the stored file's own folder, the kit folder and its parent. A .nup there that is not the stored one, is newer
+# than it and was not answered before is checked ($Check: New-KitNupCheck) and asked about once (Request-KitNewerNup).
+# The answers ($Note, beside the stored answer, never in it: profile.json and game-files.txt keep their format): one
+# line per file, "<path lower case><TAB><size><TAB><write time, UTC ticks>", so a file replaced later is new again.
+function Get-KitNupAnswerKey($File) { return ('{0}' + [char]9 + '{1}' + [char]9 + '{2}') -f $File.FullName.ToLowerInvariant(), $File.Length, $File.LastWriteTimeUtc.Ticks }
+function Get-KitNupNewTime($File) { if ($File.CreationTimeUtc -gt $File.LastWriteTimeUtc) { return $File.CreationTimeUtc }; return $File.LastWriteTimeUtc }
+function Add-KitNupAnswer([string]$Note, $File) {
+    try {
+        $d = Split-Path -Parent $Note
+        if ($d -and -not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
+        [System.IO.File]::AppendAllText($Note, (Get-KitNupAnswerKey $File) + "`n")
+    } catch { }
+}
+# The new .nup files beside $Stored (FileInfo, newest first): see above. Never a junction's target or a subfolder, never a
+# cloud placeholder (not on this PC yet), never a drive that is gone; @() when $Stored is no file.
+function Find-KitNewerNups([string]$Stored, [string]$Kit, [string]$Note = '') {
+    $out = New-Object System.Collections.ArrayList
+    try {
+        if (-not $Stored -or -not (Test-KitPathDrive $Stored)) { return @() }
+        $s = New-Object System.IO.FileInfo($Stored)
+        if (-not $s.Exists) { return @() }
+        $answered = @{}
+        if ($Note -and (Test-Path -LiteralPath $Note -PathType Leaf)) {
+            foreach ($l in [System.IO.File]::ReadAllLines($Note)) { if ($l.Trim()) { $answered[$l.Trim()] = $true } }
+        }
+        $dirs = @($s.DirectoryName)
+        if ($Kit) { $dirs += $Kit; try { $dirs += (Split-Path -Parent $Kit) } catch { } }
+        $seen = @{}; $fileSeen = @{}
+        foreach ($d in $dirs) {
+            if (-not $d -or -not (Test-KitPathDrive $d)) { continue }
+            try {
+                $di = New-Object System.IO.DirectoryInfo($d)
+                if (-not $di.Exists) { continue }
+                $k = $di.FullName.TrimEnd('\').ToLowerInvariant()
+                if ($seen.ContainsKey($k)) { continue }
+                $seen[$k] = $true
+                foreach ($f in @($di.GetFiles('*.nup'))) {
+                    if ($f.Extension -ine '.nup') { continue }   # (*.nup also matches *.nupkg in Windows' own search)
+                    if ([int]$f.Attributes -band 0x441000) { continue }   # (cloud placeholder: never opened)
+                    if ($f.FullName -ieq $s.FullName -or $fileSeen.ContainsKey($f.FullName.ToLowerInvariant())) { continue }
+                    # (newer: written or put there after the stored file; a copy made in Explorer keeps the old file's
+                    # write time but gets a new creation time, so a fresh copy beside the old one counts too)
+                    if ((Get-KitNupNewTime $f) -le $s.LastWriteTimeUtc) { continue }
+                    if ($answered.ContainsKey((Get-KitNupAnswerKey $f))) { continue }
+                    $fileSeen[$f.FullName.ToLowerInvariant()] = $true
+                    [void]$out.Add($f)
+                }
+            } catch { }
+        }
+    } catch { }
+    return @($out.ToArray() | Sort-Object { Get-KitNupNewTime $_ } -Descending)
+}
+# The one question per new file: "Found another game file: <path> (<GB>, <date>). Use it?" Y -> its path (the caller
+# stores it as every answer is stored and builds from it); Enter or anything else -> kept, remembered in $Note, never asked
+# again; no answer in $Seconds -> kept, asked again next start. A file the check names as another game or version is said
+# in the check's own words and remembered, never offered. A start nobody sits at (input redirected) is never asked
+# and nothing is checked or remembered. '' when the stored file stays. $ReadLine / $Redirected: tests.
+function Request-KitNewerNup([string]$Stored, [string]$Kit, [scriptblock]$Check, [string]$Note, [int]$Seconds = 60, $ReadLine = $null, $Redirected = $null) {
+    if (-not $Stored -or -not $Check -or -not $Note) { return '' }
+    if ($null -eq $Redirected) { $Redirected = $true; try { $Redirected = [Console]::IsInputRedirected } catch { } }
+    if ($Redirected -and -not $ReadLine) { return '' }
+    foreach ($f in @(Find-KitNewerNups $Stored $Kit $Note)) {
+        $r = $false
+        try { $r = & $Check $f.FullName } catch { }
+        if ($r -is [array]) { $r = $r[-1] }
+        if ($r -ne $true) {
+            # (only the check's own reason is remembered: a check that could not run asks again next start)
+            if ($r -is [string] -and $r.Trim()) {
+                Write-Host "Another .nup beside your game file is not the one co-op needs: $(($r -replace '^\s*-\s*', ''))" -ForegroundColor Yellow
+                Add-KitNupAnswer $Note $f
+            }
+            continue
+        }
+        Write-Host ('Found another game file: {0} ({1:N1} GB, {2}).' -f $f.FullName, ($f.Length / 1GB), (Get-KitNupNewTime $f).ToLocalTime().ToString('yyyy-MM-dd HH:mm'))
+        Write-Host "  The one you use now: $Stored"
+        Write-Host 'Use the new one? Type Y and press Enter to use it (Enter alone = keep the one you have):'
+        $script:KitLineTimedOut = $false
+        if (-not $ReadLine -and -not (Get-Command Read-TimedLine -ErrorAction SilentlyContinue)) {
+            $cm = Join-Path $PSScriptRoot 'console-mode.ps1'
+            if (Test-Path -LiteralPath $cm) { . $cm }
+        }
+        $a = if ($ReadLine) { "$(& $ReadLine)" } elseif (Get-Command Read-TimedLine -ErrorAction SilentlyContinue) { "$(Read-TimedLine $Seconds)" } else { "$(Read-Host)" }
+        if ($a.Trim().Trim('"') -match '^(?i)y(es)?$') { Write-Host "  Using $($f.FullName) from now on."; return $f.FullName }
+        if ($script:KitLineTimedOut) { Write-Host '  Kept the one you have (asked again at the next start).'; return '' }
+        Add-KitNupAnswer $Note $f
+        Write-Host '  Kept the one you have. Not asked about that file again (Tools\Choose Game File.bat picks another one any time).'
+    }
+    return ''
 }
 
 # --- Hookshot: what the kit's game needs before it starts (updates without player steps) ---

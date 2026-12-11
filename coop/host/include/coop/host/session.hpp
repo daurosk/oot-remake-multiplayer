@@ -92,6 +92,11 @@ struct FrameReport {
   // How long (1/60 s) the watcher's load window has been open; 0 when closed. Our own changes are not sent
   // while it is: the hook logs one that stays open for a minute (rows 106/107).
   std::uint64_t window_for = 0;
+  // Row 645: what holds it now (FlagWatcher::window_hold: `settle` = our Link is back, changes sent again) and how
+  // long its hold of our changes ran, by what last (window_held_for / window_held_by).
+  FlagWatcher::WindowHold window_hold = FlagWatcher::WindowHold::none;
+  std::uint64_t window_held_for = 0;
+  FlagWatcher::WindowHold window_held_by = FlagWatcher::WindowHold::none;
   std::size_t queued = 0;               // messages and flag lists queued to send
   // The host's save load reached this game this frame (FlagWatcher::
   // take_reset): drop session-wide state the save undoes (docs/flags.md, "Saves").

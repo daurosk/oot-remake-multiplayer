@@ -81,6 +81,7 @@ struct Sample {
   Vec3 position{};
   std::optional<Vec3> velocity;
   std::optional<Quat> rotation;
+  std::optional<std::uint8_t> guard_state;  // PLAYER_SAMPLE component 12 (build-pvp-shield-block-p1)
 };
 
 // What happened to a PLAYER_SAMPLE handed to Presence.

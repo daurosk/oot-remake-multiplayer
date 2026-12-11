@@ -418,4 +418,11 @@ private:
     Counts counts_;
 };
 
+// test-owner-fix-revert-proof-0141: ShowLooks' (coop_pvp_stun_game.cpp) rule for the blue stun look on our Link, moved
+// here unchanged: our Link's round only, and only a Paralyze round (fix-owner8-form-attacks: a scream, the ice and the
+// fire are the game's own reaction poses, no look of ours on them).
+inline bool LinkStunLook(const Round& r) {
+    return r.On() && r.mode() == Mode::link && r.reaction() == Reaction::paralyze;
+}
+
 }  // namespace CoopPvpStun

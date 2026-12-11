@@ -144,6 +144,13 @@ void ReplayOnCopy(std::uint64_t actor, std::int32_t amount, const std::array<flo
 // names `attacker`: 0 our live form or a piece it holds (CoopEnemyFormsGame::OurFormActor / IsForm), n player n's live
 // Foe copy or a piece it holds (CoopFormCopiesGame::FoeCopyOf, the Foe is their LivePvpActor), nothing for any other.
 std::optional<std::uint8_t> FormerOfAttacker(CoopPuppet::Guest& guest, std::uint64_t attacker);
+// build-pvp-shield-block-p1 (the LIFE_STEP hook, game thread; `guest` only reads; no Director lock): the player whose
+// live _Pvp body (shown or parked, LivePvpActor / LivePvpParkedActor) has the Life component `life`; 0: none.
+std::uint8_t PvpCopyOfLife(CoopPuppet::Guest& guest, std::uint64_t life);
+// The same: a hit whose record names `attacker` (CoopHitReplay::ResolveAttacker) and whose attacker place is
+// `attacker_at` (the record's +0x2a0) is our game's own: our Link or a piece it holds, one of our shots (OwnShots), or,
+// as the walk's row 388 rule, no other player's body or piece and the place at our Link (CoopPvpNative::OursByPlace).
+bool OurHitOnCopy(CoopPuppet::Guest& guest, std::uint64_t attacker, const std::array<float, 3>& attacker_at);
 // design-form-damage D1 step 2 (coop_pvp_native_game.cpp): a PvP strike on our enemy form `form` (its live actor,
 // CoopEnemyFormsGame::OurFormActor) is the game's own hit on the form's Life, as the enemy copies' hits are given
 // (Mover::Hit, D10): `amount` (the hitter's game applied the enemy's defence; the form takes it as it is, N6), at `at`
@@ -166,6 +173,8 @@ void HurtOurForm(std::uint64_t form, std::int32_t amount, const std::array<float
 // wait, coop_guard.h, issue 144, and our event claims its actors). Another
 // player's event replayed here is in_event without ours.
 void SetLocalEvent(bool in_event, bool ours);
+// The last SetLocalEvent's in_event (design-copy-giveup-retry-0141: the spawn director's create lines say it).
+bool LocalEvent();
 
 // Network thread, from the session's on_event: takes the object messages.
 void OnEvent(const coop::net::Event& event);
@@ -257,5 +266,9 @@ void QueueTestVerb(const std::string& name, std::int32_t verb);
 // Present thread: the actors of the shared things this game owns now (for
 // coop_drops: a drop beside one of them is its owner's to decide).
 std::vector<std::uint64_t> OwnedActors();
+
+// Any thread (NEXT2-72): where our game killed its own fresh copy of an enemy killed before we came, since the
+// last call (Sync::TakeQuietKills), as x, y, z. coop_drops deletes the drop our game rolls there (Sync::Quiet).
+std::vector<std::array<float, 3>> TakeQuietKills();
 
 } // namespace CoopObjects

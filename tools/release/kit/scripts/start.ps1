@@ -3,7 +3,7 @@
 # the kit when a new version is out, builds the Hookshot game from the player's own game the first time
 # (asks once for the game file) or brings it up to date, and starts it. Host and Join are in the game.
 #   -NoUpdate   skip the update check (as play.ps1)
-param([switch]$NoUpdate, [switch]$Repair)
+param([switch]$NoUpdate, [switch]$Repair, [switch]$ChooseGame)
 $ErrorActionPreference = 'Stop'
 # QuickEdit off first: a click in this window would pause the start (issue #68; console-mode.ps1, never fails).
 $consoleMode = Join-Path $PSScriptRoot 'console-mode.ps1'
@@ -166,6 +166,7 @@ $env:OOT_COOP_KIT = $kit
 $next = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $PSScriptRoot 'play.ps1'), '-Mode', 'choose', '-Hookshot')
 if ($NoUpdate) { $next += '-NoUpdate' }
 if ($Repair) { $next += '-Repair' }
+if ($ChooseGame -and $restartOf -le 0) { $next += '-ChooseGame' }   # (Tools\Choose Game File.bat; never at a restart)
 if ($restartOf -gt 0) { $next += @('-RestartOf', "$restartOf") }
 [void](Suspend-KitStartLog)   # (play.ps1 writes the file itself from here: one writer at a time)
 & $ps @next

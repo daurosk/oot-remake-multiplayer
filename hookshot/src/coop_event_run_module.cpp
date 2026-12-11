@@ -135,7 +135,7 @@ int Wrap(std::uint32_t /*id*/, int phase, std::uint64_t* x) {
     if (EventRunPlan(true, kind, site, member, load, kept) != Answer::refuse) return 0;
     // Owner8 minimap: the game's system actors keep the game's pause (coop_event_run.h SystemActorName). An actor
     // whose name cannot be read is refused as before (the walk's NPCs and enemies all have one).
-    if (std::string name; ReadActorName(Read, x[0], &name) && SystemActorName(name)) {
+    if (std::string name; SystemActorAt(Read, x[0], &name)) {
         static std::mutex said_lock;
         static std::set<std::string> said;
         if (std::unique_lock lock(said_lock, std::try_to_lock); lock.owns_lock() && said.insert(name).second) {

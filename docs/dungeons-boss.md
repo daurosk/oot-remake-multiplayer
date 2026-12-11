@@ -320,7 +320,8 @@ Autotests: `tools/autotest/groups/hookshot-boss-cutscenes.txt` (`hs-boss-cutscen
 **Now** (module only, `lichii/hook/coop_objects_sync.cpp`).
 - The owner still replays another player's hit first, so her game reacts where it takes it. If her life is still above the target after the wait (`kHurtWaitUs`), the rest goes into our game's own Life step (`LifeWrite::direct`, patch 0007), never as a write. The hitter's game already judged that hit with its own damage rules on its copy: its copy's life fell there. Her game clamps the sum as it does any (Gohma keeps 1 outside her chance time) and runs its own death. Log: `a hit our boss's game did not take as a replay: N given to its own Life step (the hitter's game judged it)`, then `share hurt ...: N through the game's Life step`. The 5 s line counts them: `(boss hits to its Life step N)`.
 - A boss copy that becomes ours with more life than its old owner's is lowered to the old owner's life through its own Life step (direct) instead of the plain lower. Log: `ours now with more life than its old owner's (21 > 17): lowered through its own Life step`.
-- Unchanged: a copy is never given its owner's refused hit (the owner judges), and a copy is still held at 1 until the owner's death.
+- A copy is never given its owner's refused hit as a hit (the owner judges), and a copy is still held at 1 until the owner's death.
+- Issue 403: after the wait, a boss copy (not dying) whose game refused its owner's stand-in hit gets its owner's life as a life through its own Life step (a plain life `LifeWrite`, not `direct`): no hit, no reaction, booked as given so it is never sent back as our hit, and its Life step still keeps it from dying. Before, a player who joined or rejoined mid fight kept a copy at full life all fight (Queen Gohma at 21 while the owner's was at 18): the owner's samples came with no new hit record, the one stand-in hit was refused, and `boss_stand_in_life` never asked again for that life. Log: `a hit the boss copy's game did not take: its owner's life N given to its own Life step`; the 5 s line counts it in `boss hits to its Life step`.
 - Tests: `tests/lichii/objects_test.cpp` (boss-hits cases; the boss-intro case now expects the direct rest).
 
 **The life a hand-over carries has every hit in it (branch fable-g2-bosses, rows 104/118, issue 150).** A boss changes owner on every stun by a non-owner, and the old `HANDOVER_STATE` carried the old owner's life as read, so any hit not yet in that number was given back to the boss at each hand-over. Five such hits, each now counted once:
@@ -1415,6 +1416,39 @@ rule.
 to an unready finder), `objects_test` (row 303: the names; under her, 6 m across, ours already). In game:
 `tools/autotest/ingame/test_boss_stuck.py` (B, not her owner, looks up under her: she must leave the ceiling within the
 solo trigger's wait; then the fight, both world lists every second, the kill and her death in both).
+
+## Gohma's intro taken mid-way: nobody's fight began (issue 150, lane-2 NEXT2-47)
+
+**What was seen.** Two games, B owns Gohma. B's Link found her on the ceiling and B's game played her intro
+(`C01`..`C03` of `Dm_Deku_BossIn`). Her ceiling wait had stalled before (row 149), so the server held no fight lock, and
+A's copy, whose own AI had found A's Link, claimed her: the out-of-fight chase rule (`a copy chased its own player`)
+asked her over to A in the middle of B's intro. A's game had played no intro: its AI chose again from her ceiling wait
+(`made ours mid-move`), and its state pulled B's copy back to that wait once B's event ended. She never turned or
+attacked in either game, and a hit did nothing.
+
+**Rule.** A boss whose owner's last sample plays an event's animation (`anim::IsEvent`: her `C01-...`, an `AS-C..`
+cut) at a life above 0 stays with that owner: no near rule and no chase moves it (`Session::plays_event`, stat
+`boss_kept_in_event`). The rules before it still apply: an owner that stands still, leaves, loads or has not begun the
+fight gives it on. Her first fight move (`Walk_Start`) ends the hold (but see NEXT2-54 below).
+
+**Tests.** `session_test` (issue 150: no chase hand-over during `C01`; the chase asks once `Walk_Start` comes).
+
+**Then (lane-2 NEXT2-51): the chase went to a game that had not begun her fight.** With that rule in, B owned her and
+played her intro; A's copy showed B's `C01` while A's own game had played no intro. `BossPreBattle` read `C01` as "out of
+the pre-battle pose", so `Readiness` held A ready for good (`fought_`), and once B's event ended the chase rule gave her
+to A. A's AI went on from her ceiling find: she walked off and stood, no turn, no attack, in both games. Now an event's
+animation (`anim::IsEvent`) says nothing in `BossPreBattle` (unknown, as no animation read): a copy that only mirrors the
+owner's intro stays unready, the server keeps her with the game whose intro began the fight, and a copy is ready once
+it follows a fight move (`Walk_Start`, `Walk`, ...). Test: `objects_test` (BossPreBattle, issue 150 lines).
+
+**Then (lane-2 NEXT2-54): the chase came right after the owner's event.** B owned her, and B's Link found her (her
+find event, `InsideTheDekuTree_BossAppear`, about 23 s). Her first move after it (`Walk_Start`) ended the hold above, and
+no hit had marked a fight yet, so the chase rule gave her to A at once. A's copy had run its own AI through B's event
+(`the copy runs its own`) and was still in her ceiling wait: A's AI chose again from there (row 149), A's game played
+her find event again, then B's copy did the same, and her first attack came after about 70 s, past the 40 s watch. Now
+she stays with that owner for `boss_after_event_hold_us` (15 s) after its event too (stat `boss_kept_after_event`). Her
+first attack's end then passes her on by a turn. Test: `session_test` (issue 150: no hand-over during `C01` or within
+the hold after it; the chase asks once the hold has passed).
 
 ## Leftover boss keys: who writes them (boss-sync-complete phase 5, read only, 0.14.1)
 

@@ -2,16 +2,14 @@
 //
 // The other players hear a player's Ocarina (issue 152 part 2, docs/puppet.md
 // "Ocarina"). The sending side is here: while our own Link plays the Ocarina
-// (its AS command DemoOcarina), a note button pressed sends OCARINA_NOTE with
-// the note, and letting the last one go sends note 0. The other games play
-// the note's SLink asset Ocarina_<note> on our puppet (coop_puppet_sound.h).
+// (its AS command DemoOcarina), the note our game itself starts (its emit of
+// Ocarina_<note>, caught in the emit wrap) is sent as OCARINA_NOTE, and note 0
+// once that sound left the game's Ocarina user. The other games play the
+// note's SLink asset Ocarina_<note> on their Ocarina user (coop_puppet_sound.h).
 //
-// The note comes from the button, not from game memory: where the game keeps
-// the note was not found (reports/ocarina-probe.md). Which note each key plays
-// was read from the game's own sound emits (run epona-seen-keys-fec750ad,
-// 2026-11-26; tools/autotest/ocarina_notes.py): L the low D, R F, Y B, X the
-// high D, A A (the N64 layout: A, C-down, C-left, C-up, C-right). The prompt's
-// "Play a note: L R Y X A" is not low to high.
+// design-ocarina-songs-heard phase 2: listen, do not guess. Until then the
+// note came from the pad button (NoteOf), which was wrong under the game's own
+// OcarinaKeyAssign option; no pad bit is read for notes any more.
 // No pitch bend is sent.
 #pragma once
 
@@ -40,49 +38,24 @@ inline constexpr std::size_t kNoteCount = 19;
 const char* NoteName(std::uint8_t note);  // 1..19: "D" for Ocarina_D; else ""
 // Our own pad's buttons this frame (Hookshot: HosCoopApi::pad_buttons; the emulator: Player1/Handheld's
 // GetNpadButtons().raw; 0 when none is read). The same bits as CoopEnemyFormsGame::pad (ZL bit 8).
+// Not read for the notes (phase 2); kept for Navi's Z-target (coop_fairy.cpp reads ZL through it).
 std::uint64_t OwnPadButtons(Core::System& system);
 std::string AssetName(std::uint8_t note); // "Ocarina_D"; "" for no note
-
-// The emulator's NpadButton bits (hid_core/hid_types.h), as CoopTestInput.
-inline constexpr std::uint64_t kButtonA = 1u << 0;
-inline constexpr std::uint64_t kButtonX = 1u << 2;
-inline constexpr std::uint64_t kButtonY = 1u << 3;
-inline constexpr std::uint64_t kButtonL = 1u << 6;
-inline constexpr std::uint64_t kButtonR = 1u << 7;
-inline constexpr std::uint64_t kNoteButtons = kButtonA | kButtonX | kButtonY | kButtonL | kButtonR;
-
-// The note a button plays: L 4 (D), R 7 (F), Y 11 (A), X 13 (B), A 16
-// (HighD); 0 for any other single button.
-std::uint8_t NoteOf(std::uint64_t button);
 
 // Whether our Link's AS command (PLAYER_SAMPLE's animation) is the Ocarina
 // being played: DemoOcarina, not the song-learnt pose DemoOcarinaMelodyGet.
 bool Playing(std::string_view command);
 
-// Turns our Link's command and the pad into notes to send.
-class NoteSender {
-public:
-    // Each frame. Returns the note to send now, if any: a new note when a
-    // note button is pressed while playing (the newest press wins), 0 when
-    // the note sounding is let go (or playing stops) with no other note held.
-    std::optional<std::uint8_t> Update(bool playing, std::uint64_t buttons);
-    std::uint8_t sounding() const { return sounding_; }
-
-private:
-    std::uint64_t held_ = 0;     // note buttons held last frame
-    std::uint8_t sounding_ = 0;  // the note last sent; 0 none
-    std::uint64_t button_ = 0;   // the button of that note
-};
-
 // --- design-ocarina-songs-heard phase 1: listen, do not guess --------------------------------------------------
 // While our Link is in an Ocarina session, every emit the game makes is looked at in the emit wrap
 // (CoopLinkSound::OnEmit -> Caught): a name on the Ocarina list whose asset cell is the game's own (not in a puppet
 // block: CoopPuppetSound::InBlock) goes out as OCARINA_SOUND by its fixed id; when it leaves the user's running
-// list (Watch, the walk) a stop goes; when the session closes a stop all. Notes (ids 1 to 19) are caught and
-// logged only: the pad path above still sends them in this phase.
+// list (Watch, the walk) a stop goes; when the session closes a stop all. Notes (ids 1 to 19): NoteSender below
+// (phase 2).
 
 // The Ocarina list (kOcarinaSounds), ids fixed forever: 1 to 19 the notes (= OCARINA_NOTE's), 32 to 43 the twelve
-// song playbacks (Ocarina_<Song>, the SLink Ocarina user's assets), 48 on kept for the jingle (phase 2).
+// song playbacks (Ocarina_<Song>, the SLink Ocarina user's assets), 48 on kept for the jingle (its emit name is
+// not known yet: the owner's phase-1 "ocarina heard" lines name it).
 // Never on it: System_Ocarina_* (the player's own score window), ExampleMelody_* (the song book's example),
 // Piccolo_* (the scarecrow), Ocarina_Finger_* (no sound asset).
 inline constexpr std::uint8_t kSongFirst = 32;
@@ -144,6 +117,34 @@ private:
     std::map<std::uint8_t, std::uint64_t> last_;              // per id, the last catch
 };
 
+// design-ocarina-songs-heard phase 2: the notes. A caught Ocarina_<note> (id 1 to 19) whose cell is our game's own,
+// while our command plays the Ocarina (Playing), is sent as OCARINA_NOTE with that id: the newest wins (the watcher's
+// game stops the one sounding). Its end is read from the user's running list like a song's (the first entry of that
+// name new since the last read is ours): gone, or never seen in kNoteBindMs, sends note 0; so do playing stopping and
+// the session closing. No pad bit is read: right under any OcarinaKeyAssign layout.
+inline constexpr std::uint64_t kNoteBindMs = 1000;
+class NoteSender {
+public:
+    // A note emit caught on `user`. True: a note to send now (sounding()).
+    bool Catch(std::uint8_t note, std::uint64_t user, bool playing, std::uint64_t now_ms);
+    // `user`'s running list read now. True: the sounding note ended: send 0.
+    bool Watch(std::uint64_t user, const Events& events, std::uint64_t now_ms);
+    // Playing stopped or the session closed. True: a note was sounding: send 0.
+    bool Stop();
+    std::uint8_t sounding() const { return sounding_; }
+    // The last end was a note never seen in the list (its sound may have been cut short for the others).
+    bool unseen() const { return unseen_; }
+    void Clear();
+
+private:
+    std::uint8_t sounding_ = 0;  // the note last sent; 0 none
+    std::uint64_t user_ = 0;
+    std::uint64_t caught_ms_ = 0;
+    std::uint64_t event_ = 0;    // its list entry, 0 not bound yet
+    bool unseen_ = false;
+    std::map<std::uint64_t, std::set<std::uint64_t>> known_;  // per user, the entries of the last read
+};
+
 // The module's one sender (thread-safe: the emit wrap on game threads, the walk, the frame).
 inline constexpr std::size_t kHeardLinesMax = 40;  // "ocarina heard" lines per session
 bool SessionOpen();  // one atomic read: OnEmit's first check
@@ -160,6 +161,7 @@ struct Send {
 };
 struct FrameOut {
     std::vector<Send> sends;
+    std::vector<std::uint8_t> notes;  // OCARINA_NOTE to send, in order (0: the note ended)
     std::vector<std::string> lines;
 };
 // The frame: the session updated from our command; what to send and log now.
@@ -167,10 +169,10 @@ FrameOut Step(const std::optional<std::string>& command, const std::string& scen
               std::uint64_t now_ms);
 void ResetSender();  // tests
 
-// The emulator side (present thread): reads player 1's pad and our Link's
-// command, sends what NoteSender gives. `command`: our own reading's
+// The emulator side (present thread): our Link's command steps the session;
+// sends what Step gives (songs and notes). `command`: our own reading's
 // animation, nullopt if none. Logs each note sent (one line, "coop: ocarina
-// note ... sent").
+// note ... sent"). Reads no pad.
 // `scene`: ours ("" not known); `blocked`: our Link is in a form or down (the songs' session closes).
 void Frame(Core::System& system, const std::optional<std::string>& command,
            coop::host::Session* session, const std::string& scene = {}, bool blocked = false);

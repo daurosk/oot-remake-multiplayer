@@ -6,6 +6,9 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <filesystem>
+#include <fstream>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -13,9 +16,13 @@
 #include "coop/protocol/join_password.hpp"
 #include "coop_colors.h"
 #include "coop_difficulty.h"
+#include "coop_lobby_tab.h"
+#include "coop_mods.h"
+#include "coop_mods_tab.h"
 #include "coop_pause_menu.h"
 #include "coop_testinput.h"
 #include "hos_coop_menu.h"
+#include "mod_temp.h"
 
 using namespace CoopPauseMenu;
 using State = Session::State;
@@ -599,7 +606,7 @@ TEST_CASE("pause tab: a guest sees the friend's game and Leave, a blocked way in
     m.Press(Input::kDecide);
     CHECK(m.TakeRequest()->kind == Request::Kind::kCopyAnswer);
     m.SetSession(Joined());
-    CHECK(Names(m) == std::vector<std::string>{"In your friend's game", "Resync from host", "Auto-rejoin", "Leave the game"});
+    CHECK(Names(m) == std::vector<std::string>{"In your friend's game", "Resync from host", "Auto-rejoin", "Game rules", "Leave the game"});
     CHECK(Selected(m) == "Resync from host");
     m.Press(Input::kDecide);
     CHECK(m.TakeRequest()->kind == Request::Kind::kResync);
@@ -880,7 +887,7 @@ TEST_CASE("pause tab: Local co-op: row R2: a restart ask arms Place's next press
     REQUIRE(r);
     CHECK(r->text == "3");
     // the kit answers: games 2 and 3 no longer fit
-    l.note = "Everyone save, press again: restarts 2, 3.";
+    l.note = "Everyone save, then Yes: restarts 2, 3.";
     l.confirm = {2, 3};
     m.SetLocal(l);   // (P2: the ask comes on the Local page: a question page, No first)
     REQUIRE(m.page() == Page::kQuestion);
@@ -1012,7 +1019,7 @@ TEST_CASE("pause tab: Local co-op lists the experimental split screen steps") {
         CHECK(row.kind == RowKind::kNote);
     }
     CHECK(v.rows[0].name.find("experimental") != std::string::npos);
-    CHECK(v.rows[2].name.find("Settings > Controller") != std::string::npos);
+    CHECK(v.rows[2].name.find("Settings > Controls > Controller") != std::string::npos);
     CHECK(v.rows[4].name.find("PLAY-LAN.md") != std::string::npos);
     CHECK(v.selected == -1);   // nothing to choose
     CHECK(v.help.find("10 GB") != std::string::npos);   // the help box says what it costs
@@ -1036,7 +1043,7 @@ TEST_CASE("pause tab: Commands lists the chat key and every chat command, each w
     CHECK(v.rows[0].name == "Open the chat");
     CHECK(v.rows[0].value == "Y");
     CHECK(v.help.find("Press Y") != std::string::npos);
-    CHECK(v.help.find("Settings, Chat key") != std::string::npos);
+    CHECK(v.help.find("Settings, You, Chat key") != std::string::npos);
     CHECK(v.help.find("LICHII_") == std::string::npos);   // plain words, no file names
     CHECK(v.confirm.empty());   // read only: nothing happens on a press
     for (std::size_t i = 0; i < Commands().size(); ++i) {
@@ -1063,7 +1070,7 @@ TEST_CASE("pause tab: Commands lists the chat key and every chat command, each w
     m.Open(Page::kCommands);
     v = m.view();
     CHECK(v.rows[0].value == "Off");
-    CHECK(v.help.find("Settings, Chat key") != std::string::npos);
+    CHECK(v.help.find("Settings, You, Chat key") != std::string::npos);
     CHECK(v.help.find("LICHII_") == std::string::npos);
 }
 
@@ -1391,8 +1398,10 @@ TEST_CASE("pause tab: Customize Link opens the customizer, its changes are asked
     CHECK(m.page() == Page::kCustomize);
     View v = m.view();
     CHECK(v.rows[0].name == "Your name");   // (the name first, then the parts)
-    CHECK(v.rows[1].kind == RowKind::kHeading);
-    CHECK(v.rows[1].name == "Tunic");
+    CHECK(v.rows[1].kind == RowKind::kNote);   // (fix-menu-help-fit-0141-2: how the colour rows work, on the page)
+    CHECK(v.rows[1].name == CoopLookMenu::kListHowTo);
+    CHECK(v.rows[2].kind == RowKind::kHeading);
+    CHECK(v.rows[2].name == "Tunic");
     CHECK(Selected(m) == "Kokiri Tunic");
     CHECK_FALSE(m.Picture().empty());
     CHECK_FALSE(m.TakeRequest());
@@ -1404,7 +1413,7 @@ TEST_CASE("pause tab: Customize Link opens the customizer, its changes are asked
     CHECK(m.look()[CoopLook::Part::boots] == 0x112233u);   // the rest as it was worn
     CHECK(m.options().colour == "red");                     // the Settings page's row agrees
     // The mouse: a click on a part's right half.
-    m.Click(3, 1);   // Goron Tunic (Your name, Tunic, Kokiri Tunic above it)
+    m.Click(4, 1);   // Goron Tunic (Your name, the note, Tunic, Kokiri Tunic above it)
     CHECK(m.look()[CoopLook::Part::goron_tunic] == CoopColors::Parse("red"));
     m.Press(Input::kBack);
     CHECK(m.page() == Page::kMain);
@@ -2201,11 +2210,28 @@ TEST_CASE("pause tab: Customize Link with a Character Select character picked sa
     REQUIRE(Selected(m) == "Kokiri Tunic");
     const std::string own = m.view().help;
     CHECK_FALSE(own.empty());
+    const std::size_t rows = m.view().rows.size();
     m.SetCharacter(true);
-    CHECK(m.view().help == own + " " + Menu::kCharacterNote);   // after the row's own help
-    CHECK(m.view().rows[0].name == "Your name");   // the rows stay as they are
+    // (fix-menu-help-fit-0141-2: said once on the page, two note lines under how the rows work; the row's own help
+    // stays as it is, so it fits the - page's 4 lines)
+    View v = m.view();
+    CHECK(v.help == own);
+    CHECK(v.rows[0].name == "Your name");   // the rows stay as they are
+    REQUIRE(v.rows.size() == rows + 2);
+    CHECK(v.rows[1].name == CoopLookMenu::kListHowTo);
+    CHECK(v.rows[2].kind == RowKind::kNote);
+    CHECK(v.rows[2].name == Menu::kCharacterNote);
+    CHECK(v.rows[3].name == Menu::kCharacterOwnNote);
+    CHECK(Selected(m) == "Kokiri Tunic");   // (the row picked stays picked)
+    for (const char* note : {Menu::kCharacterNote, Menu::kCharacterOwnNote}) CHECK(std::string(note).size() <= 46);
+    m.Press(Input::kDown);
+    CHECK(Selected(m) == "Goron Tunic");
     m.SetCharacter(false);
-    CHECK(m.view().help == own);
+    CHECK(m.view().rows.size() == rows);
+    CHECK(Selected(m) == "Goron Tunic");
+    m.Press(Input::kUp);
+    m.Press(Input::kUp);
+    CHECK(Selected(m) == "Your name");   // (Up from the first part, past the notes)
 }
 
 TEST_CASE("pause tab: with Character Select's code in the game, Link's colours have one home: his Customize screen") {
@@ -2517,7 +2543,7 @@ TEST_CASE("pause tab: the title's Host opens on its choices, hosts on Start host
     // (hosting: Start hosting went, the cursor lands on Code, whose help warns: DMs only, it holds the address)
     m.SetSession(s);
     CHECK(Selected(m) == "Code");
-    CHECK(m.view().help.find("Share it in DMs only") != std::string::npos);
+    CHECK(m.view().help.find("in DMs only") != std::string::npos);
     s.password = "1234567890";
     m.SetSession(s);
     const std::vector<std::string> names = Names(m);
@@ -2712,6 +2738,63 @@ TEST_CASE("pause tab: Difficulty rows: Easy, Normal, Hard, Custom, the scaling a
     CHECK(custom.custom.count_pct == 150);
     for (int i = 0; i < kDifficultyRows; ++i) {
         CHECK(DifficultyIndex(DifficultyAt(c, i)) == i);
+    }
+}
+
+// Kit2 lanes (2026-12-11): the host's Scale with players row did not change on RIGHT or A while it was On (both
+// asked for On). It has two values: A and either arrow flip it.
+TEST_CASE("pause tab: Difficulty: Scale with players flips on A and on either arrow") {
+    DifficultyState st;
+    st.connected = true;
+    st.can_edit = true;
+    st.choice.auto_scale = true;
+    Menu m;
+    m.Show(CoopTitleMenu::Options{});
+    m.SetSession(Hosting(2));
+    m.SetDifficulty(st, 2);
+    m.Open(Page::kDifficulty);
+    SelectRow(m, "Scale with players");
+    for (const Input in : {Input::kRight, Input::kDecide, Input::kLeft}) {
+        CAPTURE(static_cast<int>(in));
+        m.Press(in);
+        const auto r = m.TakeRequest();
+        REQUIRE(r);
+        const auto asked = CoopDifficulty::ParseChoice(r->text);
+        REQUIRE(asked);
+        CHECK(asked->auto_scale != st.choice.auto_scale);
+        st.choice = *asked;   // (the server says it)
+        m.SetDifficulty(st, 2);
+    }
+}
+
+// Kit2 lanes (2026-12-11): a guest's Your game page had no way to the host's rules, so it never saw the Difficulty
+// page's In force rows. Game rules is there now, and its Difficulty is the host's, read only.
+TEST_CASE("pause tab: a guest's Your game opens the host's Game rules, Difficulty read only with In force") {
+    DifficultyState st;
+    st.connected = true;
+    st.can_edit = false;
+    for (const bool launcher : {false, true}) {
+        CAPTURE(launcher);
+        Session s = Joined();
+        s.by_launcher = launcher;   // (a guest that came with the game's start: coop.ini's Join)
+        Menu m;
+        m.Show(CoopTitleMenu::Options{});
+        m.SetSession(s);
+        m.SetDifficulty(st, 2);
+        m.Open(Page::kYourGame);
+        CHECK(RowNamed(m.view(), "Connecting...") == nullptr);
+        REQUIRE(RowNamed(m.view(), "Game rules") != nullptr);
+        SelectRow(m, "Game rules");
+        m.Press(Input::kDecide);
+        CHECK(m.page() == Page::kRules);
+        SelectRow(m, "Difficulty");
+        m.Press(Input::kDecide);
+        CHECK(m.page() == Page::kDifficulty);
+        REQUIRE(RowNamed(m.view(), "In force: enemies") != nullptr);
+        CHECK(RowNamed(m.view(), "Level")->fixed);
+        m.Press(Input::kBack);
+        m.Press(Input::kBack);
+        CHECK(m.page() == Page::kYourGame);
     }
 }
 
@@ -3201,6 +3284,39 @@ TEST_CASE("pause tab: Settings: row 229, the Voice rows say when the microphone 
     CHECK(m.view().rows[static_cast<std::size_t>(at - names.begin())].value == "Default (Off in Longshot)");
     m.SetVoiceStatus("", "");
     CHECK(m.view().help == plain);
+}
+
+// Review note 1b (voice-linux P2): player 2 to 9 of this PC's local co-op has voice off for the run (game 1 has it), so
+// its Voice page shows that as a value to read, built like a guest's "The host sets this" lock; a plain game unchanged.
+TEST_CASE("pause tab: Settings: a local seat's Voice rows are locked (game 1 has voice), a plain game's are not") {
+    Menu m;
+    CoopTitleMenu::Options o;
+    o.voice = true;   // (the kit's file says on: game 1's setting)
+    m.Show(o);
+    m.SetMicrophones(std::vector<std::string>{"Mic A"});
+    m.Open(Page::kSetVoice);
+    const auto plain = Names(m);
+    CHECK(plain == std::vector<std::string>{"Proximity voice chat", "Microphone", "Voice mode"});   // (no seat: as it was)
+    m.SetLocalSeat(true);
+    m.Open(Page::kSettings);
+    SelectRow(m, "Voice");
+    CHECK(SelectedValue(m) == "Off");   // (off in this game)
+    m.Open(Page::kSetVoice);
+    REQUIRE(Names(m) == std::vector<std::string>{"Proximity voice chat"});
+    View v = m.view();
+    CHECK(v.rows[0].kind == RowKind::kAction);   // (a value to read: no arrows, not dim)
+    CHECK(v.rows[0].value == "Off");
+    CHECK_FALSE(v.rows[0].fixed);
+    CHECK(v.help.find("Game 1 has voice") != std::string::npos);
+    CHECK(v.confirm.empty());   // (nothing to press)
+    for (const Input in : {Input::kRight, Input::kLeft, Input::kDecide}) {
+        m.Press(in);
+        CHECK(m.options().voice);   // (the kit's line is not changed from a seat)
+        CHECK_FALSE(m.TakeRequest().has_value());
+    }
+    m.SetLocalSeat(false);
+    m.Open(Page::kSetVoice);
+    CHECK(Names(m) == plain);
 }
 
 // design-longshot4-ui 0028: with Longshot's Skip title screen on, the title (its Host and Join) is passed by: the
@@ -3769,6 +3885,66 @@ TEST_CASE("pause menu: Game rules > Game modes > Heroes vs Villains: the host's 
     CHECK(r->text == "/round start");
 }
 
+TEST_CASE("pause menu: Heroes vs Villains: A flips every two-value row both ways") {
+    Menu m;
+    CoopTitleMenu::Options o;
+    o.hv.on = true;
+    o.hv.rounds = true;   // (so Bound to one area and Swap sides show)
+    m.Show(o);
+    using Hv = coop::protocol::HvSettings;
+    const std::pair<const char*, bool Hv::*> rows[] = {
+        {"Bound to one area", &Hv::round_area}, {"Swap sides", &Hv::swap_sides},
+        {"Hearts for a banish", &Hv::banish_hearts}, {"Round score", &Hv::score},
+        {"Banners and fanfares", &Hv::fanfare}, {"Spirit look", &Hv::navi_look},
+        {"Villains see Hero names", &Hv::see_heroes}, {"Infection", &Hv::infection},
+        {"Friendly fire", &Hv::friendly_fire}, {"Ambush protection", &Hv::ambush},
+        {"Protect weak Heroes", &Hv::protect}, {"Malice spawns", &Hv::malice},
+    };
+    for (const auto& [name, field] : rows) {
+        const std::string label = name;
+        CAPTURE(label);
+        m.Open(Page::kGameModes);
+        const auto shown = [&] {   // (keep the view alive while RowNamed looks in it)
+            const auto v = m.view();
+            return RowNamed(v, name) != nullptr;
+        };
+        for (int page = 0; page < 12 && !shown(); ++page) {
+            SelectRow(m, "Page");
+            m.Press(Input::kRight);
+        }
+        REQUIRE(shown());
+        SelectRow(m, name);
+        const bool was = m.options().hv.*field;
+        m.Press(Input::kDecide);
+        CHECK(m.options().hv.*field == !was);
+        m.Press(Input::kDecide);
+        CHECK(m.options().hv.*field == was);
+        (void)m.TakeRequest();
+    }
+}
+
+TEST_CASE("pause menu: Difficulty: A flips Scale with players both ways") {
+    Menu s;
+    s.Show(CoopTitleMenu::Options{});
+    s.Open(Page::kDifficulty);
+    REQUIRE(RowNamed(s.view(), "Scale with players") != nullptr);
+    REQUIRE(RowNamed(s.view(), "Scale with players")->value == "On");
+    SelectRow(s, "Scale with players");
+    s.Press(Input::kDecide);
+    auto r = s.TakeRequest();
+    REQUIRE(r);
+    auto asked = CoopDifficulty::ParseChoice(r->text);
+    REQUIRE(asked);
+    CHECK_FALSE(asked->auto_scale);
+    CHECK(RowNamed(s.view(), "Scale with players")->value == "Off");
+    s.Press(Input::kDecide);
+    r = s.TakeRequest();
+    REQUIRE(r);
+    asked = CoopDifficulty::ParseChoice(r->text);
+    REQUIRE(asked);
+    CHECK(asked->auto_scale);
+}
+
 TEST_CASE("pause tab: Local co-op: audit-v4-21: local_split = on counts for nothing on Longshot 4 (the launcher's rule)") {
     const std::string ini = "local_split = on\nlocal_layout = side\n";
     CHECK(CoopTitleMenu::Options::Read("", ini).local_split);
@@ -4030,7 +4206,7 @@ TEST_CASE("pause menu: Resync from host is held off with its reason when the sav
     Session held = Joined();
     held.resync_held = "Resync from host: only a guest in a session can ask for the host's save.";
     m.SetSession(held);
-    CHECK(Names(m) == std::vector<std::string>{"In your friend's game", "Resync from host", "Auto-rejoin", "Leave the game"});
+    CHECK(Names(m) == std::vector<std::string>{"In your friend's game", "Resync from host", "Auto-rejoin", "Game rules", "Leave the game"});
     SelectRow(m, "Resync from host");
     CHECK(m.view().rows[1].fixed);   // the game's own dim row
     m.Press(Input::kDecide);
@@ -4041,4 +4217,549 @@ TEST_CASE("pause menu: Resync from host is held off with its reason when the sav
     CHECK_FALSE(m.view().rows[1].fixed);
     m.Press(Input::kDecide);
     CHECK(m.TakeRequest()->kind == Request::Kind::kResync);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// design-native-tabs-redesign P7 (appendix C, "NOTHING LOST"): every menu action a 0.14.0 player had is still found
+// after P1-P6. One line per action of appendix C: the path of rows from the tab's first page, and per state (co-op idle:
+// solo; hosting; a guest) the pad presses that put the cursor on it ("D" one Down, "D3" three, "A" one A; the action's
+// own A, Left or Right not counted), or nullptr where appendix C has no such action. Each line is walked by those presses
+// on the page model, and again by the mouse (a click on each row's name, the last only pointed at). A keyboard sends the
+// same presses (the module's keys are these Inputs). A line that fails is an action lost: a FINDING, never a line
+// deleted to get green.
+namespace {
+
+// A row's name as appendix C names it: the name, or the name with its count after it ("Players (3)").
+bool MapIs(const std::string& name, const std::string& want) {
+    return name == want || name.rfind(want + " (", 0) == 0;
+}
+
+int MapRow(const View& v, const std::string& want) {
+    for (std::size_t i = 0; i < v.rows.size(); ++i) {
+        if (MapIs(v.rows[i].name, want)) return static_cast<int>(i);
+    }
+    return -1;
+}
+
+std::vector<std::string> MapSplit(const std::string& path) {
+    std::vector<std::string> out;
+    std::size_t at = 0;
+    for (std::size_t next; (next = path.find(" > ", at)) != std::string::npos; at = next + 3) {
+        out.push_back(path.substr(at, next - at));
+    }
+    out.push_back(path.substr(at));
+    return out;
+}
+
+std::string MapNames(const View& v) {
+    std::string out;
+    for (const auto& r : v.rows) out += (out.empty() ? "" : ", ") + r.name;
+    return out;
+}
+
+void MapAdd(std::string& out, const std::string& press) {
+    out += (out.empty() ? "" : " ") + press;
+}
+
+// PATH walked on M by pad presses from the page it shows: Down (Up for a row above the cursor) until each row has the
+// cursor, A on each but the last (then `opened`: what comes to the page after it opens, as games found). The presses
+// ("U2": two Ups), or "MISSING <row> on [<rows>]" / "STUCK <row>" (the presses never bring the cursor to it).
+template <class M, class In>
+std::string MapWalk(M& m, const std::string& path, In up, In down, In decide,
+                    const std::function<void(M&)>& opened = nullptr) {
+    std::string out;
+    const auto steps = MapSplit(path);
+    for (std::size_t s = 0; s < steps.size(); ++s) {
+        const View v = m.view();   // (held: never a Row* into a temporary View)
+        const int at = MapRow(v, steps[s]);
+        if (at < 0) return "MISSING " + steps[s] + " on [" + MapNames(v) + "]";
+        const bool above = v.selected > at;
+        int moves = 0;
+        for (;;) {
+            const View now = m.view();
+            if (now.selected >= 0 && MapIs(now.rows[static_cast<std::size_t>(now.selected)].name, steps[s])) break;
+            if (moves == 64) return "STUCK " + steps[s];
+            m.Press(above ? up : down);
+            ++moves;
+        }
+        if (moves > 0) MapAdd(out, (above ? "U" : "D") + (moves == 1 ? std::string() : std::to_string(moves)));
+        if (s + 1 < steps.size()) {
+            m.Press(decide);
+            MapAdd(out, "A");
+            if (opened) opened(m);
+        }
+    }
+    return out;
+}
+
+// The same PATH by the mouse: a click on each row's name, the last row pointed at. "" when the cursor is on it.
+template <class M>
+std::string MapClick(M& m, const std::string& path, const std::function<void(M&)>& opened = nullptr) {
+    const auto steps = MapSplit(path);
+    for (std::size_t s = 0; s < steps.size(); ++s) {
+        const View v = m.view();
+        const int at = MapRow(v, steps[s]);
+        if (at < 0) return "MISSING " + steps[s] + " on [" + MapNames(v) + "]";
+        if (s + 1 < steps.size()) {
+            m.Click(static_cast<std::size_t>(at), 0);
+            if (opened) opened(m);
+        } else {
+            m.Select(static_cast<std::size_t>(at));
+        }
+    }
+    const View v = m.view();
+    return v.selected >= 0 && MapIs(v.rows[static_cast<std::size_t>(v.selected)].name, steps.back()) ? ""
+                                                                                                       : "NOT POINTED";
+}
+
+// What a line needs set before it is walked (a session's ask, a kit that starts games, games found, ...).
+enum class MapSet {
+    kNone, kPublic, kAsking, kWaitHost, kRejoin, kFound, kManyFound, kSeed, kAddress, kLocal, kLocalMissing,
+    kLocalAll, kVoice, kInput, kTitleHost, kTitleJoin
+};
+
+struct MapLine {
+    const char* path;   // "Game rules > ..." starts at Host a game (solo) or Your game (host, guest)
+    MapSet set;
+    const char* solo;   // presses, or nullptr: not an action there
+    const char* host;
+    const char* guest;
+};
+
+// The Multiplayer tab (and the title's Host / Join, which open its pages): appendix C's lines in its order.
+const MapLine kMapMultiplayer[] = {
+    // Main buttons
+    {"Host a game", MapSet::kNone, "", nullptr, nullptr},
+    {"Join a game", MapSet::kNone, "D", nullptr, nullptr},
+    {"Your game", MapSet::kNone, nullptr, "", ""},
+    {"Invite a friend", MapSet::kNone, nullptr, "D", nullptr},
+    {"Local co-op", MapSet::kNone, "D2", "D2", "D"},
+    {"Customize Link", MapSet::kNone, "D3", "D3", "D2"},
+    {"Settings", MapSet::kNone, "D4", "D4", "D3"},
+    // Host
+    {"Host a game > Start hosting", MapSet::kNone, "A", nullptr, nullptr},
+    {"Host a game > Who can join", MapSet::kNone, "A D", nullptr, nullptr},
+    {"Host a game > Room name", MapSet::kPublic, "A D2", nullptr, nullptr},
+    {"Host a game > Players", MapSet::kNone, "A D2", nullptr, nullptr},
+    {"Host a game > Approve joins", MapSet::kNone, "A D3", nullptr, nullptr},
+    {"Host a game > Game rules", MapSet::kNone, "A D4", nullptr, nullptr},
+    // Your game: the host's, then a guest's
+    {"Your game > Saria asks to join", MapSet::kAsking, nullptr, "A", nullptr},
+    {"Your game > Copy invite code", MapSet::kNone, nullptr, "A", nullptr},
+    {"Your game > Players", MapSet::kNone, nullptr, "A D", nullptr},
+    {"Your game > Who can join", MapSet::kNone, nullptr, "A D2", nullptr},
+    {"Your game > Game rules", MapSet::kNone, nullptr, "A D3", "A D2"},
+    {"Your game > Connection", MapSet::kNone, nullptr, "A D4", nullptr},
+    {"Your game > Stop hosting > Yes", MapSet::kNone, nullptr, "A D5 A D", nullptr},
+    {"Your game > Copy your answer code", MapSet::kWaitHost, nullptr, nullptr, "A"},
+    {"Your game > Resync from host", MapSet::kNone, nullptr, nullptr, "A"},
+    {"Your game > Auto-rejoin", MapSet::kNone, nullptr, nullptr, "A D"},
+    {"Your game > Leave the game > Yes", MapSet::kNone, nullptr, nullptr, "A D3 A D"},
+    // Who can join, Invite a friend, Connection
+    {"Your game > Who can join > Who can join", MapSet::kNone, nullptr, "A D2 A", nullptr},
+    {"Your game > Who can join > Approve joins", MapSet::kNone, nullptr, "A D2 A D", nullptr},
+    {"Invite a friend > Copy invite code", MapSet::kNone, nullptr, "D A", nullptr},
+    {"Invite a friend > Copy network address", MapSet::kNone, nullptr, "D A D", nullptr},
+    {"Your game > Connection > Port", MapSet::kNone, nullptr, "A D4 A", nullptr},
+    {"Your game > Connection > Copy address: network", MapSet::kNone, nullptr, "A D4 A D", nullptr},
+    {"Your game > Connection > Copy address: VPN", MapSet::kNone, nullptr, "A D4 A D2", nullptr},
+    {"Your game > Connection > Paste answer code", MapSet::kNone, nullptr, "A D4 A D3", nullptr},
+    {"Your game > Connection > Relay", MapSet::kNone, nullptr, "A D4 A D4", nullptr},
+    // Game rules and its pages (usable outside a game)
+    {"Game rules > PvP", MapSet::kNone, "A D4 A", "A D3 A", nullptr},
+    {"Game rules > Down but not out > Down but not out", MapSet::kNone, "A D4 A D A", "A D3 A D A", nullptr},
+    {"Game rules > Down but not out > Bleed-out time", MapSet::kNone, nullptr, "A D3 A D A D", nullptr},
+    {"Game rules > Down but not out > Revive hold", MapSet::kNone, nullptr, "A D3 A D A D2", nullptr},
+    {"Game rules > Down but not out > Revive hearts", MapSet::kNone, nullptr, "A D3 A D A D3", nullptr},
+    {"Game rules > Difficulty > Level", MapSet::kNone, "A D4 A D2 A", "A D3 A D2 A", nullptr},
+    {"Game rules > Difficulty > Scale with players", MapSet::kNone, "A D4 A D2 A D", "A D3 A D2 A D", nullptr},
+    {"Game rules > Game modes > Race mode", MapSet::kNone, "A D4 A D3 A", "A D3 A D3 A", nullptr},
+    {"Game rules > Game modes > Heroes vs Villains", MapSet::kNone, "A D4 A D3 A D", "A D3 A D3 A D", nullptr},
+    {"Game rules > Wait for the party", MapSet::kNone, "A D4 A D4", "A D3 A D4", nullptr},
+    {"Game rules > World never pauses", MapSet::kNone, "A D4 A D5", "A D3 A D5", nullptr},
+    {"Game rules > Shared items > Gold Skulltulas", MapSet::kNone, "A D4 A D6 A", "A D3 A D6 A", nullptr},
+    {"Game rules > Shared items > Shared floor switches", MapSet::kNone, "A D4 A D6 A D", "A D3 A D6 A D", nullptr},
+    // Join (MOVED: found games one A deeper, List options the first row of each list)
+    {"Join a game > Paste code and join", MapSet::kNone, "D A", nullptr, nullptr},
+    {"Join a game > Join Saria again", MapSet::kRejoin, "D A D", nullptr, nullptr},
+    {"Join a game > Games near you > Saria's game", MapSet::kFound, "D A D A D2", nullptr, nullptr},
+    {"Join a game > Public games > forest-4821 (dauro)", MapSet::kFound, "D A D2 A D", nullptr, nullptr},
+    {"Join a game > Public games > List options > Search", MapSet::kFound, "D A D2 A A", nullptr, nullptr},
+    {"Join a game > Public games > List options > Show", MapSet::kFound, "D A D2 A A D", nullptr, nullptr},
+    {"Join a game > Public games > List options > Sort", MapSet::kFound, "D A D2 A A D2", nullptr, nullptr},
+    {"Join a game > Public games > List options > Refresh", MapSet::kFound, "D A D2 A A D3", nullptr, nullptr},
+    {"Join a game > Games near you > List options > Refresh", MapSet::kFound, "D A D A A D3", nullptr, nullptr},
+    {"Join a game > Public games > Page", MapSet::kManyFound, "D A D2 A D", nullptr, nullptr},
+    {"Join a game > Type an address > Type a room or address", MapSet::kNone, "D A D3 A", nullptr, nullptr},
+    {"Join a game > Type an address > Port", MapSet::kAddress, "D A D3 A D", nullptr, nullptr},
+    {"Join a game > Type an address > Password", MapSet::kAddress, "D A D3 A D2", nullptr, nullptr},
+    {"Join a game > Type an address > Join", MapSet::kAddress, "D A D3 A D3", nullptr, nullptr},
+    {"Join a game > Yes", MapSet::kSeed, "D A", nullptr, nullptr},
+    // Local co-op (a kit that starts this PC's games)
+    {"Local co-op > Start the games", MapSet::kLocal, "D2 A", nullptr, nullptr},
+    {"Local co-op > Start missing games", MapSet::kLocalMissing, "D2 A", "D2 A", "D A"},
+    {"Local co-op > Place the windows", MapSet::kLocalAll, "D2 A", "D2 A", "D A"},
+    {"Local co-op > Games on this PC", MapSet::kLocal, "D2 A D", nullptr, nullptr},
+    {"Local co-op > Layout", MapSet::kLocal, "D2 A D2", nullptr, nullptr},
+    {"Local co-op > Picture", MapSet::kLocal, "D2 A D3", nullptr, nullptr},
+    // Settings: You, Voice, Controls (+ Commands), Map, Hosting, Game
+    {"Settings > You > Your name", MapSet::kNone, "D4 A A", "D4 A A", "D3 A A"},
+    {"Settings > You > Link's look", MapSet::kNone, "D4 A A D", "D4 A A D", "D3 A A D"},
+    {"Settings > You > Chat key", MapSet::kNone, "D4 A A D2", "D4 A A D2", "D3 A A D2"},
+    {"Settings > Voice > Proximity voice chat", MapSet::kNone, "D4 A D A", "D4 A D A", "D3 A D A"},
+    {"Settings > Voice > Voice mode", MapSet::kVoice, "D4 A D A D2", "D4 A D A D2", "D3 A D A D2"},
+    {"Settings > Voice > Microphone", MapSet::kVoice, "D4 A D A D", "D4 A D A D", "D3 A D A D"},
+    {"Settings > Controls > Controller", MapSet::kInput, "D4 A D2 A", "D4 A D2 A", "D3 A D2 A"},
+    {"Settings > Controls > Keyboard and mouse", MapSet::kInput, "D4 A D2 A D", "D4 A D2 A D", "D3 A D2 A D"},
+    {"Settings > Controls > Commands > Open the chat", MapSet::kNone, "D4 A D2 A A", "D4 A D2 A A", "D3 A D2 A A"},
+    {"Settings > Controls > Commands > /teleport <player>", MapSet::kNone, "D4 A D2 A A D2", "D4 A D2 A A D2", "D3 A D2 A A D2"},
+    {"Settings > Map > Show players on map", MapSet::kNone, "D4 A D3 A", "D4 A D3 A", "D3 A D3 A"},
+    {"Settings > Map > Names on map", MapSet::kNone, "D4 A D3 A D", "D4 A D3 A D", "D3 A D3 A D"},
+    {"Settings > Hosting > Players when you host", MapSet::kNone, "D4 A D4 A", "D4 A D4 A", "D3 A D4 A"},
+    {"Settings > Hosting > Port when you host", MapSet::kNone, "D4 A D4 A D", "D4 A D4 A D", "D3 A D4 A D"},
+    {"Settings > Hosting > Relay", MapSet::kNone, "D4 A D4 A D2", "D4 A D4 A D2", "D3 A D4 A D2"},
+    {"Settings > Hosting > Room name", MapSet::kNone, "D4 A D4 A D3", "D4 A D4 A D3", "D3 A D4 A D3"},
+    {"Settings > Hosting > List my room", MapSet::kNone, "D4 A D4 A D4", "D4 A D4 A D4", "D3 A D4 A D4"},
+    {"Settings > Hosting > Password on this network", MapSet::kNone, "D4 A D4 A D5", "D4 A D4 A D5", "D3 A D4 A D5"},
+    {"Settings > Game > Auto-rejoin", MapSet::kNone, "D4 A D5 A", "D4 A D5 A", "D3 A D5 A"},
+    {"Settings > Game > Damage taken", MapSet::kNone, "D4 A D5 A D", "D4 A D5 A D", "D3 A D5 A D"},
+    {"Settings > Game > New Game+", MapSet::kNone, "D4 A D5 A D2", "D4 A D5 A D2", "D3 A D5 A D2"},
+    {"Settings > Game > Saves", MapSet::kNone, "D4 A D5 A D3", "D4 A D5 A D3", "D3 A D5 A D3"},
+    {"Settings > Game > Original game", MapSet::kNone, "D4 A D5 A D4", "D4 A D5 A D4", "D3 A D5 A D4"},
+    // Customize Link
+    {"Customize Link > Your name", MapSet::kNone, "D3 A U", "D3 A U", "D2 A U"},
+    {"Customize Link > Kokiri Tunic", MapSet::kNone, "D3 A", "D3 A", "D2 A"},
+    {"Customize Link > All parts to the game's own", MapSet::kNone, "D3 A D31", "D3 A D31", "D2 A D31"},
+    // The title's Host and Join (their pages open straight from the title's buttons)
+    {"Who can join", MapSet::kTitleHost, "U4", nullptr, nullptr},
+    {"Start hosting", MapSet::kTitleHost, "", nullptr, nullptr},
+    {"Enter a code or address", MapSet::kTitleJoin, "D2", nullptr, nullptr},   // (past the games and the title's Search, ntr-p6b)
+    {"Saria's game", MapSet::kTitleJoin, "U", nullptr, nullptr},
+};
+
+Session MapState(int who) {
+    if (who == 0) return Session{};
+    Session s = who == 1 ? Hosting(3) : Joined();
+    s.rules = true;
+    return s;
+}
+
+std::vector<Menu::Found> MapFound(MapSet set) {
+    if (set == MapSet::kManyFound) {
+        std::vector<Menu::Found> out;
+        for (int i = 0; i < 2 * static_cast<int>(kFindPerPage) + 1; ++i) {
+            const std::string room = "room-" + std::to_string(10 + i);
+            out.push_back({room, "1/32", room, 0, true, "Host", 31 - i, 32, true, true, true, {}});
+        }
+        return out;
+    }
+    return {{"Saria's game", "1/4", "192.168.1.5", 0, true, "Saria", 1, 4, true, false, false, {}},
+            {"forest-4821 (dauro)", "2/4", "forest-4821", 0, true, "dauro", 2, 4, true, true, true, {}}};
+}
+
+// A Multiplayer tab as a player in state WHO (0 solo, 1 host, 2 guest) has it, LINE's setting set, on the page the
+// line's path starts from.
+void MapStart(Menu& m, const MapLine& line, int who) {
+    CoopTitleMenu::Options o;
+    o.relay = "relay.example.net:27530";
+    if (line.set == MapSet::kPublic) {
+        o.public_game = true;
+        o.relay_room = "forest-4821";
+    }
+    if (line.set == MapSet::kVoice) o.voice = true;
+    m.Show(o);
+    Session s = MapState(who);
+    if (line.set == MapSet::kAsking) s.asking = {"Saria"};
+    if (line.set == MapSet::kWaitHost) {
+        s.state = State::kWaitHost;
+        s.code = "ANSWR-CODE1";
+    }
+    m.SetSession(s);
+    if (who != 0) {   // (in a session the server has said its difficulty: the host may change it, a guest sees it)
+        DifficultyState d;
+        d.connected = true;
+        d.can_edit = who == 1;
+        m.SetDifficulty(d, s.players);
+    }
+    LocalGames l;
+    l.offered = true;
+    l.running = 1;
+    switch (line.set) {
+    case MapSet::kRejoin: m.SetRejoin("Saria", "ABCDE-FGHJK"); break;
+    case MapSet::kFound: case MapSet::kManyFound: break;   // (MapFoundOpened: after the list opens)
+    case MapSet::kSeed: {
+        SeedOffer so;
+        so.lines = {"Saria is playing a randomizer seed.", "Is this okay?", ""};
+        so.yes = "Yes";
+        m.SetSeedOffer(so);
+        break;
+    }
+    case MapSet::kAddress:
+        m.Open(Page::kAddress);
+        m.Press(Input::kDecide);
+        for (const char c : std::string("192.168.1.50")) m.Char(static_cast<unsigned char>(c));
+        m.Press(Input::kDown);   // (the address kept, its Port, Password and Join rows shown)
+        break;
+    case MapSet::kLocal: m.SetLocal(l); break;
+    case MapSet::kLocalMissing:
+        l.asked = 3;
+        l.running = 2;
+        l.joined = 2;
+        m.SetLocal(l);
+        break;
+    case MapSet::kLocalAll:
+        l.asked = 3;
+        l.running = 3;
+        l.joined = 3;
+        m.SetLocal(l);
+        break;
+    case MapSet::kVoice: m.SetMicrophones(std::vector<std::string>{"Webcam"}); break;
+    case MapSet::kInput: m.SetInputRows("Controller: all", "Keyboard + mouse: window in front"); break;
+    case MapSet::kTitleHost: case MapSet::kTitleJoin:
+        m.SetTitle(true);
+        m.Open(line.set == MapSet::kTitleHost ? Page::kHost : Page::kJoin);
+        if (line.set == MapSet::kTitleJoin) m.SetFound(MapFound(MapSet::kFound), "");
+        return;
+    default: break;
+    }
+    m.Open(Page::kMain);
+}
+
+// A found-games list asks again when it opens and is empty meanwhile: the games come after (as the relay answers).
+std::function<void(Menu&)> MapFoundOpened(const MapLine& line) {
+    if (line.set != MapSet::kFound && line.set != MapSet::kManyFound) return nullptr;
+    return [set = line.set](Menu& m) {
+        if (m.page() == Page::kFind) m.SetFound(MapFound(set), "");
+    };
+}
+
+std::string MapPath(const MapLine& line, int who) {
+    const std::string path = line.path;
+    if (path.rfind("Game rules", 0) == 0) return (who == 0 ? "Host a game > " : "Your game > ") + path;
+    return path;
+}
+
+// Lobby: its own lines (Players, a player, Let in, Chat; not in a game: the one row to Multiplayer).
+struct MapLobbyLine {
+    const char* path;
+    bool asking;   // somebody asks to join the host (Let in)
+    const char* solo;
+    const char* host;
+    const char* guest;
+};
+
+const MapLobbyLine kMapLobby[] = {
+    {"Host or join a game", false, "", nullptr, nullptr},
+    {"Players", false, nullptr, "", ""},
+    {"Chat", false, nullptr, "D", "D"},
+    {"Let in", true, nullptr, "D2", nullptr},
+    {"Players > Mido > Teleport to Mido", false, nullptr, "A D2 A", "A D A"},
+    {"Players > Mido > Mute their voice", false, nullptr, "A D2 A D", "A D A D"},
+    {"Players > Mido > Mute their chat", false, nullptr, "A D2 A D2", "A D A D2"},
+    {"Players > Mido > Mute voice for all", false, nullptr, "A D2 A D3", nullptr},
+    {"Players > Mido > Mute chat for all", false, nullptr, "A D2 A D4", nullptr},
+    {"Players > Mido > Kick > Yes", false, nullptr, "A D2 A D5 A D", nullptr},
+    {"Players > Mido > Ban > Yes", false, nullptr, "A D2 A D6 A D", nullptr},
+    {"Let in > Let in Malon", true, nullptr, "D2 A", nullptr},
+    {"Let in > Refuse Malon", true, nullptr, "D2 A D", nullptr},
+    {"Chat > Say something", false, nullptr, "D A", "D A"},
+    {"Chat > Quick message", false, nullptr, "D A D", "D A D"},
+};
+
+CoopLobbyTab::Lobby MapLobby(int who, bool asking) {
+    CoopLobbyTab::Lobby l;
+    if (who == 0) return l;
+    l.connected = true;
+    l.hosting = who == 1;
+    l.max_players = 4;
+    const auto player = [&](std::uint8_t n, const char* name) {
+        CoopLobbyTab::Player p;
+        p.number = n;
+        p.name = name;
+        p.self = (n == 1) == (who == 1);
+        p.host = n == 1;
+        p.colour = "blue";
+        return p;
+    };
+    l.players = {player(1, "Link"), player(2, "Saria"), player(3, "Mido")};
+    if (asking) l.asking = {"Malon"};
+    CoopChatHistory::Msg said;
+    said.speaker = "Saria";
+    said.text = "over here";
+    said.time = "12:03";
+    l.chat = {said};
+    return l;
+}
+
+// Mods: a mods folder with one mod with settings (Big HUD) and one without; Reset game set.
+void MapPut(const std::filesystem::path& p, const std::string& text) {
+    std::filesystem::create_directories(p.parent_path());
+    std::ofstream out(p, std::ios::binary | std::ios::trunc);
+    out << text;
+}
+
+struct MapLineMods {
+    const char* path;
+    const char* solo;
+    const char* host;
+    const char* guest;
+};
+
+const MapLineMods kMapMods[] = {
+    {"Big HUD 2", "", "", ""},
+    {"Big HUD 2 > On", "A", "A", "A"},
+    {"Big HUD 2 > Size", "A D", "A D", "A D"},
+    {"Big HUD 2 > Seed", "A D2", "A D2", "A D2"},
+    {"Reset game > Yes", "D2 A D", "D2 A D", "D2 A D"},
+};
+
+// A failed walk, or presses other than the line's: what the report's list says for it.
+void MapCheck(const char* tab, const std::string& path, int who, const char* want, const std::string& pad,
+              const std::string& mouse) {
+    static const char* const kWho[] = {"solo", "host", "guest"};
+    INFO(tab, " | ", path, " | ", kWho[who]);
+    CHECK(pad == want);
+    CHECK(mouse == "");
+}
+
+}  // namespace
+
+TEST_CASE("pause tab: P7 action map: every 0.14.0 action of appendix C found by its presses, host, guest and solo") {
+    for (const MapLine& line : kMapMultiplayer) {
+        const char* const per[3] = {line.solo, line.host, line.guest};
+        for (int who = 0; who < 3; ++who) {
+            if (per[who] == nullptr) continue;
+            const std::string path = line.set == MapSet::kTitleHost || line.set == MapSet::kTitleJoin
+                                         ? line.path
+                                         : MapPath(line, who);
+            Menu pad;
+            MapStart(pad, line, who);
+            const std::string pressed =
+                MapWalk(pad, path, Input::kUp, Input::kDown, Input::kDecide, MapFoundOpened(line));
+            Menu mouse;
+            MapStart(mouse, line, who);
+            MapCheck("Multiplayer", path, who, per[who], pressed, MapClick(mouse, path, MapFoundOpened(line)));
+        }
+    }
+    for (const MapLobbyLine& line : kMapLobby) {
+        const char* const per[3] = {line.solo, line.host, line.guest};
+        for (int who = 0; who < 3; ++who) {
+            if (per[who] == nullptr) continue;
+            CoopLobbyTab::Tab pad;
+            pad.Show();
+            pad.Set(MapLobby(who, line.asking));
+            const std::string pressed = MapWalk(pad, line.path, Input::kUp, Input::kDown, Input::kDecide);
+            CoopLobbyTab::Tab mouse;
+            mouse.Show();
+            mouse.Set(MapLobby(who, line.asking));
+            MapCheck("Lobby", line.path, who, per[who], pressed, MapClick(mouse, line.path));
+        }
+    }
+    {   // the chat is read back on its page: the line said shows above Say something
+        CoopLobbyTab::Tab t;
+        t.Show();
+        t.Set(MapLobby(2, false));
+        MapWalk(t, "Chat > Say something", Input::kUp, Input::kDown, Input::kDecide);
+        const View v = t.view();
+        CHECK(MapRow(v, "Saria") >= 0);
+        CHECK(MapRow(v, "over here") >= 0);
+        CHECK(MapRow(v, "over here") < MapRow(v, "Say something"));
+    }
+    namespace fs = std::filesystem;
+    const fs::path root = ModTestDir("coop-action-map-test");
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    MapPut(root / "coop-mods.applied", "coop-mods-applied 1 1\non 1 a-tunic\non 1 b-hud\n");
+    MapPut(root / "b-hud" / "romfs" / "UI" / "a.zs", "x");
+    MapPut(root / "b-hud" / "mod.json", R"({"id": "hud", "name": "Big HUD", "version": "2", "author": "someone",
+        "description": "Bigger hearts.", "settings": [
+          {"key": "size", "name": "Size", "type": "number", "min": 1, "max": 3, "default": 2},
+          {"key": "seed", "name": "Seed", "type": "text", "shared": true}]})");
+    MapPut(root / "a-tunic" / "romfs" / "UI" / "a.zs", "y");
+    {
+        CoopMods::Loader loader(root, CoopMods::Loader::Hooks{nullptr, 1, nullptr, nullptr});
+        loader.Start();
+        for (const MapLineMods& line : kMapMods) {
+            const char* const per[3] = {line.solo, line.host, line.guest};
+            for (int who = 0; who < 3; ++who) {
+                if (per[who] == nullptr) continue;
+                // (a guest: the host's shared value is locked; solo and host: none)
+                std::vector<CoopMods::SharedValue> host;
+                if (who == 2) host.push_back({"hud", "seed", "HOST"});
+                loader.SetHostValues(std::move(host));
+                CoopModsTab::Tab pad({&loader, nullptr, nullptr});
+                pad.OnReset([] {});
+                pad.Show();
+                const std::string pressed =
+                    MapWalk(pad, line.path, CoopModsTab::Input::kUp, CoopModsTab::Input::kDown, CoopModsTab::Input::kDecide);
+                CoopModsTab::Tab mouse({&loader, nullptr, nullptr});
+                mouse.OnReset([] {});
+                mouse.Show();
+                MapCheck("Mods", line.path, who, per[who], pressed, MapClick(mouse, line.path));
+                if (who == 2 && std::string(line.path) == "Big HUD 2 > Seed") {
+                    const View v = pad.view();
+                    REQUIRE(v.selected >= 0);   // (a broken walk must fail here, never index -1)
+                    CHECK(v.rows[static_cast<std::size_t>(v.selected)].fixed);
+                    CHECK(v.help == "The host sets this");
+                }
+            }
+        }
+        loader.SetHostValues(std::vector<CoopMods::SharedValue>{});
+    }
+    fs::remove_all(root, ec);
+    {   // no mods: the page says where they go, and Reset game is still there
+        fs::create_directories(root, ec);
+        CoopMods::Loader loader(root, CoopMods::Loader::Hooks{nullptr, 1, nullptr, nullptr});
+        loader.Start();
+        CoopModsTab::Tab tab({&loader, nullptr, nullptr});
+        tab.OnReset([] {});
+        tab.Show();
+        const View v = tab.view();
+        REQUIRE_FALSE(v.rows.empty());
+        CHECK(v.rows[0].kind == RowKind::kNote);
+        CHECK(MapWalk(tab, "Reset game > Yes", CoopModsTab::Input::kUp, CoopModsTab::Input::kDown,
+                      CoopModsTab::Input::kDecide) == "A D");
+    }
+    fs::remove_all(root, ec);
+}
+
+TEST_CASE("pause menu: a guest that joined by the launcher sees the host's rules and Heroes vs Villains, read only") {
+    // (lane 2 2026-12-11: B joined from the game's start; RIGHT on Villains saved hv_villains = 2 in its options)
+    Menu m;
+    CoopTitleMenu::Options o;
+    o.hv.on = true;
+    o.hv.villains = 1;
+    m.Show(o);
+    Session s = Joined();
+    s.by_launcher = true;
+    s.rules = true;
+    s.hv.on = true;
+    s.hv.villains = 1;
+    m.SetSession(s);
+    m.Open(Page::kGameModes);
+    REQUIRE(RowNamed(m.view(), "Villains") != nullptr);
+    CHECK(RowNamed(m.view(), "Villains")->fixed);
+    CHECK(RowNamed(m.view(), "Heroes vs Villains")->fixed);
+    SelectRow(m, "Villains");
+    m.Press(Input::kRight);
+    CHECK_FALSE(m.TakeRequest().has_value());
+    CHECK(m.options().hv.villains == 1);
+    SelectRow(m, "Heroes vs Villains");
+    m.Press(Input::kDecide);
+    CHECK_FALSE(m.TakeRequest().has_value());
+    CHECK(m.options().hv.on);
+    // Your side stays the guest's own
+    REQUIRE(RowNamed(m.view(), "Your side") != nullptr);
+    CHECK_FALSE(RowNamed(m.view(), "Your side")->fixed);
+    SelectRow(m, "Your side");
+    m.Press(Input::kRight);
+    const auto r = m.TakeRequest();
+    REQUIRE(r.has_value());
+    CHECK(r->text == "/side switch");
+    // The Game rules page's host rules too: PvP is the host's, to read
+    m.Open(Page::kRules);
+    REQUIRE(RowNamed(m.view(), "PvP") != nullptr);
+    SelectRow(m, "PvP");
+    m.Press(Input::kDecide);
+    CHECK_FALSE(m.TakeRequest().has_value());
 }

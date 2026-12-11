@@ -87,6 +87,12 @@ class Read(unittest.TestCase):
         self.assertEqual(C.read([H + "coop: spawn: CoopShotFx_Seed: create timed out",
                                  H + "coop: spawn: CoopShotFx_Seed: copy 2 is actor 0x105"])["pending"], [])
 
+    def test_spawn_still_loading(self):
+        # design-copy-giveup-retry-0141: a request still loading is pending until its copy is made.
+        loading = H + "coop: spawn: CoopForm_Stalchild: copy 9 still loading after 3 s of play (request state 2)"
+        self.assertEqual(len(C.read([loading])["pending"]), 1)
+        self.assertEqual(C.read([loading, H + "coop: spawn: CoopForm_Stalchild: copy 9 is actor 0x105"])["pending"], [])
+
 
 class SmokeOnFakes(unittest.TestCase):
     """test_coop_creates (and the whole smoke for the clean case) on the fake games."""

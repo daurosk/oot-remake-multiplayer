@@ -9,6 +9,8 @@
 #
 #   bash start-squadala.sh                     all of the above
 #   bash start-squadala.sh --game FILE.nup     the game file, no question (also --exefs, --rebuild, --jobs N)
+#   bash start-squadala.sh --choose-game       another game file: the .nup files found on this PC in a numbered list,
+#                                              or one dragged in; kept for the next starts (Longshot 4 kits)
 #   bash start-squadala.sh --dlss              NVIDIA DLSS: asks for NVIDIA's license once, builds the game with it
 #                                              (--no-dlss: without it again)
 #   bash start-squadala.sh --fsr4              AMD FSR 4 and its native AA: builds the game with it (--no-fsr4: without
@@ -39,7 +41,7 @@ for a in "$@"; do
     if ((skip_next)); then skip_next=0; continue; fi
     case $a in
         --game | --exefs | --problem-reports) skip_next=1 ;;
-        --rebuild | --pack | --logs | --check-only | --no-update) ;;
+        --rebuild | --pack | --logs | --check-only | --no-update | --choose-game) ;;
         *) restart_args+=("$a") ;;
     esac
 done
@@ -50,6 +52,7 @@ while (($#)); do
         --pack) pack_only=1 ;;
         --game | --exefs | --jobs) build_args+=("$1" "${2-}"); shift ;;
         --rebuild | --check-only | --dlss | --no-dlss | --fsr4 | --no-fsr4) build_args+=("$1") ;;
+        --choose-game) build_args+=("$1") ;;   # (Longshot 4: longshot-install.sh; the 0.13 build: build.sh says so)
         --local)   # (start-squadala-local-coop.sh sets OOT_COOP_LOCAL_PLAYERS itself; exported, so an update's restart keeps it)
             case ${2-} in 2 | 3 | 4) export OOT_COOP_LOCAL_PLAYERS=$2 ;; *) fail 'Use: --local 2, 3 or 4' ;; esac
             shift ;;
@@ -59,7 +62,7 @@ while (($#)); do
             [[ -n $pr_py ]] || fail 'Problem reports need Python 3 (python3), which this PC does not have.'
             case ${2-} in send | nosend | on | off | note-on | note-off) ;; *) fail 'Use: --problem-reports send, nosend, on, off, note-on or note-off' ;; esac
             exec "$pr_py" -I -B "$KIT/scripts/problem_report.py" --kit "$KIT" "$2" ;;
-        -h | --help) sed -n '2,22p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h | --help) awk 'NR > 1 { if (!/^#/) exit; sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}"; exit 0 ;;   # (the whole header)
         *) fail "Unknown option: $1 (bash start-squadala.sh --help lists them)" ;;
     esac
     shift
@@ -199,6 +202,26 @@ kit_menu_entry() {
         } >"$entry"
         say "A menu entry 'Squadala' was added (Steam Deck: add it to Steam with 'Add a Non-Steam Game')."
     fi
+    # The local co-op entry (design-linux-local-coop phase 3): its setup questions as dialogs, then a game per player.
+    entry=$apps/oot-coop-local.desktop
+    if [[ -f $KIT_TOP/start-squadala-local-coop.sh && -d $(dirname "$apps") && -z ${OOT_COOP_NO_SHORTCUT-} ]] &&
+        ! grep -qF -- "$KIT_TOP/start-squadala-local-coop.sh" "$entry" 2>/dev/null; then
+        mkdir -p "$apps"
+        q=${KIT_TOP//\\/\\\\}; q=${q//\"/\\\"}; q=${q//\`/\\\`}; q=${q//\$/\\\$}
+        {
+            echo '[Desktop Entry]'
+            echo 'Type=Application'
+            echo 'Name=Squadala Local Co-op'
+            echo 'Comment=Ocarina of Time co-op on one PC: a game window and a controller per player'
+            echo "Exec=sh \"$q/start-squadala-local-coop.sh\""
+            echo "Path=$KIT_TOP"
+            [[ -f $1 ]] && echo "Icon=$1"
+            echo "StartupWMClass=squadala"
+            echo 'Terminal=false'
+            echo 'Categories=Game;'
+        } >"$entry"
+        say "A menu entry 'Squadala Local Co-op' was added (Steam Deck: in Desktop Mode; start Steam first so the controllers work)."
+    fi
 }
 
 # (as Longshot's own builder/linux/longshot-launch: nothing of a launcher's environment goes in; its
@@ -285,6 +308,7 @@ if ((v4)); then
         case ${build_args[i]} in
             --game) install_args+=(--game "${build_args[i + 1]}"); i=$((i + 1)) ;;
             --rebuild) install_args+=(--repair) ;;
+            --choose-game) install_args+=(--choose-game) ;;
             --exefs | --jobs) i=$((i + 1)) ;;
             --check-only) exit 0 ;;
             *) warn "${build_args[i]} does nothing on Longshot 4." ;;

@@ -100,8 +100,11 @@ enum {
     HOS_COOP_PROBLEM_SYMMETRIC_NAT = 15,     /* a hint: friends may not get through this router (still hosting) */
     HOS_COOP_PROBLEM_RELAY_JOIN = 16,        /* the relay did not let this game in: no such code or room, too many
                                                 tries, a full host, or no answer */
-    HOS_COOP_PROBLEM_NO_WAY = 17             /* joining, still WAIT_HOST: no way through the routers was found after
+    HOS_COOP_PROBLEM_NO_WAY = 17,            /* joining, still WAIT_HOST: no way through the routers was found after
                                                 the helper's wait (both strict, or CGNAT): a VPN network is the way */
+    HOS_COOP_PROBLEM_UPNP_PORT_TAKEN = 18    /* the router did not open the port: it already forwards it to another
+                                                device, or to an old address of this PC (UPnP error 718; still
+                                                hosting) */
 };
 
 typedef struct HosCoopStatus {

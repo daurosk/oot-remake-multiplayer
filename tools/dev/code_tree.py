@@ -31,6 +31,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -289,6 +290,18 @@ def step_selected(step, changed):
     return any(a in step["run"] for a in areas)
 
 
+def kill_tree(p):
+    """The process and everything it started (taskkill /T on Windows), then reaped."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        p.kill()
+    try:
+        p.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        pass
+
+
 def run_step(step, repo, python, timeout):
     t0 = time.time()
     env = dict(os.environ)
@@ -300,11 +313,18 @@ def run_step(step, repo, python, timeout):
         argv = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", cmd]
     else:
         argv = ["bash", "-ec", cmd]
-    try:
-        p = subprocess.run(argv, cwd=repo, env=env, capture_output=True, text=True, errors="replace", timeout=timeout)
-        rc, out = p.returncode, p.stdout + p.stderr
-    except subprocess.TimeoutExpired as e:
-        rc, out = 124, "timeout after %d s\n%s" % (timeout, e.stdout or "")
+    # Output to a file, not a pipe: a process the step leaves behind (a fake game, a server) keeps a pipe open, and
+    # subprocess.run waits for that pipe forever, after a timeout too on Windows (it reads it again after killing the
+    # shell alone). A timeout kills the step's whole process tree. (rc-kit-0141-2: the release gate's kit step hung)
+    with tempfile.TemporaryFile() as f:
+        p = subprocess.Popen(argv, cwd=repo, env=env, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT)
+        try:
+            rc, note = p.wait(timeout=timeout), ""
+        except subprocess.TimeoutExpired:
+            kill_tree(p)
+            rc, note = 124, "timeout after %d s\n" % timeout
+        f.seek(0)
+        out = note + f.read().decode("utf-8", errors="replace")
     return {"name": step["name"], "cmd": cmd, "exit": rc, "seconds": round(time.time() - t0, 1), "tail": out[-3000:] if rc else ""}
 
 

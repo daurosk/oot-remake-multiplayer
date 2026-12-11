@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include "boss_parts.hpp"
@@ -159,4 +160,59 @@ TEST_CASE("pick_part_owner: an unfit or missing owner's part: the fewest held, t
 TEST_CASE("pick_part_owner: even out (2+ held while a fit player holds none) goes to the nearest of the fewest") {
   CHECK(pick_part_owner(view(1, {pl(1, 2), pl(2, 0, 20.0), pl(3, 0, 5.0)})) == Pick{3, Why::even_out});
   CHECK(pick_part_owner(view(1, {pl(1, 2), pl(2, 1)})) == Pick{1, Why::keep});
+}
+
+// design-boss-part-targets 6a: a joined attack (object_state::parts_join on the root's samples, Bongo Bongo's clap).
+namespace {
+PartView joined(std::optional<PlayerKey> owner, std::vector<PartPlayer> players, PartState part = {}) {
+  PartView v = view(owner, std::move(players), part, turn_rule("Enemy_DungeonBoss_BongoBongo", 4 * kS));
+  v.join = true;
+  return v;
+}
+}  // namespace
+
+TEST_CASE("pick_part_owner 6a: a join sends every own part to the root's owner, with 2, 3 and 4 players") {
+  // 2 players: the hand on player 2 goes to the body's owner (1); the one on player 1 is kept (no even out).
+  CHECK(pick_part_owner(joined(2, {pl(1, 1), pl(2, 1)})) == Pick{1, Why::joined});
+  CHECK(pick_part_owner(joined(1, {pl(1, 2), pl(2, 0)})) == Pick{1, Why::keep});
+  // 3 and 4 players: the same, whoever holds it.
+  CHECK(pick_part_owner(joined(3, {pl(1, 1), pl(2, 0), pl(3, 1)})) == Pick{1, Why::joined});
+  CHECK(pick_part_owner(joined(4, {pl(1, 0), pl(2, 1), pl(3, 0), pl(4, 1)})) == Pick{1, Why::joined});
+  // The body's owner is a guest (player 3): the hands go there.
+  PartView guest = joined(1, {pl(1, 1), pl(2, 1), pl(3, 0)});
+  guest.root_owner = 3;
+  CHECK(pick_part_owner(guest) == Pick{3, Why::joined});
+  CHECK(std::string(why_text(Why::joined)) == "joined attack");
+}
+
+TEST_CASE("pick_part_owner 6a: while joined or held, no rotation and no even out, without the bit today's rules") {
+  // At its attack end, with a free player in reach: joined, so kept on the body's owner.
+  CHECK(pick_part_owner(joined(1, {pl(1, 2), pl(2, 0), pl(3, 0)}, edge())) == Pick{1, Why::keep});
+  // Bit gone, a part still mid-attack (hold): kept, even with 2 held and a player holding none.
+  PartView held = view(1, {pl(1, 2), pl(2, 0)}, edge(), turn_rule("Enemy_DungeonBoss_BongoBongo", 4 * kS));
+  held.hold = true;
+  CHECK(pick_part_owner(held) == Pick{1, Why::keep});
+  // Hold over: S1 spreads them again (even out, then rotation as before).
+  held.hold = false;
+  CHECK(pick_part_owner(held) == Pick{2, Why::even_out});
+  CHECK(pick_part_owner(view(1, {pl(1, 1), pl(2, 1), pl(3, 0)}, edge())) == Pick{3, Why::rotation});
+}
+
+TEST_CASE("pick_part_owner 6a: a dead hand never joins, an unfit, busy or absent root owner: today's rules") {
+  PartState dead = edge();
+  dead.dying = true;
+  CHECK(pick_part_owner(joined(2, {pl(1, 1), pl(2, 1)}, dead)) == Pick{2, Why::keep});
+  // The body's owner downed (unfit): no join; the part's own fit owner keeps it, an unfit one's part is picked anew.
+  auto down = pl(1, 1);
+  down.fit = false;
+  CHECK(pick_part_owner(joined(2, {down, pl(2, 1)})) == Pick{2, Why::keep});
+  auto busy = pl(1, 1);
+  busy.busy = true;
+  CHECK(pick_part_owner(joined(2, {busy, pl(2, 1)})) == Pick{2, Why::keep});
+  PartView gone = joined(2, {pl(2, 1), pl(3, 0)});  // the body's owner (1) has left: not among the players
+  CHECK(pick_part_owner(gone) == Pick{2, Why::keep});
+  // A late joiner mid-clap gets nothing yet: the parts stay joined on the body's owner.
+  CHECK(pick_part_owner(joined(1, {pl(1, 2), pl(2, 0), pl(3, 0)})) == Pick{1, Why::keep});
+  // Solo (one player): the root's owner keeps both, as today.
+  CHECK(pick_part_owner(joined(1, {pl(1, 2)})) == Pick{1, Why::keep});
 }

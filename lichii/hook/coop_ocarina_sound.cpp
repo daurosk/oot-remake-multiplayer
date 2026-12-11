@@ -29,57 +29,8 @@ std::string AssetName(std::uint8_t note) {
     return *name != '\0' ? std::string("Ocarina_") + name : std::string();
 }
 
-std::uint8_t NoteOf(std::uint64_t button) {
-    switch (button) {
-    // What the game itself plays for each key (run epona-seen-keys-fec750ad, 2026-11-26: its own emits per key,
-    // coord-multiplayer/offline/epona-seen/hs-ocarina-keys/keys.txt; tools/autotest/ocarina_notes.py holds the same table).
-    // The N64 layout: A = D, C-down = F, C-left = B, C-up = high D, C-right = A. Until 0.11.13 Y, X and A were
-    // inferred from the prompt's order and wrong (A, B, high D).
-    case kButtonL: return 4;   // D
-    case kButtonR: return 7;   // F
-    case kButtonY: return 13;  // B
-    case kButtonX: return 16;  // HighD
-    case kButtonA: return 11;  // A
-    default: return 0;
-    }
-}
-
 bool Playing(std::string_view command) {
     return command.starts_with("DemoOcarina") && command.find("MelodyGet") == std::string_view::npos;
-}
-
-std::optional<std::uint8_t> NoteSender::Update(bool playing, std::uint64_t buttons) {
-    const std::uint64_t held = playing ? (buttons & kNoteButtons) : 0;
-    const std::uint64_t pressed = held & ~held_;
-    held_ = held;
-    if (pressed != 0) {
-        // The newest press wins; of two in the same frame, the higher note.
-        std::uint64_t pick = 0;
-        std::uint8_t note = 0;
-        for (std::uint64_t bit = 1; bit != 0 && bit <= kNoteButtons; bit <<= 1) {
-            if ((pressed & bit) != 0 && NoteOf(bit) > note) {
-                note = NoteOf(bit);
-                pick = bit;
-            }
-        }
-        button_ = pick;
-        sounding_ = note;
-        return note;
-    }
-    if (sounding_ != 0 && (held & button_) == 0) {
-        // Let go. Another note button still held sounds again (as the game
-        // goes back to it; the highest if several); none: silence.
-        button_ = 0;
-        sounding_ = 0;
-        for (std::uint64_t bit = 1; bit <= kNoteButtons; bit <<= 1) {
-            if ((held & bit) != 0 && NoteOf(bit) > sounding_) {
-                button_ = bit;
-                sounding_ = NoteOf(bit);
-            }
-        }
-        return sounding_;
-    }
-    return std::nullopt;
 }
 
 namespace {
@@ -219,6 +170,63 @@ void SongTracker::Clear() {
     known_.clear();
 }
 
+bool NoteSender::Catch(std::uint8_t note, std::uint64_t user, bool playing, std::uint64_t now_ms) {
+    if (!playing || !IsNote(note)) {
+        return false;
+    }
+    // The newest wins: the one sounding is let go by the watcher's game when this one starts there.
+    sounding_ = note;
+    user_ = user;
+    caught_ms_ = now_ms;
+    event_ = 0;
+    unseen_ = false;
+    return true;
+}
+
+bool NoteSender::Watch(std::uint64_t user, const Events& events, std::uint64_t now_ms) {
+    auto& known = known_[user];
+    bool ended = false;
+    if (sounding_ != 0 && user == user_) {
+        const std::string name = AssetName(sounding_);
+        if (event_ == 0) {
+            // Ours is the first entry of its name new since the last read (a replay of the same note already
+            // sounding there is known, so never bound).
+            for (const auto& [event, n] : events) {
+                if (n == name && !known.contains(event)) {
+                    event_ = event;
+                    break;
+                }
+            }
+            if (event_ == 0 && now_ms >= caught_ms_ && now_ms - caught_ms_ >= kNoteBindMs) {
+                ended = true;  // never seen in the list: ended (or never played)
+                unseen_ = true;
+            }
+        } else {
+            ended = std::none_of(events.begin(), events.end(), [&](const auto& e) { return e.first == event_; });
+        }
+        if (ended) {
+            sounding_ = 0;
+            event_ = 0;
+        }
+    }
+    known.clear();
+    for (const auto& e : events) known.insert(e.first);
+    return ended;
+}
+
+bool NoteSender::Stop() {
+    const bool was = sounding_ != 0;
+    sounding_ = 0;
+    event_ = 0;
+    return was;
+}
+
+void NoteSender::Clear() {
+    Stop();
+    unseen_ = false;
+    known_.clear();
+}
+
 namespace {
 
 std::atomic<bool> g_open{false};
@@ -228,6 +236,9 @@ struct Sender {
     std::mutex m;
     SessionRule rule;
     SongTracker tracker;
+    NoteSender notes;                  // phase 2: the note our game started
+    std::vector<std::uint8_t> notes_out;
+    bool unseen_said = false;          // the "never seen in the list" line, once per session
     std::string command;               // our command this frame (for the lines)
     std::set<std::string, std::less<>> said;  // names logged this session
     std::vector<Send> sends;
@@ -264,7 +275,12 @@ void Caught(const std::string& name, std::uint64_t user, bool replay, std::uint6
     } else if (id == 0) {
         what = "not on the list";
     } else if (IsNote(id)) {
-        what = "note, still sent by the pad path";
+        if (s.notes.Catch(id, user, Playing(s.command), now_ms)) {
+            s.notes_out.push_back(id);
+            what = "note, sent";
+        } else {
+            what = "note, not sent (our command is not playing the Ocarina)";
+        }
     } else if (s.tracker.Catch(id, user, now_ms)) {
         s.sends.push_back(Send{id, coop::protocol::ocarina_sound::start});
         what = "sent id " + std::to_string(id);
@@ -299,6 +315,17 @@ void Watch(std::uint64_t user, const Events& events, std::uint64_t now_ms) {
     for (const std::uint8_t id : s.tracker.Watch(user, events, now_ms)) {
         s.sends.push_back(Send{id, coop::protocol::ocarina_sound::stop});
     }
+    const std::uint8_t note = s.notes.sounding();
+    if (s.notes.Watch(user, events, now_ms)) {
+        s.notes_out.push_back(0);
+        if (s.notes.unseen() && !s.unseen_said) {
+            // The risk named in the design: a note whose sound never shows in the list is cut after kNoteBindMs.
+            s.unseen_said = true;
+            s.lines.push_back("ocarina heard: note '" + AssetName(note) + "' never seen in user " + Hex(user) +
+                              "'s running list: note 0 sent after " + std::to_string(kNoteBindMs) +
+                              " ms (said once a session)");
+        }
+    }
 }
 
 FrameOut Step(const std::optional<std::string>& command, const std::string& scene, bool blocked,
@@ -308,8 +335,14 @@ FrameOut Step(const std::optional<std::string>& command, const std::string& scen
     const bool was = s.rule.open();
     const auto step = s.rule.Update(command, scene, blocked, now_ms);
     s.command = command.value_or(std::string());
+    // The note ends with playing (put away, the song's cutscene) and with the session.
+    if ((step.closed_now || !Playing(s.command)) && s.notes.Stop()) {
+        s.notes_out.push_back(0);
+    }
     if (step.closed_now) {
         s.tracker.Clear();
+        s.notes.Clear();
+        s.unseen_said = false;
         s.sends.push_back(Send{0, coop::protocol::ocarina_sound::stop_all});
         s.lines.push_back("ocarina heard: session closed (" + std::to_string(s.said.size()) + " names seen)");
         s.said.clear();
@@ -318,7 +351,7 @@ FrameOut Step(const std::optional<std::string>& command, const std::string& scen
         s.lines.push_back("ocarina heard: session open (cmd '" + s.command + "')");
     }
     g_open.store(step.open, std::memory_order_relaxed);
-    return FrameOut{std::exchange(s.sends, {}), std::exchange(s.lines, {})};
+    return FrameOut{std::exchange(s.sends, {}), std::exchange(s.notes_out, {}), std::exchange(s.lines, {})};
 }
 
 void ResetSender() {
@@ -326,6 +359,9 @@ void ResetSender() {
     std::lock_guard lock(s.m);
     s.rule = SessionRule{};
     s.tracker = SongTracker{};
+    s.notes = NoteSender{};
+    s.notes_out.clear();
+    s.unseen_said = false;
     s.command.clear();
     s.said.clear();
     s.sends.clear();
@@ -356,8 +392,6 @@ void ResetSender() {
 namespace CoopOcarinaSound {
 
 namespace {
-
-NoteSender g_sender;  // the present thread only
 
 std::uint64_t Buttons(Core::System& system) {
 #ifdef COOP_HOOKSHOT
@@ -402,16 +436,16 @@ void Frame(Core::System& system, const std::optional<std::string>& command,
             }
         });
     }
-    const bool playing = command && Playing(*command);
-    const auto note = g_sender.Update(playing, playing ? Buttons(system) : 0);
-    if (!note || session == nullptr) {
+    (void)system;  // phase 2: no pad bit is read for the notes
+    if (session == nullptr) {
         return;
     }
-    session->with_client([&](coop::net::Client& c) {
-        c.send(coop::protocol::OcarinaNote{coop::protocol::kPlayerSelf, *note});
-    });
-    LOG_INFO(Core, "coop: ocarina note {} ({}) sent", *note,
-             *note != 0 ? AssetName(*note) : std::string("let go"));
+    for (const std::uint8_t note : out.notes) {
+        session->with_client([&](coop::net::Client& c) {
+            c.send(coop::protocol::OcarinaNote{coop::protocol::kPlayerSelf, note});
+        });
+        LOG_INFO(Core, "coop: ocarina note {} ({}) sent", note, note != 0 ? AssetName(note) : std::string("ended"));
+    }
 }
 
 } // namespace CoopOcarinaSound

@@ -268,7 +268,7 @@ void Frame(CoopHook::EmulatorMemory& memory, bool in_game, bool may_give, bool t
                  g.saved.hearts);
         if (g.saved.unlocked != was.unlocked && g.lines.size() < 16) {
             g.lines.push_back("New Game+ " + std::to_string(g.saved.unlocked) + " unlocked, with " +
-                              Hearts(g.saved.hearts) + ": Multiplayer, Settings, New Game+, then start a new file");
+                              Hearts(g.saved.hearts) + ": Multiplayer, Settings, Game, New Game+, then start a new file");
         }
     }
     if (in_game) {

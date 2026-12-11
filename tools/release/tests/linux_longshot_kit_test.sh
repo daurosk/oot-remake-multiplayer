@@ -136,7 +136,7 @@ mkdir -p "$kit/scripts" "$kit/data/longshot/patches" "$kit/data/server" "$kit/da
 # (the old flat layout with the new scripts: the Linux bridge, make_kit_linux.sh --layout old; the clean layout: linux_update_layout_test.sh)
 cp "$src/start-squadala.sh" "$src/Tools/README.txt" "$src/Tools/revert.sh" "$src/Tools/uninstall-character-select.sh" "$src/Tools/reinstall-character-select.sh" "$kit/"
 check "the kit has one start file (no start-oot-coop.sh from v0.11.4 on)" [ ! -e "$src/start-oot-coop.sh" ]
-cp "$src"/scripts/*.sh "$src/scripts/problem_report.py" "$release/kit/scripts/apply_patch.py" "$kit/scripts/"
+cp "$src"/scripts/*.sh "$src/scripts/problem_report.py" "$src/scripts/local_place.py" "$release/kit/scripts/apply_patch.py" "$kit/scripts/"
 cp "$release/kit/coop.ini.template" "$kit/scripts/"
 cp "$release/kit/scripts/game-core-files.txt" "$kit/scripts/"   # (the one core list, as make_kit_linux.sh)
 cp "$release/kit/coop-options.ini" "$kit/data/coop-options.ini"
@@ -1176,8 +1176,8 @@ EOF
         '! grep -q "starting already" "$1"' _ "$tmp/start-restart.txt"
     check 'restart: the one-time arguments dropped (--no-update: a restart looks for updates), the others kept (--jobs 2)' bash -c \
         'grep -q "starts again (--jobs 2)\.$" "$1"' _ "$tmp/start-restart.txt"
-    check 'restart: --game, --exefs, --problem-reports (with their values), --rebuild, --pack, --logs, --check-only are one-time' bash -c \
-        'grep -qF -- "--game | --exefs | --problem-reports) skip_next=1 ;;" "$1" && grep -qF -- "--rebuild | --pack | --logs | --check-only | --no-update) ;;" "$1"' _ "$src/scripts/start.sh"
+    check 'restart: --game, --exefs, --problem-reports (with their values), --rebuild, --pack, --logs, --check-only, --choose-game are one-time' bash -c \
+        'grep -qF -- "--game | --exefs | --problem-reports) skip_next=1 ;;" "$1" && grep -qF -- "--rebuild | --pack | --logs | --check-only | --no-update | --choose-game) ;;" "$1"' _ "$src/scripts/start.sh"
     rm -f "$D/logs/problem-send.json"
     [ -f "$tmp/problem-send-before-restart.json" ] && mv -f "$tmp/problem-send-before-restart.json" "$D/logs/problem-send.json"
     mv -f "$tmp/problem_report-before-restart.py" "$kit/scripts/problem_report.py"

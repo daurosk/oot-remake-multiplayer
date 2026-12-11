@@ -77,12 +77,15 @@ std::string Trim(std::string s) {
     return s.substr(first, last - first + 1);
 }
 
+} // namespace
+
 int ProblemOf(coop::server::HostProblem p) {
     using coop::server::HostProblem;
     switch (p) {
     case HostProblem::kNoPassword: return HOS_COOP_PROBLEM_NO_PASSWORD;
     case HostProblem::kPortTaken: return HOS_COOP_PROBLEM_PORT_TAKEN;
     case HostProblem::kUpnp: return HOS_COOP_PROBLEM_UPNP_REFUSED;
+    case HostProblem::kUpnpPortTaken: return HOS_COOP_PROBLEM_UPNP_PORT_TAKEN;
     case HostProblem::kRelay: return HOS_COOP_PROBLEM_RELAY_FAILED;
     case HostProblem::kNoInvite: return HOS_COOP_PROBLEM_NO_INVITE_CODE;
     case HostProblem::kSymmetric: return HOS_COOP_PROBLEM_SYMMETRIC_NAT;
@@ -90,6 +93,8 @@ int ProblemOf(coop::server::HostProblem p) {
     }
     return HOS_COOP_PROBLEM_NONE;
 }
+
+namespace {
 
 // Host thread rounds, ms: short, so Leave and pasted codes are quick.
 constexpr std::uint32_t kRoundMs = 5;

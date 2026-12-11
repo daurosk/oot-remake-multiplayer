@@ -1,24 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The pause menu's Multiplayer and Longshot Settings pages (issue 264, piece 4;
-// docs/hookshot.md "The pause menu's Multiplayer page"): two pages opened from
-// two buttons the pack adds to the game's own System page, so the tab strip
-// stays the game's four tabs. The pack adds the layouts, stored hidden
-// (tools/puppet_pack/pause_menu.py): the buttons Pa_Button_05 (Longshot
-// Settings) and Pa_Button_06 (Multiplayer) of PaSystemMenu_00, and the pages
-// Pa_Coop_00 and Pa_Settings_00 (copies of the System page) where a shown page
-// sits. Patch 0030 hands the module every menu screen's update
-// (hos_coop_game_screen) and asks it which page the mouse's tab strip counts
-// (hos_coop_game_pause_page).
-//
-// The game keeps System as its page while ours shows (agreed on #264): A on one
-// of the two buttons, with the menu open and still and nothing over it, shows
-// that page in System's place at once. B on the page's rows gives System back
-// (the cursor on the button again); L or R gives System back and is the game's
-// (on to its next page). While a page shows, the pad is ours but + and - and up
-// and down (the game closes the menu, goes to the Minus menu, or moves its
-// cursor over our rows), so nothing else reaches the System page under it. The
-// menu closing or leaving System, a window over it, or Game Over gives System
-// back at once. Works with co-op idle (solo).
+// The pause menu's pages of ours (issue 264, piece 4): System's Longshot Settings button (the pack's Pa_Button_05 of
+// PaSystemMenu_00, tools/puppet_pack/pause_menu.py), whose A opens Longshot's own menu (player report 261), and the -
+// menu's tabs of ours (Multiplayer, Lobby, Mods) with their page. Patch 0030 hands the module every menu screen's update
+// (hos_coop_game_screen) and asks it which page the mouse's tab strip counts (hos_coop_game_pause_page). The old pages
+// shown in System's place (Pa_Coop_00, Pa_Settings_00) are gone (native-tabs P5b, P5c). Works with co-op idle (solo).
 //
 // Logic only here (no game reads or calls, no log): Page and Probe, driven by
 // tests/hookshot/pause_tab_test.cpp. coop_pause_tab_module.cpp reads the game,
@@ -143,11 +128,8 @@ inline constexpr std::uint64_t kPadA = 1ull << 0, kPadB = 1ull << 1, kPadL = 1ul
 // right), taken from the game while the field is typed into.
 inline constexpr std::uint64_t kPadX = 1ull << 2, kPadY = 1ull << 3, kPadLeft = 1ull << 12, kPadRight = 1ull << 14,
                                kPadStickLeft = 1ull << 16, kPadStickRight = 1ull << 18;
-// What the game still gets while our page shows: closing the menu, the Minus menu, and up and down, which move the
-// System page's focus under ours: the game's own cursor frame (drawn where the focused button is, and our rows sit
-// where System's buttons do) moves over our rows, with its sound (seen in a run, 2026-11-18). A is ours: the row is the
-// System page's focused button, and B leaves the page. Left and right are not passed (past the page's edge they would
-// step the menu).
+// What the game still gets of a press the module takes on the - page: closing the menu, the Minus menu, and up and
+// down. Left and right are not passed (past the page's edge they would step the menu).
 inline constexpr std::uint64_t kPadPassed = kPadB | kPadPlus | kPadMinus | kPadUp | kPadDown | kPadStickUp | kPadStickDown;
 
 enum class Kind { kOther, kPages, kStrip, kBlocker };
@@ -205,23 +187,12 @@ class Page {
 public:
     // What to do to the game at this screen's update (on its thread, with its ctx).
     struct Do {
-        bool set_page = false;   // the pages: our page shown (and System hidden) or not (at the strip's update too:
-                                 // the module then sets it through the pages screen it knows)
-        bool page_shown = false;
-        // Which page goes and which comes: 0 System's, 1 the Multiplayer page, 2 the Longshot Settings page. Both of
-        // ours open from a button of System's own (Pa_Button_06, Pa_Button_05: the pack's), in System's place, so the
-        // game's tabs stay its four and System's is lit for them.
-        int page_from = 0, page_to = 0;
-        // How the page comes or goes: +1 the page to the right slides in as the one before slides out to the left; -1
-        // the other way; 0 at once (now always: our pages open from System's buttons and leave in place).
-        int slide = 0;
-        bool set_texts = false;  // the pages: our rows' texts (once per screen object)
         // The - menu's tabs of ours (kMinusTabNames, after Map): shown while the - menu's strip is open, which one
         // lit (-1 none: the game's Map, or its other pages), filled once per opening; slide +1 / -1 as R / L moved.
         bool set_minus = false;
         bool minus_shown = false, fill_minus = false;
         int minus_lit = -1, minus_slide = 0;
-        bool any() const { return set_page || set_texts || set_minus; }
+        bool any() const { return set_minus; }
     };
     Do OnScreen(const Facts& f, std::uint64_t now_ms);
     // Player 1's pad before the game gets it: the buttons the game gets.
@@ -231,58 +202,30 @@ public:
     // screen object, a new layout, or the screen opening again (its state 1 after another); the same while it stays.
     // What was looked up or set in the game for an earlier number is stale (a menu reopened at the same address).
     std::uint64_t Track(const Facts& f);
-    // Whether the page can be used at all (the module: both screens' panes found as parts, and the game's calls there).
-    // Not usable: the page never shows (A stays System's) and MousePage says -2.
-    void SetUsable(bool usable);
+    // Whether System's button of ours can be used at all (the module: System's page found as a part, its button, and the
+    // game's calls there). Not usable: A stays System's and MousePage says -2.
+    void SetUsable(bool usable) { usable_ = usable; }
     bool Usable() const { return usable_; }
-    // The Longshot Settings page can be used too (the module: its page and System's Longshot Settings button found, and
-    // Longshot's settings there).
+    // The Longshot Settings button can be used too (the module: the button found, and Longshot's menu can be opened).
     void SetSettingsUsable(bool usable) { settings_ok_ = usable; }
     bool SettingsUsable() const { return settings_ok_; }
     // Player report 261: the Longshot Settings button opens Longshot's OWN menu (its F1 / Insert menu: every row, its tabs
-    // and helps), not our copy of its rows on this page. On (the module can open that menu on this platform): A on the
-    // button never shows the page; TakeOpenLongshotMenu says once that the module opens Longshot's menu now. Off (no way
-    // to open it here): the button is not offered at all (SettingsUsable false), never our copy.
+    // and helps). On (the module can open that menu on this platform): TakeOpenLongshotMenu says once that the module
+    // opens Longshot's menu now. Off (no way to open it here): the button is not offered at all (SettingsUsable false).
     void SetLongshotMenu(bool can_open) { longshot_menu_ = can_open; }
     bool LongshotMenu() const { return longshot_menu_; }
     bool TakeOpenLongshotMenu() { return std::exchange(open_longshot_, false); }
-    // Which of System's buttons of ours the game's cursor is on now (the module reads it while A is held): 0 the
-    // Multiplayer button (Pa_Button_06), 1 the Longshot Settings button (Pa_Button_05), 2 the Customize Link button
-    // (Pa_Button_07: the Multiplayer page, opened on Settings and look's Customize page), -1 neither. Its A opens that
-    // page.
+    // Whether the game's cursor is on System's Longshot Settings button now (the module reads it while A is held): 1 it
+    // is (Pa_Button_05), -1 not. Its A opens Longshot's menu.
     void SetSystemButton(int which) { system_button_ = which; }
-    // One of our pages was opened (A on its button) or left (B on its rows) since the last call (Which() says which):
-    // the module hides rows a moment so the game's cursor lands where it should (it carries its cursor by the
-    // buttons' names).
-    bool TakeOpened() { return std::exchange(opened_, false); }
-    bool TakeLeft() { return std::exchange(left_, false); }
-    // The button the page was opened from (0, 1, 2 as SetSystemButton): its cursor goes back to it when the page goes.
-    int OpenedFrom() const { return opened_from_; }
-    // Opened from the Customize Link button since the last call: the module shows Settings and look's Customize page.
-    bool TakeCustomizeOpen() { return std::exchange(customize_open_, false); }
-    // Back to System from a view (B on Settings and look opened by the Customize Link button), the cursor on its button.
-    void LeaveToButton(const char* why) { Hide(why); left_ = true; }
-    // Which of our pages shows (while Shown): 0 Multiplayer, 1 Longshot Settings.
-    int Which() const { return which_; }
     // hos_coop_game_pause_page: -1 while our pages can be used (they are in System's place: the mouse's tabs are the
     // game's four, System's page the one shown), -2 while they cannot.
     int MousePage() const { return !usable_ ? -2 : -1; }
 
-    // One of the rows' own views shows (Players, Let in, Join: View): B is ours then and goes back to the five rows
-    // (TakeBack), instead of closing the menu. Off whenever the page goes.
-    void SetSubView(bool on) { sub_ = on && shown_; }
-    bool TakeBack();
-    // An A on one of System's buttons of ours came while the page could not show (kept from the game): once.
+    // An A on System's button of ours came while Longshot's menu could not open (kept from the game): once.
     bool TakeRefusedA() { const bool r = refused_a_; refused_a_ = false; return r; }
-    bool CanShowNow(std::uint64_t now_ms) const { return CanShow(now_ms); }
-    void Leave(const char* why) { Hide(why); }   // (back to System at once: the module's way back to the title)
 
-    bool Shown() const { return shown_; }
-    // A pressed on our page since the last call (the row is the System page's focused button).
-    bool TakeDecide();
-    // Why it last went back to System, for the log ("" when none since the last call).
-    std::string TakeWhy();
-    // The menu sound the module starts at the pages' next update (A on one of System's buttons of ours, or on a row):
+    // The menu sound the module starts at the pages' next update (A on System's button of ours):
     // the game does not start them, the module took the press. nullptr when none.
     const char* TakePagesSound();
     void Sound(const char* name) { pages_sound_ = name; }   // a menu sound for the module's own move (the cells)
@@ -418,22 +361,14 @@ private:
     bool CanShow(std::uint64_t now_ms) const;
     bool CanStay(std::uint64_t now_ms) const;
     void AfterStall(std::uint64_t now_ms);   // the screens' times moved on by a whole-game stall's gap
-    void ShowAgain(std::uint64_t now_ms);
-    // keep: the menu closed with our page shown, so the next opening on System shows it again (as the game opens on
-    // the page it closed on).
-    void Hide(const char* why, bool keep = false);
 
     Facts pages_, strip_;
     std::uint64_t pages_ms_ = 0, strip_ms_ = 0, blocked_until_ms_ = 0;
-    bool shown_ = false;
-    bool again_ = false;          // shown again at the menu's next opening (it closed with our page shown)
     std::uint64_t pad_last_ = 0;
     std::uint64_t call_ms_ = 0;  // the last call of any kind (pad or screen): one later than kStaleMs is the whole
                                  // game stalled (AfterStall)
     std::uint64_t swallow_ = 0;   // buttons the module took, kept from the game until let go
-    bool decide_ = false;
     bool refused_a_ = false;
-    int slide_ = 0;   // the next set_page's Do::slide
     bool minus_ok_ = false;    // SetMinusTabsUsable
     bool minus_native_ = false;   // SetMinusNative
     int minus_tab_ = -1;       // MinusTab
@@ -465,17 +400,11 @@ private:
     bool CanMinus(std::uint64_t now_ms) const;
     std::uint64_t MinusPad(std::uint64_t buttons, std::uint64_t down);
     const char* strip_sound_ = nullptr;
-    int which_ = 0;   // our page shown: 0 Multiplayer, 1 Longshot Settings (kept while hidden: the menu opens on it again)
     bool settings_ok_ = false;
     bool longshot_menu_ = false, open_longshot_ = false;   // SetLongshotMenu, TakeOpenLongshotMenu
     int system_button_ = -1;
-    int opened_from_ = 0;
-    bool customize_open_ = false;
-    bool opened_ = false, left_ = false;
     const char* pages_sound_ = nullptr;
-    std::string why_;
     bool usable_ = false;
-    bool sub_ = false, back_ = false;
     // What is set in the game, per opening of a screen object (Track; -1: not yet).
     struct Seen {
         std::uint64_t screen = 0, layout = 0, gen = 0;
@@ -483,8 +412,6 @@ private:
     };
     Seen pages_seen_, strip_seen_;
     std::uint64_t next_gen_ = 0;
-    int page_set_ = -1;
-    bool texts_set_ = false;
 };
 
 // The + page's rows (Pa_Button_00..04): its main entries; G3b: the - menu's Multiplayer tab (co-op's menu's tree)
@@ -508,7 +435,6 @@ enum class RowAction {
     kRejoin,         // join the last game again (its code kept in coop.ini), as the Join page's "Join <host> again"
     kCopyLan,        // the host's same-network join line to the clipboard (the menu's Same network row)
     kCopyVpn,        // the host's VPN join line to the clipboard (the menu's VPN row)
-    kResync,         // a guest: the host's save again (CoopSave::RequestResync, the Lobby tab's Resync from host)
     kMorePlayers,    // the Players view's next page of players
     kHostControls,   // the host's controls for that player: mutes for everyone, Kick, Ban
     kTeleport,       // /teleport to that player, as the Lobby tab's
@@ -516,7 +442,6 @@ enum class RowAction {
     kOwnChat,        // our own mute of their chat
     kHostVoice,      // the host: their voice muted for everyone, on or off (the Lobby's server action)
     kHostChat,       // the host: their chat muted for everyone
-    kBan,            // the host: out for this session, after a second A
     kTypeRoom,       // the Join view: type the room name on the row (A or B ends it)
     kTypePassword,   // the Join view: type the join password on the row
     kJoinRoom,       // the Join view: join that room on the kit's relay, with that password
@@ -596,126 +521,18 @@ int PlayerSlots(const Session& s);
 // other.
 int RowOfButton(const std::string& name);
 
-// --- The mouse over our rows ---
-// Longshot's mouse focuses the button under the cursor with the game's focus setter, then presses A. While our page
-// shows, that setter leaves System's buttons as they are (seen in a run, 2026-11-19: "the focus to Pa_Button_04 (1)",
-// then "row 3 chosen"): a click on Back chose the row the cursor was on. The pad's up and down do move the cursor, so
-// the page follows the mouse itself: the module reads the cursor and the rows' boxes each pad read, MouseRows steps
-// the game's cursor to the row under the mouse with the pad's up and down, and an A just after a click on a row is
-// that row's.
-
-// A row's box in the layout's units (CoopModScreens::HitBox); shown false when it is not on the screen.
-struct RowBox {
-    bool shown = false;
-    float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
-};
-using RowBoxes = std::array<RowBox, kButtonRows>;
-
+// --- The mouse ---
 // A client pixel in the layout's units: the game's 3840 x 2160 picture fit in a w x h client area about its centre,
 // y up (as Longshot's mouse takes it).
 std::pair<float, float> LayoutPoint(int px, int py, int w, int h);
-
-// The row whose box holds (x, y), -1 for none. Boxes one above the other meet halfway across a gap under 240 units, and
-// the column's ends grow by as much (no dead line between two rows, as Longshot's mouse takes the game's lists).
-int RowAt(const RowBoxes& boxes, float x, float y);
-// The mouse over the rows' column (between the shown rows' left and right edges) but on no shown row: a gap, such as
-// the hidden rows between an option up on the left and one below it.
-bool MouseOverRowsGap(const RowBoxes& boxes, float x, float y);
-
-// Whether Longshot's mouse has the game's cursor now, so that no step of ours may move it (player report 296). Longshot's
-// mouse puts the game's cursor on the game's button under it at each move, hidden ones too (the rows with nothing on
-// them in a gap of the column, the Settings list's Options rows). A step of ours off that button (RowSkip, the mouse's
-// own steps toward a row, the Settings page's Left back to the categories and its step to the kept category) was undone
-// at the next move, and the hover went back and forth between the rows on either side of the gap without end. Geno's
-// fix (fb1861824) held RowSkip alone, on the Multiplayer page; this is the one guard every page's steps go through.
-// Held while the mouse is over a gap of the column, over another button of the game's the page names (`over_other`),
-// or moved in the last kSettleMs (its next move would take the cursor again).
-class MouseHold {
-public:
-    static constexpr std::uint64_t kSettleMs = 300;
-    bool Step(bool inside, float x, float y, std::uint64_t now_ms, const RowBoxes& boxes, bool over_other = false);
-    void Reset() { *this = MouseHold{}; }
-
-private:
-    bool seen_ = false;
-    float x_ = 0, y_ = 0;
-    std::uint64_t moved_ms_ = 0;
-};
-
-class MouseRows {
-public:
-    static constexpr std::uint64_t kClickMs = 400;     // an A this long after a click on a row is that row's
-    static constexpr int kOffRows = -2;                // Clicked: a press on the page off our rows (its A chooses none)
-    static constexpr std::uint64_t kStepWaitMs = 250;  // a step not seen as the cursor's move: the next after this
-    static constexpr std::uint64_t kGiveUpMs = 2000;   // the cursor not there by then: let be
-
-    struct In {
-        std::uint64_t now_ms = 0;
-        bool inside = false;   // the cursor over the game's client area, the game's window in front
-        float x = 0, y = 0;    // where (LayoutPoint)
-        bool left = false;     // the left button held
-        bool pad = false;      // the player's own up or down this read (the mouse's steps stop)
-        int focused = -1;      // the game's cursor's row (-1 not known)
-        RowBoxes boxes{};
-    };
-
-    // The pad bits to add for the game this read: a step (up or down, one read held, one let go) toward the row the
-    // mouse moved onto or clicked.
-    std::uint64_t Step(const In& in);
-    // The row clicked (pressed on) in the last kClickMs, kOffRows for a press on the page off every row (Longshot's A
-    // for a button that is none of ours), -1 none; Take forgets it (one A each click).
-    int Clicked(std::uint64_t now_ms) const;
-    int TakeClicked(std::uint64_t now_ms);
-    void Reset();
-
-private:
-    bool seen_ = false, left_ = false, held_ = false;
-    float x_ = 0, y_ = 0;
-    int target_ = -1, clicked_ = -1, step_from_ = -1;
-    std::uint64_t since_ = 0, clicked_ms_ = 0, step_ms_ = 0;
-};
-
-// The game's cursor kept on the Multiplayer page's shown rows. The game walks its cursor over every button of the
-// pages screen, hidden ones too: our rows with nothing on them (ApplyBlankRows) and System's own buttons under our page
-// (Pa_Button_05 and 06, below Back). A tester's run (2026-11-19) had the cursor on those, out of sight: an A there was
-// no row's ("row 5 chosen: nothing"), and the mouse's steps to Back and the one Up off a row just hidden undid each
-// other, so the cursor went between the first row and Back without end. Now the cursor on a hidden button goes on the
-// way it came (a press each step, one read held and one let go), and back up from past our rows; at the end of the
-// rows (the cursor did not move) the other way.
-class RowSkip {
-public:
-    static constexpr std::uint64_t kStepWaitMs = 150;   // a step not seen as the cursor's move: the next after this
-    struct In {
-        std::uint64_t now_ms = 0;
-        int focused = -1;        // the game's cursor's button as a row (Pa_Button_NN: NN), -1 none or another
-        bool hidden = false;     // ... and that button is not shown
-        int rows = kRows;        // the page's rows (a higher row is System's own)
-        bool up = false, down = false;   // the player's own up or down this read
-        bool mouse_up = false, mouse_down = false;   // the mouse's step this read (MouseRows)
-    };
-    // The pad bits to add for the game this read (kPadUp, kPadDown or none).
-    std::uint64_t Step(const In& in);
-    // Whether the cursor is on a hidden button now (the last Step's): the mouse's own steps wait meanwhile.
-    bool Skipping() const { return skipping_; }
-    void Reset();
-
-private:
-    int dir_ = -1;   // the way the cursor went last (-1 up, +1 down)
-    bool held_ = false, skipping_ = false;
-    int from_ = -1;
-    std::uint64_t step_ms_ = 0;
-};
-// --- The pages' slide (Page::Do::slide) ---
+// --- The pages' slide ---
 // The game slides its pages a page's width apart (N_MenuChange_01's 4280) when L or R changes the page: measured in a
 // run (2026-11-19, the strip's own x each update from Items to System), 4280 in about 430 ms, a fast ease-out with no
-// fade: 18% at the first update, half by 65 ms, 92% by 250 ms. The module moves our page and System's the same way.
+// fade: 18% at the first update, half by 65 ms, 92% by 250 ms. The module moves the - menu's page the same way.
 inline constexpr float kPageWidth = 4280.0f;
 inline constexpr std::uint64_t kSlideMs = 433;
 // How far a slide is (0 to 1) `ms` after it began: the game's measured curve, between its samples a straight line.
 float SlideProgress(std::uint64_t ms);
-// The pages' own x offsets at a slide's progress p (0..1): {ours, System's}, added to their own places. dir +1: ours
-// from the right to its place, System from its place to the left; dir -1: back.
-std::pair<float, float> SlideOffsets(int dir, float p);
 // The - menu's slide (tabs-overhaul-01110 (b)): from the Map (-1) to our tab `to` (0..kMinusTabs-1), back, or between
 // two of ours, at progress p (SlideProgress): the x offsets of our page (Pa_CoopMinus_00) and of the Map's content,
 // added to their own places, a page's width apart as the game's + pages slide. Between ours the Map stays hidden (its
@@ -948,13 +765,12 @@ inline PageTitleWords PageTitle(int tab) {
     return t;
 }
 // Row 297 (0.12.0): co-op's menu (its Host, Join and Settings pages: Room name, Your name, Port, Relay...) is typed
-// into with the on-screen keys wherever it shows on our page: System's page of ours (`page_shown`) or the - menu's
-// Multiplayer or Lobby tab (`minus_tab`, MinusPage; the Mods tab types through CoopModsTab), while no field of the page
+// into with the on-screen keys wherever it shows on our page: the - menu's Multiplayer or Lobby tab (`minus_tab`, MinusPage; the Mods tab types through CoopModsTab), while no field of the page
 // itself is typed into (`page_typing` < 0) and the view is co-op's menu. It took System's page alone, so on the - menu
 // (co-op's home in free play since 0.12.0) an A on Room name began typing with no keys, and the row was not drawn again.
-inline bool MenuKeysOn(bool page_shown, int minus_tab, int page_typing, bool view_menu, bool menu_typing) {
+inline bool MenuKeysOn(int minus_tab, int page_typing, bool view_menu, bool menu_typing) {
     const bool on_minus = minus_tab >= 0 && minus_tab != static_cast<int>(MinusPage::kMods);
-    return (page_shown || on_minus) && page_typing < 0 && view_menu && menu_typing;
+    return on_minus && page_typing < 0 && view_menu && menu_typing;
 }
 
 // --- The game browser (now the tree's Join a game page): a list of the games on the right of the page, as a server browser ---
@@ -1155,7 +971,7 @@ inline constexpr int kHeartRows = 4;   // (kRows - 1: the rows a player can be o
 // past both its edges. Now a line is no wider than the page title's words box over it (pause_menu.py TITLE_SCALE: the
 // title scaled kHelpPanel / kHelpInfoBox, the game's Items page heading's share of its info box, P_InfoDeco_00), its
 // words' box PaActorName_00's T_Name_00 (kHelpNameBox wide at its scale kHelpNameScale): 824.6 of the panel's 1080,
-// so title and help are one text column inside the banner. Longer helps page (HelpPager), as before.
+// so title and help are one text column inside the banner. A mod's longer About pages (HelpPager); ours all fit.
 inline constexpr double kHelpPanel = 1080.0, kHelpInfoBox = 1600.0, kHelpNameBox = 2036.0, kHelpNameScale = 0.6,
                         kHelpEm = 60.0;   // (the caption's words: layout units an em)
 inline constexpr std::size_t kHelpWidth =
@@ -1166,7 +982,8 @@ std::string HelpText(const std::string& utf8, std::size_t width_max = kHelpWidth
 // A help longer than the caption, shown whole a page at a time instead of cut with "...": the pages the Mods tab's
 // About text uses (CoopModsTab::HelpPages: each fits kHelpWidth x kHelpLines, ending at a stop or a space), the next
 // one every kHelpPageMs, round again after the last; a new help starts at its first page. Any language: the words
-// stay as they are (a shorter English line would lose its Chinese one).
+// stay as they are. Co-op's own helps all fit one page (fix-menu-help-fit-0141, i18n_test "help pages"): what still
+// pages is a mod's About (its author's words) and the title's one-line hint.
 inline constexpr std::uint64_t kHelpPageMs = 6000;
 // A help as one-line pages (the title's hint line): each at most `letters` letters of width and `bytes` bytes
 // (CoopTextFit's measure), ending at a space where one is in its second half; line ends read as spaces.
@@ -1192,45 +1009,6 @@ std::string MenuHeadingOf(const CoopPauseMenu::View& menu, int row);
 // What a row's value box says: a choice between its arrows ("< Red >"), a switch's On or Off, an action's value.
 std::string MenuValue(const CoopPauseMenu::Row& r, bool typing);
 
-// --- Longshot Settings (System's last button): Longshot's own options, from its Insert menu ---
-// The page's five rows are the categories, Longshot's menu's tabs (its Debug and NFC tabs, its buttons such as Test
-// microphone, and the FPS counter's developer rows stay in that menu). The list on the right, the same Options rows as
-// the game browser's, shows a category's settings under a header (the category, "Page 1 of 4"), kSettingsPerPage a
-// page: the name on the left, the value between the arrows on the right. The rows choose the category (the game's
-// cursor on them); Right or A goes into its list, up and down move in it (turning the page at its ends), Left and Right
-// change the value, A takes the next one (of a few choices), B gives the pad back to the rows. A change goes through
-// Longshot as its own menu's Left and Right do (clamped, saved, a restart noted).
-// Seven a page with a pack whose page has an eighth list row (Pa_List_07: tools/puppet_pack/pause_menu.py ROWS, a
-// tester: "it fits"), else six (kListRows less the header): the module says which (`per_page` below).
-inline constexpr int kSettingsPerPage = 6;
-inline constexpr int kSettingsPerPageMost = 7;
-inline constexpr int kSettingListRows = kSettingsPerPageMost + 1;   // (the header and the most a page)
-inline constexpr int kSettingRows = 6;   // (the five rows and the Longshot Settings button's copy)
-inline constexpr std::array<const char*, kSettingRows> kSettingTabs{"Graphics", "Audio", "Gameplay", "Controls", "Motion", "Debug"};
-struct SettingRow {
-    std::string key, name, text, tab;   // its key (the game's, through HosCoopApi::setting), what the menu calls it, its value's words
-    int value = 0, lo = 0, hi = 0, step = 1;
-    bool restart = false;   // it applies at the next start
-    bool fixed = false;     // nothing to choose on this PC
-};
-// A category's settings (kSettingTabs[category]: their tab in Longshot's menu), in Longshot's order.
-std::vector<SettingRow> SettingsOf(const std::vector<SettingRow>& all, int category);
-int SettingPages(int count, int per_page = kSettingsPerPage);
-// A page of a category's settings as the list's rows: the header (`title`, and "Page 2 of 4" when there are more),
-// then the settings: the name (" (restart)" after a restart one, kept whole: name_tail, " *" its
-// brief form when the pane is too narrow for both, as 0.11.12 showed it), the value's words.
-// kSettingListRows lines, the ones past `per_page` + 1 empty.
-std::vector<ListLine> SettingLines(const std::vector<SettingRow>& rows, int page, const std::string& title,
-                                   int per_page = kSettingsPerPage);
-// The value a press asks for: dir -1 Left, +1 Right (a step, kept within lo..hi), 0 A (the next, the first after the
-// last, for a setting of at most kCycleChoices choices: a slider such as Volume is never sent from its end back to its
-// start by A or a click on the row). The same value back when nothing would change (a fixed setting, the end of its
-// range, A on a slider).
-inline constexpr int kCycleChoices = 8;
-int SettingNext(const SettingRow& r, int dir);
-// The cursor moved up (-1) or down (+1) in a category's list of `count`: across its pages, staying at its ends. `row`
-// is the setting's place on its page (0 to kSettingsPerPage - 1; the list's row under the header is row + 1).
-void SettingMove(int count, int dy, int* page, int* row, int per_page = kSettingsPerPage);
 // The games the browser lists now (the chosen list's), and its pages.
 // Row 199: the strip's last update says the menu is up: open or opening (state 1, 2) and seen within kMenuUpMs.
 inline constexpr std::uint64_t kMenuUpMs = 200;
@@ -1454,8 +1232,6 @@ std::uint64_t CharactersHoldPad(CharactersHold& h, bool minus_open, bool ours, i
 // them one update ahead to move with the fourth, not a frame after it.
 float Ahead(float prev, float now, float limit);
 
-// The cell whose box holds (x, y) (the layout's units, LayoutPoint), -1 none.
-int CellAt(const std::array<RowBox, kCells>& boxes, float x, float y);
 const char* ActionWords(RowAction a);   // for the log
 
 // The log lines a run needs (the first step's probe, kept): a screen object's first update, its updates over its

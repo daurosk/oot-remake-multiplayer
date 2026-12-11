@@ -754,9 +754,19 @@ function Get-SquadalaProfileGame([string]$ProfileDir, $Pj) {
 # not there, a reinstall after an uninstall that kept the profile, an earlier kit deleted) is said and the next source
 # is asked, so a dead path is never taken again; the caller stores the answer in the profile (Set-SquadalaProfileGame).
 # '' when none is there.
-function Resolve-SquadalaGame([string]$Kit, [string]$Stored, $Base, [string]$V3Files = '', [string]$SqHome = '') {
+# A good stored .nup: a newer .nup beside it, the kit or the kit's parent is asked about once (Find-SquadalaNewerGame).
+# $Choose (Tools\Choose Game File.bat, Start Squadala.bat -ChooseGame): the PC's .nup files listed, or one dragged in
+# (Select-SquadalaAnotherGame); nothing chosen keeps the stored one.
+function Resolve-SquadalaGame([string]$Kit, [string]$Stored, $Base, [string]$V3Files = '', [string]$SqHome = '', [switch]$Choose) {
+    if ($Choose) {
+        $g = Select-SquadalaAnotherGame $Kit $SqHome $Stored
+        if ($g) { return $g }
+    }
     if ($Stored) {
-        if (Test-SquadalaGameSource $Stored) { return $Stored }
+        if (Test-SquadalaGameSource $Stored) {
+            if (-not $Choose) { $g = Find-SquadalaNewerGame $Kit $SqHome $Stored; if ($g) { return $g } }
+            return $Stored
+        }
         # (a stored file that is no .nup, e.g. longshot.exe from 0.14.0's question, is said and dropped: the answer
         # below is stored in its place, Set-SquadalaProfileGame)
         if (Test-Path -LiteralPath $Stored -PathType Leaf) { Write-Host "Squadala's stored game file is wrong: $(Get-SquadalaNotNupWords $Stored)" -ForegroundColor Yellow }
@@ -900,6 +910,69 @@ function Find-SquadalaGameOnPc([string]$Kit, [string]$SqHome, [string]$Remembere
         if ($g -and (Test-Path -LiteralPath $g -PathType Leaf)) { return $g }
     } catch { }
     return ''
+}
+
+# The Python the .nup check runs with when it is on this PC already (Get-SquadalaPackPython's places, nothing
+# downloaded: no Python yet -> no new-file question, as before 0.14.1), else ''.
+function Get-SquadalaPythonHere([string]$Kit, [string]$SqHome) {
+    if ($script:SquadalaPackPython) { return $script:SquadalaPackPython }
+    foreach ($p in @($(if ($SqHome) { Join-Path $SqHome 'python\python.exe' }), (Join-Path $Kit 'hookshot\tools\python\python.exe'))) {
+        if ($p -and (Test-Path -LiteralPath $p -PathType Leaf)) { return $p }
+    }
+    return ''
+}
+# Where the new-file answers are kept (kit-paths.ps1 Request-KitNewerNup): Squadala home, so a kit moved keeps them.
+function Get-SquadalaNupAnswersFile([string]$SqHome) { return (Join-Path $SqHome 'game-file-answers.txt') }
+
+# A newer .nup beside the stored one, asked about once (kit-paths.ps1 Find-KitNewerNups / Request-KitNewerNup): its
+# path when the player said yes, else ''. The look is names only; the check (dumpcheck.py) runs only on a new file.
+function Find-SquadalaNewerGame([string]$Kit, [string]$SqHome, [string]$Stored, $ReadLine = $null, $Redirected = $null) {
+    try {
+        if (-not $SqHome -or -not (Test-Path -LiteralPath $Stored -PathType Leaf)) { return '' }
+        if (-not (Get-Command Request-KitNewerNup -ErrorAction SilentlyContinue)) { return '' }
+        $note = Get-SquadalaNupAnswersFile $SqHome
+        if (@(Find-KitNewerNups $Stored $Kit $note).Count -eq 0) { return '' }
+        $dc = Join-Path $Kit 'tools\puppet_pack\dumpcheck.py'
+        $py = Get-SquadalaPythonHere $Kit $SqHome
+        if (-not $py -or -not (Test-Path -LiteralPath $dc -PathType Leaf)) { return '' }
+        $g = Request-KitNewerNup $Stored $Kit (New-KitNupCheck $py $dc $SqHome) $note 60 $ReadLine $Redirected
+        if ($g -and (Test-SquadalaGameSource $g)) { return [System.IO.Path]::GetFullPath($g) }
+    } catch { }
+    return ''
+}
+
+# Choose Game File: the good .nup files on this PC (kit-paths.ps1 Find-KitGameNups) in a numbered list even when there is
+# one, or another dragged in; none found: the drag-in question. The newer files beside the one chosen are noted as
+# answered, so an older file chosen on purpose is not asked about at the next start. '' when nothing new was chosen
+# (a window nobody sits at, no answer): the stored one stays. $ReadLine / $Redirected / $Check / $Places: tests.
+function Select-SquadalaAnotherGame([string]$Kit, [string]$SqHome, [string]$Stored, $ReadLine = $null, $Redirected = $null, [scriptblock]$Check = $null, $Places = $null) {
+    if ($null -eq $Redirected) { $Redirected = $true; try { $Redirected = [Console]::IsInputRedirected } catch { } }
+    if ($Redirected -and -not $ReadLine) { Write-Host 'Choose Game File needs a window to answer in: nothing changed.' -ForegroundColor Yellow; return '' }
+    Write-Host 'Choose another game file for Squadala.'
+    if ($Stored) { Write-Host "  The one you use now: $Stored" }
+    if (-not $Check -and (Get-Command New-KitNupCheck -ErrorAction SilentlyContinue)) {
+        $dc = Join-Path $Kit 'tools\puppet_pack\dumpcheck.py'
+        $py = if (Get-Command Get-SquadalaPackPython -ErrorAction SilentlyContinue) { Get-SquadalaPackPython $Kit $SqHome } else { Get-SquadalaPythonHere $Kit $SqHome }
+        if ($py -and (Test-Path -LiteralPath $py -PathType Leaf) -and (Test-Path -LiteralPath $dc -PathType Leaf)) { $Check = New-KitNupCheck $py $dc $(if ($SqHome) { $SqHome } else { $Kit }) }
+    }
+    $g = ''
+    if ($Check -and (Get-Command Find-KitGameNups -ErrorAction SilentlyContinue)) {
+        Write-Host 'Looking for game files (.nup) on this PC...'
+        $found = @()
+        try { $found = @(Find-KitGameNups $Stored $Kit $Check $Places) } catch { }
+        if ($found.Count -gt 0) { $g = Select-KitGameNup $found 0 $ReadLine $Redirected -List }
+        else { Write-Host '  No other game file found on this PC.' }
+    }
+    if (-not $g) { $g = Read-SquadalaGameAnswer $ReadLine $Redirected }
+    if (-not $g -or -not (Test-SquadalaGameSource $g)) { return '' }
+    $g = [System.IO.Path]::GetFullPath($g)
+    if ($Stored -and $g -ieq $Stored) { Write-Host '  That is the one you use now: nothing changed.'; return '' }
+    if ($SqHome -and (Get-Command Find-KitNewerNups -ErrorAction SilentlyContinue)) {
+        $note = Get-SquadalaNupAnswersFile $SqHome
+        foreach ($f in @(Find-KitNewerNups $g $Kit $note)) { Add-KitNupAnswer $note $f }
+    }
+    Write-Host "  Using $g from now on: the game is built from it."
+    return $g
 }
 
 # The game file when there is no Longshot profile to take it from: the 0.13 kit's remembered file
@@ -1290,7 +1363,7 @@ function Set-SquadalaSelfTunic([string]$ProfileDir, [switch]$Quiet) {
     return $self
 }
 
-function Invoke-SquadalaV4Start([string]$Kit, $Source, [switch]$Repair, [switch]$AskLocal, [switch]$Restart) {
+function Invoke-SquadalaV4Start([string]$Kit, $Source, [switch]$Repair, [switch]$AskLocal, [switch]$Restart, [switch]$ChooseGame) {
     $sq = Get-SquadalaHome
     $was = Read-SquadalaInstallJson $sq
     $remembered = if ($was -and $was.longshot_from) { [string]$was.longshot_from } else { '' }
@@ -1362,7 +1435,7 @@ function Invoke-SquadalaV4Start([string]$Kit, $Source, [switch]$Repair, [switch]
     $profileDir = Join-Path $sq 'profile'
     $pj = Read-LongshotJson (Join-Path $profileDir 'profile.json')
     $stored = Get-SquadalaProfileGame $profileDir $pj
-    $game = Resolve-SquadalaGame $Kit $stored $base $v3Files $sq
+    $game = Resolve-SquadalaGame $Kit $stored $base $v3Files $sq -Choose:($ChooseGame -and -not $Restart)
     if (-not $game) {
         Write-Host 'Squadala needs your game file (the .nup) to build the game. Start Squadala again and drag it into the window.' -ForegroundColor Yellow
         return 1

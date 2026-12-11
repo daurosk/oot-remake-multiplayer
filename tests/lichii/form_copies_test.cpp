@@ -213,6 +213,24 @@ TEST_CASE("form copies: back to Link, a new epoch, a player leaving, silence: th
     CHECK(c.HideLinkOf().empty());
 }
 
+// design-copy-giveup-retry-0141 phase 2: the game glue delays the make time each frame the spawn director still makes the
+// copy (asking, loading, retrying): their Link copy stays shown until the form copy is live, then it is hidden.
+TEST_CASE("form copies: a copy the director still makes is not given up, Link shown until it is live") {
+    Copies c;
+    c.Form(On(2, 1), 0);
+    REQUIRE(c.Plan(kField, kPack, 0).size() == 1);
+    std::vector<Copies::Want> gave_up;
+    for (std::uint64_t ms = 16; ms <= 8000; ms += 16) {
+        c.Delay(2, ms);  // the director: retrying
+        REQUIRE(c.Plan(kField, kPack, ms, &gave_up).size() == 1);
+        CHECK(c.HideLinkOf().empty());
+    }
+    CHECK(gave_up.empty());
+    c.Live(2, 1, true);
+    CHECK(c.Plan(kField, kPack, 8016, &gave_up).size() == 1);
+    CHECK(c.HideLinkOf() == std::set<std::uint8_t>{2});
+}
+
 TEST_CASE("form copies: a copy not made in time is given up for its epoch, tried again in a new scene or epoch") {
     Copies c;
     c.Form(On(2, 1), 0);

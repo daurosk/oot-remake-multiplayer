@@ -1228,7 +1228,7 @@ TEST_CASE("save transfer: an ask while the host plays a file waits for the save 
     CHECK(p.due(door, 2'000).empty());                 // (no word from the hook yet: it waits)
     p.end_round_cooldown(ask + std::chrono::milliseconds(250));
     CHECK(p.due(door, 260'000) == std::vector<Send>{{2, proto::SaveReason::join, false, true}});
-    CHECK(p.last_round_cooled());
+    CHECK(p.last_round_ended() == save::Planner::RoundEnd::cooled);
     CHECK_FALSE(p.round_open());
     CHECK(p.idle());
   }
@@ -1237,7 +1237,7 @@ TEST_CASE("save transfer: an ask while the host plays a file waits for the save 
     CHECK(p.on_ask(2, 1'000, ask));
     p.end_round_cooldown(ask);
     CHECK(p.due(t0, 2'000) == std::vector<Send>{{2, proto::SaveReason::join, false, false}});
-    CHECK(p.last_round_cooled());
+    CHECK(p.last_round_ended() == save::Planner::RoundEnd::cooled);
   }
   SUBCASE("row 583: a cooldown word with no round open does nothing, a round after it waits again") {
     save::Planner p;
@@ -1246,7 +1246,7 @@ TEST_CASE("save transfer: an ask while the host plays a file waits for the save 
     CHECK(p.on_ask(2, 1'000, ask));
     CHECK(p.due(t0, 2'000).empty());
     CHECK(p.due(t0, 1'000 + kLimit) == std::vector<Send>{{2, proto::SaveReason::join, false, false}});
-    CHECK_FALSE(p.last_round_cooled());   // (the plain limit: the host's warning stays)
+    CHECK(p.last_round_ended() == save::Planner::RoundEnd::limit);   // (the plain limit: the host's warning stays)
   }
   SUBCASE("the host loads a save during the round: the save after the load goes to everyone") {
     save::Planner p;
@@ -1255,6 +1255,177 @@ TEST_CASE("save transfer: an ask while the host plays a file waits for the save 
     CHECK(p.due(saved, 2'000) == std::vector<Send>{{0, proto::SaveReason::host_load}});
     CHECK_FALSE(p.round_open());
     CHECK(p.idle());
+  }
+}
+
+TEST_CASE("save transfer: the round waits on the host game's own save while it will save soon (rows 600, 620)") {
+  using Send = save::Planner::Send;
+  using End = save::Planner::RoundEnd;
+  constexpr std::uint64_t kLimit = save::Planner::kFreshSaveUs;
+  constexpr std::uint64_t kCap = save::Planner::kFreshSaveCapUs;
+  static_assert(kCap == 25'000'000);
+  static_assert(kCap < 2 * save::kGuestReaskUs);   // the guest's 2nd re-ask (30 s) comes after the cap's send
+  static_assert(kCap < save::kGuestMaxAsks * save::kGuestReaskUs);   // under the guest's give-up
+  const auto t0 = fs::file_time_type::clock::now();
+  const auto ask = t0 + std::chrono::seconds(60);
+  const auto saved = ask + std::chrono::seconds(20);
+  constexpr std::uint64_t kAsk = 1'000;
+
+  SUBCASE("extended (the gate took the ask): the save written at 20 s goes, fresh") {
+    save::Planner p;
+    CHECK(p.on_ask(2, kAsk, ask));
+    CHECK(p.take_save_request());
+    p.extend_round();
+    CHECK(p.due(t0, kAsk + kLimit).empty());          // past the first 6 s: still waits
+    CHECK(p.due(t0, kAsk + 19'000'000).empty());
+    CHECK(p.due(saved, kAsk + 20'000'000) == std::vector<Send>{{2, proto::SaveReason::join, false, true}});
+    CHECK(p.last_round_ended() == End::saved);
+    CHECK(p.last_round_waited_us() == 20'000'000);
+    CHECK(p.idle());
+  }
+  SUBCASE("extended and no save: the disk save at the cap, not before") {
+    save::Planner p;
+    CHECK(p.on_ask(2, kAsk, ask));
+    p.extend_round();
+    CHECK(p.due(t0, kAsk + kCap - 1).empty());
+    CHECK(p.due(t0, kAsk + kCap) == std::vector<Send>{{2, proto::SaveReason::join, false, false}});
+    CHECK(p.last_round_ended() == End::cap);
+  }
+  SUBCASE("not extended (off bits, a plain refusal): 6 s as before") {
+    save::Planner p;
+    CHECK(p.on_ask(2, kAsk, ask));
+    CHECK(p.due(t0, kAsk + kLimit - 1).empty());
+    CHECK(p.due(t0, kAsk + kLimit) == std::vector<Send>{{2, proto::SaveReason::join, false, false}});
+    CHECK(p.last_round_ended() == End::limit);
+  }
+  SUBCASE("the game's autosave-off Bool: at once, the disk save (not fresh), even if extended before") {
+    save::Planner p;
+    CHECK(p.on_ask(2, kAsk, ask));
+    p.extend_round();
+    p.end_round_off();
+    CHECK(p.due(t0, kAsk + 250'000) == std::vector<Send>{{2, proto::SaveReason::join, false, false}});
+    CHECK(p.last_round_ended() == End::off);
+    CHECK_FALSE(p.round_open());
+  }
+  SUBCASE("notes with no round open do nothing, the next round is a plain 6 s one") {
+    save::Planner p;
+    p.extend_round();
+    p.end_round_off();
+    CHECK(p.on_ask(2, kAsk, ask));
+    CHECK(p.due(t0, kAsk + 1'000).empty());
+    CHECK(p.due(t0, kAsk + kLimit) == std::vector<Send>{{2, proto::SaveReason::join, false, false}});
+    CHECK(p.last_round_ended() == End::limit);
+  }
+  SUBCASE("the asker left: forget clears the extended round") {
+    save::Planner p;
+    CHECK(p.on_ask(2, kAsk, ask));
+    p.extend_round();
+    p.forget(2);
+    CHECK_FALSE(p.round_open());
+    CHECK(p.due(saved, kAsk + 20'000'000).empty());
+    CHECK(p.on_ask(2, kAsk + 21'000'000, saved));   // a new round: not extended
+    CHECK(p.due(t0, kAsk + 21'000'000 + kLimit) == std::vector<Send>{{2, proto::SaveReason::join, false, false}});
+  }
+  SUBCASE("the guest's re-ask at 15 s joins the open extended round: one send") {
+    save::Planner p;
+    CHECK(p.on_ask(2, kAsk, ask));
+    CHECK(p.take_save_request());
+    p.extend_round();
+    CHECK(p.due(t0, kAsk + 14'000'000).empty());
+    CHECK(p.on_ask(2, kAsk + save::kGuestReaskUs, ask + std::chrono::seconds(15)));   // (taken: > kReaskUs)
+    CHECK(p.round_open());
+    CHECK_FALSE(p.take_save_request());   // (no second request)
+    CHECK(p.due(saved, kAsk + 20'000'000) == std::vector<Send>{{2, proto::SaveReason::join, false, true}});
+    CHECK(p.idle());
+  }
+  SUBCASE("a cap send at 25 s: the guest's parts are in, so its 30 s re-ask never comes (no second send)") {
+    save::Planner p;
+    CHECK(p.on_ask(2, kAsk, ask));
+    p.extend_round();
+    save::GuestSession g;
+    g.asked = true;
+    g.asked_us = kAsk;
+    g.asks = 1;
+    CHECK(p.on_ask(2, kAsk + save::kGuestReaskUs, ask + std::chrono::seconds(15)));   // the guest's 1st re-ask
+    g.asked_us = kAsk + save::kGuestReaskUs;
+    g.asks = 2;
+    REQUIRE(p.due(t0, kAsk + kCap).size() == 1);   // the cap's send
+    save::note_part(g, 7, kAsk + kCap + 100'000);  // its first part comes
+    CHECK_FALSE(save::reask_due(g, kAsk + 2 * save::kGuestReaskUs));   // 30 s: no re-ask, no new round
+    CHECK_FALSE(save::give_up_due(g, kAsk + 2 * save::kGuestReaskUs));
+  }
+}
+
+TEST_CASE("save transfer: which gate step refused the host game's autosave, in the gate's order (row 620)") {
+  using R = save::Planner::Refusal;
+  CHECK(save::Planner::refusal(0x4, true, 1.0f) == R::off_bits);
+  CHECK(save::Planner::refusal(0x8, false, 0.0f) == R::off_bits);
+  CHECK(save::Planner::refusal(0x2, true, 1.0f) == R::off);          // (bit 1 is not the gate's: row 620's 0x2)
+  CHECK(save::Planner::refusal(0x2, false, 1.0f) == R::cooldown);
+  CHECK(save::Planner::refusal(0x2, false, 0.0f) == R::player);
+  CHECK(save::Planner::refusal(0, false, std::numeric_limits<float>::epsilon()) == R::player);   // (above epsilon only)
+}
+
+// Review note 3 (review-build-save-ask-wait-0141): the guest's line comes the same way whether the host's round was
+// extended for a talk or a cutscene (Planner::extend_round, up to kFreshSaveCapUs) or not (off bits, the 6 s limit with
+// a slow first part, a host still loading): the guest's notices hear neither, so the words must be true for both.
+TEST_CASE("save transfer: the guest's waiting line is true whether or not the host's round was extended") {
+  using N = save::GuestNotices;
+  const std::string words(N::kWaiting);
+  CHECK(words.find("talk") == std::string::npos);       // (an extended round's cause only)
+  CHECK(words.find("cutscene") == std::string::npos);
+  CHECK(words.find("host's save") != std::string::npos);
+  for (const std::uint64_t first_part_after : {N::kWaitingUs + 1, save::Planner::kFreshSaveCapUs}) {
+    N n;   // (the 6 s limit with a slow first part, then a round extended to its cap: one line each, the same)
+    n.on_asked(0);
+    CHECK(n.on_wait(N::kWaitingUs) == N::kWaiting);
+    CHECK(n.on_part(9, 40) == N::kLoading);
+    CHECK(n.on_wait(first_part_after).empty());
+  }
+}
+
+TEST_CASE("save transfer: the guest's waiting line comes once, 7 s after the first ask with nothing in (rows 600, 620)") {
+  using N = save::GuestNotices;
+  constexpr std::uint64_t kAsk = 1'000;
+  SUBCASE("once, 7 s after the first ask, a re-ask does not start it again") {
+    N n;
+    CHECK(n.on_wait(kAsk + N::kWaitingUs).empty());   // (not asked yet)
+    n.on_asked(kAsk);
+    CHECK(n.on_wait(kAsk + N::kWaitingUs - 1).empty());
+    CHECK(n.on_wait(kAsk + N::kWaitingUs) == N::kWaiting);
+    CHECK(n.on_wait(kAsk + N::kWaitingUs + 1).empty());
+    n.on_asked(kAsk + 15'000'000);
+    CHECK(n.on_wait(kAsk + 30'000'000).empty());
+  }
+  SUBCASE("a re-ask keeps the first ask's clock") {
+    N n;
+    n.on_asked(kAsk);
+    n.on_asked(kAsk + 5'000'000);
+    CHECK(n.on_wait(kAsk + N::kWaitingUs) == N::kWaiting);
+  }
+  SUBCASE("never after a part came") {
+    N n;
+    n.on_asked(kAsk);
+    CHECK(n.on_part(7, 40) == N::kLoading);
+    CHECK(n.on_wait(kAsk + N::kWaitingUs).empty());
+  }
+  SUBCASE("never after no save, a failed transfer, a kept own save, giving up or Success") {
+    for (int i = 0; i < 5; ++i) {
+      N n;
+      n.on_asked(kAsk);
+      if (i == 0) n.on_no_save();
+      if (i == 1) n.on_failed();
+      if (i == 2) n.on_kept_own();
+      if (i == 3) CHECK(n.on_gave_up() == N::kGaveUp);
+      if (i == 4) CHECK(n.on_ready(false) == N::kSuccessTitle);
+      CHECK(n.on_wait(kAsk + N::kWaitingUs).empty());
+    }
+  }
+  SUBCASE("quiet where another line already says the save is coming (joined playing, the title's ask, Resync)") {
+    N n{true};
+    n.quiet_wait();
+    n.on_asked(kAsk);
+    CHECK(n.on_wait(kAsk + N::kWaitingUs).empty());
   }
 }
 

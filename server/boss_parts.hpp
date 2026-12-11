@@ -11,6 +11,10 @@
 //   reach. Never mid-attack (the caller holds it) or while the part is at life 0 or in its death or event animation.
 // - Owner unfit or none: the fit player holding the fewest, then the nearest, then the lowest number; nobody fit:
 //   the root's owner.
+// - Joined attack (6a, object_state::parts_join on the root's samples): while the root's owner's game has a joined
+//   order out (Bongo Bongo's clap), every own part goes to the root's owner when that player is fit; while the bit is
+//   on, and after it until no own part of the root is mid-attack (hold), no rotation and no even out. A part at life
+//   0 or in its death never joins. Mid-attack parts are held by the caller, so a part in its attack is not pulled.
 
 #include "boss_turns.hpp"
 
@@ -47,9 +51,11 @@ struct PartView {
   PartState part;
   TurnRule rule;                        // the ROOT's row
   double reach_m = 40.0;                // boss_turn_m: a rotation's target stands within it
+  bool join = false;                    // 6a: the root's last sample says parts_join (a joined order is out)
+  bool hold = false;                    // 6a: after a join, an own part of the root is still mid-attack
 };
 
-enum class Why { keep, first_pick, rotation, owner_unfit, even_out, nobody_fit };
+enum class Why { keep, first_pick, rotation, owner_unfit, even_out, nobody_fit, joined };
 
 struct Pick {
   std::optional<PlayerKey> to;
@@ -65,6 +71,7 @@ inline const char* why_text(Why w) {
     case Why::owner_unfit: return "owner unfit";
     case Why::even_out: return "even out";
     case Why::nobody_fit: return "nobody fit: the root's owner";
+    case Why::joined: return "joined attack";
   }
   return "?";
 }
@@ -91,7 +98,13 @@ inline Pick pick_part_owner(const PartView& v) {
       best = &p;
     }
   }
+  if (v.join && v.root_owner && !v.part.dying) {
+    for (const PartPlayer& p : v.players) {
+      if (p.id == *v.root_owner && p.fit && !p.busy) return {p.id, owner == &p ? Why::keep : Why::joined};
+    }
+  }
   if (owner && owner->fit) {
+    if (v.join || v.hold) return {owner->id, Why::keep};
     if (owner->held >= 2 && best && best->held == 0) return {best->id, Why::even_out};
     const PartState& part = v.part;
     if (part.attack_edge && !part.dying && part.attack_ends >= v.rule.attack_ends_per_turn &&

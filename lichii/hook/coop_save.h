@@ -66,6 +66,12 @@ bool AskOwnAutoSave();
 // the round's window (Hookshot measured it): the round ends at once with our save on disk (save::Planner's
 // end_round_cooldown), so the guests do not wait the whole window for nothing.
 void EndSaveRoundCooldown();
+// row 600/620: our game will save soon for the guests' ask (its gate took it, or only its player state refuses: a
+// talk or a cutscene): the round waits past its first 6 s, up to save::Planner::kFreshSaveCapUs (extend_round).
+void NoteSaveTaken();
+// row 620: our game's own autosave-off Bool refuses the ask (gate step 2): the round ends at once with our save on
+// disk (save::Planner::end_round_off).
+void NoteSaveOff();
 // rejoin-host-273-2: the title's slot fixes (rows 239/240/241) written into the folder the game already mounted
 // (Longshot 3.1 plays a work copy made at the mount): RestageDue says the folder is to be mounted again, and the
 // title's step calls RestageSaveFolder when the game is not reading its save list (the list is then re-read).

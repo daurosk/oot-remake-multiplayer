@@ -387,9 +387,15 @@ void Table::Publish(const std::vector<Boss>& bosses) {
             continue;
         }
         Entry e;
+        const bool mirror = mirror_ && CoopBossMirror::MirrorsOwnLink(b.name);  // design-150-darklink-mirror-0141
         if (const auto it = by_bsa_.find(b.bsa); it != by_bsa_.end() && it->second.actor == b.actor) {
             e = std::move(it->second);
             if (e.role != b.role || (b.role == Role::copy && e.owner != b.owner)) {
+                if (e.mirror) {
+                    // design-150-darklink-mirror-0141 (NP5): only the life judge moves; every game keeps its own AI
+                    // (OwnTime held for the old copy: no made-ours branch below; StateChanged returns for it).
+                    ++counts_.mirror_owner_changes;
+                }
                 Note(b.name + ": now " + (b.role == Role::owner ? "ours: our game runs it (sends its verbs)"
                                           : e.role == Role::copy ? "a copy of a new owner: it waits for that owner's state"
                                                                  : "a copy: it takes the owner's verbs"));
@@ -573,7 +579,8 @@ void Table::Publish(const std::vector<Boss>& bosses) {
             if (const auto early = early_.find(b.bsa); early != early_.end()) {
                 // B3 (3.4): its AI's asks before this entry: a copy learns their nodes now (the owner's first move
                 // then goes in at once); ours needs none. Only within kEarlySteps of its newest (Step ages them out).
-                if (b.role == Role::copy && steps_ - early->second.step <= kEarlySteps) {
+                // design-150-darklink-mirror-0141: a mirror copy's own AI keeps its own asks (nothing put in).
+                if (b.role == Role::copy && !mirror && steps_ - early->second.step <= kEarlySteps) {
                     for (const EarlyAsk& x : early->second.asks) {
                         if (x.brain) {
                             SwitchOwnAsks(e, *x.brain);
@@ -593,6 +600,11 @@ void Table::Publish(const std::vector<Boss>& bosses) {
         e.owner = b.owner;
         e.life_component = b.plain ? 0 : b.life_component;
         e.plain = b.plain;
+        e.mirror = mirror;
+        if (mirror && b.role == Role::copy && !e.mirror_said) {
+            e.mirror_said = true;
+            Note(b.name + ": a copy mirrors its own Link (mirror per game)");
+        }
         if (b.plain) {
             // A plain enemy's death is its own game's from its first frame: no boss glue names it.
             if (b.own_death && !e.dying && b.role == Role::copy) {
@@ -677,6 +689,9 @@ void Table::Publish(const std::vector<Boss>& bosses) {
                     if (b.life_component == (want[i] & ~kReleased)) {
                         Note(b.name + (b.owner_dead ? ": its owner's died" : ": its death has begun") +
                              ": the copy's own Life step lets it die now");
+                        if (b.owner_dead && mirror_ && CoopBossMirror::MirrorsOwnLink(b.name)) {
+                            Note("dark link mirror: the owner's death taken (released life)");
+                        }
                     }
                 }
             }
@@ -707,7 +722,7 @@ void Table::Hold(Entry& e, const Boss& b) {
         e.hit = e.hit || (e.top_life && *b.life < *e.top_life);
         e.top_life = std::max(e.top_life.value_or(*b.life), *b.life);
     }
-    if (!same || event_ || e.dying || (NotBegun(b.name) && !e.hit) || !StallJudged(b.animation, b.life)) {
+    if (!same || event_ || e.dying || (NotBegun(b.name) && !e.hit) || !StallJudged(b.animation, b.life, b.attacking)) {
         // A new move, or none to judge (our event's, its death's, a cutscene's, its wait before the fight, nothing
         // read): counted from now.
         e.hold_since = steps_;
@@ -818,6 +833,10 @@ bool Table::OnBrainVerb(std::uint64_t bsa, std::int32_t verb, bool force, bool o
         e->mine.brain_verb = verb;
         Record(*e, BossBrain{verb, force});
         ++counts_.owner_brain;
+        return false;
+    }
+    if (e->mirror) {
+        ++counts_.mirror_own_steps;  // design-150-darklink-mirror-0141 (n1): its own AI mirrors our Link
         return false;
     }
     if (own || !e->wanted) {
@@ -986,6 +1005,10 @@ bool Table::OnActionVerb(std::uint64_t bsa, const Request& request, bool changed
     const std::int32_t ask_verb = Get<std::int32_t>(request, addr::kReqVerb);
     if (!e->wanted) {
         // No owner's state yet: the game runs its ask, so its brain and body are in that move (row 361's resume test).
+        // design-150-darklink-mirror-0141: a mirror copy never holds one (Receive drops them): its own AI's asks run.
+        if (e->mirror) {
+            ++counts_.mirror_own_steps;
+        }
         NoteGameAsk(*e, request);
         if (node != 0) {
             e->own_last_verb[ask_slot] = ask_verb;
@@ -1180,22 +1203,30 @@ bool PlainDeath(std::optional<std::int32_t> life, bool owner_dead) {
     return owner_dead || (life && *life <= 0);
 }
 
-bool StallJudged(std::string_view animation, std::optional<std::int32_t> life) {
+bool StallJudged(std::string_view animation, std::optional<std::int32_t> life, std::optional<bool> attacking) {
     // Its death (an own death move before the Director's outro: the death event refused, late, or waiting; life 0
     // whatever plays, as a Bongo Bongo hand down until it grows back) and a cutscene's animation (an event of
     // another game's, or one ours plays before SetEvent sees it) are never a held move: re-choosing there would
     // break the death or the cut (boss-die-0116).
     // Nor the sleep a boss waits in for its intro (Gohma's 'Sleep' before anyone came in): re-chosen twice there in a
-    // four-player run (2026-11-20), as if stuck. (Its ceiling wait, Pre_Battle_Ceiling_Wait, stays judged: row 149.)
+    // four-player run (2026-11-20), as if stuck. (Its ceiling wait, Pre_Battle_Ceiling_Wait, stays judged by name:
+    // row 149; held as a wait its AI chose, below, it is not.)
+    // Nor a wait its AI chose (fix-deadhand-wait-stall-0141, row 628): its current action verbs carry neither the
+    // Attack nor the Interrupt attribute and no reaction's tail runs (attacking false). Its AI asks such a move
+    // again every frame (Dead Hand's 'Wait_UnderGround', brain 40 action 40, re-chosen at 25 s four times) and
+    // leaves it on a player's act; a re-choice there only enters the same brain verb again, which asks the same
+    // wait, and every copy is told to do the same. Row 149's stuck roll is an attack; a reaction's tail (Phantom
+    // Ganon's 'Run' after a hit) reads as attacking until its next attack, so both stay judged.
     namespace anim = coop::protocol::anim;
     return !animation.empty() && animation != "Sleep" && life && *life > 0 && !anim::IsDeath(animation) &&
-           !anim::IsEvent(animation);
+           !anim::IsEvent(animation) && attacking.value_or(true);
 }
 
 bool Table::OwnTime(const Entry& e) const {
     // design-enemy-sync phase 6: our event (and kAfterEventSteps after it), its death (and a part's way back from
     // life 0), and the listed rally exception (NoteOwnRally). Nothing else: a hit, a shot, its own stun or its start.
-    return event_ || e.dying || OwnWindow(e);
+    // design-150-darklink-mirror-0141: a mirror copy (Dark Link) always: its own AI mirrors our Link.
+    return (e.mirror && e.role == Role::copy) || event_ || e.dying || OwnWindow(e);
 }
 
 bool Table::OwnWindow(const Entry& e) const {
@@ -1203,7 +1234,9 @@ bool Table::OwnWindow(const Entry& e) const {
 }
 
 bool Table::LeavesPlace(const Entry& e) const {
-    return event_ || e.dying || steps_ < e.own_until;  // (not a rally's answer: its place stays the owner's)
+    // design-150-darklink-mirror-0141: a mirror copy's place is always its own (no row-347 ease, no first put).
+    return (e.mirror && e.role == Role::copy) || event_ || e.dying ||
+           steps_ < e.own_until;  // (not a rally's answer: its place stays the owner's)
 }
 
 void Table::SetRestart(Entry& e) {
@@ -1560,6 +1593,10 @@ void Table::NoteOwnRally(std::uint64_t actor) {
 void Table::NoteOwnDamage(std::uint64_t actor) {
     std::lock_guard lock(mutex_);
     Entry* e = FindActor(actor);
+    if (e != nullptr && e->role == Role::copy && e->mirror) {
+        ++counts_.mirror_hits_sent;  // design-150-darklink-mirror-0141: our hit, sent whole to the life judge
+        return;
+    }
     if (e == nullptr || e->role != Role::copy || !e->wanted) {
         return;
     }
@@ -1631,6 +1668,21 @@ void Table::SetHeldFromFirst(bool on) {
 bool Table::HeldFromFirstOn() const {
     std::lock_guard lock(mutex_);
     return held_from_first_;
+}
+
+void Table::SetMirror(bool on) {
+    std::lock_guard lock(mutex_);
+    mirror_ = on;
+}
+
+bool Table::MirrorOn() const {
+    std::lock_guard lock(mutex_);
+    return mirror_;
+}
+
+bool Table::Mirrors(std::string_view name) const {
+    std::lock_guard lock(mutex_);
+    return mirror_ && CoopBossMirror::MirrorsOwnLink(name);
 }
 
 bool Table::OutOfReach(std::uint64_t actor, const HitGuard& guard) const {
@@ -1897,6 +1949,12 @@ void Table::Receive(std::uint64_t actor, const BossBsa& state, const std::option
     }
     Entry* e = FindActor(actor);
     if (e == nullptr || e->role != Role::copy) {
+        return;
+    }
+    if (e->mirror) {
+        // design-150-darklink-mirror-0141: the owner's Dark Link is another fight; nothing of it is put in (no
+        // wanted, no queue, no resync, no held-first, no put-back). Its life is the Life step's (HeldLifeStep).
+        ++counts_.mirror_states_dropped;
         return;
     }
     bool first = !e->wanted;
@@ -2705,8 +2763,8 @@ Counts Table::Totals() const {
 void Table::StateChanged(std::uint64_t actor) {
     std::lock_guard lock(mutex_);
     Entry* e = FindActor(actor);
-    if (e == nullptr || e->role != Role::owner || !e->resumed_at) {
-        return;
+    if (e == nullptr || e->role != Role::owner || !e->resumed_at || e->mirror) {
+        return;  // (design-150-darklink-mirror-0141: a mirror boss's AI never ran the old owner's moves)
     }
     const bool fresh = steps_ - *std::exchange(e->resumed_at, std::nullopt) <= kStartSteps;
     if (!fresh || e->dying || e->plain) {

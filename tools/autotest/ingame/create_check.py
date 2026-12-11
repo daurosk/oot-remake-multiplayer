@@ -43,6 +43,9 @@ SPAWN = r"coop: spawn: (?P<actor>Coop\S*?): "
 SPAWN_DROP = re.compile(SPAWN + r"request dropped")
 SPAWN_FAILED = re.compile(SPAWN + r"create failed \(state (?P<state>\d+)\)")
 SPAWN_TIMEOUT = re.compile(SPAWN + r"create timed out")
+# design-copy-giveup-retry-0141: a request the game is still loading is waited on (never "timed out"); one that never
+# lands is pending as a timeout is (coop_spawn.cpp NewFrame, case A: '<Actor>: copy <k> still loading after <n> s').
+SPAWN_LOADING = re.compile(SPAWN + r"copy \d+ still loading after")
 SPAWN_MADE = re.compile(SPAWN + r"copy \d+ is actor")
 NATIVE_SETTINGS = re.compile(r"coop: puppets on, actor by age, native player: ")
 NATIVE_WRAPS = re.compile(r"coop: native player: this game has the input wraps")
@@ -94,7 +97,7 @@ def read(lines):
         if m:
             drops.append("%s: create failed (state %s): %s" % (m.group("actor"), m.group("state"), ln.strip()[:160]))
             continue
-        m = SPAWN_TIMEOUT.search(ln)
+        m = SPAWN_TIMEOUT.search(ln) or SPAWN_LOADING.search(ln)
         if m:
             waiting[("spawn", None, m.group("actor"))] = ln.strip()[:160]
             continue

@@ -33,7 +33,7 @@ TEST_CASE("tab layout (native-tabs P1): the table keeps even margins inside the 
 
 TEST_CASE("tab layout (native-tabs P1): each row kind shows its sub-panes") {
     CHECK_UNARY(!LookOf(Kind::kButton).box && LookOf(Kind::kButton).arrow_r && !LookOf(Kind::kButton).arrow_l);
-    CHECK_UNARY(!LookOf(Kind::kInfo).box && LookOf(Kind::kInfo).value && !LookOf(Kind::kInfo).arrow_r);
+    CHECK_UNARY(LookOf(Kind::kInfo).value && !LookOf(Kind::kInfo).arrow_l && !LookOf(Kind::kInfo).arrow_r);
     CHECK_UNARY(LookOf(Kind::kChoice).box && LookOf(Kind::kChoice).arrow_l && LookOf(Kind::kChoice).arrow_r);
     CHECK_UNARY(LookOf(Kind::kToggle).box && LookOf(Kind::kToggle).arrow_l && LookOf(Kind::kToggle).arrow_r);
     CHECK_UNARY(LookOf(Kind::kField).box && !LookOf(Kind::kField).arrow_r);
@@ -51,6 +51,15 @@ static PageIn Rows(int n, bool note = false, bool paged = false, bool typed = fa
     for (int i = 0; i < n; ++i) in.rows.push_back({Kind::kButton, i == 1});
     in.note = note, in.paged = paged, in.typed = typed;
     return in;
+}
+
+// #363 step 7 (lane 1, 2026-12-11): "In force" and every room-list row drew a blank value. The game's row has the
+// value's words (T_Text_00) inside the box (W_Base_01): a row that shows its value must show its box.
+TEST_CASE("tab layout: a row kind that shows its value shows the box the value sits in") {
+    for (const Kind k : {Kind::kButton, Kind::kInfo, Kind::kChoice, Kind::kToggle, Kind::kField, Kind::kNote}) {
+        CAPTURE(static_cast<int>(k));
+        CHECK_UNARY(!LookOf(k).value || LookOf(k).box);
+    }
 }
 
 TEST_CASE("tab layout (native-tabs P1): Look puts rows in slots, FOOT and slot 7 never together") {

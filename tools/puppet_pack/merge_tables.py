@@ -1172,8 +1172,6 @@ def pack_edit(rel, name, theirs, ours=None):
                 raise ui_pack.UiPackError("no %s to place the - menu's page by" % pause_menu.PAGES_LAYOUT)
             place, size = pause_menu.shown_page(pages[0])
             edit = lambda d: pause_menu.add_guide_key(pause_menu.add_minus_page(pause_menu.add_tab(d), place, size))
-        elif name == pause_menu.PAGES_LAYOUT:
-            edit = pause_menu.add_page
         elif name == pause_menu.SYSTEM_LAYOUT:
             # (P1: the same frame as the pack's own build, from the winner's pages and controller picture)
             pages = theirs.get(pause_menu.PAGES_LAYOUT) or []

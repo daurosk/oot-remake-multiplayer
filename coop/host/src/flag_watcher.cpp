@@ -645,6 +645,8 @@ std::vector<Outgoing> FlagWatcher::frame(FlagStore& store) {
     put_back_.clear();
     hud_given_.clear();  // row 183: the load reads the HUD's copy in again
     window_since_ = frames_;
+    window_held_at_ = frames_;
+    window_held_by_ = WindowHold::none;
     old_counted_ = false;
     window_retry_ = false;
     window_keep_ = false;
@@ -669,6 +671,11 @@ std::vector<Outgoing> FlagWatcher::frame(FlagStore& store) {
       owed_due_ = !owed_.empty();
     }
     end_window(store, resets);
+  }
+  // Row 645: what holds this window's changes, for the hook's long-window line (window_held_for / window_held_by).
+  if (window_ && loading_) {
+    window_held_at_ = frames_;
+    window_held_by_ = window_hold();
   }
   // Out of every load window with Link: what last_ holds from here is a save's (world-fails-0115).
   if (!window_ && !settling()) {

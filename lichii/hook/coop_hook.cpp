@@ -1697,7 +1697,7 @@ public:
             if (!hold_timeout_told_) {
                 hold_timeout_told_ = true;
                 std::string line = "The host's progress did not finish arriving. If keys or dungeon items look "
-                                   "wrong, use Resync from host in the Lobby tab.";
+                                   "wrong, use Resync from host on the Multiplayer tab's Your game page.";
                 LOG_INFO(Core, "coop: notice: {}", line);
                 chat_.Add(std::move(line), true);
             }
@@ -1716,9 +1716,31 @@ public:
 #else
             const bool title = false;
 #endif
-            LOG_WARNING(Core, "coop: flags: a load window open for {} s (our Link read: {}, title menu up: {}): "
-                              "our own flag changes are not sent while it lasts",
-                        report.window_for / 60, reading.has_value() ? "yes" : "no", title ? "yes" : "no");
+            // Row 645: the line names what holds the window (FlagWatcher::window_hold), not this frame's Link read:
+            // a window whose hold (no Link of ours, e.g. a long cutscene) ran almost a minute reaches the minute in
+            // its settle frames, Link read and our changes already sent again.
+            using Hold = coop::host::FlagWatcher::WindowHold;
+            const auto why = [](Hold hold) -> const char* {
+                switch (hold) {
+                case Hold::no_link:
+                    return "no Link of ours read: a load, or a cutscene that takes our Link away";
+                case Hold::title:
+                    return "the title menu up";
+                case Hold::save_load:
+                    return "the game's own save load: its load node started, the save is not in yet";
+                default:
+                    return "nothing";
+                }
+            };
+            if (report.window_hold == Hold::settle) {
+                LOG_INFO(Core, "coop: flags: a load window open for {} s ends: it held our own flag changes {} s ({}); "
+                               "our Link is back and they are sent now",
+                         report.window_for / 60, report.window_held_for / 60, why(report.window_held_by));
+            } else {
+                LOG_WARNING(Core, "coop: flags: a load window open for {} s (held by {}; title menu up: {}): our own "
+                                  "flag changes are not sent while it lasts",
+                            report.window_for / 60, why(report.window_hold), title ? "yes" : "no");
+            }
             break;
         }
         }

@@ -97,3 +97,34 @@ TEST_CASE("clipboard jobs: a result nobody asks for is not kept, the end does no
     }
     CHECK(true);
 }
+
+// Review note (review-fix-linux-copy-sdl-0141 nit): SDL's copy answered for a job while the job still ran (its failed
+// tool copy); Take forgets the job, so the job's Done, stored later, is never left in the map. A queued job and an
+// already stored one are forgotten too; a ticket already taken or unknown is nothing.
+TEST_CASE("clipboard jobs: a forgotten job (running, queued or done) leaves no result behind") {
+    CoopClipboard::Jobs jobs;
+    std::promise<void> release;
+    std::shared_future<void> gate = release.get_future().share();
+    std::promise<void> started;
+    const std::uint64_t running = jobs.Add([gate, &started] {   // (the tool copy that fails, still running)
+        started.set_value();
+        gate.wait();
+        return Nothing();
+    });
+    const std::uint64_t queued = jobs.Add([] { return Nothing(); });
+    started.get_future().wait();
+    jobs.Forget(running);
+    jobs.Forget(queued);
+    jobs.Forget(9999);   // (unknown: nothing remembered for it)
+    const std::uint64_t later = jobs.Add([] { return Nothing(); });   // (a job after them: still kept)
+    release.set_value();
+    REQUIRE(WaitFor(jobs, later).has_value());
+    CHECK_FALSE(jobs.Take(running).has_value());
+    CHECK_FALSE(jobs.Take(queued).has_value());
+    CHECK(jobs.Stored() == 0);
+    const std::uint64_t done = jobs.Add([] { return Nothing(); });
+    for (int i = 0; i < 500 && jobs.Stored() == 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    REQUIRE(jobs.Stored() == 1);
+    jobs.Forget(done);   // (stored already: it goes now)
+    CHECK(jobs.Stored() == 0);
+}

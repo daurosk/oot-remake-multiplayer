@@ -514,5 +514,33 @@ check 'nup places: remembered, kit, parent first; the emulator game lists (not S
     [[ ${l[0]} == "2 $2/gone" && ${l[1]} == "2 $2/kit" && ${l[2]} == "2 $2" && $1 == *"2 $2/games"* && $1 == *"2 $2/ryu"* && $1 != *SDMC* && ${l[-1]} == "2 $2/usb" ]]' _ "$pl" "$nf"
 unset KIT_NUP_PLACES
 
+# --- 0.14.1 (player report 12-10): a new .nup beside the stored one (lib.sh kit_newer_nups / kit_ask_newer_nup) ---
+nn=$tmp/newer
+mkdir -p "$nn/games/sub" "$nn/top/kit"
+note=$nn/home/game-file-answers.txt
+printf 'GAME-old' >"$nn/games/OoT.nup"; touch -d '2026-12-01 10:00' "$nn/games/OoT.nup"
+printf 'GAME-older' >"$nn/games/older.nup"; touch -d '2026-11-01 10:00' "$nn/games/older.nup"
+kit_newer_nups "$nn/games/OoT.nup" "$nn/top/kit" "$note"
+check 'newer nup: nothing new beside the stored file -> none (an older one is not offered)' eq "${#KIT_NEWER[@]}" 0
+printf 'GAME-new' >"$nn/games/OoT-fresh.nup"; touch -d '2026-12-10 10:00' "$nn/games/OoT-fresh.nup"
+printf 'OTHER' >"$nn/top/other.nup"; touch -d '2026-12-09 10:00' "$nn/top/other.nup"
+printf 'GAME-deep' >"$nn/games/sub/deep.nup"
+kit_newer_nups "$nn/games/OoT.nup" "$nn/top/kit" "$note"
+check "newer nup: beside the stored file and the kit's parent, newest first, no subfolder" eq "${KIT_NEWER[*]}" "$nn/games/OoT-fresh.nup $nn/top/other.nup"
+out=$(kit_ask_newer_nup "$nn/games/OoT.nup" "$nn/top/kit" "$note" nupchk </dev/null; printf 'PICK=%s' "$KIT_NUP_PICK")
+check 'newer nup: no terminal -> not asked, nothing remembered' bash -c '[[ $1 == "PICK=" && ! -e $2 ]]' _ "$out" "$note"
+out=$(kit_tty() { true; }; kit_ask_newer_nup "$nn/games/OoT.nup" "$nn/top/kit" "$note" nupchk <<<'y'; printf 'PICK=%s' "$KIT_NUP_PICK")
+check 'newer nup: y -> the new one, nothing remembered' bash -c '[[ $1 == *"PICK=$2" && ! -e $3 ]]' _ "$out" "$nn/games/OoT-fresh.nup" "$note"
+out=$(kit_tty() { true; }; kit_ask_newer_nup "$nn/games/OoT.nup" "$nn/top/kit" "$note" nupchk <<<''; printf 'PICK=%s' "$KIT_NUP_PICK")
+check 'newer nup: Enter -> kept and remembered; another game named by the check, never offered' bash -c '[[ $1 == *"Found another game file: $2"* && $1 == *"Not asked about that file again"* && $1 == *"is another game"* && $1 != *"Found another game file: $3"* && $1 == *"PICK=" && $(wc -l <"$4") == 2 ]]' _ "$out" "$nn/games/OoT-fresh.nup" "$nn/top/other.nup" "$note"
+out=$(kit_tty() { true; }; kit_ask_newer_nup "$nn/games/OoT.nup" "$nn/top/kit" "$note" nupchk <<<'y'; printf 'PICK=%s' "$KIT_NUP_PICK")
+check 'newer nup: the next start asks nothing' eq "$out" 'PICK='
+printf 'GAME-newer' >"$nn/games/OoT-fresh.nup"; touch -d '2026-12-11 09:00' "$nn/games/OoT-fresh.nup"
+out=$(kit_tty() { true; }; KIT_NUP_ASK_SECONDS=1; sleep 3 | { kit_ask_newer_nup "$nn/games/OoT.nup" "$nn/top/kit" "$note" nupchk; printf 'PICK=%s' "$KIT_NUP_PICK"; })
+check 'newer nup: a file replaced is new again; no answer in time -> kept, asked again next start' bash -c '[[ $1 == *"asked again at the next start"* && $1 == *"PICK=" && $(wc -l <"$2") == 2 ]]' _ "$out" "$note"
+KIT_NUPS=("$nn/games/OoT.nup")
+out=$(kit_tty() { true; }; KIT_NUP_LIST=1 kit_pick_nup <<<''; printf 'PICK=%s' "$KIT_NUP_PICK")
+check 'nup pick KIT_NUP_LIST: one found is listed and asked about too' bash -c '[[ $1 == *"Game files (.nup) found on this PC"* && $1 == *"PICK=$2" ]]' _ "$out" "$nn/games/OoT.nup"
+
 ((failed == 0)) || { echo "$failed failed"; exit 1; }
 echo 'All passed.'

@@ -312,6 +312,11 @@ struct SessionConfig {
   float boss_near_m = 15.0f;
   float boss_near_margin_m = 4.0f;
   std::uint64_t boss_near_hold_us = 0;
+  // Issue 150 (lane-2 NEXT2-54): after a boss's event in its owner's game (Gohma's find, 'C01'..'C03') her fight
+  // has begun there, but no hit marks it yet. For this long after the event no near player or chase asks her away
+  // (another game's copy ran its own AI through the event and is still in her ceiling wait); her first attack's end
+  // passes her on by a turn. 0: off.
+  std::uint64_t boss_after_event_hold_us = 15'000'000;
   // Boss turns (every player fights the boss): its AI fights only its
   // owner's Link, so in a fight the boss takes turns. Once one owner has had
   // it boss_turn_us (from the fight's start or the last change of owner), it
@@ -600,6 +605,8 @@ struct Stats {
   std::uint64_t back_to_logic = 0;      // row 212: asked back to a game whose logic made it
   std::uint64_t boss_to_ready = 0;       // a boss asked from a game that has not played its intro to one that has
   std::uint64_t boss_to_finder = 0;      // row 303: a boss in its pre-battle wait asked to the player whose copy claims it
+  std::uint64_t boss_kept_after_event = 0;  // issue 150 (NEXT2-54): ticks a boss just out of its owner's event was kept (boss_after_event_hold_us)
+  std::uint64_t boss_kept_in_event = 0;  // issue 150: ticks a boss playing its owner's event (its intro) was not asked away by a near player or a chase
   std::uint64_t boss_stalled = 0;       // row 149: a boss held one move boss_stall_us: its fight lock freed
   std::uint64_t parts_to_root = 0;      // row 149: a fresh group member given its root's owner at the link
   std::uint64_t damage_dropped = 0;     // DAMAGE with no owner, or from it
@@ -921,8 +928,10 @@ class Session {
     std::optional<ConnectionId> parent;
     std::uint8_t seat = 0;
     // The boss room its game says it is in (BOSS_ROOM; coop_boss.h's index),
-    // and the BOSS_DIFFICULTY it was last told.
+    // and the BOSS_DIFFICULTY it was last told. boss_room_of: that room's scene (BOSS_ROOM's), so a scene change
+    // into it keeps the room (issue 402: a load into the boss room sends BOSS_ROOM before the first sample).
     std::optional<std::uint8_t> boss_room;
+    std::string boss_room_of;
     protocol::BossDifficulty boss_told;
     // The Lobby: the player key its HELLO had (none: an old build). While
     // held: the one it came with.
@@ -969,6 +978,7 @@ class Session {
     std::uint64_t fought_at = 0;
     std::uint64_t hero_chase_at = 0;
     std::optional<ConnectionId> owner_targets;
+    std::uint64_t event_hold_until = 0;      // issue 150: a boss just out of its owner's event stays until then
     // The player the distance rule would give it to, and since when.
     std::optional<ConnectionId> candidate;
     std::uint64_t candidate_since = 0;
@@ -1047,6 +1057,11 @@ class Session {
     // design-boss-part-targets S1: its attack ends since its last change of owner (reset by change_owner and by a
     // new epoch in its samples), for an own part's rotation (the root's turn_rule count).
     std::uint32_t attack_ends = 0;
+    // design-boss-part-targets 6a: a group root's owner says a joined order is out to its parts (object_state::
+    // parts_join, its latest sample of this epoch; a new owner's first sample says it again). join_hold: set with it,
+    // cleared once the bit is gone and no own part of the root is mid-attack (the parts' rotation waits for that).
+    bool parts_join = false;
+    bool join_hold = false;
     // Row 215: its finish was logged (a boss root at life 0 or in its death, kept by its owner's game); cleared
     // when it is no longer in one (a refill for its next phase), so the next finish logs again.
     bool finish_noted = false;
@@ -1238,6 +1253,9 @@ class Session {
   // Row 303: a boss whose owner's last state plays its wait before the fight (anim::IsPreBattle: Gohma's
   // 'Pre_Battle_*' on the ceiling, her 'Sleep'), at a life above 0.
   static bool pre_battle(const Object& o);
+  // Issue 150: a boss whose owner's last state plays an event's animation (anim::IsEvent: Gohma's intro
+  // 'C01-Enemy_DungeonBoss_Gohma-A-0'), at a life above 0: its owner's game runs that event's boss now.
+  static bool plays_event(const Object& o);
   // Row 215: no boss changes owner in its finish (at life 0 or in its death): the game that runs the finish keeps
   // it to the end, whatever rule asks (hitter, turns, near, chase, unfit owner, unready). True: `o` (a boss or a
   // boss's part) stays. A part may still go to its boss's own owner (the group together). Only an owner that

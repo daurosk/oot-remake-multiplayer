@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace CoopPauseWorld {
@@ -137,6 +138,17 @@ const char* MenuName(MenuKind k);
 constexpr MenuGate GateFor(MenuKind k, bool tail) {
     return MenuGate{k != MenuKind::kNone, k == MenuKind::kNone && tail};
 }
+// fix-tp-event (NEXT2-101): the game's map change event (Dm_SY_BancChangeGo: a loading zone, Longshot's teleport,
+// /teleport, the down-but-not-out respawn) is not started while the world runs under a menu. In solo the menu's hold
+// keeps a taken one waiting until the menu shuts. Run under the open menu, the event ended in about 1 s with no load
+// (Main's selector picks the menu case before the Event case, docs/scenes.md "Free-play scene change", so its
+// ChangeBancOnEvent never ran): our Link had no position and the picture stayed black. The request wrap refuses it
+// (x0 0, the manager's own "not taken"): its asker sees a refusal (an exit asks again while Link stands in it,
+// Longshot's teleport when the player asks again; /teleport, the bridge and the respawn never ask under a game menu).
+inline bool RefuseMapChangeUnderMenu(std::string_view event_name, bool world_runs) {
+    return world_runs && event_name == "Dm_SY_BancChangeGo";
+}
+
 // Our Link's input held off (both input-off wraps: kWrapInputOff and the Player's pad read main+0x574ab0) while the
 // world runs under a game menu, EXCEPT under the ocarina's notes: the notes are played with the Player's pad, so a cut
 // there would make every song unplayable in a session (0.13.0 kept input on under the notes; carry-rca-rc13 CHANGES on
@@ -455,6 +467,8 @@ void OnScreen(void* ctx, MenuKind (*kind_now)()) noexcept;
 bool WorldRuns() noexcept;
 // InputOff(WorldRuns(), the menu kind the world runs under): what both input-off wraps read. Any thread.
 bool OurInputOff() noexcept;
+// fix-tp-event: RefuseMapChangeUnderMenu(event_name, WorldRuns()), for the request wrap. Any thread.
+bool RefuseMapChangeNow(std::string_view event_name) noexcept;
 // The ocarina's notes screen among `screens` (patch 0018's running screens, CoopMapPage::Menu::screens): OcarinaShows
 // on each screen's vtable and state, read from the game. Any thread.
 bool OcarinaOpen(const std::uint64_t* screens, std::uint32_t count) noexcept;

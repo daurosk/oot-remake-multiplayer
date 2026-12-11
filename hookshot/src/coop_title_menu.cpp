@@ -1012,7 +1012,7 @@ std::vector<std::string> HomeLines(const std::vector<LanAddress>& home, std::uin
                                    bool copied, bool same_network_open) {
     if (home.empty()) {
         return {"No home-network address was found on this PC.",
-                "Friends somewhere else join with your invite code; on a VPN with you, they use the VPN row."};
+                "Friends somewhere else join with your invite code; on a VPN with you, they paste your VPN address line."};
     }
     return AddressLines(home, port, password, copied, same_network_open);
 }
@@ -1047,7 +1047,7 @@ std::vector<std::string> PlainStatus(const HostView& v) {
     case HOS_COOP_PROBLEM_INTERNAL:
         return {"Co-op could not start.", "Check that this PC is online, then try again. If it keeps failing, restart the game."};
     case HOS_COOP_PROBLEM_BAD_NAME:
-        return {"Your name is too long.", "Pick a shorter one in Multiplayer, Settings."};
+        return {"Your name is too long.", "Pick a shorter one in Multiplayer, Settings, You."};
     default:
         break;
     }
@@ -1065,7 +1065,10 @@ std::vector<std::string> PlainStatus(const HostView& v) {
                 out = {"No code could be made: your internet connection blocks it.",
                        "Friends on the same home network or VPN can still join."};
             }
-            if (v.problem == HOS_COOP_PROBLEM_UPNP_REFUSED || v.problem == HOS_COOP_PROBLEM_SYMMETRIC_NAT) {
+            if (v.problem == HOS_COOP_PROBLEM_UPNP_PORT_TAKEN) {
+                // (UPnP is on, so "turn on UPnP" would be wrong: an old forward of this port is in the way)
+                out.push_back("Your router already forwards this port to another device: remove that in its settings.");
+            } else if (v.problem == HOS_COOP_PROBLEM_UPNP_REFUSED || v.problem == HOS_COOP_PROBLEM_SYMMETRIC_NAT) {
                 out.push_back("Your router may block friends: if they cannot join, turn on UPnP in the router's settings.");
             }
             return out;
@@ -1086,7 +1089,7 @@ std::vector<std::string> PlainStatus(const HostView& v) {
             // pasted the code yet, so the code stays and the VPN is for when a paste did not help.
             return {"Your friend's router blocks the way in.",
                     "Send your friend this answer code; they press \"Paste answer code\" on their Host page:", v.answer,
-                    "If they pasted it and nothing happens, both routers are strict or a provider shares one address (CGNAT): both join a free VPN network (Radmin VPN or Tailscale); the host copies the line from \"VPN\" on their Host page and you paste it in Join a game."};
+                    "If they pasted it and nothing happens, both routers are strict or a provider shares one address (CGNAT): both join a free VPN network (Radmin VPN or Tailscale); the host copies their VPN line (Your game, Connection) and you paste it in Join a game."};
         }
         return {"Your friend's router blocks the way in.",
                 "Send your friend this answer code; they press \"Paste answer code\" on their Host page:", v.answer,
@@ -1108,7 +1111,7 @@ std::vector<std::string> PlainStatus(const HostView& v) {
         }
         return {"Your friend could not be reached.",
                 "Check that they are hosting right now and that the code is their newest one.",
-                "Same home network or VPN as them? Ask for the line from \"Same network\" or \"VPN\" on their Host page."};
+                "Same home network or VPN as them? Ask them to copy their network or VPN line for you instead."};
     default:
         return {};
     }
@@ -1116,6 +1119,10 @@ std::vector<std::string> PlainStatus(const HostView& v) {
 
 int ShownState(int state, bool host, bool in_session) {
     return !host && state == HOS_COOP_CONNECTED && !in_session ? HOS_COOP_JOINING : state;
+}
+
+int LauncherState(int state, bool launcher_live, bool self_hosts) {
+    return launcher_live && !self_hosts && state == HOS_COOP_IDLE ? HOS_COOP_CONNECTED : state;
 }
 
 std::string ShortReason(const std::string& reason) {

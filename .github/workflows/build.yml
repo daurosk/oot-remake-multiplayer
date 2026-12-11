@@ -276,6 +276,8 @@ jobs:
         run: python tools/puppet_pack/tests/test_autogen_flags.py -v
       - name: Locked door open bools tests
         run: python tools/puppet_pack/tests/test_lock_doors.py -v
+      - name: Song of Time signs' bools tests
+        run: python tools/puppet_pack/tests/test_song_of_time.py -v
       - name: Boss beaten sets tests
         run: python tools/puppet_pack/tests/test_boss_beaten.py -v
       - name: Start points table tests
@@ -376,6 +378,8 @@ jobs:
         run: python tools/hookshot/tests/test_loading_fade_keep.py -v
       - name: Character Select's closed screens freed (Longshot patch 0087, patches-v4 0043, crash-0140-13) tests
         run: python tools/hookshot/tests/test_charsel_screens_free.py -v
+      - name: Save picture guard (Longshot patch 0088, patches-v4 0047, row 651) tests
+        run: python tools/hookshot/tests/test_save_picture_guard.py -v
       - name: This PC's pad numbers (Longshot patch 0050, patches-v4 0029) tests
         run: python tools/hookshot/tests/test_pad_numbers.py -v
       - name: Release logs hold back repeated stats (Longshot patch 0084, patches-v4 0039) tests
@@ -436,6 +440,8 @@ jobs:
         run: python tools/discord-bot/tests/test_intake_core.py -v
       - name: Linux kit problem reports (problem_report.py) tests
         run: python tools/release/tests/test_problem_report_py.py -v
+      - name: Linux kit local co-op window places (local_place.py) tests
+        run: python tools/release/tests/local_place_test.py -v
       - name: Content guard tests (test names with ';')
         run: python tools/tests/test_check_content.py -v
       - name: Build scope (python-only runs) tests
@@ -454,6 +460,8 @@ jobs:
         run: python tools/tests/test_seen_check.py -v
       - name: Game-file tests runner (romfs_tests.py) tests
         run: python tools/tests/test_romfs_tests.py -v
+      - name: Longshot v4 patch 0046 (NVIDIA draw markers) content tests
+        run: python tools/tests/test_v4_nv_draw_markers.py -v
       # No game files in CI (never uploaded): the tests that need them skip, and this prints how many ("ran 0, skipped N")
       # so the skip is in the log. The offline gate (tools/dev-check.sh / .ps1) runs it with the files and fails on a skip.
       - name: Game-file tests are counted (romfs_tests.py)

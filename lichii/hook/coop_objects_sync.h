@@ -43,6 +43,7 @@
 #include <vector>
 
 #include "coop/protocol/messages.hpp"
+#include "coop_boss_mirror.h"
 #include "coop_boss_watch.h"
 #include "coop_digest.h"
 #include "coop_npc_anim.h"
@@ -146,6 +147,9 @@ struct Seen {
     // Boss turns (0.11.8): an enemy's attack as its own game says (CoopBossNative::AttackFlagsAt: its BSA's current
     // action verb attribute Attack). nullopt: not read (no BSA, not an enemy).
     std::optional<bool> attacking;
+    // design-boss-part-targets 6a: one of ours whose game has a joined order out to its parts (CoopBrainState
+    // Table::PartsJoin: Bongo Bongo's clap); object_state::parts_join in its samples.
+    bool parts_join = false;
     // Row 344: its model's stun look as its game draws it (CoopColors::ReadStun), only when not 0.
     std::optional<coop::protocol::ObjectLook> look;
     // Where a boss copy's own new hit landed (its game's hit record, +0x27c; IsBoss only, never one we replayed,
@@ -558,8 +562,10 @@ std::uint64_t ScreamerAt(const Objects& objects, const coop::protocol::Vec3& fro
 
 // A placed actor that may come into being in one game only, after the scene
 // loaded: the Gold Skulltula a player shakes out of a tree. Its owner names
-// it with OBJECT_SPAWN of its placed id; a game without that placement makes
-// a copy, and deletes the copy if its own one turns up.
+// it with OBJECT_SPAWN of its placed id; a game without that placement holds
+// it as a late encounter (below: a copy once its Link is near and its own one
+// did not stream in, dropped when the owner's samples stop), and deletes the
+// copy if its own one turns up.
 bool IsAnnounced(std::string_view name);
 
 // Player report 99 (issue 252): an enemy placed in the scene that a game
@@ -1275,6 +1281,10 @@ public:
     // but none is claimed (no targeting flag: it stays with the player whose event it is, so
     // two games never pull one actor to and fro), and no actor is guessed in (own_ai,
     // townsperson: our Link is not in it).
+    // design-copy-giveup-retry-0141 phase 2: the decided_ keys whose copy the spawn director is still making (asking,
+    // loading or retrying; the director's key is decided_'s key | kEnemyKey, coop_objects.cpp Creates). A roll near
+    // one is not judged ours while it is, past kCreateWaitUs too.
+    void SetBeingMade(std::set<std::uint64_t> keys) { being_made_ = std::move(keys); }
     void SetEvent(bool in_event, std::uint64_t now_us = 0, bool ours = true) {
         if (in_event && !in_event_) {
             event_since_ = now_us;
@@ -1419,6 +1429,9 @@ public:
     // Boss turns: our game reads its bosses' attacks and takes turns (LICHII_COOP_BOSS_TURNS on): every boss
     // or part is listed with object_presence::takes_turns.
     void SetTakesTurns(bool on) { takes_turns_ = on; }
+    // design-150-darklink-mirror-0141 (Table::SetMirror): the mirror boss (Dark Link) takes no turns and its copy's
+    // stun is said to nobody (no DAMAGE 0 hand-over): every game fights its own, only its life is judged by one.
+    void SetMirrorBoss(bool on) { mirror_boss_ = on; }
     // Row 222 option A (coop_boss_orders.h): this game shares its battle managers' orders. Then it does not flag a
     // manager object_presence::battle_manager (option C's server rule, for a game without the orders wrap).
     void SetSharesOrders(bool on) { shares_orders_ = on; }
@@ -1603,6 +1616,10 @@ public:
         coop::protocol::Vec3 at{};
     };
     std::vector<GoldDeath> TakeGoldDeaths() { return std::exchange(gold_deaths_, {}); }
+    // NEXT2-72: where our game killed its own fresh copy of a kill from before we came (a late entrant, or a
+    // returner after the scene was left), since the last call. Its drop was rolled long ago in the killer's game
+    // (and told already); the drop share drops the roll our game makes there now (CoopDrops::Sync::Quiet).
+    std::vector<coop::protocol::Vec3> TakeQuietKills() { return std::exchange(quiet_kills_, {}); }
     std::optional<coop::protocol::ObjectId> IdOf(std::uint64_t address) const;
     // Difficulty's night horde (coop_difficulty.h Horde): how many players'
     // Links stand within kRollNearM of `at`, we among them: the others in our
@@ -1715,6 +1732,7 @@ private:
         std::vector<coop::protocol::SlotAnimation> slots;  // issue 150: a boss's, as last read
         std::optional<coop::protocol::BossBsa> bsa;         // native boss sync: ours, as last read
         std::optional<bool> attacking;                       // boss turns: its game's Attack attribute (Seen)
+        bool parts_join = false;                             // 6a: its joined order is out (Seen)
         bool rally_held = false;                             // row 211: attacking only for its rally ball (said once)
         std::optional<coop::protocol::BossBsa> bsa_in;      // native boss sync: a copy's, the owner's latest
         std::optional<coop::protocol::BossVariants> variants;     // row 222 part 2: ours, with bsa
@@ -2045,6 +2063,7 @@ private:
     // before this one: an add it laid as ours is first seen now. Only this ONE walk (a copy's own add later is refused).
     bool MinionMakerJustLost(std::string_view maker, const coop::protocol::Vec3& at) const;
     std::uint64_t walk_ = 0;  // fix-527-boss K4: Ticks so far (raised at each Tick's start)
+    std::set<std::uint64_t> being_made_;  // SetBeingMade
     std::map<coop::protocol::ObjectId, std::uint64_t> lost_ours_;  // K4: boss id -> the walk_ our ownership ended in
     // Eggs we owned that left the walk alive, waiting kHatchWindowUs for the
     // hatchling that came out of them.
@@ -2163,6 +2182,7 @@ private:
     // Gold Skulltula placements taken (GoldTaken), this scene.
     std::set<std::uint64_t> gold_taken_;
     std::vector<GoldDeath> gold_deaths_;
+    std::vector<coop::protocol::Vec3> quiet_kills_;  // TakeQuietKills
     void HoldEncounters(std::uint64_t now_us);
     std::map<std::uint64_t, std::uint64_t> bound_;  // actor to director key
     std::uint64_t next_key_ = 1;
@@ -2295,6 +2315,7 @@ private:
     bool wake_ = true;
     std::vector<std::string> unready_;
     bool takes_turns_ = false;  // SetTakesTurns
+    bool mirror_boss_ = true;   // SetMirrorBoss
     bool shares_orders_ = false;  // SetSharesOrders
     std::vector<std::string> dying_;  // SetDying
     // enemies-dying-01111: a copy boss whose death has begun here (SetDying: the director's outro in its area), or,

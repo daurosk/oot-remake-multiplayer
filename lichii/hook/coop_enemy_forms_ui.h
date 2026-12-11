@@ -285,4 +285,15 @@ private:
     bool right_kept_ = false;         // the right stick is kept from the camera until back under kStickOff (Step)
 };
 
+// test-owner-fix-revert-proof-0141: what OnPad (coop_enemy_forms_game.cpp) keeps of the sticks from the game after a
+// Strip::Step, moved here unchanged. `armed` (OnPad's armed branch): an eaten hold keeps both sticks (the hold is the
+// strip's: row 467); in both branches Out::keep_right keeps the right stick, the camera's (fix-owner8-swap-camera).
+inline void StickToGame(const Strip::Out& o, bool armed, std::int32_t stick[4]) {
+    if (armed && o.eat) {
+        stick[0] = stick[1] = 0;
+        stick[2] = stick[3] = 0;
+    }
+    if (o.keep_right) stick[2] = stick[3] = 0;
+}
+
 }  // namespace CoopEnemyFormsUi

@@ -143,6 +143,63 @@ TEST_CASE("fix-twinrova-0140: an older peer skips component 11 and keeps the res
   CHECK(back == Message{test::full_sample()});
 }
 
+TEST_CASE("build-pvp-shield-block-p1: a sample carries the Link's guard, component 12 (no bump)") {
+  PlayerSample s = test::full_sample();
+  s.guard_state = kGuardStateGuarding | kGuardStateLockOn;
+  Message back;
+  REQUIRE(decode(encoded_sample(s), back) == Error::none);
+  CHECK(back == Message{s});
+  s.guard_state = 0;
+  REQUIRE(decode(encoded_sample(s), back) == Error::none);
+  CHECK(std::get<PlayerSample>(back).guard_state == std::optional<std::uint8_t>(0));
+  // An older sender: no component, nothing.
+  REQUIRE(decode(encoded_sample(test::full_sample()), back) == Error::none);
+  CHECK_FALSE(std::get<PlayerSample>(back).guard_state.has_value());
+  // A wrong length is refused.
+  Bytes b = encoded_sample(test::full_sample());
+  put_u16(b, 12);
+  put_u16(b, 2);
+  b.push_back(1);
+  b.push_back(0);
+  fix_length(b);
+  CHECK(decode(b, back) == Error::bad_length);
+  // Bits past 0 and 1: a reader drops them (a later build may add some) and keeps the sample; a writer refuses them.
+  Bytes c = encoded_sample(test::full_sample());
+  put_u16(c, 12);
+  put_u16(c, 1);
+  c.push_back(0x05);
+  fix_length(c);
+  REQUIRE(decode(c, back) == Error::none);
+  CHECK(std::get<PlayerSample>(back).guard_state == std::optional<std::uint8_t>(kGuardStateGuarding));
+  PlayerSample bad = test::full_sample();
+  bad.guard_state = 0x80;
+  Bytes out;
+  CHECK(encode(Message{bad}, out) == Error::bad_value);
+}
+
+TEST_CASE("build-pvp-shield-block-p1: an older peer skips component 12 and keeps the rest of the sample") {
+  PlayerSample s = test::full_sample();
+  s.guard_state = kGuardStateGuarding;
+  const Bytes old_bytes = encoded_sample(test::full_sample());
+  Bytes b = encoded_sample(s);
+  // The new component is one trailing record (id, length 1, u8) after everything an older build sends.
+  REQUIRE(b.size() == old_bytes.size() + 5);
+  CHECK(std::equal(old_bytes.begin() + kHeaderSize, old_bytes.end(), b.begin() + kHeaderSize));
+  Bytes tail;
+  put_u16(tail, 12);
+  put_u16(tail, 1);
+  CHECK(std::equal(tail.begin(), tail.end(), b.begin() + old_bytes.size()));
+  // An older build does not know id 12: the same record under an id it does not know is skipped by its length.
+  const std::size_t id_at = old_bytes.size();
+  Bytes probe;
+  put_u16(probe, 999);
+  b[id_at] = probe[0];
+  b[id_at + 1] = probe[1];
+  Message back;
+  REQUIRE(decode(b, back) == Error::none);
+  CHECK(back == Message{test::full_sample()});
+}
+
 TEST_CASE("an unknown message type is reported, not decoded") {
   Bytes b;
   put_u16(b, 60000);  // no type there (500 is LINK_SOUND)
@@ -1994,7 +2051,8 @@ TEST_CASE("a player's look has its number, channel and layout, each part once") 
 TEST_CASE("bad times of day are refused") {
   Bytes out;
   CHECK(encode(TimeOfDay{0, kSecondsPerDay, 0}, out) == Error::bad_value);
-  CHECK(encode(TimeOfDay{0, 10, 2}, out) == Error::bad_value);
+  CHECK(encode(TimeOfDay{0, 10, 4}, out) == Error::bad_value);
+  CHECK(encode(TimeOfDay{0, 10, time_of_day::held}, out) == Error::none);  // clock-gate (protocol 25)
   CHECK(encode(TimeOfDay{17, 10, 0}, out) == Error::bad_value);
   Bytes b = must_encode(TimeOfDay{0, 10, 0});
   b[kHeaderSize + 5] = 0x80;  // an unknown flag
@@ -2038,6 +2096,23 @@ TEST_CASE("bad object groups are refused") {
   CHECK(encode(ObjectGroup{0, {{a, c, 0}, {a, a, 0}}}, out) == Error::bad_value);  // a member twice
   CHECK(encode(ObjectGroup{0, {{a, c, 4}}}, out) == Error::bad_value);           // an unknown flag
   Bytes own;
+  // 6a: object_state::parts_join (bit 6) rides in the state byte and comes back on decode (protocol 25); an older
+  // reader keeps the byte as it is (no check on the state's bits), so a protocol 24 server relays it and never joins.
+  CHECK(kProtocolVersion >= 25);
+  CHECK(object_state::parts_join == 0x40);
+  {
+    ObjectState js;
+    js.time.server_time_us = 5;
+    js.state = static_cast<std::uint8_t>(object_state::parts_join | object_state::attack_read);
+    Message js_back;
+    REQUIRE(decode(must_encode(ObjectSample{0, a, 3, js}), js_back) == Error::none);
+    const auto* sample = std::get_if<ObjectSample>(&js_back);
+    REQUIRE(sample != nullptr);
+    CHECK(sample->state.state == js.state);
+    js.state = object_state::attack_read;  // an older game: the bit never set
+    REQUIRE(decode(must_encode(ObjectSample{0, a, 3, js}), js_back) == Error::none);
+    CHECK((std::get<ObjectSample>(js_back).state.state.value_or(0) & object_state::parts_join) == 0);
+  }
   // own_owner (SH5) is a bit a protocol 20 reader refuses with its whole message: it needs protocol 21.
   CHECK(kProtocolVersion >= 21);
   CHECK(encode(ObjectGroup{0, {{a, c, object_group::boss | object_group::own_owner}}}, own) == Error::none);  // SH5
@@ -4216,7 +4291,7 @@ TEST_CASE("player form + form moves: types 570/571, session and samples channels
 TEST_CASE("heroes villains: types 580 to 584, session channel, who sends what, every refused field") {
   CHECK(static_cast<std::uint16_t>(MessageType::side_pick) == 580);
   CHECK(static_cast<std::uint16_t>(MessageType::round_state) == 584);
-  CHECK(kProtocolVersion == 24);
+  CHECK(kProtocolVersion >= 24);  // 24 took types 580-584; 25 (bpt 6a parts_join, clock-gate held) keeps them
   for (MessageType type : {MessageType::side_pick, MessageType::side_state, MessageType::possess_ask,
                            MessageType::possess_state, MessageType::round_state}) {
     CHECK(channel_of(type) == kChannelSession);

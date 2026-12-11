@@ -1958,6 +1958,24 @@ def server_port_free(port, sargs, holder=None):
                            "(not killed here; close it, then run again)" % (port, who))
 
 
+SERVER_SETTLE_S = 15.0   # (the longest a started server may take to bind or exit; a loaded machine starts a process slowly)
+
+
+def server_settle(server, port, sargs, holder=None, timeout=SERVER_SETTLE_S, clock=time.monotonic, sleep=time.sleep):
+    """Wait until the just-started server has either exited (it could not bind, a bad argument ...) or bound its port
+    (the port was free before the start, so a holder now is this server), at most timeout s. Replaces the fixed
+    sleep(1) + one poll, which under machine load looked at a server that had not yet run far enough to exit."""
+    if server is None:
+        return
+    ask = holder or lanes.hs.udp_port_holder
+    host = server_bind_host(sargs)
+    end = clock() + timeout
+    while server.poll() is None and clock() < end:
+        if ask(port, host):
+            return
+        sleep(0.1)
+
+
 def server_alive(server, out_path, port, sargs, holder=None):
     """SETUP-FAIL when the session's server has already exited (it could not bind, a bad argument ...): its own output
     and, when the port is held, the holder. Before this, hookshot.py run slept 1 s and went on with a dead server."""
@@ -2054,7 +2072,7 @@ def run(a):
                 server_port_free(a.port, sargs)
                 server = lanes.hs.popen_quiet(sargs, stdout=so, stderr=subprocess.STDOUT, env=senv)
             keep_pids()
-            time.sleep(1)
+            server_settle(server, a.port, sargs)
             server_alive(server, os.path.join(out, "server-out.txt"), a.port, sargs)
         for i, x in enumerate(tags):
             g = games[x]

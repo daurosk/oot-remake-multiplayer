@@ -85,6 +85,12 @@ foreach ($l in @(
     '[hos host] warning: coop: flags: a load window open for 12 s (title menu up: yes)',
     '[hos host] CRASH:   x0 0000000000000001 x1 0000000000000002',
     '[hos host] coop: host: UPnP: could not remove the forward of UDP port 7777: the router drops it by itself within 60 minutes',
+    '[hos Presentation Thread] coop: world: b47325837019c730 Obj_LiftRock_A_01: the mover''s break came: ours not sent',
+    '[hos host] coop: teleport: B asked to come here: refused, reason 1',
+    '[hos host] coop: teleport: B asked to come here: refused, reason 2',
+    '[hos host] coop: teleport: B asked to come here: refused, reason 3',
+    '[hos host] coop: teleport: B asked to come here: refused (off)',
+    '[hos host] coop: host: UPnP: the router refused to forward UDP port 27510 (HTTP 500, UPnP error 403)',
     '[hos host] coop: multiplayer tab: local co-op: launcher: 2 started, 0 ran already, 0 did not start; restart asked [], restarted [], lost [], not refit []',
     '[hos host] coop: lift: P2''s copy is left to our Link''s lift (carrying Pot), not asked: asked already in this lift (refused or ended)',
     '[hos host] coop: drops: P2 Rupee lost, actor deleted',
@@ -118,6 +124,10 @@ foreach ($l in @(
     '[hos host] warning: coop: save: our game did not save within 30 s of the ask',
     '[hos host] coop: owner: the owner''s move for Pot was not taken',
     '[hos host] coop: host: UPnP: could not remove the forward of UDP port 7777: remove it in the router''s page',
+    '[hos host] coop: world: b47325837019c730 Obj_LiftRock_A_01: sign word 3 not written',
+    '[hos host] coop: teleport: B asked to come here: refused, reason 4',
+    '[hos host] coop: teleport: B asked to come here: refused, reason 11',
+    '[hos host] coop: multiplayer tab: the invite code is on the clipboard (it could not be)',
     '[hos host] coop: multiplayer tab: local co-op: launcher: 1 started, 0 ran already, 1 did not start; restart asked [], restarted [], lost [], not refit []',
     '[hos host] coop: multiplayer tab: local co-op: launcher: 2 started, 0 ran already, 0 did not start; restart asked [], restarted [], lost [2], not refit []',
     '[hos host] coop: multiplayer tab: local co-op: launcher: 2 started, 0 ran already, 0 did not start; restart asked [], restarted [], lost [], not refit []: the launcher failed',
@@ -231,6 +241,57 @@ $zipState = @{ choice = 'on'; runs = @(); sent = [ordered]@{} }
 [void](New-ProblemReport @($log1) $zipState $zips '' 'Testuser' 'TESTPC-01')
 $left = @(Get-ChildItem -LiteralPath $zips -Filter 'coop-report-*.zip' | Sort-Object Name)
 Check ($left.Count -eq $script:ProblemZipsKept -and $left[0].Name -eq 'coop-report-200001004-000000.zip') "only the newest $($script:ProblemZipsKept) zips are kept"
+
+# filter-10 (0141): four more info lines, the seed gate and password refusals, a boss's end lines, 'coop: seen:' tallies
+foreach ($l in @(
+    '[hos host] coop: flags: count 0x04735978 +1 here was a pickup another player had taken: put back, not sent',
+    '[hos host] coop: scrubs: brother One 9b04ae25f50c7fca hit by another game''s hit given here: not sent back',
+    '[hos host] coop: boss: Dm_Deku_BossOut: our game asked it again, not taken (refused at the request once its event is over): its death cutscene played here already (one per game)',
+    '[hos host] coop: boss: Dm_DodongoCave_BossOut: our game asked it again, not taken (refused at the request once its event is over): its death cutscene played here already (one per game)',
+    '[hos host] coop: boss: our boss left its pre-battle phase or lost life here: ready to own it without our intro',
+    '[hos host] coop: native player: P2''s copy''s own PreAbyss (the game''s void-out reaction) not taken: its player''s game judges its fall (600 times)',
+    '[hos host] coop: host: player 2: 1 flag change(s) refused just after the host''s save load (sent before its game had the reset; report 138)',
+    '[hos host] coop: seed gate: the host''s game refused this one for the randomizer seed: Mido plays randomizer seed 5',
+    '[hos host] coop: host: refused a connection, reason 6: wrong join password',
+    '[hos host] coop: flags: reward Bottle (0x12) got here while another player''s copy of the same reward had come: put back, not sent',
+    '[hos host] coop: drops: P1#12 Obj_DekuNut listed again but taken or lost meanwhile: deleted')) { Check (-not (Test-ProblemLine $l)) "routine: $l" }
+foreach ($l in @(
+    '[hos host] coop: no packets from the server for 10 s: stuck',
+    '[hos host] coop: connection lost; reconnecting',
+    '[hos host] coop: puppet: P1: actor 0x12 is a stray (its create timed out)',
+    '[hos host] coop: look: row 198 cross guard refused',
+    '[hos host] coop: boss: Dm_Deku_BossOut: our game asked it again, not taken (its death cutscene is not over)',
+    '[hos host] coop: native player: our held Link''s own PreAbyss (x) not taken: lift',
+    '[hos host] coop: host: refused a connection, reason 7: wrong thing',
+    'boss end: InsideTheDekuTree (boss 0): missing outro from player 3',
+    'boss watch: BossGoma end win: drifts anim=2 verb=0 life=0 parts=0 worst=anim 40 ms')) { Check (Test-ProblemLine $l) "still a problem: $l" }
+Check (-not (Test-ProblemLine 'boss watch: BossGoma end win: drifts anim=0 verb=0 life=0 parts=0 worst=none 0 ms')) 'a boss watch end with no drift is no problem'
+$seenLog = New-Log 'seen_log.txt' '55555555555555555555555555555555' @(
+    '[hos host] coop: seen: p2 hidden (other area)', '[hos host] coop: seen: p3 hidden (other area)',
+    '[hos host] coop: seen: floor Obj_Floor_A_03 fell 6.0 m in 1200 ms, from p2')
+$seenEv = @((Read-ProblemRun $seenLog (New-MaskState) 'Testuser' 'TESTPC-01').Events.Values)
+Check ($seenEv.Count -eq 2 -and (@($seenEv | Where-Object { $_.Count -eq 2 }).Count -eq 1)) "'coop: seen:' lines come as a tally: one line a kind with its count"
+
+# filter-10: a session last written before the kit's install time is an earlier kit's game: not read, known from now on
+$oldLog = New-Log 'older_log.txt' 'aaaa0000aaaa0000aaaa0000aaaa0000' @('[hos host] coop: net: CRASH: exception 0xc0000005 at longshot.exe+0xf9f3dae')
+$newLog = New-Log 'newer_log.txt' 'bbbb0000bbbb0000bbbb0000bbbb0000' @('[hos host] coop: flags: could not apply a flag of this kit')
+(Get-Item -LiteralPath $oldLog).LastWriteTimeUtc = [datetime]::UtcNow.AddDays(-3)
+$inst = [datetime]::UtcNow.AddDays(-1)
+$oState = @{ choice = 'on'; runs = @(); sent = [ordered]@{} }
+$oRep = New-ProblemReport @($oldLog, $newLog) $oState (Join-Path $tmp 'older') 'Squadala! 0.14.1' 'Testuser' 'TESTPC-01' $null $inst
+Check ($null -ne $oRep -and $oRep.Count -eq 1) 'older session: only the newer log gives a problem'
+$oz = [System.IO.Compression.ZipFile]::OpenRead($oRep.Zip)
+try { $oe = New-Object System.IO.StreamReader($oz.GetEntry('problem-report.txt').Open()); try { $oText = $oe.ReadToEnd() } finally { $oe.Dispose() } } finally { $oz.Dispose() }
+Check ($oText -match '1 older session\(s\) of an earlier kit not sent' -and $oText -notmatch 'CRASH|0xc0000005' -and $oText -match 'could not apply') 'the header counts 1 older session, its CRASH line is not in the report'
+Check ($oState.runs -contains 'aaaa0000aaaa0000aaaa0000aaaa0000' -and $oState.runs -contains 'bbbb0000bbbb0000bbbb0000bbbb0000') 'both sessions are known after it'
+Check ($null -eq (New-ProblemReport @($oldLog, $newLog) $oState (Join-Path $tmp 'older') '' 'Testuser' 'TESTPC-01' $null $inst)) 'a second run reads neither again'
+$nState = @{ choice = 'on'; runs = @(); sent = [ordered]@{} }
+$nRep = New-ProblemReport @($oldLog, $newLog) $nState (Join-Path $tmp 'older2') '' 'Testuser' 'TESTPC-01'
+Check ($null -ne $nRep -and $nRep.Count -ge 2) 'no install time known: both read as before'
+$onlyState = @{ choice = 'on'; runs = @(); sent = [ordered]@{} }
+Check ($null -eq (New-ProblemReport @($oldLog) $onlyState (Join-Path $tmp 'older3') '' 'Testuser' 'TESTPC-01' $null $inst) -and -not (Test-Path (Join-Path $tmp 'older3'))) 'only older sessions: no report is made'
+Check ($onlyState.runs -contains 'aaaa0000aaaa0000aaaa0000aaaa0000') 'the only-older session is known from now on'
+
 
 Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 if ($failed) { Write-Host "$failed check(s) failed"; exit 1 }

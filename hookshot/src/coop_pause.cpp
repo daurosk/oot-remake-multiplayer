@@ -406,7 +406,9 @@ CoopPauseMenu::Session SessionNow() {
     const HosCoopStatus st = Status();
     const CoopLobby::Seen seen = Lobby();   // what the Lobby tab shows too
     CoopPauseMenu::Session s;
-    switch (CoopTitleMenu::ShownState(st.state, g_doing == "hosting", seen.connected)) {
+    const bool launcher = LauncherLive();
+    const int state = CoopTitleMenu::LauncherState(st.state, launcher, seen.self != 0 && seen.self == seen.host);
+    switch (CoopTitleMenu::ShownState(state, g_doing == "hosting", seen.connected)) {
     case HOS_COOP_STARTING: s.state = State::kStarting; break;
     case HOS_COOP_HOSTING: s.state = State::kHosting; break;
     case HOS_COOP_JOINING: s.state = State::kJoining; break;
@@ -417,7 +419,7 @@ CoopPauseMenu::Session SessionNow() {
     }
     s.hosting = g_doing == "hosting";
     s.public_game = s.hosting && g_hosted_public;
-    s.by_launcher = LauncherLive();
+    s.by_launcher = launcher;
     if (s.state == State::kJoined) s.resync_held = CoopSave::ResyncHeld();   // (row 620: the save's own answer)
     if (s.hosting) {
         s.players = st.players;
@@ -1252,7 +1254,7 @@ void PasteAnswer() {
         g_menu.SetNote({st.state != HOS_COOP_HOSTING
                             ? "Host a game first: a friend's answer code is pasted while you host."
                             : "There is no invite code this time, so no answer code: friends on the same network or "
-                              "a VPN use the Same network or the VPN row."});
+                              "a VPN paste your address line instead."});
         return;
     }
     const std::uint64_t session = g_session;
@@ -1338,6 +1340,7 @@ void OpenRows(const Opening& o) {
     g_menu.SetInputRows(o.input ? o.controller : std::string(), o.input ? o.keyboard : std::string());
     g_menu.SetMicrophones(o.options.voice ? o.microphones : std::nullopt);
     g_menu.SetSkipTitle(o.skip_title);
+    g_menu.SetLocalSeat(ThisLocalSeat());   // (game 1 has voice: the Voice page reads it, review note 1b)
 }
 
 // Seed gate (docs/seed-gate.md): a join the host refused for the randomizer seed, its offer on the Join page, and what

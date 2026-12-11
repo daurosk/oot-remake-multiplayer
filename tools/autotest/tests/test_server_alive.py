@@ -51,6 +51,42 @@ class Alive:
         return None
 
 
+class Late:
+    """A server that exits only on its Nth poll (a slow start under load)."""
+    returncode = None
+
+    def __init__(self, polls):
+        self.n = polls
+
+    def poll(self):
+        self.n -= 1
+        if self.n <= 0:
+            self.returncode = 2
+            return 2
+        return None
+
+
+class Settle(unittest.TestCase):
+    def test_waits_for_a_late_exit_not_a_fixed_second(self):
+        s = Late(50)
+        t = [0.0]
+        hookshot.server_settle(s, 1, ["s"], holder=lambda p, h: "", clock=lambda: t[0],
+                               sleep=lambda d: t.__setitem__(0, t[0] + d))
+        self.assertEqual(s.returncode, 2)   # (5 s of fake time: past the old fixed 1 s)
+
+    def test_returns_when_the_port_is_bound(self):
+        n = []
+        hookshot.server_settle(Alive(), 1, ["s"], holder=lambda p, h: n.append(1) or (len(n) > 3 and "pid 1"),
+                               sleep=lambda d: None)
+        self.assertEqual(len(n), 4)
+
+    def test_gives_up_at_the_deadline(self):
+        t = [0.0]
+        hookshot.server_settle(Alive(), 1, ["s"], holder=lambda p, h: "", timeout=2, clock=lambda: t[0],
+                               sleep=lambda d: t.__setitem__(0, t[0] + d))
+        self.assertGreaterEqual(t[0], 2)
+
+
 class StartChecks(unittest.TestCase):
     def test_bind_host(self):
         self.assertEqual(hookshot.server_bind_host(["s", "--port", "1"]), "127.0.0.1")

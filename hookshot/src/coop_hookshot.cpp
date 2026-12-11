@@ -604,6 +604,12 @@ void SetBossNative() {
         LOG_INFO(Core, "coop: bosses: copies held from the owner's first state {} (LICHII_COOP_COPY_BODY)",
                  held ? "on" : "off");
     }
+    // design-150-darklink-mirror-0141: each game's Dark Link mirrors its own Link (kill switch).
+    const bool mirror = CoopBossNative::MirrorSwitch(Env("LICHII_COOP_DARKLINK_MIRROR"));
+    if (t.MirrorOn() != mirror) {
+        t.SetMirror(mirror);
+        LOG_INFO(Core, "coop: bosses: dark link mirror {} (LICHII_COOP_DARKLINK_MIRROR)", mirror ? "on" : "off");
+    }
     if (t.BrainOn() == brain && t.ActionsOn() == actions) {
         return;
     }
@@ -826,6 +832,26 @@ void LogBossNative() {
              g_plug_unread.load(), c.own_starts_held, c.own_start_reasks, c.own_start_holds_capped,
              c.own_start_holds_met, c.made_ours_own_other, c.owner_repeats, c.owner_repeat_left, c.early_asks_learnt,
              c.heal_asks, c.heal_given_up);
+}
+
+// design-150-darklink-mirror-0141 (phase 1 proof line, NP1/NP2/NP5): every 10 s while a mirror boss's counts move.
+void LogDarkLinkMirror() {
+    static std::uint64_t said_ms = 0;
+    static CoopBossNative::Counts said{};
+    const std::uint64_t now = SteadyMs();
+    if (now - said_ms < 10'000) {
+        return;
+    }
+    const CoopBossNative::Counts c = CoopBossNative::TheTable().Totals();
+    if (c.mirror_own_steps == said.mirror_own_steps && c.mirror_states_dropped == said.mirror_states_dropped &&
+        c.mirror_hits_sent == said.mirror_hits_sent && c.mirror_owner_changes == said.mirror_owner_changes) {
+        return;
+    }
+    said_ms = now;
+    said = c;
+    LOG_INFO(Core, "coop: bosses: dark link mirror: own steps {}, owner states dropped {}, held at 1 {} (all copies), "
+                   "hits sent {}, owner changed {} (reasons: the server's line)",
+             c.mirror_own_steps, c.mirror_states_dropped, c.copy_life_held, c.mirror_hits_sent, c.mirror_owner_changes);
 }
 
 // fix-528 phase 1 (design-fix-528 section 3): beside the counts line, every 10 s while a room-table boss is on our
@@ -1219,6 +1245,10 @@ constexpr std::uint64_t kAutoSaveMark = 5;             // state+: the request by
 constexpr std::uint64_t kAutoSaveMgrOff = 0x158;       // mgr: u32; bit 2 or 3 and the gate refuses at once
 constexpr std::uint64_t kAutoSaveCooldown = 0x15c;     // mgr: float; above 0 and the gate refuses (after a save)
 constexpr std::uint64_t kAutoSaveRetryUs = 250'000;
+// row 620: the gate's step 2 reads this game Bool (main+0x20fd90 on the GameDataMgr, disasm main+0xba733c..0xba734c):
+// set, every path refuses. Earlier reports call it the autosave-off setting; not named here (not hashed against
+// GameDataList). Read only.
+constexpr std::uint32_t kAutoSaveOffBool = 0x7c138e1f;
 constexpr std::uint64_t kTestAutoSaveUs = 30'000'000;
 
 struct AutoSaveAsk {   // the calc thread's ask still open (RequestHostAutoSave only)
@@ -1226,6 +1256,8 @@ struct AutoSaveAsk {   // the calc thread's ask still open (RequestHostAutoSave 
     std::uint64_t until_us = 0;
     std::uint64_t next_us = 0;
     unsigned refusals = 0;
+    std::uint64_t start_us = 0;    // the ask's start (row 600/620: the extended window is start + kFreshSaveCapUs)
+    bool extended = false;         // row 600/620: the round was told the game will save soon (NoteSaveTaken)
     float cooldown = 0.0f;         // row 583: the cooldown at the last refusal for it alone (0: none read yet)
     std::uint64_t cooldown_us = 0;
 };
@@ -1247,19 +1279,37 @@ std::uint64_t AutoSaveNowUs() {
             .count());
 }
 
-// The gate's inputs we can read (main+0xba72d0): why it refused, for the log.
-std::string AutoSaveRefusal(std::uint64_t mgr) {
+// The gate's inputs we can read (main+0xba72d0): which of its steps refused (save::Planner::refusal, in the gate's
+// order), and the log's words for it. An unreadable Bool counts as 0 (row 620: then step 4, the player state).
+coop::host::save::Planner::Refusal AutoSaveRefusalStep(std::uint64_t mgr, std::string* why) {
     std::uint32_t off = 0;
     float cooldown = 0.0f;
     g_api->read(mgr + kAutoSaveMgrOff, &off, sizeof off);
     g_api->read(mgr + kAutoSaveCooldown, &cooldown, sizeof cooldown);
-    if ((off & 0xc) != 0) return fmt::format("the manager's own off bits, +0x158 = {:#x}", off);
-    if (cooldown > 0.0f) return fmt::format("its cooldown after a save, +0x15c = {}", cooldown);
-    return fmt::format("the game's autosave-off setting or a player state it does not save in, +0x158 = {:#x}, "
-                       "no cooldown",
-                       off);
+    const bool bool_set = CoopHookshot::GameBoolNow(kAutoSaveOffBool) == 1;
+    using Refusal = coop::host::save::Planner::Refusal;
+    const auto step = coop::host::save::Planner::refusal(off, bool_set, cooldown);
+    if (why != nullptr) {
+        switch (step) {
+        case Refusal::off_bits:
+            *why = fmt::format("step 1, the manager's own off bits, +0x158 = {:#x}", off);
+            break;
+        case Refusal::off:
+            *why = fmt::format("step 2, the game's autosave-off Bool {:#x} is set, +0x158 = {:#x}", kAutoSaveOffBool,
+                               off);
+            break;
+        case Refusal::cooldown:
+            *why = fmt::format("step 3, its cooldown after a save, +0x15c = {}", cooldown);
+            break;
+        case Refusal::player:
+            *why = fmt::format("step 4, a player state it does not save in (a talk or a cutscene), +0x158 = {:#x}, "
+                               "Bool {:#x} clear, no cooldown",
+                               off, kAutoSaveOffBool);
+            break;
+        }
+    }
+    return step;
 }
-
 void RequestHostAutoSave(void* ctx) {
     const auto request = CoopSave::TakeSaveRequest();
     if (request == CoopSave::SaveRequest::none && g_autosave_ask.kind == CoopSave::SaveRequest::none) return;
@@ -1273,6 +1323,8 @@ void RequestHostAutoSave(void* ctx) {
                                                                        : coop::host::save::Planner::kFreshSaveUs);
         g_autosave_ask.next_us = now;
         g_autosave_ask.refusals = 0;
+        g_autosave_ask.start_us = now;
+        g_autosave_ask.extended = false;
     }
     if (now < g_autosave_ask.next_us) return;
     // (the test commands' `autosave`, rejoin-host-273-2: the same call; no guest waits for it)
@@ -1329,13 +1381,40 @@ void RequestHostAutoSave(void* ctx) {
     }
     if (marked(state)) {
         LOG_INFO(Core, "coop: save: our game's gate took the autosave ask{} after {} refusals: it saves at its own "
-                       "next step",
-                 before ? " (an earlier ask was still marked)" : "", g_autosave_ask.refusals);
+                       "next step{}",
+                 before ? " (an earlier ask was still marked)" : "", g_autosave_ask.refusals,
+                 test ? "" : fmt::format(" (the end of a talk or a cutscene): the guests wait for that save, at most {} s",
+                                         coop::host::save::Planner::kFreshSaveCapUs / 1'000'000));
+        // row 600/620: the round waits for that save past its first 6 s, up to the cap (guests' asks only)
+        if (!test) CoopSave::NoteSaveTaken();
         return end(nullptr);
+    }
+    std::string why;
+    const auto step = AutoSaveRefusalStep(mgr, &why);
+    using Refusal = coop::host::save::Planner::Refusal;
+    if (!test && step == Refusal::off) {
+        // row 620, gate step 2: the game's own autosave-off Bool; it refuses for good, so waiting gives nothing
+        LOG_INFO(Core, "coop: save: our game's gate refused the autosave ask ({}) after {} refusals: the guests get "
+                       "our last save on disk at once",
+                 why, g_autosave_ask.refusals);
+        CoopSave::NoteSaveOff();
+        return end(nullptr);
+    }
+    if (!test && step == Refusal::player && !g_autosave_ask.extended) {
+        // row 600/620, gate step 4 alone: it lasts while the event lasts, then the gate takes the ask. The ask goes
+        // on every kAutoSaveRetryUs up to the cap, and the round waits as long (the same note as "took").
+        g_autosave_ask.extended = true;
+        g_autosave_ask.until_us = g_autosave_ask.start_us + coop::host::save::Planner::kFreshSaveCapUs;
+        CoopSave::NoteSaveTaken();
+        if (g_autosave_ask.refusals != 0) {
+            LOG_INFO(Core, "coop: save: our game's gate refuses the autosave ask for its player state alone ({}): "
+                           "asked again every {} ms, the guests wait at most {} s",
+                     why, kAutoSaveRetryUs / 1000, coop::host::save::Planner::kFreshSaveCapUs / 1'000'000);
+        }
     }
     if (g_autosave_ask.refusals++ == 0) {
         LOG_INFO(Core, "coop: save: our game's gate refused the autosave ask ({}): asked again every {} ms for {} s",
-                 AutoSaveRefusal(mgr), kAutoSaveRetryUs / 1000, (g_autosave_ask.until_us - now) / 1'000'000);
+                 why, kAutoSaveRetryUs / 1000, (g_autosave_ask.until_us - now) / 1'000'000);
     }
     // row 583: refused for its cooldown after a save alone. Two reads give how fast the game counts it down (its
     // unit is not known here); when it outlasts the window, the game will not save in it: the guests get the save
@@ -1352,7 +1431,7 @@ void RequestHostAutoSave(void* ctx) {
         if (left && *left > g_autosave_ask.until_us - now) {
             LOG_INFO(Core, "coop: save: our game's autosave cooldown after its own save ({}) lasts about {} s more, "
                            "past the {} s wait: the guests get that save on disk at once",
-                     cooldown, *left / 1'000'000, coop::host::save::Planner::kFreshSaveUs / 1'000'000);
+                     cooldown, *left / 1'000'000, (g_autosave_ask.until_us - now) / 1'000'000);
             CoopSave::EndSaveRoundCooldown();
             return end(nullptr);
         }
@@ -3219,6 +3298,7 @@ void Frame(void* ctx, int site) {
         NativeStep(ctx);            // chat in the game's own message window and banner (coop_native_ui.h)
         NativeTags(ctx);            // the name tags on the game's balloons (coop_native_tags.h)
         LogBossNative();
+        LogDarkLinkMirror();
         LogBossFight();  // fix-528 phase 1
         LogBossOrders();
         LogBossShooter();
@@ -3588,12 +3668,27 @@ int World(std::uint32_t event, std::uint64_t a, std::uint64_t b) {
         // no flinch); the victim's PVP_HURT replays the game's hit on it when the hit really landed. Read only on a
         // frame with damage that is not our own replay.
         std::optional<std::uint8_t> form_former;
+        // build-pvp-shield-block-p1 (coop_pvp_native.h CopyGuards): a hit of our Link or our shot on a _Pvp copy whose
+        // shown guard faces us (TheCopyGuardFlags, set each frame by CoopPvpNativeGame) takes nothing either (sum 0 at
+        // the CopyLives step below: no flinch); the strike still goes out with the game's count (read below) and the
+        // victim's PVP_RESULT settles it (taken: the game's hit replayed then).
+        std::uint8_t withhold_victim = 0;
         if (*sum > 0 && replay_taken == CoopHitReplay::kNoId && CoopPvpNative::TheCopyLives().Holds(a)) {
             CoopPvpNative::CopyRecord rec{};
             if (CoopRuntime::Read(a + CoopHitReplay::kHitRecord, rec.data(), sizeof rec) &&
                 CoopPvpNative::RecordHasAttack(rec)) {
                 BridgeGuest guest;
-                form_former = CoopObjects::FormerOfAttacker(guest, CoopHitReplay::ResolveAttacker(rec, CoopRuntimeRead));
+                const std::uint64_t attacker = CoopHitReplay::ResolveAttacker(rec, CoopRuntimeRead);
+                form_former = CoopObjects::FormerOfAttacker(guest, attacker);
+                if (!form_former) {
+                    const std::uint8_t victim = CoopObjects::PvpCopyOfLife(guest, a);
+                    std::array<float, 3> from{};
+                    std::memcpy(from.data(), &rec[CoopHitReplay::kRecFrom], sizeof from);
+                    if (victim != 0 && CoopPvpNative::TheCopyGuardFlags().Guards(victim) &&
+                        CoopObjects::OurHitOnCopy(guest, attacker, from)) {
+                        withhold_victim = victim;
+                    }
+                }
             }
         }
         // pvp-knockdown-2 (coop_pvp_native.h CopySteps): a _Pvp copy's hits, read here too, where its step has them.
@@ -3613,6 +3708,7 @@ int World(std::uint32_t event, std::uint64_t a, std::uint64_t b) {
             if (CoopRuntime::Read(a + CoopHitReplay::kHitRecord, hit.record.data(), sizeof hit.record) &&
                 CoopPvpNative::RecordHasAttack(hit.record)) {
                 hit.attacker = CoopHitReplay::ResolveAttacker(hit.record, CoopRuntimeRead);
+                hit.withheld = withhold_victim != 0;
                 CoopPvpNative::TheCopySteps().Note(hit);
             }
         }
@@ -3723,6 +3819,15 @@ int World(std::uint32_t event, std::uint64_t a, std::uint64_t b) {
                          foe ? "Foe copy" : "copy",
                          *form_former == 0 ? std::string("our form") : "P" + std::to_string(*form_former) + "'s Foe",
                          *sum, n);
+            }
+            *sum = 0;
+        } else if (withhold_victim != 0) {
+            // build-pvp-shield-block-p1: P guards toward us on our screen: no flinch here (the victim judges). The
+            // strike line in CoopPvpNativeGame says it per strike.
+            static std::atomic<std::uint32_t> withheld_said{0};
+            if (const auto n = withheld_said.fetch_add(1, std::memory_order_relaxed) + 1; n <= 16 || (n & (n - 1)) == 0) {
+                LOG_INFO(Core, "coop: pvp: P{}'s copy guards toward us: our hit's sum {} -> 0 in its Life step ({} so far)",
+                         withhold_victim, *sum, n);
             }
             *sum = 0;
         }
@@ -4170,11 +4275,25 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
                 x[0] = 0;
                 return 1;
             }
+            // fix-tp-event: the map change event waits for the menu to shut while the world runs under it
+            // (CoopPauseWorld::RefuseMapChangeNow): run there it ended with no load and a black screen.
+            if (named && CoopPauseWorld::RefuseMapChangeNow(name)) {
+                static std::atomic<int> said{0};
+                if (said.fetch_add(1) < 8) {
+                    LOG_INFO(Core, "coop: pause world: the map change event {} is refused while the world runs under a "
+                                   "menu (asked again once the menu shuts; said 8 times at most)", name);
+                }
+                x[0] = 0;
+                return 1;
+            }
             request_arg = x[1];   // (carry-chest-0130 probe: the game's own answer is read at phase 1)
         } else if (phase == 1) {
             // carry-chest-0130 log-only probe: the manager (main+0xd7a820) refused a request our Link starts.
             if (x[0] == 0 && request_arg != 0) SayOurRefusedRequest(request_arg, named ? name : "");
             request_arg = 0;
+            // fix-event-start-stutter-283-0141: the manager took an event: the next 10 s's slow presents are said
+            // (coop_frame_top.h), co-op idle and Solo too (the session's own opener needs a session).
+            if (x[0] != 0) CoopFrameTop::TheWindow().Open(CoopFrameTop::Why::event_start, CoopFrameTop::NowUs());
             if (named) {
                 named = false;
                 if (std::string_view(name) == "OutOfNoEscapeArea") SayNoEscapeAsk(x[0] != 0);  // row 509 (F3)
@@ -4298,12 +4417,14 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
             // follows the body, not the hidden Link set on it after it moved); our own Link is in no other list.
             // fix-navi-swap-0140: a parked slot, and one on another player's drawn body our ZL lock does not hold (in
             // TheParked too), is measured from our form's root while a form is live (HomeRoot), else our Link's.
+            // (the order: CoopNaviPos::EnterFirst, test-owner-fix-revert-proof-0141)
             const auto own_form = CoopNaviPos::TheOwnForm().Get();
-            if (CoopNaviPos::EnterOwnForm(read, write, x[0], own_form, held)) {
+            const auto entered = CoopNaviPos::EnterFirst(
+                read, write, x[0], own_form, CoopNaviPos::TheParked(), CoopNaviPos::TheBodies(),
+                [] { return CoopNaviPos::TheLinkPlace().Get(); }, [] { return CoopNaviPos::TheOwnLink().Get(); }, held);
+            if (entered == CoopNaviPos::Entered::own_form) {
                 CoopNaviPos::TheFollowSeen().Note(held.points_was[0], held.points_put[0], held.placed, held.frame);
-            } else if (CoopNaviPos::EnterParked(read, write, x[0], CoopNaviPos::TheParked(),
-                                                CoopNaviPos::HomeRoot(own_form, CoopNaviPos::TheLinkPlace().Get()),
-                                                held)) {
+            } else if (entered == CoopNaviPos::Entered::parked) {
                 static std::atomic<std::uint32_t> said_parked{CoopNaviPos::kNoId};
                 if (said_parked.exchange(held.id, std::memory_order_relaxed) != held.id) {
                     const auto& p = held.points_was;
@@ -4313,14 +4434,12 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
                              own_form ? " (our form's root)" : "", p[0][0], p[0][1], p[0][2], p[1][0], p[1][1], p[1][2], p[2][0],
                              p[2][1], p[2][2]);
                 }
-            } else if (CoopNaviPos::Enter(read, write, x[0], CoopNaviPos::TheBodies(), held)) {
+            } else if (entered == CoopNaviPos::Entered::body) {
                 static std::atomic<std::uint32_t> said{CoopNaviPos::kNoId};
                 if (said.exchange(held.id, std::memory_order_relaxed) != held.id) {
                     LOG_INFO(Core, "coop: navi pos: body {} as enemy", held.id);
                 }
-            } else if (CoopNaviPos::EnterStray(read, write, x[0], CoopNaviPos::TheOwnLink().Get(),
-                                               CoopNaviPos::HomeRoot(own_form, CoopNaviPos::TheLinkPlace().Get()),
-                                               held)) {
+            } else if (entered == CoopNaviPos::Entered::stray) {
                 // fix-navi-form-choppy-0141 round 2: a Player body that is not our Link and in none of our lists (a
                 // body a character swap or a lift made or left): she waits by our Link (or form) on it.
                 static std::atomic<std::uint32_t> said_stray{CoopNaviPos::kNoId};
@@ -5620,6 +5739,10 @@ COOP_HOOKSHOT_EXPORT void hos_coop_frame(void* ctx, int site) {
     // fix-283-final-blow-frames: which part (CoopFrameTop marks in the frame work), said for each slow present in the
     // 10 s after a boss kill or our Link's event start (coop_frame_top.h).
     thread_local std::uint64_t last_present_us = 0;
+    // fix-event-start-stutter-283-0141: the every-frame / rare sites run on the game's calc thread inside the present's
+    // interval: part of ours= (coop_frame_top.h Outside), timed only while a window is open; the present call is
+    // timed below (it only nests what it calls).
+    CoopFrameTop::Timed timed(site == HOS_COOP_SITE_PRESENT ? nullptr : "frame-site", site);
     const auto began = std::chrono::steady_clock::now();
     const auto us = [](std::chrono::steady_clock::time_point t) {
         return static_cast<std::uint64_t>(
@@ -5638,13 +5761,15 @@ COOP_HOOKSHOT_EXPORT void hos_coop_frame(void* ctx, int site) {
         // The present's interval: from the last present call's start to this one's (one call a present).
         const std::uint64_t frame_us = last_present_us != 0 ? us(began) - last_present_us : 0;
         last_present_us = us(began);
-        if (auto line = CoopFrameTop::TheWindow().Note(frame_us, us(ended) - us(began), top, us(ended))) {
+        if (auto line = CoopFrameTop::TheWindow().Note(frame_us, us(ended) - us(began), top, us(ended),
+                                                       CoopFrameTop::TheOutside().Take())) {
             LOG_INFO(Core, "coop: {}", *line);
         }
     }
 }
 COOP_HOOKSHOT_EXPORT uint32_t hos_coop_hold(uint64_t component, uint32_t bits) {
     static CoopBoundary::Site site{"hos_coop_hold"};
+    CoopFrameTop::Timed timed("hold", -1);  // fix-event-start-stutter-283-0141
     return CoopExportGuard::Guard(site, static_cast<uint32_t>(bits), [&]() -> uint32_t {
         return CoopHookshot::Hold(component, bits);
     });
@@ -5652,11 +5777,13 @@ COOP_HOOKSHOT_EXPORT uint32_t hos_coop_hold(uint64_t component, uint32_t bits) {
 // The world hooks (hos_coop_world.h): Hookshot's host/coop_world.c, on the game's threads.
 COOP_HOOKSHOT_EXPORT int hos_coop_world(uint32_t event, uint64_t a, uint64_t b) {
     static CoopBoundary::Site site{"hos_coop_world"};
+    CoopFrameTop::Timed timed("world", static_cast<int>(event));  // fix-event-start-stutter-283-0141
     return CoopExportGuard::Guard(site, static_cast<int>(0), [&]() -> int {
         return CoopHookshot::World(event, a, b);
     });
 }
 COOP_HOOKSHOT_EXPORT int hos_coop_wrap(uint32_t id, int phase, uint64_t* x, void* ctx) {
+    CoopFrameTop::Timed timed("wrap", static_cast<int>(id));  // fix-event-start-stutter-283-0141
     if (id < g_wrap_entry_calls.size() && phase == 0)
         g_wrap_entry_calls[id].fetch_add(1, std::memory_order_relaxed);
     static CoopBoundary::Site site{"hos_coop_wrap"};
@@ -5725,6 +5852,7 @@ COOP_HOOKSHOT_EXPORT void hos_coop_leave(void) {
 }
 COOP_HOOKSHOT_EXPORT void hos_coop_status(HosCoopStatus* out) {
     static CoopBoundary::Site site{"hos_coop_status"};
+    CoopFrameTop::Timed timed("status", -1);  // review-fix-event-start-stutter-283-0141: a lock wait here shows too
     CoopExportGuard::Guard(site, [&] {
         CoopHookshot::HostMenu().Status(out);
     });
@@ -5850,6 +5978,7 @@ COOP_HOOKSHOT_EXPORT int hos_coop_title_hold(void) noexcept {
 // The mouse (hos_coop_api.h): the cheats panel's clicks.
 COOP_HOOKSHOT_EXPORT int hos_coop_mouse(float fx, float fy, int event) {
     static CoopBoundary::Site site{"hos_coop_mouse"};
+    CoopFrameTop::Timed timed("mouse", event);  // review-fix-event-start-stutter-283-0141 (Linux: SDL's thread too)
     return CoopExportGuard::Guard(site, static_cast<int>(0), [&]() -> int {
     #ifndef _WIN32
         const CoopClipboard::OnSdlThread sdl_thread;   // (the window's thread, as hos_coop_key's: a click's copy or paste
@@ -5870,6 +5999,7 @@ COOP_HOOKSHOT_EXPORT int hos_coop_menu_mouse_held(void) noexcept {
 // The title menu (hos_coop_api.h, patch 0004): the game's title screen and the pad first.
 COOP_HOOKSHOT_EXPORT void hos_coop_title(void* ctx, uint64_t screen, int event) {
     static CoopBoundary::Site site{"hos_coop_title"};
+    CoopFrameTop::Timed timed("title", -1);  // fix-event-start-stutter-283-0141
     CoopExportGuard::Guard(site, [&] {
         if (g_on) {
             CoopTitle::OnTitle(ctx, screen, event);
@@ -5881,6 +6011,7 @@ COOP_HOOKSHOT_EXPORT void hos_coop_title(void* ctx, uint64_t screen, int event) 
 // The code mods' menu screens (coop_mod_api.h version 2) from the same call: read only when a mod asked for them.
 COOP_HOOKSHOT_EXPORT void hos_coop_game_screen(void* ctx, uint64_t screen) noexcept {
     static CoopBoundary::Site site{"hos_coop_game_screen"};
+    CoopFrameTop::Timed timed("game-screen", -1);  // fix-event-start-stutter-283-0141
     CoopExportGuard::Guard(site, [&] {
         if (g_on) {
             CoopPlaytest::NoteScreen(screen);   // (the bridge's `screen` state member; nothing while the bridge is off)
@@ -5921,6 +6052,7 @@ COOP_HOOKSHOT_EXPORT void hos_coop_game_screen(void* ctx, uint64_t screen) noexc
 }
 COOP_HOOKSHOT_EXPORT int hos_coop_game_pause_page(void) noexcept {
     static CoopBoundary::Site site{"hos_coop_game_pause_page"};
+    CoopFrameTop::Timed timed("game-pause-page", -1);  // fix-event-start-stutter-283-0141
     return CoopExportGuard::Guard(site, static_cast<int>(-2), [&]() -> int {
         return g_on ? CoopPauseTab::MousePage() : -2;   // (-2: no page of ours: the mouse keeps the fifth tab out)
     });
@@ -5929,6 +6061,7 @@ COOP_HOOKSHOT_EXPORT int hos_coop_game_pause_page(void) noexcept {
 // (original game, coop_original.h: one tab, the switch alone, from Hookshot's threads: g_original_mutex)
 COOP_HOOKSHOT_EXPORT int hos_coop_menu_tabs(void) {
     static CoopBoundary::Site site{"hos_coop_menu_tabs"};
+    CoopFrameTop::Timed timed("menu-tabs", -1);  // fix-event-start-stutter-283-0141
     return CoopExportGuard::Guard(site, static_cast<int>(0), [&]() -> int {
         // (co-op's home is the game's - menu; co-op's tabs in Longshot's F1 menu whenever it cannot open now (an event,
         // a load, the title, a file screen: f1-event-c31), while one of them shows, and with no pack or a pack without
@@ -5945,6 +6078,7 @@ COOP_HOOKSHOT_EXPORT int hos_coop_menu_tabs(void) {
 }
 COOP_HOOKSHOT_EXPORT const char* hos_coop_menu_tab_name(int tab) {
     static CoopBoundary::Site site{"hos_coop_menu_tab_name"};
+    CoopFrameTop::Timed timed("menu-tab-name", -1);  // fix-event-start-stutter-283-0141
     return CoopExportGuard::Guard(site, static_cast<const char*>(nullptr), [&]() -> const char* {
         if (!g_on) return g_original_on && tab == 0 ? g_original.Name() : nullptr;
         return CoopPause::TabName(tab);
@@ -5952,6 +6086,7 @@ COOP_HOOKSHOT_EXPORT const char* hos_coop_menu_tab_name(int tab) {
 }
 COOP_HOOKSHOT_EXPORT int hos_coop_menu_page(int tab, HosCoopMenuPage* out) {
     static CoopBoundary::Site site{"hos_coop_menu_page"};
+    CoopFrameTop::Timed timed("menu-page", -1);  // fix-event-start-stutter-283-0141
     return CoopExportGuard::Guard(site, static_cast<int>(0), [&]() -> int {
         if (!g_on) {
             if (!g_original_on || tab != 0) return 0;
@@ -5963,6 +6098,7 @@ COOP_HOOKSHOT_EXPORT int hos_coop_menu_page(int tab, HosCoopMenuPage* out) {
 }
 COOP_HOOKSHOT_EXPORT int hos_coop_menu_input(int tab, int event, int arg, int arg2) {
     static CoopBoundary::Site site{"hos_coop_menu_input"};
+    CoopFrameTop::Timed timed("menu-input", -1);  // fix-event-start-stutter-283-0141
     return CoopExportGuard::Guard(site, static_cast<int>(0), [&]() -> int {
         if (!g_on) {
             if (!g_original_on || tab != 0) return 0;
@@ -5974,6 +6110,7 @@ COOP_HOOKSHOT_EXPORT int hos_coop_menu_input(int tab, int event, int arg, int ar
 }
 COOP_HOOKSHOT_EXPORT int hos_coop_menu_wanted(void) {
     static CoopBoundary::Site site{"hos_coop_menu_wanted"};
+    CoopFrameTop::Timed timed("menu-wanted", -1);  // fix-event-start-stutter-283-0141
     return CoopExportGuard::Guard(site, static_cast<int>(HOS_COOP_MENU_WANT_NOTHING), [&]() -> int {
         return g_on ? CoopPause::Wanted() : HOS_COOP_MENU_WANT_NOTHING;
     });
@@ -5981,6 +6118,7 @@ COOP_HOOKSHOT_EXPORT int hos_coop_menu_wanted(void) {
 // The picture beside the tab's page (hos_coop_menu_picture.h, patch 0019): the Customize page's Link.
 COOP_HOOKSHOT_EXPORT int hos_coop_menu_picture(int tab, HosCoopMenuPicture* out) {
     static CoopBoundary::Site site{"hos_coop_menu_picture"};
+    CoopFrameTop::Timed timed("menu-picture", -1);  // fix-event-start-stutter-283-0141
     return CoopExportGuard::Guard(site, static_cast<int>(0), [&]() -> int {
         return g_on && CoopPause::Picture(tab, out) ? 1 : 0;
     });
@@ -6053,6 +6191,7 @@ COOP_HOOKSHOT_EXPORT void hos_coop_set_quit(void (*quit)(int code)) {
 // own collision places the eye.
 COOP_HOOKSHOT_EXPORT int hos_coop_turn(float* yaw, float* pitch, int state) {
     static CoopBoundary::Site site{"hos_coop_turn"};
+    CoopFrameTop::Timed timed("turn", -1);  // fix-event-start-stutter-283-0141
     return CoopExportGuard::Guard(site, static_cast<int>(0), [&]() -> int {
         // (also with co-op off: a camera still turned is put back once)
         return CoopLookView::Turn(yaw, pitch, state, g_on) ? 1 : 0;
@@ -6061,6 +6200,7 @@ COOP_HOOKSHOT_EXPORT int hos_coop_turn(float* yaw, float* pitch, int state) {
 // The gameplay camera (hos_coop_view.h, patch 0019): around your own Link while the Customize page shows him.
 COOP_HOOKSHOT_EXPORT int hos_coop_view(double eye[3], double target[3]) {
     static CoopBoundary::Site site{"hos_coop_view"};
+    CoopFrameTop::Timed timed("view", -1);  // fix-event-start-stutter-283-0141
     return CoopExportGuard::Guard(site, static_cast<int>(0), [&]() -> int {
         if (!g_on || eye == nullptr || target == nullptr) {
             return 0;
@@ -6122,6 +6262,7 @@ COOP_HOOKSHOT_EXPORT int hos_coop_view(double eye[3], double target[3]) {
 }
 static_assert(CoopPadOrder::kHoldAll == COOP_MOD_HOLD_ALL);
 COOP_HOOKSHOT_EXPORT uint64_t hos_coop_pad(uint64_t buttons, int32_t stick[4]) noexcept {
+    CoopFrameTop::Timed timed("pad", -1);  // fix-event-start-stutter-283-0141
     if (!g_on || stick == nullptr) {
         return buttons;
     }
@@ -6190,6 +6331,7 @@ COOP_HOOKSHOT_EXPORT uint64_t hos_coop_pad(uint64_t buttons, int32_t stick[4]) n
 }
 COOP_HOOKSHOT_EXPORT int hos_coop_draw_wanted(void) {
     static CoopBoundary::Site site{"hos_coop_draw_wanted"};
+    CoopFrameTop::Timed timed("draw-wanted", -1);  // fix-event-start-stutter-283-0141
     return CoopExportGuard::Guard(site, static_cast<int>(0), [&]() -> int {
         return g_on && (CoopDraw::Wanted(CoopHookshot::DrawScene()) || CoopModsRuntime::OverlayWanted())
                    ? 1
@@ -6198,6 +6340,7 @@ COOP_HOOKSHOT_EXPORT int hos_coop_draw_wanted(void) {
 }
 COOP_HOOKSHOT_EXPORT void hos_coop_draw(const HosCoopDraw* d) {
     static CoopBoundary::Site site{"hos_coop_draw"};
+    CoopFrameTop::Timed timed("draw", -1);  // fix-event-start-stutter-283-0141
     CoopExportGuard::Guard(site, [&] {
         if (g_on && d != nullptr) {
             static std::atomic<bool> said{false};
@@ -6228,12 +6371,14 @@ COOP_HOOKSHOT_EXPORT void hos_coop_draw(const HosCoopDraw* d) {
 // clip y runs up, as on the emulator ("clip y up"); LICHII_COOP_CAMERA_FLIP_Y turns the markers over if not.
 COOP_HOOKSHOT_EXPORT int hos_coop_camera_wanted(uint64_t frame, float width, float height) {
     static CoopBoundary::Site site{"hos_coop_camera_wanted"};
+    CoopFrameTop::Timed timed("camera-wanted", -1);  // fix-event-start-stutter-283-0141
     return CoopExportGuard::Guard(site, static_cast<int>(0), [&]() -> int {
         return g_on && CoopCamera::Wanted() && CoopCamera::Better(frame, width, height) ? 1 : 0;
     });
 }
 COOP_HOOKSHOT_EXPORT void hos_coop_camera(uint64_t frame, const float* block, float width, float height) {
     static CoopBoundary::Site site{"hos_coop_camera"};
+    CoopFrameTop::Timed timed("camera", -1);  // fix-event-start-stutter-283-0141
     CoopExportGuard::Guard(site, [&] {
         if (!g_on || !CoopHookshot::CameraBlockOk(block, width, height)) {
             return;
@@ -6258,6 +6403,7 @@ static void DrawGameLook(const HosCoopDraw& d) {
 }
 COOP_HOOKSHOT_EXPORT void hos_coop_draw3(const HosCoopDraw* d) {
     static CoopBoundary::Site site{"hos_coop_draw3"};
+    CoopFrameTop::Timed timed("draw3", -1);  // fix-event-start-stutter-283-0141
     CoopExportGuard::Guard(site, [&] {
         if (g_on && d != nullptr) {
             DrawGameLook(*d);
@@ -6268,6 +6414,7 @@ COOP_HOOKSHOT_EXPORT void hos_coop_draw3(const HosCoopDraw* d) {
 // the maps then show names only).
 COOP_HOOKSHOT_EXPORT void hos_coop_draw2(const HosCoopDraw* d) {
     static CoopBoundary::Site site{"hos_coop_draw2"};
+    CoopFrameTop::Timed timed("draw2", -1);  // fix-event-start-stutter-283-0141
     CoopExportGuard::Guard(site, [&] {
         if (g_on && d != nullptr) {
             HosCoopDraw t{};

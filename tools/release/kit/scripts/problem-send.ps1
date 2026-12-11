@@ -595,10 +595,9 @@ function Add-ProblemSendReport([string]$Kit, [string]$Version = '', [string[]]$L
         $sf = Get-ProblemSendStateFile $Kit
         $ss = Read-ProblemSendState $sf
         $names = New-Object 'System.Collections.Generic.HashSet[string]'
-        $report = New-ProblemReport $Logs $rs (Join-Path $Kit 'logs') $Version $UserName $PcName $names
+        $installed = Get-ProblemInstalled $Kit
+        $report = New-ProblemReport $Logs $rs (Join-Path $Kit 'logs') $Version $UserName $PcName $names $installed
         $old = New-Object System.Collections.ArrayList
-        $installed = $null
-        try { $installed = (Get-Item -LiteralPath (Join-Path $Kit 'VERSION.txt') -ErrorAction Stop).LastWriteTimeUtc } catch { }
         $crashes = @(Get-ProblemCrashRecords $GameDirs $ss.crashes $Version $installed $old)
         # (a crash record is masked with every player's name in the logs, also those of sessions read before)
         if ($crashes) { Get-ProblemLogNames $Logs $names }

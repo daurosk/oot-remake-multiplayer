@@ -860,6 +860,10 @@ bool OurInputOff() noexcept {
     return InputOff(WorldRuns(), g_runs_kind.load(std::memory_order_relaxed), picture_live);
 }
 
+bool RefuseMapChangeNow(std::string_view event_name) noexcept {
+    return RefuseMapChangeUnderMenu(event_name, WorldRuns());
+}
+
 bool OcarinaOpen(const std::uint64_t* screens, std::uint32_t count) noexcept {
     const std::uint64_t main = Base();
     if (screens == nullptr || main == 0) return false;

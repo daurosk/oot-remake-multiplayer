@@ -1,6 +1,7 @@
 // Tests for the shared time of day (lichii/hook/coop_time_sync.cpp).
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <variant>
 #include <vector>
@@ -230,6 +231,113 @@ struct Run {
 };
 
 } // namespace
+
+TEST_CASE("time: a host held by its clock gate holds the guest's clock to its own (clock-gate)") {
+    // NEXT130/131: host A never reached Hyrule Field, so the game's clock gate stands its clock at 06:00; guest B's
+    // gate is open and its clock ran to day 2 afternoon (day people on B only). The host's word says "held": the
+    // guest's clock is held to it, by a set when an hour off and by nudges closer in.
+    Sync host;
+    host.SetGateMayHold(true);
+    std::vector<proto::Message> send;
+    host.Tick(6 * 3600, true, 0, send);
+    send.clear();
+    host.Tick(6 * 3600, true, 1000 * kMs, send);
+    send.clear();
+    host.Tick(6 * 3600, true, 3500 * kMs, send);  // stood 2 s and more: held
+    auto words = Sent(send);
+    REQUIRE(words.size() == 1);
+    CHECK(words[0].flags == proto::time_of_day::held);
+
+    Sync guest;
+    send.clear();
+    std::uint32_t ours = 6 * 3600;
+    guest.Tick(ours, false, 0, send);
+    guest.Receive(words[0]);
+    guest.Tick(ours, false, 250 * kMs, send);  // joined: in step
+    int sets = 0;
+    int nudges = 0;
+    std::uint32_t worst = 0;
+    for (std::uint64_t t = 500 * kMs; t <= 600'000 * kMs; t += 250 * kMs) {
+        ours = (ours + 25) % proto::kSecondsPerDay;  // ours runs (gate open), 100 in-game s a real second
+        if (t % (1000 * kMs) == 0) guest.Receive(words[0]);  // the host's held word, once a second
+        if (const auto to = guest.Tick(ours, false, t, send)) {
+            ++sets;
+            ours = *to;
+        }
+        if (const auto n = guest.TakeNudge()) {
+            ++nudges;
+            ours = *n;
+        }
+        if (t >= 5000 * kMs) worst = std::max(worst, static_cast<std::uint32_t>(std::abs(CoopTime::Ahead(ours, 6 * 3600))));
+    }
+    CHECK(sets == 0);  // nudges alone hold it: no time change, no world remake
+    CHECK(nudges > 100);
+    CHECK_FALSE(guest.NudgesOff());
+    CHECK(worst <= 120);  // within two in-game minutes of the host's held 06:00 for ten real minutes
+
+    // A guest already far ahead (it ran before the host's word said held) is set back once, then held.
+    Sync far;
+    send.clear();
+    ours = 15 * 3600;
+    far.Tick(ours, false, 0, send);
+    far.Receive(From(1, 15 * 3600));  // joined in step
+    far.Tick(ours, false, 250 * kMs, send);
+    sets = 0;
+    for (std::uint64_t t = 500 * kMs; t <= 200'000 * kMs; t += 250 * kMs) {
+        ours = (ours + 25) % proto::kSecondsPerDay;
+        if (t % (1000 * kMs) == 0) far.Receive(words[0]);
+        if (const auto to = far.Tick(ours, false, t, send)) {
+            ++sets;
+            ours = *to;
+        }
+        if (const auto n = far.TakeNudge()) ours = *n;
+    }
+    CHECK(sets == 1);
+    CHECK(std::abs(CoopTime::Ahead(ours, 6 * 3600)) <= 120);
+}
+
+TEST_CASE("time: a held host takes no jump and says held only while its clock stands (clock-gate)") {
+    Sync host;
+    host.SetGateMayHold(true);
+    std::vector<proto::Message> send;
+    host.Tick(6 * 3600, true, 0, send);
+    host.Tick(6 * 3600, true, 1000 * kMs, send);
+    host.Tick(6 * 3600, true, 3500 * kMs, send);
+    CHECK(host.Held());
+    host.Receive(From(2, 18 * 3600, true));  // a guest's Sun's Song: the gate would pin ours back, a set only remakes our world
+    CHECK_FALSE(host.Tick(6 * 3600, true, 3750 * kMs, send));
+    // Issue 399 (3+ players): another guest, held to this host's word, skips that jump too (no time change now and
+    // a set back a minute later); once the host's word is no longer held, a jump is taken again.
+    const auto held_word = Sent(send).back();
+    REQUIRE(held_word.flags == proto::time_of_day::held);
+    Sync other;
+    send.clear();
+    other.Tick(6 * 3600, false, 0, send);
+    other.Receive(held_word);
+    other.Tick(6 * 3600, false, 250 * kMs, send);
+    CHECK(other.Held());
+    other.Receive(From(2, 18 * 3600, true));
+    CHECK_FALSE(other.Tick(6 * 3600, false, 500 * kMs, send));
+    other.Receive(From(1, 6 * 3600 + 10));  // plain, not held
+    other.Receive(From(2, 18 * 3600, true));
+    CHECK(other.Tick(6 * 3600, false, 750 * kMs, send) == std::optional<std::uint32_t>(18 * 3600));
+    // The gate flags say it may hold, but the clock runs (the quest let it go): plain words, jumps taken.
+    Sync running;
+    running.SetGateMayHold(true);
+    send.clear();
+    std::uint32_t c = 6 * 3600;
+    for (std::uint64_t t = 0; t <= 3000 * kMs; t += 250 * kMs) running.Tick(c += 25, true, t, send);
+    for (const auto& w : Sent(send)) CHECK(w.flags == 0);
+    running.Receive(From(2, 18 * 3600, true));
+    CHECK(running.Tick(c += 25, true, 3250 * kMs, send) == std::optional<std::uint32_t>(18 * 3600));
+    // ClockGateMayHold: the gate holds, or it is not known and an input that holds was read (A in NEXT130: quest ?).
+    const std::uint32_t not_ready = 0x57b849f0;
+    CHECK(CoopTime::ClockGateMayHold({false, false, {}, {}, {}}));
+    CHECK(CoopTime::ClockGateMayHold({true, true, not_ready, {}, {}}));
+    CHECK_FALSE(CoopTime::ClockGateMayHold({false, true, {}, {}, {}}));
+    CHECK_FALSE(CoopTime::ClockGateMayHold({false, false, CoopTime::kQuestReady, {}, {}}));
+    CHECK_FALSE(CoopTime::ClockGateMayHold({}));
+}
 
 TEST_CASE("time: a guest a few minutes behind is nudged, never set (issue 192)") {
     Run r(5 * 60);

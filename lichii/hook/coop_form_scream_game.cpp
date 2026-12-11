@@ -208,24 +208,9 @@ void OurScream(std::string_view enemy, const std::array<float, 3>& at, const std
 
 std::vector<Foe> Reached(const std::array<float, 3>& at, const std::optional<std::array<float, 9>>& rows,
                          const std::vector<Foe>& foes) {
-    std::vector<std::pair<float, Foe>> in;
-    for (const Foe& f : foes) {
-        if (f.actor == 0 || f.actor == CoopEnemyFormsGame::OurFormActor() || CoopFormCopiesGame::FoeCopyOf(f.actor) ||
-            fc::ScreamReaches(at, rows, f.at) != fc::ScreamReach::in) {
-            continue;
-        }
-        const float dx = f.at[0] - at[0], dz = f.at[2] - at[2];
-        in.emplace_back(dx * dx + dz * dz, f);
-    }
-    std::stable_sort(in.begin(), in.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-    std::vector<Foe> out;
-    for (const auto& p : in) {
-        if (out.size() == kMaxTargets) {
-            break;
-        }
-        out.push_back(p.second);
-    }
-    return out;
+    return ReachedBy(at, rows, foes, [](std::uint64_t actor) {
+        return actor == CoopEnemyFormsGame::OurFormActor() || CoopFormCopiesGame::FoeCopyOf(actor);
+    });
 }
 
 std::optional<CoopPuppet::Call> Next(CoopPuppet::Guest& guest, bool after_call, std::uint64_t result,

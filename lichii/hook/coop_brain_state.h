@@ -419,6 +419,14 @@ inline constexpr std::array kWatchKeys{
     MakeKey("Enemy_DungeonBoss_Ganon", "DungeonBossGanon_IsStartMiddleDemoStartAction", Kind::boolean),
 };
 
+// design-boss-part-targets 6a: keys read on our own bosses only (never carried, put in, put back or logged): what the
+// hook needs of its own game's AI to say something in the samples. Bongo Bongo's ActionEnd: his Attack Enter sets it
+// false with the orders, each hand's action-end message (0x34260001) sets it true (docs/dungeons-boss.md, "Bongo
+// Bongo's messages").
+inline constexpr std::array kReadKeys{
+    MakeKey("Enemy_DungeonBoss_BongoBongo", "Enemy_DungeonBoss_BongoBongo_ActionEnd", Kind::boolean),
+};
+
 // A watched key is a blackboard s32 or bool and never one of its actor's rows (a row is logged as a row).
 constexpr bool WatchFits() {
     for (const Key& w : kWatchKeys) {
@@ -430,6 +438,21 @@ constexpr bool WatchFits() {
     return true;
 }
 static_assert(WatchFits());
+
+// A read key is a blackboard s32 or bool and no row or watched key of its actor.
+constexpr bool ReadFits() {
+    for (const Key& k : kReadKeys) {
+        if (k.kind != Kind::s32 && k.kind != Kind::boolean) return false;
+        for (const Key& o : kKeys) {
+            if (o.boss == k.boss && o.id == k.id) return false;
+        }
+        for (const Key& o : kWatchKeys) {
+            if (o.boss == k.boss && o.id == k.id) return false;
+        }
+    }
+    return true;
+}
+static_assert(ReadFits());
 
 // SH2: every target key of kKeys is one axis of one kAimSlots row (of its own actor, its own axis), and every row's
 // keys are carried kKeys rows.
@@ -456,6 +479,14 @@ static_assert(AimRowsFit());
 std::vector<Key> KeysOf(std::string_view boss);
 // design-boss-sync-adult2 P0: the keys of kWatchKeys of one actor (its fight line's watched keys).
 std::vector<Key> WatchKeysOf(std::string_view boss);
+// 6a: the keys of kReadKeys of one actor.
+std::vector<Key> ReadKeysOf(std::string_view boss);
+
+// design-boss-part-targets 6a (tested): Bongo Bongo's two-hand order (the clap) is out in this game: the order
+// 0x34260000 with StateId 3 went to both hands (his RightHandState and LeftHandState, carried rows, both 3) and no
+// hand has ended it yet (his ActionEnd, a read key, still false). Any other actor, or a value not read: false.
+inline constexpr std::int32_t kBongoClapState = 3;  // the hand's BasicAttack:Clap
+bool TwoHandOrderOut(std::string_view actor, const BrainState& carried, const BrainState& read);
 
 // The planner, without game memory (tested): which of the old owner's values a game made the owner puts in, in
 // order. Only keys of this boss, each once; a value our game already has is left alone (`ours`: what our blackboard
@@ -568,6 +599,11 @@ public:
     // carried, or none was read yet.
     std::optional<BrainState> OwnerBoard(std::uint64_t actor) const;
 
+    // design-boss-part-targets 6a: ours, and its own game has its joined order out (TwoHandOrderOut on its values as
+    // last read; object_state::parts_join in its samples). A copy, one whose old owner's values are still to put in,
+    // or one not read yet: false.
+    bool PartsJoin(std::uint64_t actor) const;
+
     // Row 287 (fall guard, CoopBossNative::Table::Fall): our boss put back at its fight start is put in its battle
     // move state too (CoopMoveState::BattleState), through the game's own change. False: not ours, no CCT, or no
     // battle state known for it. A hand-over's put-in still running goes first.
@@ -607,6 +643,8 @@ private:
         std::vector<BrainValue> todo;  // the plan being put in, front first
         bool planned = false;
         std::optional<BrainState> mine;   // ours: as last read
+        std::vector<Slot> reads;         // 6a: its read keys (ReadKeysOf), found in `blackboard` as `slots` are
+        std::optional<BrainState> read_mine;  // 6a: ours: their values as last read
         std::uint32_t put = 0;           // this hand-over's counts, for its note
         std::uint32_t same = 0;
         bool board_put = false;          // a blackboard value was put in (TakeChanged; not the CCT move state)

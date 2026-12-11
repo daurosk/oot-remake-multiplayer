@@ -17,15 +17,18 @@ namespace CoopTabLayout {
 
 // What a row looks like (one part, PaOptionBtnLevel_00; the sub-panes shown per kind):
 // kButton  a row that does something, no value: its name, no box, the right arrow only
-// kInfo    a value to read or copy ("Copy invite code" | the code): name + value as plain text, no box
+// kInfo    a value to read or copy ("Copy invite code" | the code, "In force: enemies" | "150% / 100%"): name + value in
+//          its box, no arrows (the box stays: the game's row has the value's words inside it, see RowLook)
 // kChoice  a setting between arrows: box + both arrows
 // kToggle  On / Off: box + both arrows, On in the game's gold
 // kField   a typed field: box + its text
 // kNote    words only: the strip hidden
 enum class Kind : std::uint8_t { kButton, kInfo, kChoice, kToggle, kField, kNote };
 
+// In the game's row (PaOptionBtnLevel_00) the value's words T_Text_00 are a child of the box W_Base_01, so a hidden box
+// hides the value too: a kind that shows its value shows its box (#363 step 7: info rows had no box and drew blank).
 struct RowLook {
-    bool box;       // W_Base_01 / W_Base_03 (the value's box)
+    bool box;       // W_Base_01 / W_Base_03 (the value's box; W_Base_01 is T_Text_00's parent)
     bool value;     // T_Text_00 (the value's words)
     bool arrow_l;   // N_Content_00/Pa_ArrowL_00
     bool arrow_r;   // N_Content_00/Pa_ArrowR_00
@@ -35,7 +38,7 @@ struct RowLook {
 constexpr RowLook LookOf(Kind k) {
     switch (k) {
         case Kind::kButton: return {false, false, false, true, true};
-        case Kind::kInfo: return {false, true, false, false, true};
+        case Kind::kInfo: return {true, true, false, false, true};
         case Kind::kChoice: return {true, true, true, true, true};
         case Kind::kToggle: return {true, true, true, true, true};
         case Kind::kField: return {true, true, false, false, true};

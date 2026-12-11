@@ -1,14 +1,12 @@
 """The pause menu's pages of ours (issue #264, piece 4; docs/hookshot.md "The pause menu's
 Multiplayer page"): the - menu's tabs Multiplayer, Lobby and Mods and their page (0.11.9: co-op's
-one home), and Longshot Settings, opened from a button on the game's own System page; all in the
-game's own look. Made from the player's own game files, as the puppets are.
+one home), and Longshot Settings, a button on the game's own System page that opens Longshot's own
+menu (player report 261); all in the game's own look. Made from the player's own game files, as the puppets are.
 
 Writes into the puppet mod's romfs:
   UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2.blarc.zs
       MenuOverlay_00.buil (the tab strip): the - menu's tabs of ours (Pa_Category_04..06) and their page,
           Pa_CoopMinus_00: a part of the System page's layout where a shown + page sits (add_minus_page)
-      PlusMenu_00.buil (the pages): Pa_Settings_00, a copy of the System page where a page shows
-          (Longshot Settings: Longshot's options)
       PaSystemMenu_00.buil (the System page's own layout, which all three pages use): Pa_List_00..07,
           eight of the game's Options rows (PaOptionBtnLevel_00: a name on the left, a value
           between arrows on the right) down the right half, where the controller picture is: the
@@ -26,21 +24,13 @@ Writes into the puppet mod's romfs:
       Pa_System_00-Pa_Button_00-T_Btn_00)
 and grows those files' entries in the resource size table.
 
-The copies are stored hidden (ui_pack's Copy.hidden): the pages sit under N_InOut_00 at x 0, over
-every page, so only the co-op module shows them (and the buttons), and a game with an older module
-or none looks as it always did.
+The copies are stored hidden (ui_pack's Copy.hidden), so only the co-op module shows them (and the
+buttons), and a game with an older module or none looks as it always did. The System page's own code
+makes a button of every PaSystemMenu_00 button part, ours too.
 
-What the game does with them (read from the game's code):
-  - no code of the game binds Pa_Settings_00 (the menu binds its four pages by name), and the game
-    makes a page's buttons in that page's own code, so the copy has no game buttons of its own;
-    the System page's own code makes a button of every PaSystemMenu_00 button part, ours too;
-  - the co-op module (hookshot/src/coop_pause_tab_module.cpp) shows a page in System's place when
-    A is pressed on its button, and gives System back on B, L or R.
-
-Where the copies go (ui_pack.py's notes): the pages' pane does not reach the layout's last pane,
-so a copy under it would break the pane order. The page goes under N_InOut_00 (the pages' and the
-menu's In and Out), where the shown page sits: the pages are side by side on a strip (System at
-x 12840) that the menu slides, and the System page shows when the strip has slid by its x.
+PlusMenu_00.buil (the + menu's pages) is the game's own: the copy of the System page that Longshot
+Settings' old page of ours used (Pa_Settings_00) is no longer made (native-tabs P5c: that button opens
+Longshot's own menu). Its shown_page place is still where the - menu's page sits.
 """
 import struct
 
@@ -76,7 +66,6 @@ GUIDE_ICON_LABEL = GUIDE_KEY + "-T_Icon_00"
 # test_coop_menu's real-romfs test reads it)
 GUIDE_ICON_SOURCE = ("LayoutMsg/PlusMenu_00.msbt", "Pa_System_00-Pa_SystemController_00-Pa_BtnA_00-T_IconR_00")
 SYSTEM_PAGE = "Pa_System_00"
-SETTINGS_PAGE = "Pa_Settings_00"
 PAGE_PARENT = "N_InOut_00"
 SYSTEM_LAYOUT = "PaSystemMenu_00.buil"
 ROW = "Pa_List_%02d"           # the game browser's rows (CoopPauseTab::kListRows: a header and kCells games)
@@ -167,7 +156,7 @@ MINUS_PAGE_SOURCE = MINUS_SOURCE  # (a part of the strip's own, in whose place i
 
 def shown_page(pages_layout):
     """((x, y), (w, h)) of a shown + page in the frame of PlusMenu_00's root: where the System page sits once the
-    strip has slid to it (add_page's place, N_InOut_00's own place added), and the System page's size."""
+    strip has slid to it (x 0 under N_InOut_00, N_InOut_00's own place added), and the System page's size."""
     panes, _ = ui_pack.read_layout(pages_layout)
     p = next((p for p in panes if p.name == SYSTEM_PAGE), None)
     if p is None:
@@ -197,23 +186,6 @@ def add_minus_page(d, place, size):
     move = (place[0] - sx, place[1] - sy)   # (the copy's translate under the root is the source's plus the move)
     return ui_pack.clone_parts(d, [ui_pack.Copy(MINUS_PAGE_SOURCE, MINUS_PAGE, move, parent=TAB_ROOT, hidden=True,
                                                 part_layout=SYSTEM_LAYOUT[:-len(".buil")], size=tuple(size))],
-                               new_id=_new_id)
-
-
-def add_page(d):
-    """PlusMenu_00.buil with Longshot Settings' page: a copy of the System page (Pa_System_00) under
-    N_InOut_00 where a shown page sits (the strip's slide taken off: x 0, the System page's y). (0.11.9, the
-    owner: one home per thing: co-op's pages are the - menu's, so the + menu has no Multiplayer page any more.)"""
-    panes, _ = ui_pack.read_layout(d)
-    names = {p.name for p in panes}
-    for name in (SYSTEM_PAGE, PAGE_PARENT):
-        if name not in names:
-            raise PauseMenuError("the layout has no %s" % name)
-    if SETTINGS_PAGE in names:
-        raise PauseMenuError("the layout has %s already" % SETTINGS_PAGE)
-    off = ui_pack.frame_offset(d, SYSTEM_PAGE, PAGE_PARENT)
-    move = (-_x(d, SYSTEM_PAGE), off[1])   # x: the page's place on the strip taken off (the strip itself sits at 0)
-    return ui_pack.clone_parts(d, [ui_pack.Copy(SYSTEM_PAGE, SETTINGS_PAGE, move, parent=PAGE_PARENT, hidden=True)],
                                new_id=_new_id)
 
 
@@ -659,8 +631,8 @@ def build(romfs, out_romfs, dicts, table, write, recompress, log=print, strings=
     run.commit(files, growth)
     for rel, data in files.items():
         write(out_romfs, rel, data)
-    log("pause menu: the - menu's tabs, System's Multiplayer and Longshot Settings and their pages (%s, %s, %s; "
-        "%d languages)" % (OVERLAY_LAYOUT, PAGES_LAYOUT, SYSTEM_LAYOUT, len(files) - 1))
+    log("pause menu: the - menu's tabs and their page, System's Longshot Settings button (%s, %s; %d languages)"
+        % (OVERLAY_LAYOUT, SYSTEM_LAYOUT, len(files) - 1))
     return list(files)
 
 
@@ -674,7 +646,7 @@ def make(reader, dicts, recompress, strings=ui_pack.STRINGS, minus_page=True):
     raw = reader.read(COMMON_ARCHIVE)
     plain = dicts.decompress(raw)
     entries = sarc.read_entries(plain)
-    # (the tab strip, MenuOverlay_00, gets the - menu's tabs and their page; our other pages open from System's buttons)
+    # (the tab strip, MenuOverlay_00, gets the - menu's tabs and their page, placed where a shown + page sits)
     pages = [data for name, data in entries if name == PAGES_LAYOUT]
     if not pages:
         raise PauseMenuError("%s has no %s" % (COMMON_ARCHIVE, PAGES_LAYOUT))
@@ -684,7 +656,7 @@ def make(reader, dicts, recompress, strings=ui_pack.STRINGS, minus_page=True):
         else (lambda d: add_guide_key(add_tab(d)))   # (row 339b: the footer's A key last, found by name)
     controllers = [data for name, data in entries if name == CARD_LAYOUT]
     system = lambda d: frame_layout(d, pages[0], controllers[0] if controllers else None)
-    for layout, edit in ((OVERLAY_LAYOUT, overlay), (PAGES_LAYOUT, add_page), (SYSTEM_LAYOUT, system)):
+    for layout, edit in ((OVERLAY_LAYOUT, overlay), (SYSTEM_LAYOUT, system)):
         olds = [data for name, data in entries if name == layout]
         if not olds:
             raise PauseMenuError("%s has no %s" % (COMMON_ARCHIVE, layout))

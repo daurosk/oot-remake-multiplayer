@@ -503,6 +503,16 @@ struct ActorStamp {
 // LICHII_COOP_OBJECTS_CHEAT: what it sets is in coop_cheat_items.h.
 
 // Keys to give back for locks opened twice (WorldSync::Out::key_refunds).
+// NEXT2-72: TakeQuietKills.
+std::mutex& QuietKillMutex() {
+    static std::mutex m;
+    return m;
+}
+std::vector<std::array<float, 3>>& QuietKillQueue() {
+    static std::vector<std::array<float, 3>> q;
+    return q;
+}
+
 std::mutex& KeyRefundMutex() {
     static std::mutex m;
     return m;
@@ -3240,10 +3250,24 @@ public:
             std::lock_guard lock(g_unready_mutex);
             sync_.SetUnready(g_unready);
             sync_.SetTakesTurns(CoopBossNative::TheTable().TurnsOn());
+            sync_.SetMirrorBoss(CoopBossNative::TheTable().MirrorOn());  // design-150-darklink-mirror-0141
             sync_.SetSharesOrders(CoopBossOrders::TheTable().On());  // row 222: option A, else C's flag
             sync_.SetDying(g_dying);
         }
         sync_.SetAwayHeld(AwayHeld(r));  // sweep-fix-b2: actors off the list our game still holds keep their owner
+        {
+            // design-copy-giveup-retry-0141 phase 2: the rolled copies (Creates: key | kEnemyKey, below) the director
+            // still makes; not the extra, horde or token keys (their bits 60-62).
+            std::set<std::uint64_t> being_made;
+            for (const auto& [key, making] : CoopSpawn::TheDirector().CreateStates()) {
+                using M = CoopSpawn::Director::Making;
+                if ((key >> 60) == (kEnemyKey >> 60) &&
+                    (making == M::asking || making == M::loading || making == M::retrying)) {
+                    being_made.insert(key & ~kEnemyKey);
+                }
+            }
+            sync_.SetBeingMade(std::move(being_made));
+        }
         sync_.Tick(*scene, self, server_now_us, seen, send, writes);
         {
             // bsc-watch (design-boss-sync-complete phase 1): this walk's bosses for coop_boss_game's watch.
@@ -3485,6 +3509,11 @@ public:
                 // fix-discord-u16-b1: so does a copy held while its part dies here (her jellyfish move).
                 const std::vector<std::uint64_t> own = bosses.CopiesKeepingOwnKeys();
                 for (const CoopBossNative::Boss& b : list) {
+                    if (bosses.Mirrors(b.name)) {
+                        // design-150-darklink-mirror-0141: no Member for a mirror boss: its berserk start
+                        // (IsPlayedBerserkStartAnim) is each game's own body's, never put back or carried.
+                        continue;
+                    }
                     members.push_back({b.actor,
                                        b.role == CoopBossNative::Role::owner ? CoopBrainState::Role::owner
                                                                              : CoopBrainState::Role::copy,
@@ -3655,6 +3684,13 @@ public:
             // of a hammer switch or the box puzzle's last corner would raise our own asker's trigger here (a replay
             // that binds our Link): those world objects follow only once our game has played the event.
             world_.SetTriggerKeepers(TriggerFollowKeepers(system, *scene));
+            if (auto quiet = sync_.TakeQuietKills(); !quiet.empty()) {
+                std::lock_guard lock(QuietKillMutex());
+                auto& q = QuietKillQueue();
+                for (const auto& at : quiet) {
+                    if (q.size() < 64) q.push_back({at[0], at[1], at[2]});
+                }
+            }
             for (const auto& d : sync_.TakeGoldDeaths()) {
                 world_.OweToken(d.placement, d.at, server_now_us);  // row 63: the token comes from the share
             }
@@ -6333,6 +6369,7 @@ private:
                 if (const auto brain = CoopBrainState::TheTable().OwnerBoard(a)) {
                     s.brain = CoopBrainState::ToKeyed(*brain);
                 }
+                s.parts_join = CoopBrainState::TheTable().PartsJoin(a);  // design-boss-part-targets 6a
                 if (IsBossOrPart(s.name)) {
                     s.hit_ours.reset();  // issue 133: whose hit is for plain enemies (bosses: NewOwnHitAt, their sync)
                     s.slots = OtherSlots(r, a);  // issue 150
@@ -6795,6 +6832,7 @@ private:
             const auto* rec = &step.record;
             CoopPvpNative::CopyHit hit;
             hit.victim = n;
+            hit.withheld = step.withheld;  // build-pvp-shield-block-p1: its step showed no flinch
             hit.attack = (*rec)[CoopHitReplay::kRecIdAgain];
             // The actor the game takes as the attacker (the record's handle, resolved in the step): our Link or its
             // sword is our Link's hit.
@@ -8760,6 +8798,10 @@ void SetLocalEvent(bool in_event, bool ours) {
     TheLocalEvent().store(in_event);
 }
 
+bool LocalEvent() {
+    return TheLocalEvent().load();
+}
+
 std::optional<LinkHearts> OurLife() {
     const u64 at = TheLife().at_us.load();
     if (at == 0 || CoopEvery::NowUs() - at > 2'000'000) {
@@ -9227,6 +9269,37 @@ void NoteOurLinkStepHit(std::uint64_t id, const std::array<std::uint32_t, 0x98 /
     }
 }
 
+std::uint8_t PvpCopyOfLife(CoopPuppet::Guest& guest, std::uint64_t life) {
+    for (std::uint8_t m = 1; life != 0 && m <= coop::protocol::kMaxPlayers; ++m) {
+        for (const u64 body : {CoopPuppet::TheDirector().LivePvpActor(m), CoopPuppet::TheDirector().LivePvpParkedActor(m)}) {
+            u64 table = 0, component = 0;
+            if (body != 0 && guest.Read(body + kActorComponents, &table, sizeof table) && table != 0 &&
+                guest.Read(table + kComponentLife, &component, sizeof component) && component == life) {
+                return m;
+            }
+        }
+    }
+    return 0;
+}
+
+bool OurHitOnCopy(CoopPuppet::Guest& guest, std::uint64_t attacker, const std::array<float, 3>& attacker_at) {
+    const auto link = OurLinkActor();
+    if (!link) return false;
+    if (IsOrHolds(guest, *link, attacker)) return true;
+    if (attacker != 0 && CoopProjectiles::TheOwnShots().Find(attacker, CoopEvery::NowUs())) return true;
+    bool other = false;
+    for (std::uint8_t m = 1; attacker != 0 && !other && m <= coop::protocol::kMaxPlayers; ++m) {
+        for (const u64 body : {CoopPuppet::TheDirector().LivePvpActor(m), CoopPuppet::TheDirector().LivePvpParkedActor(m)}) {
+            other = other || (body != 0 && IsOrHolds(guest, body, attacker));
+        }
+    }
+    std::optional<CoopPvpNative::Vec3> our_at;
+    if (CoopPvpNative::Vec3 at{}; guest.Read(*link + kActorPosition, at.data(), sizeof at)) {
+        our_at = at;
+    }
+    return CoopPvpNative::OursByPlace(attacker_at, our_at, other);
+}
+
 std::optional<std::uint8_t> FormerOfAttacker(CoopPuppet::Guest& guest, std::uint64_t attacker) {
     if (attacker == 0) {
         return std::nullopt;
@@ -9327,6 +9400,11 @@ std::vector<std::uint64_t> OwnedActors() {
         }
     }
     return out;
+}
+
+std::vector<std::array<float, 3>> TakeQuietKills() {
+    std::lock_guard lock(QuietKillMutex());
+    return std::exchange(QuietKillQueue(), {});
 }
 
 void OwnCountDrops(const std::vector<std::uint32_t>& key_flags) {

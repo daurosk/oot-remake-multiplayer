@@ -106,6 +106,9 @@ FrameReport Session::frame(const std::optional<PlayerReading>& reading, FlagStor
     report.holding = watcher_->holding();
     report.hold_timeout = watcher_->take_hold_timeout();
     report.window_for = watcher_->window_for();
+    report.window_hold = watcher_->window_hold();
+    report.window_held_for = watcher_->window_held_for();
+    report.window_held_by = watcher_->window_held_by();
     report.host_reset = watcher_->take_reset();
     report.received = watcher_->take_received();
     if (const auto seen = watcher_->take_save_load()) {

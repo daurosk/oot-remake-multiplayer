@@ -566,8 +566,10 @@ void Frame(Core::System& system, std::uint64_t main_base, const std::optional<co
         // (row 329: nor in the gap between the game's own map change event and its load: LoadReserved)
         if (placed) {
             respawn_moved = true;
-        } else if (!start || !g.by_event || main_base == 0 || local.loading_banc || local.event ||
+        } else if (!start || !g.by_event || main_base == 0 || local.loading_banc || local.event || local.menu ||
                    LoadReserved(local)) {
+            // (review-pr-412: under a game menu the map change event is refused while the world runs under it, and
+            // in solo it waits for the menu: not asked, so the respawn says failed and falls back, never a false done)
             respawn_moved = false;
             LOG_INFO(Core, "coop: teleport: respawn at the entrance: not asked ({})",
                      !start                ? "no start point known here"
@@ -575,6 +577,7 @@ void Frame(Core::System& system, std::uint64_t main_base, const std::optional<co
                      : main_base == 0      ? "no game"
                      : local.loading_banc  ? "a load runs"
                      : local.event         ? "an event runs"
+                     : local.menu          ? "a game menu is in front"
                                            : "a scene load is reserved");
         } else {
             Trip::Actions entrance;

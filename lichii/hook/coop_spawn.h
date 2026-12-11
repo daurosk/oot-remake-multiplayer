@@ -672,8 +672,20 @@ public:
     static constexpr std::uint64_t kNameCell = 0x40;
     static constexpr std::size_t kNameCells = 32;
     static constexpr std::uint64_t kBlockSize = kSlots * kSlotSize + kNameCells * kNameCell;
+    // A create the game gave no request for in this much PLAY (our Link in the world, frames a short step apart) is
+    // given up (row 622: wall time ran out over a load, before our game could make any actor).
     static constexpr std::uint64_t kCreateTimeoutMs = 3000;
+    // A step between two frames longer than this is not play: a load, or the main thread held its core.
+    static constexpr std::uint64_t kPlayStepMs = 250;
     static constexpr std::uint64_t kRemakeDelayMs = 1000;  // see Copy::remakes
+    // design-copy-giveup-retry-0141: a create that ended without an actor (no request, the game's state 5/6, a drop,
+    // a take with no actor) is asked again for the same key this many times per round (kStandInTries' number), after
+    // 1 s, 2 s, 4 s of play (no request) or kCreateRefusedMs (refused, dropped: the puppet's proven 5 s). A request
+    // the game is still working on (state 0-2) is never given up: it is said every kLoadingSayMs of play.
+    static constexpr int kCreateRetries = 3;
+    static constexpr std::uint64_t kCreateRefusedMs = 5000;
+    static constexpr std::uint64_t kLoadingSayMs = 30000;
+    static constexpr std::uint64_t kSlotsFullSayMs = 3000;  // all slots busy this long: said once per wait
 
     // Present thread.
     void SetInput(std::uint64_t main_base, std::vector<Copy> copies);
@@ -713,7 +725,29 @@ public:
     void SetStandIns(std::set<std::string> names);
     // Row 177: our Link's actor (CoopObjects::OurLinkActor; 0 none), and the keys of the shot copies it sent back
     // since the last take (CoopShotReflect::OurHit on the copy's own hit lists), each once.
-    void SetOurLink(std::uint64_t link) { our_link_.store(link, std::memory_order_relaxed); }
+    // Row 622: also whether our Link is in the world (0: a load, the title): no create is asked while he is not.
+    void SetOurLink(std::uint64_t link) {
+        our_link_.store(link, std::memory_order_relaxed);
+        link_told_.store(true, std::memory_order_relaxed);
+    }
+    // design-copy-giveup-retry-0141 (rule E): the local scene this frame ("" = not known, no scene read). A creating
+    // copy asked in one scene and not made before the told scene is another (not empty) one is ended: the load ends
+    // the game's request (as CoopPuppet's CreateEndedByLoad), and the copy is asked afresh in the new scene. Present
+    // thread, every frame, solo too (Glue::Frame tells it before any early return).
+    void SetScene(std::string scene) {
+        std::lock_guard lock(mutex_);
+        scene_ = std::move(scene);
+    }
+    // Phase 0's word only: our Link is in an event (CoopObjects::LocalEvent).
+    void SetInEvent(bool in_event) { in_event_.store(in_event, std::memory_order_relaxed); }
+    // design-copy-giveup-retry-0141: where the director is with the copy of a key (any thread, as of its last frame).
+    // none: not asked (or not wanted); asking: a create asked, no request seen yet; loading: the game's request is in
+    // state 0-2; retrying: the create ended without an actor and is asked again; live: made; given_up:
+    // kCreateRetries re-asks failed too (asked again after the next scene change or when creates are no longer held).
+    enum class Making { none, asking, loading, retrying, live, given_up };
+    Making CreateState(std::uint64_t key) const;
+    std::map<std::uint64_t, Making> CreateStates() const;  // every key not none (one lock: consumers on other threads)
+    std::size_t LateFills() const;  // phase 0: requests first seen later than the frame after their create call
     // Told each copy's key when its actor is made (the calc thread, in the director's own step). Issue 337: our
     // downed child's Crawl waits for the CrawlAnchor copy to be live (coop_dbno_body.h AnchorLive). Set once at start.
     void SetOnMade(std::function<void(std::uint64_t key)> on_made) { on_made_ = std::move(on_made); }
@@ -737,7 +771,9 @@ public:
                                          std::uint64_t result, std::uint64_t now_ms);
 
 private:
-    enum class Phase { creating, live, done };
+    // waiting (design-copy-giveup-retry-0141): its create ended without an actor; asked again in this slot after
+    // retry_after_ms of play.
+    enum class Phase { creating, waiting, live, done };
     struct Slot {
         std::uint64_t key = 0;  // 0 free
         std::string actor;
@@ -746,6 +782,7 @@ private:
         std::uint64_t taken = 0;
         std::uint64_t vtable = 0;
         std::uint64_t since_ms = 0;
+        std::uint64_t played_ms = 0;  // row 622: play (kPlayStepMs) since its create was asked
         bool exploded = false;
         // Made from the stand-in pack (StandIn): placed as the puppet is
         // (place and the pending transform), with no setter call.
@@ -758,6 +795,18 @@ private:
         bool reflected = false;  // row 177: our Link sent this shot copy back (said once)
         int hits_noted = 0;      // row 177: its hit lists logged (at most 3 times, when not empty)
         std::uint64_t let_go_since_ms = 0;  // row 414 step 2: its delete waits for a holder's Lifter to let go
+        // design-copy-giveup-retry-0141
+        int tries = 0;                     // create calls made for this key in this round (1: the first)
+        std::uint64_t retry_played_ms = 0;  // play since its create ended (Phase::waiting)
+        std::uint64_t retry_after_ms = 0;   // ... the play it waits before it is asked again
+        std::string reason;                // why its last create ended without an actor
+        std::uint64_t call_result = 0;     // what the create call returned
+        std::string scene;                 // the local scene its create was asked in ("" not known yet)
+        int frames = 0;                    // frames since the create call
+        bool cell_seen = false;            // its handle cell was seen filled
+        int loading_state = -1;            // the game's request state while 0-2 (-1 none seen)
+        std::uint64_t loading_said_ms = 0;  // played_ms at which "still loading" is said next
+        bool link_gap = false;             // our Link left the world (same scene) while it was being made
     };
     enum class Pending { none, malloc, create, take, drop, remove, search, emit };
 
@@ -781,6 +830,14 @@ private:
     std::uint64_t SlotBase(std::size_t i) const { return block_ + i * kSlotSize; }
     const Copy* Wanted(std::uint64_t key) const;
     void Say(const std::string& text) const;
+    // design-copy-giveup-retry-0141: the create of a slot ended without an actor for 'reason'; 'line' says so (said
+    // here with the retry's words). Asked again (Phase::waiting), given up, or done as before (stand-ins, effects,
+    // trails, impact actors and our own forms keep their own rules).
+    void Ended(Slot& slot, const std::string& reason, std::string line, bool no_request);
+    // The create call of 'copy' into slot i (its 'tries'th create), or nothing (a write failed).
+    std::optional<CoopPuppet::Call> CreateIn(CoopPuppet::Guest& guest, const Copy& copy, std::size_t i,
+                                             std::uint64_t manager, std::uint64_t create_default,
+                                             std::uint64_t now_ms, int tries);
 
     Log log_;
     std::function<void(std::uint64_t key)> on_made_;  // SetOnMade
@@ -851,7 +908,25 @@ private:
     std::set<std::uint64_t> lifted_said_;            // the director's own: logged once a hold
     bool OurLifterHolds(CoopPuppet::Guest& guest, const std::optional<CoopLiftPlayer::GameHeld>& held,
                         const Slot& slot, std::set<std::uint64_t>& lifted) const;
+    std::string scene_;                         // guarded (SetScene)
+    std::string scene_now_;                     // the scene told for this frame (the director's own copy)
+    std::string last_scene_;                    // the last not-empty scene told (the director's own)
+    bool scene_went_empty_ = false;             // phase 0: the scene went "" since last_scene_
+    bool was_in_world_ = true;                  // phase 0: InWorld() at the last frame
+    bool held_last_ = false;                    // CoopPuppet::CreatesHeld() at the last frame
+    std::atomic<bool> in_event_{false};         // SetInEvent
+    std::set<std::uint64_t> given_up_;          // keys given up this round (kept in started_)
+    std::map<std::uint64_t, Making> making_;    // guarded: CreateState
+    std::size_t late_fills_ = 0;                // guarded: LateFills
+    std::uint64_t slots_full_since_ = 0;        // all slots busy since (ms; 0 not)
+    bool slots_full_said_ = false;
     std::atomic<std::uint64_t> our_link_{0};
+    std::atomic<bool> link_told_{false};  // row 622: SetOurLink was called (else our Link is taken as in the world)
+    std::uint64_t last_frame_ms_ = 0;     // row 622: the last NewFrame's now_ms
+    std::uint64_t frame_played_ms_ = 0;   // row 622: the play since that frame (0: a load, no Link)
+    bool InWorld() const {
+        return !link_told_.load(std::memory_order_relaxed) || our_link_.load(std::memory_order_relaxed) != 0;
+    }
     std::map<std::uint64_t, std::uint64_t> done_doomed_;  // address to when deleted (ms)
     std::size_t deleted_ = 0;                        // guarded
     std::optional<CoopPuppet::Call> NextDoomed(CoopPuppet::Guest& guest, std::uint64_t now_ms);

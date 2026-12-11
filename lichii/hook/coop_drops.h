@@ -122,10 +122,10 @@ public:
     // A winner we have no actor for is created after this wait, so that our
     // own game's roll for the same thing can be kept as it instead.
     static constexpr std::uint64_t kAdoptWaitUs = 500'000;
-    // A create that gave no actor in this much play (our Link in the world) is given up (row 583).
+    // How long a called-off create's ghost is kept (its late actor is the director's, deleted). design-copy-giveup-
+    // retry-0141 phase 2: a create is no longer given up on a clock of ours; only when the director gave it up
+    // (SetGivenUp).
     static constexpr std::uint64_t kCreateWaitUs = 5'000'000;
-    // A step between two walks longer than this is not play: a load, or a walk that failed meanwhile.
-    static constexpr std::uint64_t kPlayStepUs = 250'000;
     static constexpr std::uint64_t kDeleteWaitUs = 3'000'000;  // a delete that never came true
     static constexpr std::uint64_t kKeepUs = 60'000'000;       // a gone drop is remembered
     static constexpr std::uint64_t kTellAfterUs = 500'000;     // after a DROP_ASK
@@ -134,6 +134,10 @@ public:
     static constexpr std::uint64_t kTakeHoldUs = 500'000;
     static constexpr unsigned kSendsPerSecond = 20;
     static constexpr std::size_t kMaxDrops = 256;
+    // NEXT2-72: a roll our game makes this near a quiet kill (Quiet), this soon after it, is deleted, never told.
+    // A quiet kill takes the rolls of one walk only (that kill's one drop), so another enemy killed beside it keeps its own.
+    static constexpr float kQuietM = 3.0f;
+    static constexpr std::uint64_t kQuietUs = 6'000'000;
 
     // Network thread: DROP_SPAWN, DROP_TAKE, DROP_ASK. Applied on the next Tick.
     void Receive(const coop::protocol::Message& message);
@@ -149,9 +153,20 @@ public:
 
     void Reset();
 
+    // NEXT2-72: our game is killing its own fresh copy of an enemy killed before we came (a late entrant, or a
+    // returner after the scene was left: CoopObjects::TakeQuietKills). That kill's drop was rolled in the
+    // killer's game long ago; the roll our game makes for it now (kQuietM, kQuietUs) is deleted and not told,
+    // so no second drop appears in any game. Kept across a scene change (the kill comes right after it).
+    // It takes the new rolls of the first walk that sees one near it (one drop's actors come together), then ends.
+    void Quiet(const Vec3& at, std::uint64_t now_us);
+    std::size_t Quieted() const { return quieted_; }  // own rolls deleted at a quiet kill
+
     // How near our Link must be for a drop that left the list to count as
     // blinked out (kNearM; 0: never, only pickups are told).
     void SetNear(float metres) { near_m_ = metres; }
+    // design-copy-giveup-retry-0141 phase 2: our create keys (Create::key) the spawn director gave up (its
+    // CreateState given_up), told before each Tick. Such a drop is away here (a ghost kept for its late actor).
+    void SetGivenUp(std::set<std::uint64_t> keys) { given_up_ = std::move(keys); }
 
     // For tests and logs.
     std::size_t Live() const;       // drops this game shows or is making
@@ -184,7 +199,6 @@ private:
         std::uint64_t got_us = 0;   // when we learned of it
         std::uint64_t wait_us = 0;  // before a create
         std::uint64_t key = 0;      // the director's, once a create was asked
-        std::uint64_t waited_us = 0;  // play (kPlayStepUs) since the create was asked
         bool made = false;          // the director reported it
         unsigned missed = 0;
         std::uint64_t done_us = 0;  // when it stopped being live
@@ -231,6 +245,7 @@ private:
     std::uint8_t self_ = 0;
     float near_m_ = kNearM;
     std::vector<Ghost> ghosts_;
+    std::set<std::uint64_t> given_up_;  // SetGivenUp
     // Takes not told yet (kTakeHoldUs), with when the drop left the list.
     struct HeldTake {
         coop::protocol::DropTake take;
@@ -264,6 +279,14 @@ private:
     std::map<std::uint64_t, Unloaded> unloaded_;
     static constexpr std::size_t kMaxUnloaded = 1024;
     std::vector<std::pair<Vec3, std::uint64_t>> sources_;  // owned things: place, last seen
+    struct QuietKill {
+        Vec3 at{};
+        std::uint64_t until_us = 0;
+        std::uint64_t walk = 0;  // the walk whose rolls it took; 0: none yet
+    };
+    std::vector<QuietKill> quiet_;
+    std::uint64_t walks_ = 0;  // Tick count, never reset
+    std::size_t quieted_ = 0;
     std::uint64_t counter_ = 0;
     std::uint64_t next_key_ = 1;
     std::uint64_t tell_at_ = 0;  // answer a DROP_ASK then

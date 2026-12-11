@@ -8,6 +8,7 @@ import glob
 import os
 import re
 import sys
+import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -138,6 +139,16 @@ class Coverage(unittest.TestCase):
         self.assertEqual([p for p in sorted(found) if not pytools.matches(p, data["areas"]["ingame"])], [])
         module = ["hookshot/src/coop_title.cpp", "lichii/hook/coop_puppet.cpp", "docs/puppet.md"]
         self.assertNotIn(step[0], pytools.select_changed(data, data["steps"], module))
+
+    def test_machine_slots_are_shared(self):
+        with tempfile.TemporaryDirectory() as d:
+            held = [pytools.machine_slot("t", 2, d) for _ in range(2)]
+            path = [os.path.join(d, "pytools-t-%d.lock" % k) for k in range(2)]
+            self.assertEqual([pytools.try_lock(p) for p in path], [None, None])
+            held[1].close()
+            with pytools.machine_slot("t", 2, d) as again:
+                self.assertEqual(os.path.basename(again.name), "pytools-t-1.lock")
+            held[0].close()
 
     def test_only_this_selftest_is_extra(self):
         listed = {c for c, _, _ in self.cmds}

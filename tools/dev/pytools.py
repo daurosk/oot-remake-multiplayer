@@ -22,6 +22,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -125,11 +126,47 @@ def skip_reason(step):
 LOCKS = {}
 
 
+def try_lock(path):
+    """An open file holding an exclusive lock on path, or None when another process holds it. The OS drops the
+    lock when the holder exits, however it exits."""
+    f = open(path, "a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return f
+    except OSError:
+        f.close()
+        return None
+
+
+def machine_slot(name, slots, folder=None, poll=5.0):
+    """Wait for one of 'slots' PC-wide places (every worktree's gate shares them); close the result to leave."""
+    folder = folder or tempfile.gettempdir()
+    waited = False
+    while True:
+        for k in range(slots):
+            f = try_lock(os.path.join(folder, "pytools-%s-%d.lock" % (name, k)))
+            if f:
+                return f
+        if not waited:
+            print("pytools: waiting for a free %s slot (%d on this PC)" % (name, slots), flush=True)
+            waited = True
+        time.sleep(poll)
+
+
 def run_step(step, timeout):
     timeout = max(timeout, step.get("timeout", 0))   # a step may need longer than --timeout (pytools.json "timeout")
     why = skip_reason(step)
     if why:
         return step, "SKIP", 0.0, why
+    if step.get("slots"):   # heavy steps: only this many on the PC at once (the wait is not part of the timeout)
+        with machine_slot(step["area"], step["slots"]):
+            return run_unlocked(step, timeout)
     if step.get("lock"):   # steps that share a folder they write and read (never side by side)
         with LOCKS.setdefault(step["lock"], threading.Lock()):
             return run_unlocked(step, timeout)
@@ -141,7 +178,7 @@ def run_unlocked(step, timeout):
     for k, v in step.get("env", {}).items():
         env[k] = os.pathsep.join(os.path.join(ROOT, x) for x in v.split(":")) if k == "PYTHONPATH" else v
     env.setdefault("PYTHONIOENCODING", "utf-8")
-    env.setdefault("PYTEST_XDIST_AUTO_NUM_WORKERS", str(max(2, (os.cpu_count() or 4) // 2)))   # '-n auto' steps
+    env.setdefault("PYTEST_XDIST_AUTO_NUM_WORKERS", str(min(8, max(2, (os.cpu_count() or 4) // 2))))   # '-n auto' steps
     # 'python' on PATH is this interpreter, as setup-python makes it in CI (the .ps1 steps call plain 'python')
     env["PATH"] = os.path.dirname(sys.executable) + os.pathsep + env.get("PATH", "")
     t = time.monotonic()

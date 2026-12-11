@@ -1199,7 +1199,9 @@ public:
     static constexpr std::uint64_t kCreateTimeoutFrames = 150;
     // Row 724: a create whose actor the game made (taken) but has not run yet (state below 4, or 5) is kept and waited
     // for this long (and, with the stall guard, this many frames) before it is made again; never counted as a
-    // failed create (kNativeTimeouts, kCarryTimeouts, the tunic count): a slow phase of the game, not the pack.
+    // failed create until it was held the whole kMadeWaitMs: a hold that long counts as one (kNativeTimeouts,
+    // kCarryTimeouts, the tunic count; never for a proven real Player), so a pack whose actor the game makes but never
+    // runs still falls back after kNativeTimeouts holds (about 2 min) instead of an unseen player for the session.
     static constexpr std::uint64_t kMadeWaitMs = 60000;
     static constexpr std::uint64_t kMadeWaitFrames = 900;
     void SetStallGuard(bool on) { stall_guard_ = on; }
@@ -1914,9 +1916,13 @@ private:
     bool tunic_proven_ = false;  // a tunic puppet spawned with its model: the pack has them
     // Per player number: their real Player's create timeouts in a row (reset when it spawns; kNativeTimeouts).
     std::array<int, coop::protocol::kMaxPlayers + 1> native_timeouts_{};
-    // Row 724: per player number, a real Player of theirs spawned this session (the pack works for them): their
-    // later create timeouts never end it (cleared with native_timeouts_ by ResetNativeTimeouts).
-    std::array<bool, coop::protocol::kMaxPlayers + 1> native_proven_{};
+    // Row 724: per player number, the real Players of theirs that spawned this session (NativeProofKey: "" for Link's,
+    // either age or its PvP twin; a character's own name): that actor's later create timeouts never end it (cleared
+    // with native_timeouts_ by ResetNativeTimeouts). Per actor (round 2 review): Link's real Player spawning proves
+    // nothing for a Character Select character the pack may not make, nor the other way round.
+    std::array<std::set<std::string>, coop::protocol::kMaxPlayers + 1> native_proven_{};
+    static std::string NativeProofKey(const std::string& actor);
+    bool NativeProven(const Slot& slot) const;
     std::atomic<std::uint32_t> native_reset_{0};   // ResetNativeTimeouts: taken by the next frame
     bool stall_guard_ = true;                      // SetStallGuard
     std::size_t late_index_ = 0;                   // the Slot::late entry a Pending::late_take/late_drop is for

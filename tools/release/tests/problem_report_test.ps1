@@ -72,6 +72,7 @@ foreach ($l in @(
     '[hos host] coop: objects: copies: 7 own plays refused',
     '[hos host] coop: pvp native: 2 refused',
     '[hos host] coop: pvp stun: ended, not taken',
+    '[hos host] coop: pvp stun: our Link plays ''Damage_Stun'' 0.5 s in (rule 3 not taken yet)',
     '[hos host] coop: drops: Rupee unloaded here, not taken',
     '[hos host] coop: refused: server refused: server full',
     '[hos host] coop: refused: server the host ended the session',
@@ -136,6 +137,8 @@ foreach ($l in @(
     '[hos host] coop: multiplayer tab: host: a pasted answer code was not taken: it could not be used',
     '[hos host] coop: puppet: P66: the Ocarina sound user is lost',
     '[hos host] coop: world: efdc0a94a9a0cc67 sign word c+0x268+0x98 not written: the component moved',
+    '[hos host] coop: pvp native: the client refused to send message type 542',
+    '[hos host] coop: bosses: En_Goma: the owner''s move (verb 4) was asked again 3 times, not taken',
     '[hos host] coop: pvp native: the client refused to send message type 12 (1 so far)')) { Check (Test-ProblemLine $l) "still a problem: $l" }
 # 0.14.1 filter-6: the frame-time lines end with a part name that can hold a problem word
 foreach ($l in @('[hos sead::MainThread] coop: frame: 1 of 290 calls of our frame work took over 25 ms in 5.0 s (the slowest 28.6 ms, site 1, part pick-guard-and-stuck-load 23.4 ms)', '[hos sead::MainThread] coop: boss kill frame: 40.1 ms ours=28.6 ms top=pick-guard-and-stuck-load 23.4 ms')) { Check (-not (Test-ProblemLine $l)) "routine: $l" }

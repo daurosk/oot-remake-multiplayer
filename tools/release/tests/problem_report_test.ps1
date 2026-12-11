@@ -317,6 +317,9 @@ foreach ($c in @(
     @{ l = '[hos host] warning: coop: save: our game did not save within 6 s'; r = $false }
     @{ l = '[hos host] warning: coop: server refused: the host restarted its server (it has a new join password now): ask the host for the new invite, then join again'; r = $true }
     @{ l = '[hos host] warning: coop: server refused: the version differs'; r = $false }
+    @{ l = '[gst guest] warning: coop: server refused: the host took you out of the game: you can join again'; r = $true }
+    @{ l = '[gst guest] warning: coop: server refused: wrong join password: ask the host for it, then start Join.bat again and type it'; r = $false }
+    @{ l = '[hos host] warning: coop: host: player 2 left: Ann (timed out: no packets for 10 s)'; r = $false }
 )) { Check ((Test-ProblemLine $c.l) -eq (-not $c.r)) "filter-14 routine=$($c.r): $($c.l)" }
 
 # filter-15 (0142): the own-saves line is quiet; the near lines still count

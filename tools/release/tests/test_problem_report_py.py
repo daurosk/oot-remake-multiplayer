@@ -199,7 +199,10 @@ class Masking(unittest.TestCase):
                 ("[hos host] warning: coop: save: our game's gate refused the autosave the whole window", False),
                 ("[hos host] warning: coop: save: our game did not save within 6 s", False),
                 ("[hos host] warning: coop: server refused: the host restarted its server (it has a new join password now): ask the host for the new invite, then join again", True),
-                ("[hos host] warning: coop: server refused: the version differs", False),]:
+                ("[hos host] warning: coop: server refused: the version differs", False),
+                ("[gst guest] warning: coop: server refused: the host took you out of the game: you can join again", True),
+                ("[gst guest] warning: coop: server refused: wrong join password: ask the host for it, then start Join.bat again and type it", False),
+                ("[hos host] warning: coop: host: player 2 left: Ann (timed out: no packets for 10 s)", False),]:
             self.assertEqual(pr.is_problem(line), not routine, line)
 
     def test_filter15_lines(self):

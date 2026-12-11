@@ -147,6 +147,36 @@ Check (-not (Test-ProblemLine '[hos host] coop: actors: unfailing wrongness')) '
 Check (Test-ProblemLine '[hos host] coop: link: lost the server') 'lost, as the module writes it, is a problem'
 Check (Test-ProblemLine '[hos host] CRASH: access violation at 0x1234') 'a CRASH line is a problem'
 
+# filter-13: a context line (never a report alone, in the text beside another problem), a pair line (a problem only beside
+# its abandon line), the repeat save ask (routine)
+$ctx13 = '[hos sead::MainThread] warning: coop: the game was not started with Start Squadala (the kit''s start file): the title and the chat say so'
+$pair13 = '[hos host] coop: puppet: P2: request 0x1a in handle slot 0x3 timed out before it gave an actor (90 game frames): watched, kept or deleted if it still lands'
+$abandon13 = '[hos host] coop: puppet: P2: its create timed out (300 game frames): abandoned'
+$save13 = '[hos host] warning: coop: save: player 2 asked for our save again within 10 s: ignored'
+$near13 = '[hos host] warning: coop: save: player 2 asked for our save again: could not answer'
+Check ((Get-ProblemKind $ctx13) -eq 'context' -and -not (Test-ProblemLine $ctx13)) 'the not-started notice is context, not a problem'
+Check ((Get-ProblemKind $pair13) -eq 'pair' -and -not (Test-ProblemLine $pair13)) 'a request timed out line is a pair line'
+Check (-not (Test-ProblemLine $save13)) 'the repeat save ask is routine'
+Check ((Test-ProblemLine $near13) -and (Test-ProblemLine $abandon13)) 'a real neighbour (save could not answer, create abandoned) is a problem'
+function Get-Report13([string]$N, [string[]]$Lines) {
+    $l = New-Log "longshot_log.f13$N.txt" ($N * 32) $Lines
+    $st = @{ choice = 'on'; runs = @(); sent = [ordered]@{} }
+    $r = New-ProblemReport @($l) $st $tmp '' 'Testuser' 'TESTPC-01'
+    if ($null -eq $r) { return $null }
+    $z = [System.IO.Compression.ZipFile]::OpenRead($r.Zip)
+    try { $rd = New-Object System.IO.StreamReader($z.GetEntry('problem-report.txt').Open()); try { $txt = $rd.ReadToEnd() } finally { $rd.Dispose() } } finally { $z.Dispose() }
+    @{ Count = $r.Count; Text = $txt }
+}
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+Check ($null -eq (Get-Report13 '1' @($ctx13, $ctx13, $ctx13))) 'the context line alone makes no report'
+Check ($null -eq (Get-Report13 '2' @($pair13, $save13))) 'a pair line alone and the save ask make no report'
+$r3 = Get-Report13 '3' @($ctx13, $ctx13, $near13)
+Check ($null -ne $r3 -and $r3.Count -eq 1 -and $r3.Text -match '2x .*Start Squadala') 'the context line beside a problem is in the text, not counted'
+$r4 = Get-Report13 '4' @($pair13, $abandon13)
+Check ($null -ne $r4 -and $r4.Count -eq 2 -and $r4.Text -match 'timed out before it gave an actor') 'a pair line beside its abandon line is a problem'
+$r5 = Get-Report13 '5' @($pair13, $near13)
+Check ($null -ne $r5 -and $r5.Count -eq 1 -and $r5.Text -notmatch 'timed out before it gave an actor') 'a pair line beside another problem is dropped'
+
 # One session: masked, one fingerprint per problem
 $log1 = New-Log 'longshot_log.1.txt' '0123456789abcdef0123456789abcdef' $problems
 $run = Read-ProblemRun $log1 (New-MaskState) 'Testuser' 'TESTPC-01'

@@ -17,8 +17,9 @@
 namespace CoopFairy {
 
 std::string FairyActorFor(const Settings& settings, std::optional<std::size_t> copy) {
-    if (settings.look_copies == 0) {
-        return settings.actor;   // no copies: the game's actor, as before row 316
+    if (settings.look_copies == 0 || (settings.copies_off && settings.copies_off())) {
+        // no copies, or the game will not make them here (fix-fairy-no-pack-0142): the game's actor, as before row 316
+        return settings.actor;
     }
     if (copy && *copy >= 1 && *copy <= settings.look_copies) {
         return CoopPuppet::LookItemName(settings.actor, *copy);   // her player's colours
@@ -379,6 +380,12 @@ CoopPuppet::Input Follower::Follow(const CoopPuppet::Input& puppets, std::uint64
         CoopPuppet::Target f;
         f.number = p.number;
         f.actor = FairyActorFor(settings_, settings_.copy_of ? settings_.copy_of(p.number) : std::nullopt);
+        // fix-fairy-no-pack-0142: her copy refused for good here: the game's own fairy, said once per player.
+        if (settings_.look_copies > 0 && f.actor == settings_.actor && settings_.copies_off &&
+            settings_.copies_off() && plain_said_.insert(p.number).second && log_) {
+            log_("P" + std::to_string(p.number) + "'s fairy is the game's own " + settings_.actor +
+                 " (the game's Navi colours): the game does not make the puppet pack's copies of her here");
+        }
         f.position = track.at;
         f.rotation = sampled ? SampledTurn(p, navi->second) : p.rotation;
         f.show = p.show;  // hidden, held or shown with her puppet
@@ -784,7 +791,11 @@ struct Glue {
             settings.actor = actor;
         }
         // Row 316: the pack's copies of her actor, each painted in its player's Navi colours (CoopLookShare).
+        // fix-fairy-no-pack-0142: no pack where the game reads it: its copies cannot be made, so never asked for (a
+        // manifest elsewhere under the mods folder still lists them).
+        const std::string pack_missing = CoopPackDir::PackMissingWhy();
         if (const CoopPuppet::LookItems look = CoopPuppetConfig::LookItems();
+            pack_missing.empty() &&
             std::find(look.actors.begin(), look.actors.end(), settings.actor) != look.actors.end()) {
             settings.look_copies = look.copies;
             settings.look_neutral = look.neutral;
@@ -798,6 +809,7 @@ struct Glue {
         LOG_INFO(Core, "coop: fairies on, actor {}{}, rooms {}", settings.actor,
                  settings.look_copies > 0 ? fmt::format(" (her player's copy of {}, neutral {})", settings.look_copies,
                                                         settings.look_neutral)
+                                          : !pack_missing.empty() ? std::string(" (no puppet pack: the game's own fairy, the game's colours)")
                                           : std::string(" (no copies in the pack: the game's colours)"),
                  settings.rooms ? "on" : "off");
         director = std::make_unique<CoopPuppet::Director>(
@@ -805,9 +817,13 @@ struct Glue {
             EnvOn("LICHII_COOP_DEBUG_PUPPET"));
         // Navi has a physics body: a plain write of her place is undone.
         director->SetMatrixCall(true);
+        director->SetRefusedWhy(pack_missing);  // fix-fairy-no-pack-0142: a refusal names it, no guess
         director->SetAfterLift(false);  // sweep-fix-a A1: never lifted; no remake of Navi after her player's lift
         CoopPuppet::SetFairyOf(&FairyActor);  // row 316: the puppets' director plays their Navi's effects on her
         planner = std::make_unique<CoopPuppet::Planner>(puppet_settings);
+        if (settings.look_copies > 0) {
+            settings.copies_off = [this] { return director && director->LookCopiesOff(); };  // fix-fairy-no-pack-0142
+        }
         CoopRooms::Table rooms = settings.rooms ? LoadRooms() : CoopRooms::Table{};
         follower = std::make_unique<Follower>(
             std::move(settings), std::move(rooms),

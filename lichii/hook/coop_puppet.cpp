@@ -1066,6 +1066,7 @@ void Director::NewFrame(Guest& guest, std::uint64_t now_ms) {
                 slot.seen = Show::show;
                 if (slot.native && RemoteNative(slot)) native_timeouts_[slot.number] = 0;  // (in a row only)
                 slot.model_checked = !IsTunicActor(slot.actor_name);
+                if (IsLookCopy(slot.actor_name)) look_made_ = true;  // fix-fairy-no-pack-0142
             } else if (now_ms - slot.since_ms > kCreateTimeoutMs &&
                        (!stall_guard_ || frames_ - slot.since_frame >= kCreateTimeoutFrames)) {
                 Say("P" + std::to_string(slot.number) + " " + slot.actor_name +
@@ -1856,20 +1857,36 @@ void Director::Finish(Guest& guest, std::uint64_t result, std::uint64_t now_ms) 
             slot.retry_ms = now_ms;  // its puppet at once
             break;
         }
-        if (slot.refused < kRefusedFast) {
-            slot.retry_ms = now_ms + kRefusedRetryMs;
-            if (slot.refused == 1) {
-                Say(who + ": create refused (most often the game does not know " + slot.actor_name +
-                    ": no row in the actor table it reads, e.g. a mod with its own RSDB/ActorInfo, or an older "
-                    "puppet pack); trying again each second");
+        // fix-fairy-no-pack-0142: a look copy the game keeps refusing while none was ever made: the copies are not in
+        // the table it reads. Off for the session (LookCopiesOff): the fairies are the game's own Dm_Npc_Navi then.
+        if (IsLookCopy(slot.actor_name) && !look_made_ && slot.refused == kRefusedTunicFallback) {
+            if (!look_off_.exchange(true)) {
+                Say(who + ": look copy " + slot.actor_name + " refused " + std::to_string(kRefusedTunicFallback) +
+                    " times: the puppet pack's look copies are not in the game's actor table; the game's own actors "
+                    "from now on");
             }
-        } else {
-            slot.retry_ms = now_ms + kRefusedSlowMs;
-            if (slot.refused == kRefusedFast) {
-                Say(who + ": create refused " + std::to_string(kRefusedFast) +
-                    " times; trying again every 5 s");
+            slot.refused = 0;
+            slot.retry_ms = now_ms;  // the game's actor at once
+            break;
+        }
+        {
+            // fix-fairy-no-pack-0142: said once per player and actor (not again at each retry step or after a
+            // fallback zeroed the count), naming the known reason when there is one (no pack: no guess line).
+            std::string known;
+            {
+                std::lock_guard lock(tunic_mutex_);
+                if (IsPackActor(slot.actor_name)) known = refused_why_;
+            }
+            if (slot.refused == 1 && refused_said_.emplace(static_cast<unsigned>(slot.number), slot.actor_name).second) {
+                Say(known.empty()
+                        ? who + ": create refused (most often the game does not know " + slot.actor_name +
+                              ": no row in the actor table it reads, e.g. a mod with its own RSDB/ActorInfo, or an "
+                              "older puppet pack); trying again each second, then every 5 s"
+                        : who + ": create refused: the game does not know " + slot.actor_name + ", the puppet pack's: " +
+                              known + "; trying again each second, then every 5 s");
             }
         }
+        slot.retry_ms = now_ms + (slot.refused < kRefusedFast ? kRefusedRetryMs : kRefusedSlowMs);
         break;
     case Pending::take:
         slot.take = false;

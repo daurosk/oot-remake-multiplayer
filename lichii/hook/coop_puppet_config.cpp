@@ -591,6 +591,8 @@ void Configure(bool perceived_safe) {
                                                                       : Env("LICHII_COOP_DEBUG_PUPPET");
     CoopPuppet::Configure(std::move(settings), On(verbose),
                           [](const std::string& line) { LOG_INFO(Core, "{}", line); });
+    // fix-fairy-no-pack-0142: a pack actor's refused create names the missing pack, not a guess.
+    CoopPuppet::TheDirector().SetRefusedWhy(CoopPackDir::PackMissingWhy());
 }
 
 }  // namespace CoopPuppetConfig

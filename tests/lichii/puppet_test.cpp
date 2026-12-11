@@ -3248,7 +3248,7 @@ TEST_CASE("puppet: refused creates slow down, one with a request is waited for")
         // (row 469's 'no copy here (refused 3x)' line is the mask's, not a refusal line)
         said += line.find("refused") != std::string::npos && line.find("no copy here") == std::string::npos ? 1 : 0;
     }
-    CHECK(said == 2);  // the first and the slow-down, not every try
+    CHECK(said == 1);  // fix-fairy-no-pack-0142: one line (each second, then every 5 s), not every try or step
 
     // Returned 0 but a request is in the handle: it is waited for, no new create.
     Game g2;
@@ -7608,4 +7608,69 @@ TEST_CASE("puppet sounds: Collect leaves them, TakeSounds hands each out once") 
     REQUIRE(later[0].sounds.size() == 1);
     CHECK(later[0].sounds[0].name == "N_SE_JUMP");
     CoopShowDelay::Set(kSounding, 0);   // (the shown delay CollectFrom set, for the other tests)
+}
+
+TEST_CASE("puppet (fix-fairy-no-pack-0142): a look copy the game keeps refusing turns the copies off, said once") {
+    Game g;
+    g.create_result = 0;  // no row for the copy in the table the game reads (no pack there)
+    std::vector<std::string> log;
+    Director d([&](const std::string& line) { log.push_back(line); });
+    d.SetInput(Wants({At(2, 0, 0, 0, "Dm_Npc_Navi_Look16")}));
+    std::uint64_t t = 0;
+    for (; t < 60000 && !d.LookCopiesOff(); t += 250) Frame(d, g, t);
+    CHECK(d.LookCopiesOff());
+    CHECK(t < 30000);  // not an endless retry of the copy
+    // The plan names the game's own actor now (CoopFairy::FairyActorFor): asked at once, and made.
+    g.create_result = 1;
+    d.SetInput(Wants({At(2, 0, 0, 0, "Dm_Npc_Navi")}));
+    const auto calls = Frame(d, g, t + 250);
+    REQUIRE(!calls.empty());
+    CHECK(d.Slots()[0].actor_name == "Dm_Npc_Navi");
+    int guess = 0, off = 0, slow = 0;
+    for (const auto& line : log) {
+        guess += line.find("create refused (most often") != std::string::npos;
+        off += line.find("look copy Dm_Npc_Navi_Look16 refused") != std::string::npos;
+        slow += line.find("trying again every 5 s") != std::string::npos && line.find("then") == std::string::npos;
+    }
+    CHECK(guess == 1);  // once, not at each retry step
+    CHECK(off == 1);
+    CHECK(slow == 0);
+}
+
+TEST_CASE("puppet (fix-fairy-no-pack-0142): a refused pack actor names the missing pack, no guess, others keep it") {
+    Game g;
+    g.create_result = 0;
+    std::vector<std::string> log;
+    Director d([&](const std::string& line) { log.push_back(line); });
+    d.SetRefusedWhy("no puppet pack at <profile>/mods/coop-puppet (Longshot 4)");
+    d.SetInput(Wants({At(1, 0, 0, 0, "CoopPuppet_Child"), At(2, 0, 0, 0, "Dm_Npc_Navi")}));
+    for (std::uint64_t t = 0; t < 30000; t += 250) Frame(d, g, t);
+    int known = 0, guess = 0;
+    for (const auto& line : log) {
+        known += line.find("create refused: the game does not know CoopPuppet_Child, the puppet pack's: no puppet "
+                           "pack at") != std::string::npos;
+        guess += line.find("most often the game does not know CoopPuppet_Child") != std::string::npos;
+        guess += line.find("most often the game does not know Dm_Npc_Navi") != std::string::npos ? 10 : 0;
+    }
+    CHECK(known == 1);
+    CHECK(guess == 10);  // the game's own actor: the guess, once
+    CHECK_FALSE(d.LookCopiesOff());
+}
+
+TEST_CASE("puppet (fix-fairy-no-pack-0142): look copies made once are never turned off by later refusals") {
+    CHECK(Director::IsLookCopy("Dm_Npc_Navi_Look16"));
+    CHECK_FALSE(Director::IsLookCopy("Dm_Npc_Navi"));
+    CHECK_FALSE(Director::IsLookCopy("Dm_Npc_Navi_Look"));
+    CHECK_FALSE(Director::IsLookCopy("Weapon_Look3x"));
+    Game g;
+    Director d;
+    d.SetInput(Wants({At(2, 0, 0, 0, "Dm_Npc_Navi_Look3")}));
+    auto calls = Frame(d, g, 0);
+    REQUIRE(calls.size() == 2);
+    g.Spawn(calls[1].x[3]);
+    for (std::uint64_t t = 10; t < 2000; t += 250) Frame(d, g, t);
+    g.create_result = 0;  // a load later: refused for a while
+    d.SetInput(Wants({At(2, 0, 0, 0, "Dm_Npc_Navi_Look4")}));
+    for (std::uint64_t t = 2000; t < 60000; t += 250) Frame(d, g, t);
+    CHECK_FALSE(d.LookCopiesOff());
 }

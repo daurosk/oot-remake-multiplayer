@@ -101,6 +101,9 @@ struct FrameReport {
   // The host's save load reached this game this frame (FlagWatcher::
   // take_reset): drop session-wide state the save undoes (docs/flags.md, "Saves").
   bool host_reset = false;
+  // Row 669: the host's table is still to go out (a reconnect's FLAG_SNAPSHOT, or a refused save load's
+  // FLAG_RESET sent again): what must come after it (BOSS_ALIVE) waits.
+  bool table_owed = false;
   // Values other players' changes wrote into our game this frame (the chat
   // notices, coop/host/notify.hpp).
   std::vector<FlagWatcher::Received> received;
@@ -181,6 +184,11 @@ class Session {
   void wait(std::uint32_t max_ms);
   // Ends a wait() early (to stop the network thread).
   void wake();
+
+  // Row 669: sends `message` now, after everything frame() queued before it (our save load's FLAG_RESET goes
+  // first, as docs/protocol.md asks of BOSS_ALIVE). False when the client refused it (not connected), when we do
+  // not host, or while a reconnect's reset or role change waits for frame() (its table goes first). Any thread.
+  bool send_in_order(const protocol::Message& message);
 
   // Runs `f(client)` under the network lock. Any thread.
   // Row 544: a hold of the network lock over kSlowHoldMs (the pump waits on it) is kept with its caller's file and
@@ -383,6 +391,7 @@ class Session {
   bool reset_sampler_ = false;
   bool scene_readable_ = true;  // set_scene_readable
   bool title_up_ = false;       // set_title_up
+  bool reset_owed_ = false;     // row 669: our FLAG_RESET was refused; the reconnect's table goes as FLAG_RESET
   PlayerReader::DrawnState drawn_state_{};  // frame(GameMemory&)'s readers share it
 
   // Row 544: with_client's hold timer (net_mutex_ held while it lives).
@@ -421,6 +430,7 @@ class Session {
   net::Client& client_;
   std::vector<Outbound> outbox_;
   std::vector<Inbound> inbox_;
+  bool reset_lost_ = false;  // row 669: send() had our FLAG_RESET refused while not connected (frame() takes it)
   std::function<void(const net::Event&, net::Client&)> on_event_;
   std::function<std::uint64_t()> game_frame_age_us_;  // SessionSettings::game_frame_age_us
   bool sharing_ = false;  // set once, before any thread starts

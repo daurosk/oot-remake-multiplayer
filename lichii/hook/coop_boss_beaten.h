@@ -26,6 +26,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "coop/protocol/messages.hpp"
@@ -115,6 +116,39 @@ struct AliveBits {
     std::uint16_t alive = 0;
 };
 AliveBits AliveInSave(const std::function<std::optional<std::uint32_t>(std::uint32_t)>& read);
+
+// Row 669 (fix-boss-alive-send-lost-0141): the host's BOSS_ALIVE is due from its own save load until a send is
+// taken. A refused one (the connection dropped: Client::send while not connected) is asked again on later frames
+// with the bits read then (a second load meanwhile: one send, the newest bits), said once, never sent twice.
+class AliveDue {
+public:
+    enum class Step { none, sent, refused_first, refused_again };
+    void Arm() {
+        due_ = true;
+        said_ = false;
+    }
+    void Drop() {
+        due_ = false;
+        said_ = false;
+    }
+    bool Due() const { return due_; }
+    // `bits`: read now; `send` true when the client took it. Nothing while not due or no quest reads yet.
+    template <typename Send>
+    Step Try(const AliveBits& bits, Send&& send) {
+        if (!due_ || bits.known == 0) {
+            return Step::none;
+        }
+        if (send(bits)) {
+            Drop();
+            return Step::sent;
+        }
+        return std::exchange(said_, true) ? Step::refused_again : Step::refused_first;
+    }
+
+private:
+    bool due_ = false;
+    bool said_ = false;  // "not sent" logged for this due one
+};
 
 // The host's BOSS_ALIVE, from the network thread to the hook's frame (the newest one wins).
 class HostAliveBox {

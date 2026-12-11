@@ -1248,3 +1248,31 @@ TEST_CASE("boss beaten: U14 r3 the limit counts from when ONE hold began, never 
         CHECK_FALSE(a.Check(deku, true, rec, std::ref(f), kNear, held, t0 + Apply::kHoldGiveUpUs, why).empty());
     }
 }
+
+TEST_CASE("boss beaten: the host's BOSS_ALIVE stays due until a send is taken, newest bits, once (row 669)") {
+    using Step = CoopBossBeaten::AliveDue::Step;
+    CoopBossBeaten::AliveDue due;
+    int sends = 0;
+    CoopBossBeaten::AliveBits sent_bits{};
+    const auto refuse = [&](const CoopBossBeaten::AliveBits&) { ++sends; return false; };
+    const auto take = [&](const CoopBossBeaten::AliveBits& b) { ++sends; sent_bits = b; return true; };
+    CHECK(due.Try({0x3ff, 0x3fe}, take) == Step::none);  // never due (a guest, Try Again, solo)
+    CHECK(sends == 0);
+    due.Arm();
+    CHECK(due.Try({0, 0}, take) == Step::none);  // no quest reads yet: waits
+    CHECK(sends == 0);
+    CHECK(due.Try({0x3ff, 0x3fe}, refuse) == Step::refused_first);  // the drop: said once
+    CHECK(due.Try({0x3ff, 0x3fe}, refuse) == Step::refused_again);
+    CHECK(due.Due());
+    due.Arm();  // a second save load before the first went: one send
+    CHECK(due.Try({0x3ff, 0x2fe}, take) == Step::sent);
+    CHECK(sent_bits.known == 0x3ff);
+    CHECK(sent_bits.alive == 0x2fe);  // the newest bits
+    CHECK_FALSE(due.Due());
+    const int before = sends;
+    CHECK(due.Try({0x3ff, 0x2fe}, take) == Step::none);  // never twice
+    CHECK(sends == before);
+    due.Arm();
+    due.Drop();  // left, or no longer host
+    CHECK(due.Try({0x3ff, 0x3fe}, take) == Step::none);
+}

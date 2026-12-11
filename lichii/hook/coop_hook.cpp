@@ -1755,7 +1755,7 @@ public:
             // Row 159: our own save load (not Game Over's Try Again): which bosses it holds alive goes to the
             // guests once our game reads the quests again (BOSS_ALIVE, after the FLAG_RESET). Also with no flag
             // changed: a boss whose quest is each game's own changes no shared flag.
-            boss_alive_due_ = true;
+            boss_alive_.Arm();
             // Row 159 (dungeon-sweep-0118-2): our own save decides, from the moment it is in. The FLAG_RESET (and
             // ForgetFights' clear of the record) comes only when the load window ends, after the new scene is read:
             // in between Apply gave our game the group's beaten set, so the host's save took a boss the group beat
@@ -1926,17 +1926,30 @@ public:
             if (const auto alive = CoopBossBeaten::TheHostAlive().Take()) {
                 boss_beaten_.HostAlive(alive->known, alive->alive, CoopQuests::On());
             }
-            if (boss_alive_due_ && view.scene && at) {
-                const CoopBossBeaten::AliveBits bits = CoopBossBeaten::AliveInSave(read_flag);
-                if (bits.known != 0) {
-                    boss_alive_due_ = false;
-                    const bool sent = session_->with_client([&](coop::net::Client& c) {
-                        return c.send(coop::protocol::Message{coop::protocol::BossAlive{0, bits.known, bits.alive}}) ? 1
-                                                                                                                  : 0;
-                    }) == 1;
-                    LOG_INFO(Core, "coop: boss: our save holds bosses {:#05x} alive (of {:#05x} read): told the "
-                                   "guests{}",
-                             bits.alive, bits.known, sent ? "" : " (not sent)");
+            // Row 669: due until a send is taken (a drop refuses it: asked again, with the bits read then), and only
+            // once the table our FLAG_RESET belongs to is out (report.table_owed; send_in_order sends what frame()
+            // queued first). No longer host (a guest's game, left, the host moved): dropped.
+            if (!report.hosting) {
+                boss_alive_.Drop();
+            } else if (boss_alive_.Due() && view.scene && at && !report.table_owed) {
+                CoopBossBeaten::AliveBits bits{};
+                switch (boss_alive_.Try(CoopBossBeaten::AliveInSave(read_flag),
+                                        [&](const CoopBossBeaten::AliveBits& b) {
+                                            bits = b;
+                                            return session_->send_in_order(coop::protocol::Message{
+                                                coop::protocol::BossAlive{0, b.known, b.alive}});
+                                        })) {
+                case CoopBossBeaten::AliveDue::Step::sent:
+                    LOG_INFO(Core, "coop: boss: our save holds bosses {:#05x} alive (of {:#05x} read): told the guests",
+                             bits.alive, bits.known);
+                    break;
+                case CoopBossBeaten::AliveDue::Step::refused_first:
+                    LOG_INFO(Core, "coop: boss: our save holds bosses {:#05x} alive (of {:#05x} read): not sent (not "
+                                   "connected): sent once the connection takes it",
+                             bits.alive, bits.known);
+                    break;
+                default:
+                    break;
                 }
             }
             const CoopBossBeaten::Record& record = CoopBossBeaten::TheRecord();
@@ -3653,7 +3666,7 @@ private:
     bool menu_world_runs_ = false;        // row 299: a menu in front with the world running at the last reading
     bool sharing_ = false;  // a flag list is shared; set by Begin
     CoopBoss::StaleBossFlags stale_boss_;  // issue 148: shut boss doors from older builds
-    bool boss_alive_due_ = false;          // row 159: BOSS_ALIVE to send after our own save load (host)
+    CoopBossBeaten::AliveDue boss_alive_;  // rows 159/669: BOSS_ALIVE due after our own save load until sent (host)
     CoopBossBeaten::Apply boss_beaten_;    // G2: a boss the group beat, given to a game that did not see it die
     std::string_view boss_shut_in_name_;  // issue 148: CoopBoss::ShutInFlag, and its hash
     std::uint32_t boss_shut_in_hash_ = 0;

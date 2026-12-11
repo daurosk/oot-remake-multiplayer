@@ -142,6 +142,15 @@ class FlagWatcher {
   // the host's load raised them again, each quest step showing the game's
   // 'New Event' notice (world-fails-0115).
   void request_snapshot() { snapshot_requested_ = true; }
+  // Row 669: our save load's FLAG_RESET was refused (the connection dropped before it went out). The table asked
+  // for at the reconnect goes out as FLAG_RESET, so the guests still take that save. Not a new load: take_reset()
+  // stays false for it (this game cleared what the load undoes when it was made).
+  void request_table_reset() {
+    snapshot_requested_ = true;
+    table_reset_owed_ = true;
+  }
+  // Row 669: a table asked for is still to go out (what must follow it waits).
+  bool table_owed() const { return snapshot_requested_; }
 
   // One emulated frame: writes what came in, then compares the shared flags
   // with last frame, and returns the messages to send, in order.
@@ -660,7 +669,7 @@ class FlagWatcher {
   void diff(FlagStore& store, Table& changes);
   void send_snapshot(FlagStore& store, std::vector<Outgoing>& out);
   // Host: the whole table as FLAG_RESET at the end of a save load a table was asked for in (request_snapshot).
-  void send_table_reset(FlagStore& store, std::vector<Outgoing>& out);
+  void send_table_reset(FlagStore& store, std::vector<Outgoing>& out, bool again = false);
 
   // True when the entry is for a shared flag and may be applied: a pickup's
   // 0 is not, and an unknown 64-bit key set to 1 is learned first.
@@ -895,6 +904,7 @@ class FlagWatcher {
   std::set<FlagKey> restate_;  // host: counts a delta was added to this frame
   bool resend_pending_ = false;
   bool snapshot_requested_ = false;
+  bool table_reset_owed_ = false;  // row 669: request_table_reset
   bool holding_ = false;
   std::uint64_t holding_since_ = 0;  // frames_ at part 0
   bool hold_timed_out_ = false;      // take_hold_timeout

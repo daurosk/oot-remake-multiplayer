@@ -4979,3 +4979,38 @@ TEST_CASE("flag watcher, host: the loaded slot's playthrough decides over the gr
     }
   }
 }
+
+// Row 669 (fix-boss-alive-send-lost-0141): the host's save load's FLAG_RESET refused in a drop. The reconnect's table
+// goes as FLAG_RESET (a FLAG_SNAPSHOT only adds what the server lacks), and it is no new load for this game.
+TEST_CASE("flag watcher, host: a refused save load's FLAG_RESET goes again as FLAG_RESET at the reconnect") {
+  FakeStore store = game();
+  store.set(kChest, 1);
+  FlagWatcher w(shared(), FlagRole::host);
+  w.frame(store);  // in play
+  w.request_table_reset();
+  CHECK(w.table_owed());
+  const auto sent = decode(w.frame(store));
+  REQUIRE(sent.size() == 1);
+  const auto* reset = std::get_if<proto::FlagReset>(&sent[0]);
+  REQUIRE(reset);
+  CHECK(reset->flags.size() == 4);
+  CHECK_FALSE(w.table_owed());
+  CHECK(w.stats().table_resets == 1);
+  CHECK(w.stats().host_resets == 0);  // the load was counted when it was made
+  CHECK_FALSE(w.take_reset());         // nothing for this game to clear again
+  CHECK(w.frame(store).empty());       // sent once
+}
+
+TEST_CASE("flag watcher: a refused FLAG_RESET is dropped when we stop hosting") {
+  FakeStore store = game();
+  FlagWatcher w(shared(), FlagRole::host);
+  w.frame(store);
+  w.request_table_reset();
+  w.set_role(FlagRole::player);
+  w.set_role(FlagRole::host);
+  w.request_snapshot();  // the next host change: a plain table again
+  const auto sent = decode(w.frame(store));
+  REQUIRE(sent.size() == 1);
+  CHECK(std::holds_alternative<proto::FlagSnapshot>(sent[0]));
+  CHECK(w.stats().table_resets == 0);
+}

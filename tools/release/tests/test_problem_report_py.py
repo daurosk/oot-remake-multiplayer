@@ -126,7 +126,7 @@ class Masking(unittest.TestCase):
                      "[hos host] coop: host: boss fight: Enemy_MiddleBoss_FlareDancer in FireTemple: owner changes 1 (turn 0, stun 0, finder 0, unready 0, other 1); stuns asked 0 given 0, refused: cooldown 2, owner hit 0, ask pending 0, stunner unfit 0, finish 0 (its end)"]:
             self.assertFalse(pr.is_problem(line), line)
         for line in ["[hos host] coop: host: refused a connection, reason 9: the host did not like it",
-                     "[hos host] coop: host: refused a connection, reason 4"]:
+                     "[hos host] coop: host: refused a connection, reason 4: name taken"]:
             self.assertTrue(pr.is_problem(line), line)
         for v, ok in [("v0.14.1", True), ("v0.14.1-rc2", True), ("Squadala kit v0.14.1", True),
                       ("lane-0141", False), ("", False), (None, False), ("v0.14", False)]:
@@ -185,6 +185,22 @@ class Masking(unittest.TestCase):
             self.assertTrue(pr.is_problem(line), line)
         self.assertFalse(pr.is_problem("boss end: InsideTheDekuTree (boss 0): players 2 intro 2 outro 2 beaten 2"))
         self.assertFalse(pr.is_problem("boss watch: BossGoma end win: drifts anim=0 verb=0 life=0 parts=0 worst=none 0 ms"))
+
+    def test_filter12_lines_0142(self):
+        for line in [
+                "[hos host] coop: refused",
+                "[hos host] coop: cutscene: our game started the story cutscene Cs_DekuTree: not sent",
+                "[hos host] coop: save: resync from host: refused (not a guest in a session)",
+                "[hos host] coop: host: refused a connection, reason 4",
+                "[hos host] coop: hearts: save check: MaxLife 12 expected 12 -> refused: no one-time list"]:
+            self.assertFalse(pr.is_problem(line), line)
+        for line in [
+                "[hos host] coop: refused: server refused: name taken",
+                "[hos host] coop: save: resync from host: refused (race mode)",
+                "[hos host] coop: save: resync from host: refused (save folder not writable)",
+                "[hos host] coop: host: refused a connection, reason 9: not let in",
+                "[hos host] coop: hearts: save check: MaxLife 64 expected 12 -> refused: no one-time list"]:
+            self.assertTrue(pr.is_problem(line), line)
 
     def test_lock_line_one_largest_0141(self):
         mask = pr.Mask()

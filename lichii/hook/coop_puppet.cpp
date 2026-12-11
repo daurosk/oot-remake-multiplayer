@@ -8431,6 +8431,7 @@ std::array<Gear, kNumbers> g_gear;                         // the same; guarded
 std::array<std::optional<std::uint8_t>, kNumbers> g_drawn;  // the same; guarded
 std::array<std::optional<std::uint8_t>, kNumbers> g_lit;    // the same; guarded (issue 248)
 std::array<std::optional<std::uint32_t>, kNumbers> g_color; // the same; guarded
+std::array<bool, kNumbers> g_equip_heard{};   // their PLAYER_EQUIP came (g_color says their colour); guarded
 std::optional<std::uint32_t> g_own_color;                    // ours; guarded
 std::array<CoopPuppetSound::Wanted, kNumbers> g_ocarina;  // the same; guarded (issue 152)
 std::array<std::vector<CoopPuppetSound::LongEvent>, kNumbers> g_ocarina_sounds;  // the same; guarded (OCARINA_SOUND)
@@ -8468,6 +8469,11 @@ std::optional<std::uint32_t> PlayerColor(std::uint8_t number) {
     return number < g_color.size() ? g_color[number] : std::nullopt;
 }
 
+bool EquipHeard(std::uint8_t number) {
+    std::lock_guard lock(g_anim_mutex);
+    return number < g_equip_heard.size() && g_equip_heard[number];
+}
+
 void SetOwnColor(std::optional<std::uint32_t> rgb) {
     std::lock_guard lock(g_anim_mutex);
     g_own_color = rgb;
@@ -8502,6 +8508,7 @@ void OnEvent(const coop::net::Event& event) {
         g_drawn = {};
         g_lit = {};
         g_color = {};
+        g_equip_heard = {};
         g_ocarina = {};
         g_ocarina_sounds = {};
         g_sounds = {};
@@ -8515,6 +8522,7 @@ void OnEvent(const coop::net::Event& event) {
         g_drawn[event.player].reset();
         g_lit[event.player].reset();
         g_color[event.player].reset();
+        g_equip_heard[event.player] = false;
         g_ocarina[event.player] = {};
         g_ocarina_sounds[event.player].clear();
         g_sounds[event.player].clear();
@@ -8534,6 +8542,7 @@ void OnEvent(const coop::net::Event& event) {
         g_drawn[event.player] = e.drawn;
         g_lit[event.player] = e.lit;
         g_color[event.player] = e.color;
+        g_equip_heard[event.player] = true;
     } else if (const auto* note = std::get_if<coop::protocol::OcarinaNote>(&event.message);
                event.kind == EventKind::message && note != nullptr) {
         if (note->player_number == 0 || note->player_number >= g_ocarina.size()) {

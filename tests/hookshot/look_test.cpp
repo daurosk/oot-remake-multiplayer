@@ -83,12 +83,32 @@ public:
         ++overridden;
         return true;
     }
+    // fix-donor-tunic-flash-0142: Longshot's paintings (hos_coop_texture_paint), when paints_on (else an older game).
+    bool Paint(const void* from, const void* to, std::size_t n) override {
+        if (!paints_on) return false;
+        const auto* f = static_cast<const std::uint8_t*>(from);
+        std::vector<std::uint8_t> key(f, f + n);
+        if (to == nullptr) {
+            for (const std::uint64_t a : painted_[key]) Drop(a, n);
+            painted_.erase(key);
+            paints_.erase(key);
+            return true;
+        }
+        const auto* t = static_cast<const std::uint8_t*>(to);
+        paints_[key] = std::vector<std::uint8_t>(t, t + n);
+        for (const std::uint64_t a : painted_[key]) overrides_[a] = paints_[key];
+        for (const auto& m : made_) PaintMade(m);
+        return true;
+    }
     // The game makes a texture whose storage is [a, a + n) (its file already in memory).
     void Make(std::uint64_t a, std::uint64_t n) {
         Finalize(a);
         made_.push_back({a, n, ++serials_});
         ++generation_;
+        PaintMade(made_.back());
     }
+    bool paints_on = false;
+    std::size_t paints() const { return paints_.size(); }
     void Finalize(std::uint64_t a) {
         for (auto it = made_.begin(); it != made_.end(); ++it) {
             if (it->address == a) {
@@ -119,6 +139,18 @@ public:
     mutable std::size_t max_read = 0;               // the largest Read asked for
 
 private:
+    // (as host/coop_texture.c paint_made: a texture nothing overrides whose memory holds a painting's texels)
+    void PaintMade(const CoopLookTunic::Live& t) {
+        if (overrides_.count(t.address) != 0 || !In(t.address, static_cast<std::size_t>(t.size))) return;
+        for (const auto& [from, to] : paints_) {
+            if (from.size() > t.size || std::memcmp(at(t.address), from.data(), from.size()) != 0) continue;
+            overrides_[t.address] = to;
+            painted_[from].push_back(t.address);
+            return;
+        }
+    }
+    std::map<std::vector<std::uint8_t>, std::vector<std::uint8_t>> paints_;
+    std::map<std::vector<std::uint8_t>, std::vector<std::uint64_t>> painted_;
     void Drop(std::uint64_t a, std::uint64_t n) {
         for (auto it = overrides_.begin(); it != overrides_.end();) {
             it = it->first < a + n && a < it->first + it->second.size() ? overrides_.erase(it) : std::next(it);
@@ -753,6 +785,72 @@ TEST_CASE("look tunic: the wardrobe keeps your Link in the colour worn") {
     // A later start wears red again.
     w.Step(7000);
     CHECK(Drawn(m, at, 9));
+}
+
+TEST_CASE("look tunic (fix-donor-tunic-flash-0142): a texture the game makes again wears the colour from its first frame") {
+    // 0.14.0 guest log: the game made the host's donor's tunic textures again 1025 times; each time the pack's colour
+    // (blue) showed until the wardrobe's next step. With Longshot's paintings it never does.
+    FakeTextures m(kBase, 0x10000);
+    m.paints_on = true;
+    PutFile(m, kBase + 0x1000, "Tile_A", TexelsOf(1));
+    const std::map<std::string, std::vector<std::uint8_t>> pack = {
+        {"green", LookFile({{"Tile_A", TexelsOf(1)}})},
+        {"red", LookFile({{"Tile_A", TexelsOf(9)}})},
+        {"blue", LookFile({{"Tile_A", TexelsOf(5)}})},
+    };
+    CoopLookTunic::Wardrobe::Host host;
+    host.textures = &m;
+    host.file = [&](const std::string& c) -> std::optional<std::vector<std::uint8_t>> {
+        const auto it = pack.find(c);
+        return it == pack.end() ? std::nullopt : std::optional(it->second);
+    };
+    host.log = [](const std::string&) {};
+    CoopLookTunic::Wardrobe w(host);
+    const std::uint64_t at = kBase + 0x1000 + kOffset;
+    w.Wear("red");
+    w.Step(0);
+    CHECK(Drawn(m, at, 9));
+    CHECK(m.paints() == 1);
+    // Made again: red at once, no step in between; the game's memory still the pack's.
+    m.Make(at, kTexels);
+    CHECK(Drawn(m, at, 9));
+    CHECK(Holding(m, at, 1));
+    // A copy made anew elsewhere (a fresh donor): red from its first frame too.
+    const std::uint64_t fresh = kBase + 0x5000 + kOffset;
+    std::memcpy(m.at(fresh), TexelsOf(1).data(), kTexels);
+    m.Make(fresh, kTexels);
+    CHECK(Drawn(m, fresh, 9));
+    // Memory that holds something else is never painted.
+    const std::uint64_t other = kBase + 0x7000 + kOffset;
+    m.Make(other, kTexels);
+    CHECK_FALSE(Drawn(m, other, 9));
+    // Another colour: the painting follows it, what it lies on included.
+    w.Wear("blue");
+    w.Step(1000);
+    CHECK(Drawn(m, at, 5));
+    m.Make(at, kTexels);
+    CHECK(Drawn(m, at, 5));
+    CHECK(m.paints() == 1);
+    // Back to the game's own: no painting left, a texture made again is the game's.
+    w.Wear("green");
+    w.Step(2000);
+    CHECK(m.paints() == 0);
+    m.Make(at, kTexels);
+    CHECK(Drawn(m, at, 1));
+    // The module stops while red is worn: the painting goes with its overrides.
+    w.Wear("red");
+    w.Step(3000);
+    CHECK(m.paints() == 1);
+    w.Clear();
+    CHECK(m.paints() == 0);
+    m.Make(at, kTexels);
+    CHECK(Drawn(m, at, 1));
+    CHECK(Drawn(m, fresh, 1));
+    // A later start paints again.
+    w.Step(4000);
+    CHECK(m.paints() == 1);
+    m.Make(fresh, kTexels);
+    CHECK(Drawn(m, fresh, 9));
 }
 
 TEST_CASE("look tunic: a texture the game makes again is drawn at the next step, the others not read again") {

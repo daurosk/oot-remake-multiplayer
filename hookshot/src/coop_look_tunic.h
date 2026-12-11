@@ -98,6 +98,13 @@ public:
     // of the texture of that serial; `bytes` null: as the game's memory
     // holds them again. False when the game no longer has that texture.
     virtual bool Override(std::uint64_t address, std::uint64_t serial, const void* bytes, std::size_t size) = 0;
+    // fix-donor-tunic-flash-0142: every texture whose storage starts with `from` is drawn with `to` (both `size`
+    // bytes) by Longshot itself from the moment the game makes it, before its first frame (hos_coop_texture_paint);
+    // `to` null takes that painting away. False when Longshot has no paintings (an older game: only Override then).
+    virtual bool Paint(const void* from, const void* to, std::size_t size) {
+        (void)from, (void)to, (void)size;
+        return false;
+    }
 };
 
 // A texture of your Link's, the colour the game's memory holds there and the
@@ -206,6 +213,11 @@ private:
     std::shared_ptr<const Texels> Load(const std::string& colour);
     void Once(std::uint64_t now_ms);
     void Failed(const char* why);
+    // fix-donor-tunic-flash-0142: Longshot paints each texels `from` holds as target_'s (Textures::Paint), so a
+    // texture the game makes again (the puppets' copies: hundreds of times a session) or a copy made anew is never
+    // drawn in the pack's colour for the frames until this wardrobe's next step finds it; texels equal to target_'s,
+    // and the colours no longer held, are taken away. Only when target_ or `from` changed.
+    void Paints(const std::vector<std::shared_ptr<const Texels>>& from);
 
     Host host_;
     mutable std::mutex mutex_;
@@ -218,6 +230,8 @@ private:
     std::string target_name_;
     std::string refused_;                     // a colour the pack does not have (said once)
     std::vector<Place> places_;
+    std::vector<std::shared_ptr<const Texels>> painted_from_;   // Paints: what Longshot paints, and as what
+    std::shared_ptr<const Texels> painted_to_;
     bool look_now_ = true;
     bool looked_ = false;
     std::uint64_t generation_ = 0;

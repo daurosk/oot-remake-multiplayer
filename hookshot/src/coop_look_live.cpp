@@ -83,6 +83,8 @@ public:
         if (list_ == nullptr || override_ == nullptr) {
             list_ = nullptr, override_ = nullptr;
         }
+        // (fix-donor-tunic-flash-0142, patch 0020 / patches-v4 0024 + 0048: none in an older game, Override alone then)
+        paint_ = list_ != nullptr ? reinterpret_cast<hos_coop_texture_paint_fn>(look("hos_coop_texture_paint")) : nullptr;
     }
     bool Known() const { return list_ != nullptr; }
 
@@ -116,10 +118,14 @@ public:
     bool Override(std::uint64_t address, std::uint64_t serial, const void* bytes, std::size_t size) override {
         return override_ != nullptr && override_(address, serial, bytes, size) == 1;
     }
+    bool Paint(const void* from, const void* to, std::size_t size) override {
+        return paint_ != nullptr && paint_(from, to, size) == 1;
+    }
 
 private:
     hos_coop_textures_fn list_ = nullptr;
     hos_coop_texture_override_fn override_ = nullptr;
+    hos_coop_texture_paint_fn paint_ = nullptr;
 };
 
 // The puppet pack where the kit puts it: v3 Build-Hookshot-Coop.bat (hookshot-build.ps1) beside the game, Longshot 4
@@ -419,7 +425,9 @@ std::map<std::uint8_t, std::uint32_t> g_tunic_shown;   // guarded by g_tunic_sho
 std::map<std::uint8_t, CoopColors::TunicCopy> FollowTunics() {
     std::vector<std::pair<std::uint8_t, std::uint32_t>> players;
     for (const auto& row : CoopHook::PlayerList()) {
-        if (row.self) continue;
+        // (fix-donor-tunic-flash-0142: not before their PLAYER_EQUIP: the slot's colour painted at a rejoin, 0.14.0
+        // log 'ptunics|blue=3070FF' for a 30D040 player, gave their copy that colour until it came)
+        if (row.self || !CoopPuppet::EquipHeard(row.number)) continue;
         players.emplace_back(row.number,
                              CoopPuppet::PlayerColor(row.number).value_or(coop::protocol::slot_color(row.number)));
     }
@@ -497,7 +505,7 @@ std::optional<std::uint32_t> g_chosen_vest;  // guarded by g_chosen_mutex: the V
 void FollowBoots(const std::map<std::uint8_t, CoopColors::TunicCopy>& copies) {
     std::vector<CoopLookParts::Wearer> others;
     for (const auto& row : CoopHook::PlayerList()) {
-        if (row.self) {
+        if (row.self || !CoopPuppet::EquipHeard(row.number)) {   // (as FollowTunics: their colour not known yet)
             continue;
         }
         CoopLookParts::Wearer w;

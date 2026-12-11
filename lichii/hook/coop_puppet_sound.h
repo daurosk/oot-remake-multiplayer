@@ -204,8 +204,8 @@ struct State {
 // note sounds and is bent or vibrates; one call with ratio 1 when it comes back to rest; none at rest (nearly every
 // frame). A stale handle is the game's to refuse (the same check as the kill). Never on the long voices (playback
 // is never bent). The call's bend and ratio are kept in last_pitch / last_vibrato / last_ratio.
-inline constexpr std::uint64_t kPitchDtMostMs = 100;
-inline constexpr std::uint64_t kPitchEveryMs = 8;      // at most one call in this time (a frame is 16 or 33 ms)  // a longer gap steps the vibrato as one frame of 100 ms
+inline constexpr std::uint64_t kPitchDtMostMs = 100;  // a longer gap steps the vibrato as one frame of 100 ms
+inline constexpr std::uint64_t kPitchEveryMs = 8;      // at most one call in this time (a frame is 16 or 33 ms)
 std::optional<CoopPuppet::Call> PitchCall(State& state, std::int8_t pitch, std::uint8_t vibrato,
                                           std::uint64_t main_base, std::uint64_t block, std::uint64_t now_ms);
 

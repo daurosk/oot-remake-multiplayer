@@ -88,6 +88,7 @@ class Masking(unittest.TestCase):
                      "[hos host] coop: objects: copies: 7 own plays refused",
                      "[hos host] coop: pvp native: 2 refused",
                      "[hos host] coop: pvp stun: ended, not taken",
+                     "[hos host] coop: pvp stun: our Link plays 'Damage_Stun' 0.5 s in (rule 3 not taken yet)",
                      "[hos host] coop: drops: Rupee unloaded here, not taken",
                      "[hos host] coop: refused: server refused: server full",
                      "[hos host] coop: refused: server the host ended the session",
@@ -155,6 +156,8 @@ class Masking(unittest.TestCase):
                      "[hos host] coop: owner: the owner's move for Pot was not taken",
                      "[hos host] coop: puppet: P66: the Ocarina sound user is lost",
                      "[hos host] coop: world: efdc0a94a9a0cc67 sign word c+0x268+0x98 not written: the component moved",
+                     "[hos host] coop: pvp native: the client refused to send message type 542",
+                     "[hos host] coop: bosses: En_Goma: the owner's move (verb 4) was asked again 3 times, not taken",
                      "[hos host] coop: pvp native: the client refused to send message type 12 (1 so far)"]:
             self.assertTrue(pr.is_problem(line), line)
 
@@ -212,7 +215,10 @@ class Masking(unittest.TestCase):
                 ("[hos host] warning: coop: save: our game's gate refused the autosave the whole window", False),
                 ("[hos host] warning: coop: save: our game did not save within 6 s", False),
                 ("[hos host] warning: coop: server refused: the host restarted its server (it has a new join password now): ask the host for the new invite, then join again", True),
-                ("[hos host] warning: coop: server refused: the version differs", False),]:
+                ("[hos host] warning: coop: server refused: the version differs", False),
+                ("[gst guest] warning: coop: server refused: the host took you out of the game: you can join again", True),
+                ("[gst guest] warning: coop: server refused: wrong join password: ask the host for it, then start Join.bat again and type it", False),
+                ("[hos host] warning: coop: host: player 2 left: Ann (timed out: no packets for 10 s)", False),]:
             self.assertEqual(pr.is_problem(line), not routine, line)
 
     def test_filter15_lines(self):

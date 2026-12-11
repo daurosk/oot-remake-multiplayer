@@ -2523,6 +2523,31 @@ class MergeMembersTest(unittest.TestCase):
         self.assertIn("Both changed MenuOverlay_00.buil: co-op's part made on", line)
         self.assertIn("Both changed Y.buil:", line)
 
+    def test_a_mod_that_changes_the_system_layout_keeps_it_and_gets_co_ops_frame(self):
+        # collect-menu-nits A3: a folder mod that ships PaSystemMenu_00.buil wins Common over the pack. The pack's frame
+        # (help, title, column, card, rows, note, keys: pause_menu.frame_layout) is made on HIS layout, from his
+        # archive's pages and controller picture: both changes kept, never his alone or ours alone.
+        from unittest import mock
+        pm = mt.pause_menu
+        common = pm.COMMON_ARCHIVE
+        game = {pm.PAGES_LAYOUT: b"game pages", pm.CARD_LAYOUT: b"game card", pm.SYSTEM_LAYOUT: b"game system",
+                pm.OVERLAY_LAYOUT: b"game strip"}
+        self.put(os.path.join(self.romfs, *common.split("/")), self.archive(game))
+        self.put(os.path.join(self.pack, "romfs", *common.split("/")), self.archive(
+            dict(game, **{pm.SYSTEM_LAYOUT: b"pack system", pm.OVERLAY_LAYOUT: b"pack strip"})))
+        self.put(os.path.join(self.mod, "romfs", *common.split("/")), self.archive(
+            dict(game, **{pm.SYSTEM_LAYOUT: b"his system", pm.CARD_LAYOUT: b"his card"})))
+        with mock.patch.object(pm, "frame_layout", lambda d, pages, card: d + b"+frame(" + pages + b"," + card + b")"):
+            failed, _ = self.merge()
+        self.assertEqual(failed, 0)
+        raw = read(os.path.join(self.mod, "romfs", *common.split("/")))
+        got = sarc.read(zstandard.ZstdDecompressor().decompressobj().decompress(raw))
+        self.assertEqual(got[pm.SYSTEM_LAYOUT], b"his system+frame(game pages,his card)")   # his panes, then ours
+        self.assertEqual(got[pm.OVERLAY_LAYOUT], b"pack strip")   # (he left the strip as the game has it: the pack's)
+        self.assertEqual(got[pm.CARD_LAYOUT], b"his card")
+        line = next(l for l in self.lines if common in l)
+        self.assertIn("Both changed %s: co-op's part made on" % pm.SYSTEM_LAYOUT, line)
+
     def test_a_seeds_title_layout_gets_co_ops_title_rows_made_on_it(self):
         # compat-0119: an OOTRR 0.8 seed points Title_00.buil at its own logo; the seed's alone lost co-op's title rows.
         from unittest import mock
@@ -2728,6 +2753,30 @@ class MergeMembersTest(unittest.TestCase):
         self.assertEqual(read(os.path.join(self.mods, self.HAND, "romfs", *MALS.split("/"))), before)
         mt.undo(self.mods, say=self.lines.append)
         self.assertEqual(read(os.path.join(self.mods, self.HAND, "romfs", *MALS.split("/"))), seed)
+
+    def test_a_seed_that_wins_common_keeps_co_ops_frame_on_the_mods_system_layout(self):
+        # collect-menu-nits A3 with a seed: a Mods-tab seed wins Common, a folder mod under it ships PaSystemMenu_00.
+        # The frame is made on that mod's layout (the copy served), the seed's own members kept.
+        from unittest import mock
+        pm = mt.pause_menu
+        common = pm.COMMON_ARCHIVE
+        game = {pm.PAGES_LAYOUT: b"game pages", pm.CARD_LAYOUT: b"game card", pm.SYSTEM_LAYOUT: b"game system"}
+        self.put(os.path.join(self.romfs, *common.split("/")), self.archive(game))
+        self.put(os.path.join(self.pack, "romfs", *common.split("/")), self.archive(
+            dict(game, **{pm.SYSTEM_LAYOUT: b"pack system"})))
+        self.put(os.path.join(self.mod, "romfs", *common.split("/")), self.archive(
+            dict(game, **{pm.SYSTEM_LAYOUT: b"his system"})))
+        self.put(os.path.join(self.mods, self.HAND, "romfs", *common.split("/")), self.archive(
+            dict(game, **{"Seed.buil": b"seed only", pm.PAGES_LAYOUT: b"seed pages"})))
+        with mock.patch.object(pm, "frame_layout", lambda d, pages, card: d + b"+frame(" + pages + b"," + card + b")"):
+            self.assertEqual(self.merge()[0], 0)
+        raw = read(os.path.join(self.mods, self.HAND, "romfs", *common.split("/")))
+        got = sarc.read(zstandard.ZstdDecompressor().decompressobj().decompress(raw))
+        self.assertEqual(got[pm.SYSTEM_LAYOUT], b"his system+frame(seed pages,game card)")
+        self.assertEqual(got["Seed.buil"], b"seed only")
+        self.assertEqual(got[pm.PAGES_LAYOUT], b"seed pages")
+        line = next(l for l in self.lines if common in l and self.HAND in l)
+        self.assertIn("Both changed %s: co-op's part made on" % pm.SYSTEM_LAYOUT, line)
 
     def test_a_seed_that_wins_common_keeps_co_ops_tabs_on_the_character_mods_strip(self):
         # Row 346 (owner 11-29, 0.12.0): a Mods-tab seed wins UI/Layout2Archive/Common with the Character Select mod

@@ -11848,3 +11848,13 @@ TEST_CASE("objects: copy most: the 30 s count line sums the window, said only wh
     c.Sample(92'000, 2);
     CHECK(c.Notes("copy most count (30 s): differs 0, level again 1, never level 0") == 1);
 }
+
+TEST_CASE("objects: copy most: a hand-over ends a noted difference without counting it never level") {
+    MostCopy c;
+    c.Sample(10, 40);
+    c.Sample(2100, 40);
+    CHECK(c.sync.MostDiffers() == 1);
+    Own(c.sync, c.id, 1, 2);  // ours now: no owner's most to differ from
+    RTick(c.sync, 31000 * kMs, {Enemy(0x100, 0x11, 2, 0.0f, c.name)});
+    CHECK(c.Notes("copy most count (30 s): differs 1, level again 0, never level 0") == 1);
+}

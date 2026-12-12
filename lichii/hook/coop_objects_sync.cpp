@@ -5080,6 +5080,11 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
             o->shooter_in.reset();
             o->shots_in.reset();
             o->newest_sample = {};  // (the new owner, and a forgotten object, start anew)
+            // design-copy-most-life-0142 P0: a difference was with the old owner's most; the new owner's (or ours)
+            // starts anew, so a hand-over does not leave it in the count's "never level".
+            o->owner_max.reset();
+            o->most_differs_since = 0;
+            o->most_noted = false;
             if (owner->owner == self) {
                 // Ours now, where it stands here: nothing pulls it. A hit of
                 // ours not yet sent is already in its life, and the others

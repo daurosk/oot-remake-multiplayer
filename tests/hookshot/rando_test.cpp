@@ -3525,26 +3525,21 @@ TEST_CASE("rando: a seed stamped as the tables shipped is current after the star
     CHECK(BuiltCurrent(built, live, inputs));
     CHECK_FALSE(BuiltCurrent(built, live, std::nullopt));
     CHECK_FALSE(BuiltCurrent(built, live, std::string("coop-tables 1\nx 1 0\n")));
-    // A seed the kit built again (coop-seed-tables.txt, no coop-tables.txt): the kit checks it, not made again here.
+    // A seed the kit built again (no coop-tables.txt; its coop-seed-tables.txt is not trusted here, review M1): current
+    // only by the start merge's stamp (merged_in), else made again when its table is the one the game reads.
     Built kit{"randomizer-S1", "S1", "default", "", true, ""};
     CHECK_FALSE(BuiltCurrent(kit, live, inputs));
-    kit.kit_tables = true;
+    kit.merged_in = inputs;
     CHECK(BuiltCurrent(kit, live, inputs));
-    Built stamped{"randomizer-S1", "S1", "default", "coop-tables 1\nx 1 0\n", true, ""};
-    stamped.kit_tables = true;   // (a coop-tables.txt of its own since: that one counts)
-    CHECK_FALSE(BuiltCurrent(stamped, live, inputs));
-    // Decide plans nothing for either.
+    kit.merged_in.clear();
     const std::vector<CoopMods::Row> on{RowNamed("randomizer-S1", true)};
     CHECK(Decide({true, "S1", "default"}, {built}, on, live, inputs).what == Plan::Do::nothing);
-    CHECK(Decide({true, "S1", "default"}, {kit}, on, live, inputs).what == Plan::Do::nothing);
+    CHECK(Decide({true, "S1", "default"}, {kit}, on, live, inputs).what == Plan::Do::refresh);
 }
 
 TEST_CASE("rando: a seed is stamped with the tables as their mods shipped them (fix-rando-players-0142)") {
     World w;
     RaisePackTable(w.mods, "puppet", "puppet raised");
-    Put(w.mods / "randomizer-KIT1" / kKitTablesFile, "x");   // (Scan reads the kit's stamp)
-    Put(w.mods / "randomizer-KIT1" / kSeedFile, "KIT1\n");
-    Put(w.mods / "randomizer-KIT1" / kPresetFile, "default\n");
     CoopMods::Loader loader(w.mods, {nullptr, 1, nullptr, nullptr});
     loader.Start();
     Rando rando(loader, w.Hooks());
@@ -3557,12 +3552,6 @@ TEST_CASE("rando: a seed is stamped with the tables as their mods shipped them (
     const std::string stamp = Get(w.mods / "randomizer-STAMP1" / kTablesFile);
     CHECK(stamp == MergeInputs(w.mods, OtherSizeTables(w.mods, rows)));
     CHECK(stamp != TablesStamp(w.mods, OtherSizeTables(w.mods, rows)));
-    bool kit_seen = false;
-    for (const Built& b : Scan(w.mods)) {
-        if (b.name == "randomizer-KIT1") kit_seen = b.kit_tables;
-        if (b.name == "randomizer-STAMP1") CHECK_FALSE(b.kit_tables);
-    }
-    CHECK(kit_seen);
 }
 
 TEST_CASE("rando: a switch plan the rows cannot take is made once, then the worker settles (fix-rando-players-0142)") {

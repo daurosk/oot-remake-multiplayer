@@ -117,11 +117,7 @@ struct Built {
     std::string tables;  // coop-tables.txt (TablesStamp); empty when built before it
     bool shared_files = true;  // settings.txt is there (kSettingsFile; false: built before it)
     std::string merged_in = {};  // SeedMergedIn: the other mods' tables the kit merged into its live table; empty: none
-    // kKitTablesFile is there: the kit built it again (Update-KitRandoSeeds) beside the tables as they shipped and
-    // checks it itself at each start (Get-KitStaleRandoSeeds), so a seed with no coop-tables.txt is not stale here.
-    bool kit_tables = false;
 };
-inline constexpr const char* kKitTablesFile = "coop-seed-tables.txt";   // (kit-paths.ps1 Update-KitRandoSeeds)
 std::vector<Built> Scan(const std::filesystem::path& mods_root);
 
 struct Want {
@@ -294,7 +290,7 @@ std::string MergeInputs(const std::filesystem::path& mods_root, const std::vecto
 // the kit merged exactly them into its live table (`inputs` == its merged_in): the game reads every entry of theirs
 // in the seed's table, so no refresh, no hold, no restart after a new kit. fix-rando-players-0142: also when its
 // coop-tables.txt is `inputs` itself (a seed stamps MergeInputs since: the tables as their mods shipped them, which the
-// kit's start merge does not rewrite), and when it has no coop-tables.txt but the kit's own stamp (Built::kit_tables).
+// kit's start merge does not rewrite).
 bool BuiltCurrent(const Built& built, const std::string& tables, const std::optional<std::string>& inputs);
 // The mod whose resource size table this run of the game reads, when it is none of co-op's own: any mod with its
 // own size table above the puppet pack (player report #48: a seed made on OOTRR's own page, put into mods by hand).

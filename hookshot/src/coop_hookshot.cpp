@@ -81,6 +81,8 @@
 #include "coop_every.h"
 #include "coop_boss_scenes.h"
 #include "coop_shooter_probe.h"
+#include "coop_drop_probe.h"
+#include "coop_drops.h"
 #include "coop_discord_rpc.h"
 #include "coop_hallway.h"
 #include "coop_dbno_body.h"
@@ -674,6 +676,34 @@ void SetShooterProbe() {
     probe.SetOn(on);
     LOG_INFO(Core, "coop: shooterprobe: {} (prepare {}, shoot {}, sleep {})", on ? "on" : "off",
              prepare ? "wrapped" : "not wrapped", shoot ? "wrapped" : "not wrapped", sleep ? "wrapped" : "not wrapped");
+}
+// design-drop-owner-roll-0142 phase 0 (coop_drop_probe.h): log only, with LICHII_COOP_DROP_PROBE=1. Read once.
+bool DropProbeOn() {
+    static const bool on = Env("LICHII_COOP_DROP_PROBE") == "1";
+    return on;
+}
+// (the frame step: the drop creates the create wrap kept, one line each, at most kMaxLines a run)
+void DropProbe() {
+    if (!DropProbeOn()) {
+        return;
+    }
+    static bool said = false;
+    static unsigned lines = 0;
+    if (!std::exchange(said, true)) {
+        LOG_INFO(Core, "coop: dropprobe: on (LICHII_COOP_DROP_PROBE=1): every drop create is logged, nothing is changed");
+    }
+    std::size_t lost = 0;
+    for (const auto& s : CoopDropProbe::TheQueue().Take(&lost)) {
+        if (lines < CoopDropProbe::kMaxLines) {
+            ++lines;
+            LOG_INFO(Core, "coop: dropprobe: {}", CoopDropProbe::Line(s));
+        }
+    }
+    if (lost != 0 && lines < CoopDropProbe::kMaxLines) {
+        ++lines;
+        LOG_INFO(Core, "coop: dropprobe: {} drop creates not kept (more than {} in one frame)", lost,
+                 CoopDropProbe::kQueue);
+    }
 }
 void ShooterProbe() {
     CoopShooterProbe::Probe& probe = CoopShooterProbe::TheProbe();
@@ -3328,6 +3358,7 @@ void Frame(void* ctx, int site) {
         LogBossOrders();
         LogBossShooter();
         ShooterProbe();
+        DropProbe();
         LogBossShots();
         CoopMapPage::Frame(ctx, g_api);   // the Map page's panes, found once while the game plays
         if (const auto menu = CoopMapPage::MenuState()) {  // minimap-b: the drop log's menu state (patch 0018)
@@ -3534,6 +3565,12 @@ int World(std::uint32_t event, std::uint64_t a, std::uint64_t b) {
             for (int i = 0; i < 3; ++i) {
                 std::memcpy(&e.place[i], &place[i], 4);
             }
+        }
+        // design-drop-owner-roll-0142 phase 0: a drop kind's create, read now (the caller's stack is live only here).
+        if (DropProbeOn() && name[0] != 0 && CoopDrops::IsDrop(name)) {
+            CoopDropProbe::TheQueue().Push(CoopDropProbe::Look(
+                [](std::uint64_t at, void* out, std::size_t n) { return CoopRuntime::Read(at, out, n); }, name, e.from,
+                CoopRuntime::MainBase(), arg, place, (e.flags & CoopActorEvents::kOwn) != 0));
         }
         // A copy enemy's own shot is not made at all (coop_enemy_shots.h):
         // the owner's game fires, and its shot comes as a copy, which is

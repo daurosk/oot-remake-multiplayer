@@ -762,7 +762,10 @@ void Director::NewFrame(Guest& guest, std::uint64_t now_ms) {
     first_slot_ = slots_.empty() ? 0 : (first_slot_ + 1) % slots_.size();
     if (const std::uint32_t reset = native_reset_.exchange(0, std::memory_order_relaxed); reset != 0) {
         for (std::size_t n = 0; n < native_timeouts_.size() && n < 32; ++n) {
-            if ((reset & (1u << n)) != 0) native_timeouts_[n] = 0;   // a new session (ResetNativeTimeouts)
+            if ((reset & (1u << n)) != 0) {
+                native_timeouts_[n] = 0;   // a new session (ResetNativeTimeouts)
+                native_proven_[n].clear();
+            }
         }
     }
     if (pending_ == Pending::dress && ++dress_not_made_ >= kDressNotMade && character_apply_state_ == 1) {
@@ -1065,31 +1068,59 @@ void Director::NewFrame(Guest& guest, std::uint64_t now_ms) {
                 slot.since_ms = now_ms;
                 slot.shown = Show::show;  // a new actor stands where it was made
                 slot.seen = Show::show;
-                if (slot.native && RemoteNative(slot)) native_timeouts_[slot.number] = 0;  // (in a row only)
+                if (slot.native && RemoteNative(slot)) {
+                    native_timeouts_[slot.number] = 0;  // (in a row only)
+                    native_proven_[slot.number].insert(NativeProofKey(slot.actor_name));  // row 724: this actor works
+                }
                 slot.model_checked = !IsTunicActor(slot.actor_name);
                 if (IsLookCopy(slot.actor_name)) look_made_ = true;  // fix-fairy-no-pack-0142
+            } else if (const bool made = slot.taken != 0 && slot.actor == slot.taken && have_state && !Gone(state);
+                       made && (now_ms - slot.since_ms <= kMadeWaitMs ||
+                                (stall_guard_ && frames_ - slot.since_frame < kMadeWaitFrames))) {
+                // Row 724 (auto-dc59fa3e): the game made this actor (taken) but has not run it yet (state below 4: not
+                // started; 5: suspended for a reason of the game's). A phase of the game that holds new actors while
+                // our frames go on (an event, the age change, the title menu) did this to four different actors at
+                // once; deleting it and making it again only made another held one. Kept and waited for: it turns
+                // present by itself (live). Never a failed create, so never counted (kNativeTimeouts, carry, tunic).
+                if (!slot.made_wait_said && now_ms - slot.since_ms > kCreateTimeoutMs) {
+                    slot.made_wait_said = true;
+                    Say("P" + std::to_string(slot.number) + " " + slot.actor_name + " made (actor " + Hex(slot.actor) +
+                        ", state " + std::to_string(state) + ") but not run by the game after " +
+                        std::to_string(kCreateTimeoutMs) + " ms: kept and waited for (not a failed create)");
+                }
             } else if (now_ms - slot.since_ms > kCreateTimeoutMs &&
                        (!stall_guard_ || frames_ - slot.since_frame >= kCreateTimeoutFrames)) {
+                // Row 724: a create that gave no actor counts toward a give-up, and so does one the game made and
+                // held (alive, not run) the whole kMadeWaitMs (round 2: a pack actor the game never runs must still
+                // fall back, never an unseen player for the session). One the game made and then deleted again (a
+                // load before it ran) is made again, never counted.
+                const bool held_out = slot.taken != 0 && slot.actor == slot.taken && have_state && !Gone(state);
+                const bool counts = slot.taken == 0 || held_out;
                 Say("P" + std::to_string(slot.number) + " " + slot.actor_name +
-                    " not spawned after " + std::to_string(kCreateTimeoutMs) + " ms (actor " +
+                    " not spawned after " + std::to_string(now_ms - slot.since_ms) + " ms (actor " +
                     Hex(slot.actor) + ", state " + (have_state ? std::to_string(state) : "-") +
                     "); trying again in 5 s");
                 // rc6 smoke (A: the main thread held its core 10.5 s at the warp, every create timed out, the plain
                 // puppet's too): one slow load must not cost the session its real Players (the retry 5 s later
                 // spawns). Only kNativeTimeouts timeouts in a row of the same player's real Player are the fallback.
-                if (slot.native && RemoteNative(slot) && ++native_timeouts_[slot.number] == kNativeTimeouts) {
-                    NativeFails(slot, "was not made in " + std::to_string(kCreateTimeoutMs) + " ms, " +
-                                                  std::to_string(kNativeTimeouts) + "x");
+                // Row 724: this real Player made for this player this session proves it (NativeProven, per actor:
+                // Link's, or that one character's): its later timeouts (slow phases) never end it for the session; the
+                // retry every 5 s goes on. A character the game never makes still falls back to its puppet.
+                if (counts && slot.native && RemoteNative(slot) && !NativeProven(slot) &&
+                    ++native_timeouts_[slot.number] == kNativeTimeouts) {
+                    NativeFails(slot, (held_out ? "was made but not run by the game in " : "was not made in ") +
+                                          std::to_string(now_ms - slot.since_ms) + " ms, " +
+                                          std::to_string(kNativeTimeouts) + "x");
                 }
                 // Twice for the same actor, and only while no tunic puppet has
                 // spawned yet: slow loads in a heavy scene must not cost a
                 // working pack its colours.
-                if (IsTunicActor(slot.actor_name) && !tunic_proven_ &&
+                if (counts && IsTunicActor(slot.actor_name) && !tunic_proven_ &&
                     ++tunic_timeouts_[slot.actor_name] == 2) {
                     TunicFails(slot.actor_name, "not made twice: the puppet pack has no tunic "
                                                 "colours (an older pack? run make-puppet-pack again)");
                 }
-                if (IsCarryActor(slot.actor_name) && ++carry_timeouts_[slot.actor_name] == kCarryTimeouts) {
+                if (counts && IsCarryActor(slot.actor_name) && ++carry_timeouts_[slot.actor_name] == kCarryTimeouts) {
                     CarryFails(slot.actor_name, "P" + std::to_string(slot.number),
                                "not made " + std::to_string(kCarryTimeouts) + "x");
                 }
@@ -2229,6 +2260,7 @@ std::optional<Call> Director::Next(Slot& slot, Guest& guest, std::uint64_t now_m
             if (c) {
                 slot.since_ms = now_ms;
                 slot.since_frame = frames_;
+                slot.made_wait_said = false;
                 slot.wait_said = false;
             }
             return c;
@@ -7164,6 +7196,7 @@ void Director::LateTaken(Slot& slot, Guest& guest, const Slot::Late& late, std::
         slot.phase = Phase::creating;  // the next frame sees it present: live
         slot.since_ms = now_ms;
         slot.since_frame = frames_;
+        slot.made_wait_said = false;
         Say("P" + std::to_string(slot.number) + ": late actor " + Hex(actor) + " kept as its copy");
         return;
     }
@@ -8153,6 +8186,16 @@ bool PackHasTunicPuppets(std::string_view manifest) {
 
 bool Director::RemoteNative(const Slot& slot) {
     return slot.native && slot.number >= 1 && slot.number <= coop::protocol::kMaxPlayers;
+}
+
+std::string Director::NativeProofKey(const std::string& actor) {
+    // Link's real Player (CoopNative_<Age>, its _Pvp twin): one key for both ages (row 724 held both at an age
+    // change); a Character Select character's real Player (IsNativeCharacter): its own, it is its own model project.
+    return CoopNativePlayer::IsNativeCharacter(actor) ? actor : std::string{};
+}
+
+bool Director::NativeProven(const Slot& slot) const {
+    return slot.number < native_proven_.size() && native_proven_[slot.number].count(NativeProofKey(slot.actor_name)) != 0;
 }
 
 bool Planner::NativeShows(const Remote& r, Show show, const char* why) {

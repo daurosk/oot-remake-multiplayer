@@ -822,9 +822,15 @@ void ShowColumn(void* ctx, std::uint64_t screen, int buttons, bool hint,
 // first play, and each change of what it did, says so in the log once.
 // Row 424: "act" is one of ours (CoopMenuNav::kSound*); the title's sound user knows its own names only
 // (CoopMenuNav::SoundOn: mc_button_on for a step, button_decide; no back), so an act it has none for asks nothing.
+// Row 777: a sound whose game call could not be made (nothing played) is kept for the next step (g_sound), unless a
+// newer press queued one since (that one plays; never both, never twice).
 void TitleSound(void* ctx, std::uint64_t screen, const char* act) {
     const char* name = CoopMenuNav::SoundOn(CoopMenuNav::SoundScreen::kTitle, act);
     const int got = name == nullptr ? -1 : static_cast<int>(CoopModsRuntime::ScreenSound(g_api, ctx, screen, name));
+    if (name != nullptr && static_cast<CoopModScreens::Sound>(got) == CoopModScreens::Sound::kNoCall) {
+        std::lock_guard lock(g_mutex);
+        if (g_sound == nullptr) g_sound = act;
+    }
     static std::vector<std::pair<std::string, int>> said;   // (the title's step only)
     auto it = std::find_if(said.begin(), said.end(), [&](const auto& s) { return s.first == act; });
     if (it != said.end() && it->second == got) return;
@@ -833,8 +839,9 @@ void TitleSound(void* ctx, std::uint64_t screen, const char* act) {
     if (name == nullptr) {
         LOG_INFO(Core, "coop: title: the menu sound for {}: none (the title's sound user has no such sound)", act);
     } else {
-        LOG_INFO(Core, "coop: title: the menu sound {} ({}) {}", name, act,
-                 CoopModScreens::SoundSaid(static_cast<CoopModScreens::Sound>(got)));
+        LOG_INFO(Core, "coop: title: the menu sound {} ({}) {}{}", name, act,
+                 CoopModScreens::SoundSaid(static_cast<CoopModScreens::Sound>(got)),
+                 static_cast<CoopModScreens::Sound>(got) == CoopModScreens::Sound::kNoCall ? " (kept for the next step)" : "");
     }
 }
 

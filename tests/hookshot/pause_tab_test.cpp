@@ -2863,3 +2863,21 @@ TEST_CASE("pause tab: the Key Items open performance: said per step, unstuck onl
         CHECK(CoopPauseTab::PerformanceNext(g, true, step, true, t) == PerformanceAct::kSay);
     }
 }
+
+TEST_CASE("pause tab: a sound whose game call could not be made is kept for the next update, once") {
+    Page p = LongshotPage();
+    OnSystem(p, 1000);
+    Open(p, 1032);
+    const char* s = p.TakePagesSound();
+    REQUIRE(s != nullptr);
+    p.KeepPagesSound(s);   // (row 777: no call ran, nothing played)
+    CHECK(std::string(p.TakePagesSound()) == "button_decide");
+    CHECK(p.TakePagesSound() == nullptr);
+    p.Sound("button_on");   // (a newer press since: that one plays, the kept one does not too)
+    p.KeepPagesSound("button_decide");
+    CHECK(std::string(p.TakePagesSound()) == "button_on");
+    CHECK(p.TakePagesSound() == nullptr);
+    p.KeepStripSound("mc_TabToRight");
+    CHECK(std::string(p.TakeStripSound()) == "mc_TabToRight");
+    CHECK(p.TakeStripSound() == nullptr);
+}

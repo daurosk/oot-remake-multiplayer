@@ -58,7 +58,8 @@
 namespace CoopModsRuntime {
 
 CoopModScreens::Sound ScreenSound(const HosCoopApi* api, void* ctx, std::uint64_t screen, const char* name) {
-    if (api == nullptr || api->call == nullptr || ctx == nullptr || screen == 0 ||
+    if (screen == 0) return CoopModScreens::Sound::kNoUser;   // (no screen: no sound user to ask; row 777 said "no call")
+    if (api == nullptr || api->call == nullptr || ctx == nullptr ||
         api->size < offsetof(HosCoopApi, scratch) + sizeof(api->scratch) || api->scratch == nullptr) {
         return CoopModScreens::Sound::kNoCall;
     }

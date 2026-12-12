@@ -1469,7 +1469,8 @@ void SystemButtons(void* ctx) {
 // screen's sound user's search, then kScreenSound). Row 424: each screen's user knows only its own names
 // (CoopMenuNav::SoundOn, the sound link file's table), so the act becomes that screen's name, and an act the screen
 // has none for asks nothing (the game's own page is silent there too).
-void PlaySound(void* ctx, std::uint64_t screen, CoopMenuNav::SoundScreen where, const char* act) {
+// It says what it did: kNoCall (no game call ran, so nothing played) lets the caller keep the sound for its next update.
+CoopModScreens::Sound PlaySound(void* ctx, std::uint64_t screen, CoopMenuNav::SoundScreen where, const char* act) {
     const char* name = CoopMenuNav::SoundOn(where, act);
     const char* on = where == CoopMenuNav::SoundScreen::kStrip ? "the tab strip" : "the + pages";
     // (each act's first play on a screen, and each change of what it did, said once)
@@ -1479,24 +1480,42 @@ void PlaySound(void* ctx, std::uint64_t screen, CoopMenuNav::SoundScreen where, 
     const std::string key = std::string(on) + ":" + act;
     std::lock_guard lock(said_mutex);
     auto it = std::find_if(said.begin(), said.end(), [&](const auto& s) { return s.first == key; });
-    if (it != said.end() && it->second == got) return;
+    const auto result = name == nullptr ? CoopModScreens::Sound::kUnknown : static_cast<CoopModScreens::Sound>(got);
+    if (it != said.end() && it->second == got) return result;
     if (it == said.end()) said.emplace_back(key, got);
     else it->second = got;
     if (name == nullptr) {
         LOG_INFO(Core, "coop: pause tab: the menu sound for {} on {}: none (its sound user has no such sound)", act, on);
     } else {
-        LOG_INFO(Core, "coop: pause tab: the menu sound {} ({}) on {} {}", name, act, on,
-                 CoopModScreens::SoundSaid(static_cast<CoopModScreens::Sound>(got)));
+        LOG_INFO(Core, "coop: pause tab: the menu sound {} ({}) on {} {}{}", name, act, on,
+                 CoopModScreens::SoundSaid(static_cast<CoopModScreens::Sound>(got)),
+                 result == CoopModScreens::Sound::kNoCall ? " (kept for the next update)" : "");
     }
+    return result;
 }
 
 // The + pages' screen for a sound asked from the strip's update (the - menu's own page: its moves and choices; the
 // strip's user knows only its tabs, the + pages' user knows button_on and button_decide, CoopMenuNav::SoundOn).
 // PlusMenu_00 is Resident: the screen last seen, while live (CoopNativeUi::ScreenLive) with its layout; else 0 (no
 // sound user: nothing asked, said once).
+// Row 777: before the + pages have updated once this run (a - menu opened first after a load), or after a load made a
+// new PlusMenu_00, the screen last seen is 0 or gone; the game's UI manager still holds the Resident PlusMenu_00, so the
+// sound goes to that one (CoopNativeUi::ScreenByVtable, by its UIPlusMenuScreen vtable) instead of nowhere.
+class ReadOnlyGame final : public CoopNativeUi::Game {
+public:
+    bool Read(std::uint64_t address, void* out, std::size_t size) override { return CoopRuntime::Read(address, out, size); }
+    bool Write(std::uint64_t, const void*, std::size_t) override { return false; }
+    std::optional<std::uint64_t> Call(std::uint64_t, const std::array<std::uint64_t, 5>&) override { return std::nullopt; }
+    std::uint64_t Main() const override { return CoopRuntime::MainBase(); }
+};
+
 std::uint64_t PagesSoundScreen() {
-    if (g_pages_screen == 0 || !CoopNativeUi::ScreenLive(g_pages_screen)) return 0;
-    return Read<std::uint64_t>(g_pages_screen + kScreenLayout) == g_pages_layout ? g_pages_screen : 0;
+    if (g_pages_screen != 0 && CoopNativeUi::ScreenLive(g_pages_screen) &&
+        Read<std::uint64_t>(g_pages_screen + kScreenLayout) == g_pages_layout) {
+        return g_pages_screen;
+    }
+    ReadOnlyGame game;
+    return CoopNativeUi::ScreenByVtable(game, kPagesVtable);
 }
 
 // --- The - menu's tabs of ours (0.11.9): Multiplayer, Lobby, Mods, right of Map ---
@@ -3655,17 +3674,20 @@ void OnScreen(void* ctx, std::uint64_t screen) noexcept {
                 else MinusNativeWatch(NowMs());
                 minus_tab = g_page.MinusTab(), minus_decide = g_page.TakeMinusDecide();
                 if (const char* sound = g_page.TakeStripSound()) {   // (row 424: each sound on the screen that knows it)
-                    if (CoopMenuNav::SoundOn(CoopMenuNav::SoundScreen::kStrip, sound) != nullptr) {
-                        PlaySound(ctx, screen, CoopMenuNav::SoundScreen::kStrip, sound);
-                    } else {
-                        PlaySound(ctx, PagesSoundScreen(), CoopMenuNav::SoundScreen::kPages, sound);
-                    }
+                    const bool strip = CoopMenuNav::SoundOn(CoopMenuNav::SoundScreen::kStrip, sound) != nullptr;
+                    const auto got = strip ? PlaySound(ctx, screen, CoopMenuNav::SoundScreen::kStrip, sound)
+                                           : PlaySound(ctx, PagesSoundScreen(), CoopMenuNav::SoundScreen::kPages, sound);
+                    // (row 777: no game call ran, so nothing played: kept for the strip's next update, not lost)
+                    if (got == CoopModScreens::Sound::kNoCall) g_page.KeepStripSound(sound);
                 }
                 // (row 424 review: the module's own presses, the - menu's typing keys (tree_keys, lobby_keys) and a
                 // refused A on System's button: Page::Sound queues them for the + pages' update, which does not come
                 // while the - menu shows; played here on the + pages' screen instead)
                 if (const char* sound = g_page.TakePagesSound()) {
-                    PlaySound(ctx, PagesSoundScreen(), CoopMenuNav::SoundScreen::kPages, sound);
+                    if (PlaySound(ctx, PagesSoundScreen(), CoopMenuNav::SoundScreen::kPages, sound) ==
+                        CoopModScreens::Sound::kNoCall) {
+                        g_page.KeepPagesSound(sound);
+                    }
                 }
             }
             if (f.kind == Kind::kPages && calls) SystemButtons(ctx);
@@ -3675,7 +3697,9 @@ void OnScreen(void* ctx, std::uint64_t screen) noexcept {
             // (the menu sounds of the presses the module took: the game starts none for them)
             if (ctx != nullptr && CanCall() && f.kind == Kind::kPages) {
                 if (const char* sound = g_page.TakePagesSound()) {
-                    PlaySound(ctx, screen, CoopMenuNav::SoundScreen::kPages, sound);
+                    if (PlaySound(ctx, screen, CoopMenuNav::SoundScreen::kPages, sound) == CoopModScreens::Sound::kNoCall) {
+                        g_page.KeepPagesSound(sound);
+                    }
                 }
             }
         }

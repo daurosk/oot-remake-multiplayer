@@ -232,6 +232,10 @@ public:
     // The tab sound the module starts at the strip's next update (R onto a - tab of ours, L off it: the game's own
     // mc_TabToRight / mc_TabToLeft, which its graph plays on MenuOverlay_00 for its own tabs). nullptr when none.
     const char* TakeStripSound() { return std::exchange(strip_sound_, nullptr); }
+    // A sound taken whose game call could not be made (nothing played): back in its queue for the next update that
+    // can call, unless a newer press queued one since (that one plays; never both, never twice).
+    void KeepPagesSound(const char* name) { if (pages_sound_ == nullptr) pages_sound_ = name; }
+    void KeepStripSound(const char* name) { if (strip_sound_ == nullptr) strip_sound_ = name; }
 
     // The - menu's tabs (0.11.9): usable once the module found the pack's three tabs in the strip
     // (SetMinusTabsUsable). R on Map (the - menu's last page, open and still) goes to the first of ours, R and L step

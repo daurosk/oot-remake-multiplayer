@@ -3597,6 +3597,11 @@ int World(std::uint32_t event, std::uint64_t a, std::uint64_t b) {
         // A new hit is a new copy of the record the step took last (Life+0x1b20.., CoopHitReplay::Fingerprint; the
         // attack id alone repeats across hits of one attack, review-b213-1) in a step that did not take our replay.
         if (a != 0 && a == CoopDbno::OurLifeComponent()) {
+            if (replay_taken != CoopHitReplay::kNoId) {
+                // fix-pvp-gate-closed-hits-0142: our replay dealt its strike: nothing is owed for a copy's sword to
+                // carry any more (the replay names no player: every owed take).
+                CoopPvpNativeGame::OwedSettled(0);
+            }
             static std::atomic<std::uint64_t> last_life{0};
             static std::atomic<std::uint64_t> last_print{CoopHitReplay::kNoPrint};
             CoopHitReplay::Record rec{};

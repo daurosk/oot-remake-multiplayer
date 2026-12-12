@@ -670,16 +670,33 @@ bool Loader::AskOn(std::string_view name, bool on, std::string* problem) {
         if (ModuleOnlyLocked(*m)) {   // (no Longshot row: its own setting is the switch, never a request)
             return on ? true : fail(kModuleOnlyLine);
         }
+        const std::string id = IdOf(m->name);
+        // fix-rando-players-0142: a folder Longshot has not recorded yet (a seed built in this run: no profile.json
+        // entry). Longshot adds it OFF when it finds it, after a window's switch, so a switch-on is also kept for the
+        // next start (the boot makes it before the game reads the list; dropped once profile.json has it on).
+        const bool unrecorded = on && std::none_of(list_.entries.begin(), list_.entries.end(),
+                                                   [&](const CoopProfileMods::Entry& e) { return e.id == id; });
+        const auto keep_for_start = [&] {
+            const CoopProfileMods::Switch s{id, "mods/" + ToUtf8(m->folder.filename()), true};
+            for (const CoopProfileMods::Switch& had : CoopProfileMods::ReadSwitches(p4_.profile)) {
+                if (had.id == s.id && had.on && had.path == s.path) return;   // (kept already)
+            }
+            (void)CoopProfileMods::AskAtStart(p4_.profile, s, nullptr);
+        };
         if (on != state_.IsOff(m->name)) {
+            const bool ours = std::any_of(asked_.begin(), asked_.end(), [&](const std::pair<std::string, bool>& a) {
+                return NameSame(a.first, m->name) && a.second;
+            });
+            if (unrecorded && ours && list_ok_) keep_for_start();
             return true;   // (as asked already: the list has it, or an earlier ask the rows show)
         }
-        const std::string id = IdOf(m->name);
         const bool window = p4_.edits != nullptr && CanEditLocked(nullptr);
         (void)ForgetAskLocked(*m, window);   // (window: an older ask saved for the next start must not undo this one)
         asked_.emplace_back(m->name, on);
         SetOffIn(state_, m->name, on);
         if (window) {
             p4_.edits->SetMods({{id, on}});
+            if (unrecorded) keep_for_start();
         } else {
             // (no window that can edit now: the next start makes it, and a window that comes in this run does)
             when_window_.emplace_back(m->name, on);

@@ -2045,7 +2045,12 @@ def other_actor_fit(root, romfs, order, codec, say=print):
         return {}
     fname = os.path.basename(game_tables[0])
     tables = []   # (each enabled table as it shipped, named by its place and its bytes: a merge's rewrite is the same)
-    for _, p in order:
+    for n, p in order:
+        # fix-rando-players-0142: not our seeds. A seed made again beside the raised pack table holds the raise, so
+        # the next merge found no short entry, wrote the pack's table without it, and the seed was stale again (the
+        # pack's table flipped at every start). The fit depends only on the game, the pack and the other mods.
+        if is_ours(n, p):
+            continue
         if fname in tables_of(p):
             t = os.path.join(p, *RESOURCE, fname)
             with open(original_table(root, p, fname), "rb") as f:

@@ -2878,7 +2878,9 @@ void WatchOpenPerformance(std::uint64_t screen, int state) {
     const std::uint64_t pouch = manager != 0 ? Read<std::uint64_t>(manager + kPouchObject) : 0;
     const int step = on && pouch != 0 ? Read<std::int32_t>(pouch + CoopPauseTab::kPouchStep) : -1;
     const std::uint64_t presses = g_perf_presses.load();
-    const bool pressed = presses != g_perf_presses_seen;
+    // (a B or A counts only while an event runs: the performance is an event's menu and closes back to it, so a stale
+    // +0x35d under a player's own - menu can never get 6 written; review of 224f7cff0)
+    const bool pressed = presses != g_perf_presses_seen && EventNow();
     g_perf_presses_seen = presses;
     switch (CoopPauseTab::PerformanceNext(g_perf, on, step, pressed, NowMs())) {
     case CoopPauseTab::PerformanceAct::kSay:

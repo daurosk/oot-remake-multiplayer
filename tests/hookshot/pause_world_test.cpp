@@ -605,6 +605,14 @@ TEST_CASE("pause world: a menu an event opened keeps the game's pause (#emerald)
     CHECK(P::EventMenuNow(true, K::kNone, true, false));           // its closing tail
     CHECK_FALSE(P::EventMenuNow(true, K::kNone, false, true));     // gone past the tail (an event alone: no menu)
     CHECK_FALSE(P::EventMenuNow(false, K::kNone, true, true));     // no menu: never on
+    // Only the + / - menu: the free ocarina is an event (Dm_SY_Ocarina), its notes and the item choice keep phase 1a
+    // (their holds go in a session), latched before or not.
+    CHECK_FALSE(P::EventMenuNow(false, K::kOcarina, false, true));
+    CHECK_FALSE(P::EventMenuNow(false, K::kQuick, false, true));
+    CHECK_FALSE(P::EventMenuNow(false, K::kForms, false, true));
+    CHECK_FALSE(P::EventMenuNow(true, K::kOcarina, false, true));
+    CHECK_FALSE(P::EventMenuNow(true, K::kQuick, true, true));
+    CHECK(P::MayGo(0xba597383u, P::GateFor(K::kOcarina, false, P::EventMenuNow(false, K::kOcarina, false, true))));
     // The gate: under the event's menu no hold may go, not even PostGamePause in the tail.
     for (const std::uint32_t key : {0xb584333eu, 0xba597383u, 0x90ddf88bu}) {
         CAPTURE(key);

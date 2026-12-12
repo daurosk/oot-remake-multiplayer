@@ -145,11 +145,16 @@ constexpr MenuGate GateFor(MenuKind k, bool tail) {
 // shows its A key, and only then does SeqQueryIsClosableMinusMenuByBbutton let B or A close it (the menu manager's
 // pouch object +0x314 reads 6; main 1.1.1 f_8331b980, f_833fdaa0, UIMenuOverlayScreen slot 96 f_83406560). That
 // performance was made for a paused world; "World runs in menus" let the menu's holds go under it. A player cannot open
-// the pause menu during an event, so a menu kind in front while an event runs is the event's own. The latch holds
-// while that menu is in front and through its closing tail (PostGamePause), and ends once no menu kind is in front
-// past the tail.
+// the + or - menu during an event, so the + / - menu (kMenu) in front while an event runs is the event's own. Only
+// kMenu: the free ocarina's notes (kOcarina) are shown under an event of their own (Dm_SY_Ocarina / PlayOcarina_Base),
+// and so may the R item choice (kQuick); their holds still go in a session (design-pause-run-v2 phase 1a, owner
+// 2026-12-03 "nothing pauses in multiplayer"). The latch holds while that menu is in front and through its closing
+// tail (PostGamePause), and ends once another kind or no menu is in front past the tail. A player's own - menu open
+// when an event starts on their game (a shared flag, a remote item) latches too: the original game's pause for the
+// rest of that menu, nothing stuck.
 inline bool EventMenuNow(bool was, MenuKind k, bool tail, bool event_running) {
     if (k == MenuKind::kNone) return was && tail;   // (its closing tail stays the game's too)
+    if (k != MenuKind::kMenu) return false;         // (the ocarina's notes, the item choice: never the event's menu)
     return was || event_running;
 }
 // The gate with the latch: under an event's menu no hold goes (the plan waits, the world stays paused, our Link's

@@ -670,8 +670,11 @@ keyboard of its own. These layouts of `Common` can frame one (pane names, kind 1
   and its close goes back to the event (`TransitionCommand=Event`). So a step that never moves keeps the menu up for
   good: the Discord report on 0.14.0 co-op (fix-emerald-menu-stuck-0141; the strip still read Characters, ???, ???:
   the reveal at step 3 never ran). Threads of Time's (category 1) is `[manager + 0x4f8] + 0x10 == 0`. (checked)
-- Co-op: "World runs in menus" keeps the game's pause under a menu an event opened (`CoopPauseWorld::EventMenuNow`),
-  and the pause tab logs each step and, after 10 s on one step below 6 with B or A pressed, sets 6 (`PerformanceNext`).
+- Co-op: "World runs in menus" keeps the game's pause under the + / - menu while an event opened it
+  (`CoopPauseWorld::EventMenuNow`; only `kMenu`: the free ocarina's notes run under an event of their own and still
+  let their holds go), and the pause tab logs each step and, after 10 s on one step below 6 with B or A pressed while
+  an event runs, sets 6 (`PerformanceNext`; the event test keeps a `+0x35d` left over from an earlier opening from
+  ever acting under a player's own - menu).
 
 ### The Map page
 

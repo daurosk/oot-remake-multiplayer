@@ -5,7 +5,7 @@ namespace CoopAutoRejoin {
 
 std::optional<bool> RestartMark::Tick(bool due, const Facts& f) {
     bool want = kept_;
-    if (!due || f.launcher || f.player_left || f.player_acted || f.turned_away) {
+    if (!due || f.launcher || f.player_left || f.player_acted || f.turned_away || f.relay_no_game) {
         want = false;
     } else if (f.guest_in && f.code) {
         want = true;
@@ -24,7 +24,9 @@ bool Planner::Tick(const Facts& f, std::uint64_t now_ms) {
     // host's choice; the player's own Join is the next one.
     if (f.turned_away) turned_away_ = true;    // (kept until the player's own Host or Join: the next drop is not one)
     if (f.player_acted) turned_away_ = false;
-    if (f.player_left || f.player_acted || f.turned_away) {
+    // (the relay has no game with that code: after the player's acting, as the answer was to that join, if it was)
+    if (f.relay_no_game) turned_away_ = true;
+    if (f.player_left || f.player_acted || f.turned_away || f.relay_no_game) {
         start_done_ = true;
         was_in_ = false;
         tries_ = 0, next_ms_ = 0;

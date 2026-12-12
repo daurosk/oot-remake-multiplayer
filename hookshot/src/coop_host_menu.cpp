@@ -843,6 +843,7 @@ void Menu::RunRelayJoin(RelayJoinJob job_in, const std::atomic<bool>& stop) {
         }
         Say("coop: join: " + relay::lookup_text(result, job.join));
         if (result != relay::LookupResult::kOk) {
+            if (result == relay::LookupResult::kUnknown || result == relay::LookupResult::kSlowDown) ++relay_no_game_;
             Fail(relay::lookup_text(result, job.join), HOS_COOP_PROBLEM_RELAY_JOIN);
             return;
         }
@@ -920,6 +921,7 @@ bool Menu::TryRelayDirect(const RelayJoinJob& job, std::uint32_t relay_host, std
                                            coop::net::test_bind());
                 if (r.found == relay::LookupResult::kUnknown || r.found == relay::LookupResult::kSlowDown) {
                     // (the relay way would only be refused the same, and count one more wrong name)
+                    ++relay_no_game_;   // (before Fail: the status' failure and this count are seen together)
                     Say("coop: join: " + relay::lookup_text(r.found, join));
                     Fail(relay::lookup_text(r.found, join), HOS_COOP_PROBLEM_RELAY_JOIN);
                     return true;

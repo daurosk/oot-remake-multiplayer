@@ -252,7 +252,7 @@ TEST_CASE("settings: the keys the co-op module writes are read without a word") 
   std::vector<std::string> errors;
   ApplyIni("server = 127.0.0.1\nname = AlexA\ncolor = black\nlook_hylian_frame = #E0C030\n"
            "look_hylian_emblem = red\nlast_invite = ABCDE-FGHJK\nlast_host = 26.1.2.3:27510\n"
-           "client_id = 0123456789abcdef0123456789abcdef\n",
+           "client_id = 0123456789abcdef0123456789abcdef\nrejoin_once = 0\njoin_lan = first\n",
            s, errors);
   CHECK(errors.empty());
   CHECK(s.enabled());

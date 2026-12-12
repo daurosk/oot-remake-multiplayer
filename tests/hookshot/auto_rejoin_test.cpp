@@ -187,6 +187,54 @@ TEST_CASE("auto-rejoin: after a refusal, the player's own Join brings the drop's
     CHECK(p.Retrying());
 }
 
+TEST_CASE("auto-rejoin: the relay's 'no host has it' or 'slow down' ends the drop's tries until the player's Join") {
+    Planner p;
+    Facts f = IdleOn();
+    std::uint64_t t = 1000;
+    CHECK_FALSE(p.Tick(f, t));
+    CHECK(p.Tick(f, t += kStartDelayMs));
+    Facts in = f;
+    in.idle = false, in.guest_in = true;
+    CHECK_FALSE(p.Tick(in, t += 1000));
+    CHECK_FALSE(p.Tick(f, t += 100));       // (the host's game went away: a try is planned)
+    CHECK(p.Tick(f, t += kFirstRetryMs));   // (try 1: the relay has no host with that code now)
+    Facts gone = f;
+    gone.relay_no_game = true;
+    CHECK_FALSE(p.Tick(gone, t += 2000));
+    CHECK_FALSE(p.Retrying());
+    int asks = 0;
+    for (std::uint64_t end = t + 600000; t < end; t += 500) asks += p.Tick(f, t) ? 1 : 0;
+    CHECK(asks == 0);                       // (one ask in all, not five: the relay's limit is not used up)
+    Facts acted = f;
+    acted.player_acted = true;              // (the player's own Join with a fresh code)
+    CHECK_FALSE(p.Tick(acted, t += 100));
+    CHECK_FALSE(p.Tick(in, t += 1000));     // (in)
+    CHECK_FALSE(p.Tick(f, t += 100));       // (a later drop is tried again)
+    CHECK(p.Retrying());
+}
+
+TEST_CASE("auto-rejoin: the start's join with a dead code asks the relay once") {
+    Planner p;
+    Facts f = IdleOn();
+    std::uint64_t t = 1000;
+    CHECK_FALSE(p.Tick(f, t));
+    CHECK(p.Tick(f, t += kStartDelayMs));
+    Facts gone = f;
+    gone.relay_no_game = true;
+    CHECK_FALSE(p.Tick(gone, t += 3000));
+    for (std::uint64_t end = t + 600000; t < end; t += 500) CHECK_FALSE(p.Tick(f, t));
+}
+
+TEST_CASE("auto-rejoin: the restart's one join (row 281) is not kept when the relay has no game with the code") {
+    RestartMark m;
+    Facts in = IdleOn();
+    in.idle = false, in.guest_in = true;
+    CHECK(m.Tick(true, in) == std::optional<bool>(true));
+    Facts gone = IdleOn();
+    gone.relay_no_game = true;
+    CHECK(m.Tick(true, gone) == std::optional<bool>(false));
+}
+
 TEST_CASE("auto-rejoin: only the host's choice and hopeless refusals stop it, a full server or a name taken retries") {
     using R = coop::protocol::RefuseReason;
     for (const R r : {R::kicked, R::banned, R::not_let_in, R::bad_password, R::wrong_protocol_version,

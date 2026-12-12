@@ -800,6 +800,16 @@ void Follow(const HosCoopStatus& st) {
         const auto seen = Lobby();
         f.turned_away = seen.refusals != refusals_seen;
         refusals_seen = seen.refusals;
+        // (the relay's "no host has it" or "slow down": the same count kept by the join's thread; the page shows that
+        // answer once, as the status' message, and no try by itself asks the relay again with that code)
+        static std::uint32_t relay_no_game_seen = 0;
+        const std::uint32_t relay_no_game = CoopHookshot::HostMenu().RelayNoGame();
+        f.relay_no_game = relay_no_game != relay_no_game_seen;
+        relay_no_game_seen = relay_no_game;
+        if (f.relay_no_game && g_join_planned) {
+            LOG_INFO(Core, "coop: multiplayer tab: auto-rejoin: the relay has no game with that code (or this address "
+                           "asked for too many): no more tries by itself until the player's own Host or Join");
+        }
         const bool name_taken = seen.names_taken != names_taken_seen;
         names_taken_seen = seen.names_taken;
         // A join the host turned away (a wrong join password, a full game, a ban): co-op stops by itself and the Join

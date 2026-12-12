@@ -34,6 +34,10 @@ struct Facts {
     bool player_acted = false;  // the player hosted or joined since the last update
     bool turned_away = false;   // the session turned this game away since the last update (the host's Kick or ban,
                                 // a full server, a wrong password): the host's choice, not a drop to undo
+    bool relay_no_game = false; // the relay said no host has the code or room joined (the host stopped: its code never
+                                // works again), or that this address asked for too many such, since the last update:
+                                // no try by itself, until the player's own Host or Join (each ask counts toward the
+                                // relay's limit, and over it Join is shut for 10 minutes: v0.14.0 rows 783, 799)
     bool once = false;          // this start follows a restart the randomizer asked for to play the host's seed (row
                                 // 281, coop.ini rejoin_once): the start's join is made even with the setting off
 };

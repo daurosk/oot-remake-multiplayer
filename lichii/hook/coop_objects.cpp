@@ -49,6 +49,7 @@
 // dropped, and an actor counts as gone only when two walks in a row miss it.
 
 #include "coop_objects.h"
+#include "coop_child_probe.h"
 #include "coop_magic_record.h"
 #include "coop_dungeon.h"
 #include "coop_life_gauge.h"
@@ -2826,6 +2827,10 @@ public:
         if (debug_) {
             Reader r(system.ApplicationMemory());
             Walk(r);
+        }
+        if (child_probe_) {  // design-child-ids-0142 phase 0: read only, off unless LICHII_COOP_CHILD_PROBE=1
+            Reader r(system.ApplicationMemory());
+            ChildProbe(r, now_us);
         }
         Pivot(system);
     }
@@ -8465,6 +8470,72 @@ private:
                             CoopMemProbe::TableBytes(actors_) + CoopMemProbe::TableBytes(anim_logged_)});
     }
 
+    // design-child-ids-0142 phase 0 (coop_child_probe.h): each holder maker (coop_holders.inc) is noted when first
+    // seen; each made child of a holder kind (no placement hash) first seen gets one line naming the maker whose
+    // memory holds it and where (the item), the path back, its state and how long after its maker it came; a child's
+    // later state change gets one line (N3: a sleeping slot actor woken). Reads only; nothing is sent or written.
+    void ChildProbe(Reader& r, u64 now_us) {
+        std::vector<u64> list;
+        if (!List(r, list)) {
+            return;  // the list changed under us; try the next scan
+        }
+        const std::unordered_set<u64> seen(list.begin(), list.end());
+        std::vector<std::pair<u64, const ProbeActor*>> fresh;
+        for (const u64 a : seen) {
+            auto [it, added] = probe_actors_.try_emplace(a);
+            ProbeActor& p = it->second;
+            p.missed = 0;
+            const u32 state = r.Get<u32>(a + kActorState).value_or(0);
+            if (added) {
+                p.name = r.Name(a);
+                const auto placement = r.Ptr(a + kActorPlacement);
+                p.hash = placement ? r.Get<u64>(*placement + kPlacementHash).value_or(0) : 0;
+                p.first_us = now_us;
+                p.state = state;
+                p.maker = CoopChildProbe::IsMaker(p.name);
+                p.child = (p.hash == 0 || p.hash == ~u64{0}) && !CoopChildProbe::MakersOf(p.name).empty();
+                if (p.maker) {
+                    LOG_INFO(Core, "coop: child-probe: maker {} {:#x} hash {:#x} state {}", p.name, a, p.hash, state);
+                }
+                if (p.child) fresh.emplace_back(a, &p);
+                continue;
+            }
+            if (p.child && state != p.state) {
+                LOG_INFO(Core, "coop: child-probe: child {} {:#x} state {} -> {}", p.name, a, p.state, state);
+            }
+            p.state = state;
+        }
+        const auto read = [&r](u64 at, void* out, std::size_t size) { return r.Read(at, out, size); };
+        for (const auto& [a, p] : fresh) {
+            bool any = false;
+            for (const CoopChildProbe::Holder* h : CoopChildProbe::MakersOf(p->name)) {
+                for (const u64 m : seen) {
+                    const auto mk = probe_actors_.find(m);
+                    if (mk == probe_actors_.end() || mk->second.name != h->maker) continue;
+                    const auto slot = CoopChildProbe::FindPaths(read, m, a);
+                    if (slot.paths.empty() && !slot.budget) continue;  // another maker of the kind: not its child
+                    const auto back = CoopChildProbe::FindPaths(read, a, m);
+                    const long long after = static_cast<long long>((now_us - mk->second.first_us) / 1000);
+                    LOG_INFO(Core, "coop: child-probe: {}",
+                             CoopChildProbe::Line(p->name, a, h->maker, mk->second.hash, m, *h, slot, back, p->state,
+                                                  after));
+                    any = true;
+                }
+            }
+            if (!any) {
+                LOG_INFO(Core, "coop: child-probe: child {} {:#x} state {}: in no live maker's memory (searched "
+                               "every live maker of its kind)", p->name, a, p->state);
+            }
+        }
+        for (auto it = probe_actors_.begin(); it != probe_actors_.end();) {
+            if (seen.contains(it->first) || ++it->second.missed < 2) {
+                ++it;
+                continue;
+            }
+            it = probe_actors_.erase(it);  // gone (an address reused later is a new actor)
+        }
+    }
+
     // The Forest Temple basement's turning floor (Obj_ForestTemple_PivotedFloor_A_01, docs/dungeon.md "The
     // turning floor"): its yaw from its 3x3 (+0x328), said when it has turned 5 degrees or more since the last
     // line, with the time, so a push's turn (its steps and how long one takes) can be read from the log. Read only.
@@ -8756,12 +8827,24 @@ private:
     bool first_ = true;  // Walk()'s first pass (debug only): no "+" lines for what was there already
     bool list_said_ = false;  // row 267: the list head line said for this game process
     std::unordered_map<u64, Actor> actors_;
+    struct ProbeActor {  // design-child-ids-0142 phase 0 (ChildProbe)
+        std::string name;
+        u64 hash = 0;
+        u64 first_us = 0;
+        u32 state = 0;
+        unsigned missed = 0;
+        bool maker = false;
+        bool child = false;
+    };
+    bool child_probe_ = false;  // LICHII_COOP_CHILD_PROBE (opt-in, read only)
+    std::unordered_map<u64, ProbeActor> probe_actors_;
 };
 
 Objects& Instance() {
     static Objects objects;  // first called on the present thread
     static const bool once = [] {
         objects.debug_ = EnvFlag("LICHII_COOP_DEBUG_OBJECTS");
+        objects.child_probe_ = EnvFlag("LICHII_COOP_CHILD_PROBE");  // design-child-ids-0142 phase 0: log only
         objects.aggro_ = EnvFlag("LICHII_COOP_DEBUG_AGGRO");
         objects.cheat_ = EnvFlag("LICHII_COOP_OBJECTS_CHEAT");
         objects.share_ = CoopCoreSwitches::Objects();  // on unless =0 (coop_core_switches.h)

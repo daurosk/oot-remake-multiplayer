@@ -6562,6 +6562,30 @@ TEST_CASE("a gimmick event start goes to the others in the sender's scene only, 
   CHECK(messages_to<DungeonEvent>(h, 3).empty());
 }
 
+TEST_CASE("a door play goes to the others in the sender's scene only, never kept (design-door-open-seen-0142)") {
+  ObjectHarness h;
+  h.receive(1, sample_in("KokiriForest"), kChannelPlayerSamples);
+  h.receive(2, sample_in("KokiriForest"), kChannelPlayerSamples);
+  h.receive(3, sample_in("InsideTheDekuTree"), kChannelPlayerSamples);
+  h.clear();
+  DoorPlay d;
+  d.player_number = 0;  // ours: the server writes the sender
+  d.placement = 0x508e2bd85d7a21eaull;
+  d.command = 0x9c2d1f00u;
+  h.receive(1, d, kChannelSession);
+  const auto got = messages_to<DoorPlay>(h, 2);
+  REQUIRE(got.size() == 1);
+  CHECK(got.front().player_number == 1);
+  CHECK(got.front().placement == d.placement);
+  CHECK(got.front().command == d.command);
+  CHECK(messages_to<DoorPlay>(h, 1).empty());
+  CHECK(messages_to<DoorPlay>(h, 3).empty());
+  // Not kept: a player entering later gets nothing.
+  h.clear();
+  h.receive(3, sample_in("KokiriForest"), kChannelPlayerSamples);
+  CHECK(messages_to<DoorPlay>(h, 3).empty());
+}
+
 TEST_CASE("a switch state goes to the others in the sender's scene only, never kept (room-objects)") {
   ObjectHarness h;
   h.receive(1, sample_in("DodongoCavern"), kChannelPlayerSamples);

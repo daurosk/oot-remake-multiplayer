@@ -3031,6 +3031,24 @@ TEST_CASE("dungeon event has its number, the session channel and checked strings
         Error::none);
 }
 
+TEST_CASE("door play: type 590, the session channel, both ways, checked fields (design-door-open-seen-0142)") {
+  CHECK(static_cast<int>(MessageType::door_play) == 590);
+  CHECK(channel_of(MessageType::door_play) == kChannelSession);
+  CHECK(allowed_on_channel(MessageType::door_play, kChannelSession));
+  CHECK(may_send(Sender::client, MessageType::door_play));
+  CHECK(may_send(Sender::server, MessageType::door_play));
+  Bytes out;
+  CHECK(encode(DoorPlay{0, 0, 1}, out) == Error::bad_value);                      // no placement
+  CHECK(encode(DoorPlay{0, ~std::uint64_t{0}, 1}, out) == Error::bad_value);      // a made actor's
+  CHECK(encode(DoorPlay{0, 0x508e2bd85d7a21eaull, 0}, out) == Error::bad_value);  // no command
+  const DoorPlay m{2, 0x508e2bd85d7a21eaull, 0x9c2d1f00u};
+  REQUIRE(encode(m, out) == Error::none);
+  Message back;
+  REQUIRE(decode(out, back) == Error::none);
+  REQUIRE(std::holds_alternative<DoorPlay>(back));
+  CHECK(std::get<DoorPlay>(back) == m);
+}
+
 TEST_CASE("switch state: type 356, the session channel, a round trip and checked fields (room-objects)") {
   CHECK(static_cast<int>(MessageType::switch_state) == 356);
   CHECK(channel_of(MessageType::switch_state) == kChannelSession);

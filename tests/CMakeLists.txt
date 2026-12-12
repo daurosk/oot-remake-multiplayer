@@ -109,6 +109,7 @@ add_executable(coop_tests
   lichii/dungeon_test.cpp
   lichii/platforms_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_platforms.cpp
   lichii/counters_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_counters.cpp
+  lichii/door_seen_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_door_seen.cpp
   lichii/actor_events_test.cpp
   lichii/mem_probe_test.cpp
   lichii/quest_test.cpp

@@ -171,6 +171,7 @@
 #include "coop_sensor_claim.h"
 #include "coop_platforms.h"
 #include "coop_counters.h"
+#include "coop_door_seen.h"
 #include "coop_scrub_talk.h"
 #include "coop_scrub_sale.h"
 #include "coop_scrubs.h"
@@ -4147,6 +4148,9 @@ public:
             });
             Platforms(r, *scene, self, server_now_us, send);
         }
+        if (door_seen_on_) {
+            DoorsSeen(r, *scene, server_now_us, send);
+        }
         if (send.empty()) {
             return;
         }
@@ -4277,6 +4281,14 @@ public:
                 counters_in_.push_back(*pk);
             }
             return;
+        } else if (const auto* dp = std::get_if<coop::protocol::DoorPlay>(&m)) {
+            if (door_seen_on_) {  // design-door-open-seen-0142: taken on the share step (DoorsSeen)
+                std::lock_guard lock(doors_mutex_);
+                if (doors_in_.size() < 64) {
+                    doors_in_.push_back(*dp);
+                }
+            }
+            return;
         }        sync_.Receive(m);
     }
 
@@ -4317,6 +4329,14 @@ public:
     std::mutex platforms_mutex_;
     std::vector<coop::protocol::PlatformClock> platforms_in_;  // under platforms_mutex_
     std::vector<coop::protocol::PlatformCounter> counters_in_;  // under platforms_mutex_
+    // design-door-open-seen-0142 (LICHII_COOP_DOOR_SEEN, off unless 1 until the owner's hand check): another
+    // player's door seen opening here (coop_door_seen.h).
+    bool door_seen_on_ = false;
+    std::mutex doors_mutex_;
+    std::vector<coop::protocol::DoorPlay> doors_in_;  // under doors_mutex_
+    CoopDoorSeen::DoorSeen doors_;
+    std::string doors_scene_;
+    std::size_t doors_here_said_ = ~std::size_t{0};
     CoopCounters::CounterSync counters_;
     // Row 164: PLAYER_STATUS bits of a game whose world stands still (a pause or quick-switch menu, a load, a
     // cutscene), and the players with one of them now (filled each share, before Platforms). pause-run-v2 phase 3:
@@ -5590,6 +5610,60 @@ private:
         for (const auto& line : out.notes) {
             LOG_INFO(Core, "coop: platforms: {}", line);
         }
+    }
+
+    // design-door-open-seen-0142: the table's doors loaded now (from the walk's names), our Link and the others in
+    // our scene, to CoopDoorSeen; its messages go out with this share, its plays go to the Mover in Place.
+    void DoorsSeen(Reader& r, const std::string& scene, u64 server_now_us, std::vector<coop::protocol::Message>& send) {
+        if (scene != doors_scene_) {
+            doors_scene_ = scene;
+            doors_.Reset();
+            doors_here_said_ = ~std::size_t{0};
+        }
+        std::vector<coop::protocol::DoorPlay> in;
+        {
+            std::lock_guard lock(doors_mutex_);
+            in.swap(doors_in_);
+        }
+        for (const auto& m : in) {
+            doors_.Receive(m, server_now_us);
+        }
+        std::vector<CoopDoorSeen::Door> doors;
+        for (const auto& [actor, known] : names_) {
+            if (CoopDoorSeen::AsOf(known.first).empty()) continue;
+            CoopDoorSeen::Door d;
+            d.address = actor;
+            d.placement = known.second;
+            d.name = known.first;
+            d.command = SlotZeroName(r, actor);
+            for (std::size_t i = 0; i < 3; ++i) {
+                d.at[i] = r.Get<float>(actor + kActorPosition + 4 * i).value_or(0.0f);
+            }
+            doors.push_back(std::move(d));
+        }
+        if (doors.size() != doors_here_said_) {
+            doors_here_said_ = doors.size();
+            LOG_INFO(Core, "coop: doors: {} doors of the table loaded in {}", doors.size(), scene);
+        }
+        const std::string link_command = our_link_ != 0 ? SlotZeroName(r, our_link_) : std::string();
+        CoopDoorSeen::DoorSeen::Out out;
+        doors_.Tick(server_now_us, doors, player_, sync_.OthersHere(server_now_us), link_command, out);
+        for (auto& m : out.send) {
+            send.emplace_back(std::move(m));
+        }
+        for (const auto& line : out.notes) {
+            LOG_INFO(Core, "coop: doors: {}", line);
+        }
+    }
+
+    // The command name AS slot 0 plays now, or "" (design-door-open-seen-0142).
+    static std::string SlotZeroName(Reader& r, u64 actor) {
+        const u64 slot = AsSlot0(r, actor);
+        const auto text = slot ? r.Ptr(slot + kAsSlotName) : std::nullopt;
+        if (!text || *text == 0) return {};
+        std::array<char, 64> buf{};
+        if (!r.Read(*text, buf.data(), buf.size() - 1)) return {};
+        return std::string(buf.data(), strnlen(buf.data(), buf.size()));
     }
 
     // The actor's AS slot 0, or 0 (the chain Animation reads).
@@ -8168,6 +8242,20 @@ private:
         }
         std::vector<PlayWish> plays;
         sync_.Plays(now_us, plays);
+        if (door_seen_on_) {
+            // design-door-open-seen-0142: another player's door command, once from its start (one sample: never
+            // framed again), only over the door's rest or the opening we played (only_over).
+            for (const CoopDoorSeen::Play& d : doors_.Plays()) {
+                PlayWish w;
+                w.address = d.address;
+                w.name = d.command;
+                w.rate = 1.0f;
+                w.frame = 0.0f;
+                w.sample = d.since_us;
+                w.only_over = d.only_over;
+                plays.push_back(std::move(w));
+            }
+        }
         if (ai_hold_ != 0) {
             TheMover().Hold(sync_.Holds(now_us), CoopHold::MasksFor(ai_hold_));
         }
@@ -8780,6 +8868,7 @@ Objects& Instance() {
             objects.switch_share_mode_ = share == "0" ? 0 : share == "probe" ? 2 : 1;
         }
         objects.scrubs_on_ = EnvOnUnlessZero("LICHII_COOP_SCRUBS");  // issue 149, on unless =0
+        objects.door_seen_on_ = EnvText("LICHII_COOP_DOOR_SEEN") == "1";  // design-door-open-seen-0142: off unless 1
         objects.ocarina_probe_on_ = EnvFlag("LICHII_COOP_OCARINA_PROBE");  // issue 152, reads only
         // On by default (=0 turns it off): a life an enemy must lose is given
         // to the game as a whole hit, so it flinches, is knocked back and a

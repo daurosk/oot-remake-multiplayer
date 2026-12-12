@@ -270,13 +270,14 @@ fetch() {
 
 sha256_of() { sha256sum "$1" | cut -d' ' -f1; }
 
-# Randomizer seeds and the size tables they are built beside (build.sh's seed step, start.sh's merge).
+# Randomizer seeds and the size tables they are built beside (build.sh's seed step, start.sh's merge; KIT_SEED_MODS:
+# another mods folder than data/game/mods, Longshot 4's profile, kit_rebuild_stale_seeds).
 rando_tables() {   # the size tables of the mods the game loads besides the seeds
-    local t rel
+    local t rel m=${KIT_SEED_MODS:-$GAME/mods}
     while IFS= read -r t; do
-        rel=${t#"$GAME/mods/"}
+        rel=${t#"$m/"}
         [[ $rel =~ ^(randomizer-[^/]*|oot-remake-randomizer)/ || /$rel =~ /[-_] ]] || printf '%s\n' "$t"
-    done < <(find "$GAME/mods" -mindepth 4 -maxdepth 7 -path '*/romfs/System/Resource/*.rsizetable.zs' -type f 2>/dev/null)
+    done < <(find "$m" -mindepth 4 -maxdepth 7 -path '*/romfs/System/Resource/*.rsizetable.zs' -type f 2>/dev/null)
 }
 # What a seed is built beside, by content (data/game/mods/randomizer-*/coop-seed-tables.txt, written by build.sh; the
 # Windows kit's Get-KitSeedTablesText): a seed with it is built again only when one of those tables changed (player
@@ -286,12 +287,12 @@ rando_tables() {   # the size tables of the mods the game loads besides the seed
 # merge_tables.py raised entries in it, row 506): hashing the raised file built the seeds again at every start, without
 # end (kit-paths.ps1 Get-KitSeedTableHashFile).
 seed_tables_text() {
-    local t m h
+    local t m h top=${KIT_SEED_MODS:-$GAME/mods}
     while IFS= read -r t; do
         [[ -n $t ]] || continue
         m=${t%/romfs/System/Resource/*}; h=$t
         [[ -f $m/_coop-size-table/${t##*/} && -f $m/_coop-size-table/merged.txt ]] && h=$m/_coop-size-table/${t##*/}
-        printf '%s %s\n' "${t#"$GAME/mods/"}" "$(sha256_of "$h")"
+        printf '%s %s\n' "${t#"$top/"}" "$(sha256_of "$h")"
     done < <(rando_tables) | LC_ALL=C sort
 }
 # Row 474: coop-seed-kept.txt in a seed folder build.sh KEPT as it is (it could not build it again here, e.g. a host's
@@ -361,6 +362,192 @@ kit_offline() {
     [[ -n ${https_proxy-}${HTTPS_PROXY-}${all_proxy-}${ALL_PROXY-} ]] && return 1
     command -v timeout >/dev/null 2>&1 || return 1
     timeout 4 bash -c '</dev/tcp/github.com/443' 2>/dev/null && return 1
+    return 0
+}
+
+# kit_rebuild_stale_seeds MODS OOTRR SRC NEWEST: randomizer seeds built before the newest other size table (NEWEST: the
+# puppet pack's on 0.13, the newest of rando_tables on Longshot 4): the game uses one size table, the seed's, and without
+# the pack's entries it aborts while it loads. Built again with every other mod's table beside it (as the module does,
+# coop_rando StageSizeTables), from the seed file the game kept (kit-paths.ps1 Update-KitRandoSeeds on Windows).
+# MODS: the mods folder (data/game/mods on 0.13, the profile's on Longshot 4); OOTRR: the program; SRC: the game's files
+# OOTRR's build reads (data/game/romfs on 0.13, the profile's .nup on Longshot 4: OOTRR 0.9.0+ reads it itself).
+# Row 474: coop-rando.txt alone does not mean this PC can build it again (a host's tab seed copied by hand has no
+# seed file here). Without it the seed file is made from the seed's settings.txt OOTRR1- string + word into the stage
+# and used only when proven the same world (its "settings" == settings.txt's line AND its spoiler log byte-identical
+# to spoiler.txt). A seed that cannot be built again is KEPT untouched (coop-seed-kept.txt, fill_kept_seed_notes;
+# merge_tables.py merges it so it cannot abort the game), never removed.
+kit_rebuild_stale_seeds() {
+    local mods=$1 ootrr=$2 src=$3 pack_table=$4 KIT_SEED_MODS=$1
+    local seed_tables_now seed_dir seed_name seed_table control stage old ootrr_bin ok why had_file seed_word seed_settings n t keep
+    seed_tables_now=''
+    for seed_dir in "$mods"/randomizer-*/; do
+        # (only seeds the game built, coop-rando.txt: one put in by hand gets the pack's entries from merge_tables.py)
+        [[ -n $pack_table && -f ${seed_dir}coop-seed.txt && -f ${seed_dir}coop-rando.txt ]] || continue
+        seed_name=$(basename "$seed_dir")
+        seed_table=$(ls "${seed_dir}"romfs/System/Resource/*.rsizetable.zs 2>/dev/null | head -n 1 || true)
+        if [[ -f ${seed_dir}coop-seed-kept.txt ]]; then
+            # (kept: an empty note, kept this start, is not stale until start.sh's merge fills it; a filled one only when
+            # a table changed. It wins over a coop-seed-tables.txt a copy may carry from another PC.)
+            [[ -s ${seed_dir}coop-seed-kept.txt ]] || continue
+            [[ -n $seed_tables_now ]] || seed_tables_now=$(seed_tables_text)
+            [[ $(cat "${seed_dir}coop-seed-kept.txt") == "$seed_tables_now" ]] && continue
+        elif [[ -f ${seed_dir}coop-seed-tables.txt ]]; then
+            [[ -n $seed_tables_now ]] || seed_tables_now=$(seed_tables_text)
+            [[ $(cat "${seed_dir}coop-seed-tables.txt") == "$seed_tables_now" ]] && continue
+        elif [[ -n $seed_table && ! $pack_table -nt $seed_table ]]; then
+            continue
+        fi
+        control=$mods/oot-remake-randomizer stage=$mods/oot-remake-randomizer/_seed-build
+        old=$mods/oot-remake-randomizer/_seed-old
+        seed_dir=${seed_dir%/}
+        ootrr_bin=$ootrr
+        rm -rf "$stage"
+        ok='' why='' had_file='' seed_word=$(head -n 1 "$seed_dir/coop-seed.txt" | tr -d '\r')
+        [[ -n $seed_word ]] || seed_word=$seed_name
+        [[ -f $control/$seed_name.ootrr ]] && had_file=1
+        if [[ ! -x $ootrr_bin ]]; then why='no OOTRR here'
+        elif [[ ! -d $src/System && ! -f $src ]]; then why='no game files here'
+        else
+            mkdir -p "$stage"
+            if [[ -z $had_file ]]; then
+                # (the same world first: generated into the stage, never into the control folder; only from an OOTRR1-
+                # string, never by a preset name, coop_rando IsSettingsString)
+                seed_settings=$(head -n 1 "$seed_dir/settings.txt" 2>/dev/null | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' || true)
+                if ! [[ $seed_settings =~ ^OOTRR[A-Za-z0-9_-]+$ && ${#seed_settings} -gt 5 && ${#seed_settings} -le 30000 ]]; then
+                    why='no settings string in it'
+                elif [[ ! -f $seed_dir/spoiler.txt ]]; then why='no spoiler log in it'
+                elif ! "$ootrr_bin" generate "$seed_settings" "$seed_word" "$stage/$seed_name.ootrr" --spoiler "$stage/$seed_name.spoiler.txt" \
+                        >"$control/last-build.txt" 2>&1 || [[ ! -f $stage/$seed_name.ootrr || ! -f $stage/$seed_name.spoiler.txt ]]; then
+                    why='OOTRR could not make it'
+                elif [[ $(grep -o '"settings"[[:space:]]*:[[:space:]]*"[^"]*"' "$stage/$seed_name.ootrr" | head -n 1 | sed 's/.*"\([^"]*\)"$/\1/') != "$seed_settings" ]] ||
+                        ! cmp -s "$stage/$seed_name.spoiler.txt" "$seed_dir/spoiler.txt"; then
+                    why='not the same seed here'
+                elif ! { mv -f "$stage/$seed_name.ootrr" "$control/$seed_name.ootrr" && mv -f "$stage/$seed_name.spoiler.txt" "$control/$seed_name.spoiler.txt"; }; then
+                    why='it could not be put in place'
+                fi
+            fi
+            if [[ -z $why ]]; then
+                n=0
+                while IFS= read -r t; do
+                    [[ -n $t ]] || continue
+                    mkdir -p "$stage/$n/romfs/System/Resource" && cp "$t" "$stage/$n/romfs/System/Resource/" && n=$((n + 1))
+                done < <(rando_tables)
+                if "$ootrr_bin" build "$control/$seed_name.ootrr" "$src" "$stage" "$seed_name" --host hookshot \
+                    >"$control/last-build.txt" 2>&1 && [[ -f $stage/$seed_name/coop-seed.txt ]]; then
+                    # the game's own files OOTRR's build does not write: the preset, and the spoiler log and settings
+                    # string the players share. A seed made here just now takes them from that generate (proven the same
+                    # as the folder's); one whose seed file was here keeps its own.
+                    if [[ -n $had_file ]]; then
+                        for keep in coop-rando.txt spoiler.txt settings.txt; do
+                            [[ -f $seed_dir/$keep ]] && cp "$seed_dir/$keep" "$stage/$seed_name/"
+                        done
+                    else
+                        cp "$seed_dir/coop-rando.txt" "$stage/$seed_name/"
+                        cp "$control/$seed_name.spoiler.txt" "$stage/$seed_name/spoiler.txt"
+                        printf '%s\n' "$seed_settings" >"$stage/$seed_name/settings.txt"
+                    fi
+                    [[ -n $seed_tables_now ]] || seed_tables_now=$(seed_tables_text)
+                    printf '%s\n' "$seed_tables_now" >"$stage/$seed_name/coop-seed-tables.txt"
+                    # Swapped safely (row 474 case C: the old folder was removed before the move, a failed move lost
+                    # both): the old one aside, the new one in, the old one gone; a failure puts the old one back.
+                    rm -rf "$old"
+                    if mv "$seed_dir" "$old"; then
+                        if mv "$stage/$seed_name" "$seed_dir"; then rm -rf "$old"; ok=1
+                        else rm -rf "$seed_dir"; mv "$old" "$seed_dir" || true; why='it could not be put in place'
+                        fi
+                    else why='it could not be put in place'
+                    fi
+                else why='OOTRR could not build it'
+                fi
+            fi
+        fi
+        rm -rf "$stage"
+        if [[ -n $ok ]]; then say "  randomizer: seed $seed_name built again for the new puppet pack"
+        else
+            [[ -d $seed_dir ]] && { : >"$seed_dir/coop-seed-kept.txt" || true; }
+            say "  randomizer: seed $seed_name kept as it is (it could not be built again here for the new puppet pack: ${why:-it could not be built}). To play it alone: Mods > Randomizer on, type its seed $seed_word with the same Settings. With others: the host turns Mods > Randomizer on with this seed and everyone joins."
+        fi
+    done
+}
+
+# kit_ootrr_install PIN HOME DOWNLOADS [OFFLINE] [FETCH_LOCAL]: the randomizer the kit pins (PIN, data/longshot/OOTRR.txt:
+# its release and SHA-256) into HOME/tools/ootrr, where the co-op module finds it with no setting (coop_rando.cpp
+# FindOotrr): HOME is the game folder on 0.13 (build.sh), the Squadala home on Longshot 4 (longshot-install.sh
+# squadala_rando_step; the Windows twin is kit-paths.ps1 Install-KitOotrr). The tarball is downloaded into DOWNLOADS (or
+# taken from there when its SHA-256 is the pinned one). All or nothing: unpacked beside the old one, tried, then swapped,
+# so a failure keeps the OOTRR that was there (the old way deleted it first, player report 2026-11-19). How it went goes
+# into HOME/tools/ootrr-setup.txt (the game's chat and collect-logs read it). A failed download only warns: co-op plays
+# without it, and the next start tries again. OFFLINE: OOT_COOP_OFFLINE as kit_offline reads it; FETCH_LOCAL: tests.
+# Leaves KIT_OOTRR_REL (the pinned release), KIT_OOTRR_HAD (the stamp there before, "<release> <sha>", '' for none) and
+# KIT_OOTRR_WHY ('' when the pinned OOTRR is in place, 'offline', else why not). 0 when it is in place (or no PIN).
+kit_ootrr_install() {
+    local pin=$1 home=$2 dl=$3 offline=${4-} fetch_local=${5-} url file sha dir want tgz get=0 new old why=''
+    KIT_OOTRR_REL='' KIT_OOTRR_HAD='' KIT_OOTRR_WHY=''
+    [[ -f $pin ]] || return 0
+    KIT_OOTRR_REL=$(pin_get "$pin" release || true) url=$(pin_get "$pin" url || true)
+    file=$(pin_get "$pin" linux || true) sha=$(pin_get "$pin" linux_sha256 || true)
+    dir=$home/tools/ootrr want="$KIT_OOTRR_REL $sha"
+    if [[ ! $file =~ ^[A-Za-z0-9._-]+$ || ! $sha =~ ^[0-9a-f]{64}$ || -z $url || -z $KIT_OOTRR_REL ]]; then
+        KIT_OOTRR_WHY='its pin file is incomplete'
+        warn 'data/longshot/OOTRR.txt is incomplete: the randomizer is left out.'
+        return 1
+    fi
+    new=$home/tools/ootrr.new old=$home/tools/ootrr.old
+    # (a swap stopped between its two moves: the old folder goes back first)
+    [[ ! -d $dir && -f $old/ootrr ]] && mv "$old" "$dir"
+    KIT_OOTRR_HAD=$(cat "$dir/coop-ootrr.txt" 2>/dev/null || true)
+    mkdir -p "$home/tools"
+    if [[ -x $dir/ootrr && $KIT_OOTRR_HAD == "$want" ]]; then
+        printf 'ok %s\n' "$KIT_OOTRR_REL" >"$home/tools/ootrr-setup.txt"
+        say "  randomizer: OOTRR $KIT_OOTRR_REL -> $dir (there already)"
+        return 0
+    fi
+    mkdir -p "$dl"
+    tgz=$dl/$file
+    [[ ! -f $tgz || $(sha256_of "$tgz") != "$sha" ]] && get=1
+    if ((get)) && { [[ $offline == 1 || $url =~ ^https?:// ]] && kit_offline "$offline"; }; then
+        # (no internet: no download try, which would only wait for its timeout, on every start)
+        why=offline
+    elif ((get)); then
+        say "  downloading $file ..."
+        # (kit-mirror: with retries; a file with another SHA-256 is deleted)
+        OOT_COOP_FETCH_LOCAL=$fetch_local fetch_verified "$tgz" "$sha" "$url/$file" || why="the download failed ($KIT_FETCH_WHY)"
+    fi
+    if [[ -z $why ]]; then
+        rm -rf "$new" && mkdir -p "$new"
+        # (one folder, ootrr-<version>-linux-x86_64/: ootrr, LICENSE, NOTICE, README.md, install.sh, ootrr.desktop)
+        if ! tar -xzf "$tgz" -C "$new" --strip-components=1 || [[ ! -f $new/ootrr ]]; then
+            why="unpacking $file failed"
+        else
+            chmod +x "$new/ootrr"
+            # ('shuffle 1 1' prints one number at once and touches no file: the program runs on this system)
+            if ! timeout 30 "$new/ootrr" shuffle 1 1 >/dev/null 2>&1; then
+                why="ootrr did not run here (a 1-second test failed)"
+            else
+                printf '%s\n' "$want" >"$new/coop-ootrr.txt"
+                rm -rf "$old"
+                if { [[ ! -e $dir ]] || mv "$dir" "$old"; } && mv "$new" "$dir"; then
+                    rm -rf "$old"
+                else
+                    [[ ! -e $dir && -d $old ]] && mv "$old" "$dir"
+                    why="it could not be put in place: close the game and start again"
+                fi
+            fi
+        fi
+        rm -rf "$new"
+    fi
+    KIT_OOTRR_WHY=$why
+    if [[ $why == offline ]]; then
+        printf 'failed %s: this PC had no internet at the last start\n' "$KIT_OOTRR_REL" >"$home/tools/ootrr-setup.txt"
+        say "  offline: using the tools already here (the randomizer, OOTRR $KIT_OOTRR_REL, is set up at the next start with internet)"
+        return 1
+    elif [[ -n $why ]]; then
+        printf 'failed %s: %s\n' "$KIT_OOTRR_REL" "$why" >"$home/tools/ootrr-setup.txt"
+        warn "the randomizer (OOTRR $KIT_OOTRR_REL) was not set up: $why. Co-op works without it; start again to retry."
+        return 1
+    fi
+    printf 'ok %s\n' "$KIT_OOTRR_REL" >"$home/tools/ootrr-setup.txt"
+    say "  randomizer: OOTRR $KIT_OOTRR_REL -> $dir"
     return 0
 }
 

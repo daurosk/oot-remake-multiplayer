@@ -80,6 +80,13 @@ pick "$DATA/coop-options.ini" coop-options.ini
 pick "$GAME/mods/contents/0400486024DEC000/coop-puppet/coop_puppet.json" game/coop_puppet.json
 # OOTRR's output when a randomizer seed failed (masked below like every file)
 [[ -f $GAME/mods/oot-remake-randomizer/last-build.txt ]] && pick "$GAME/mods/oot-remake-randomizer/last-build.txt" game/last-build.txt
+[[ -f $GAME/tools/ootrr-setup.txt ]] && pick "$GAME/tools/ootrr-setup.txt" game/ootrr-setup.txt
+# (Longshot 4: OOTRR in Squadala's home, the seeds in its profile; longshot-install.sh squadala_rando_step)
+if [[ -f $KIT/scripts/squadala-builders.json ]]; then
+    sq_top=$(squadala_home)
+    [[ -f $sq_top/tools/ootrr-setup.txt ]] && pick "$sq_top/tools/ootrr-setup.txt" squadala/ootrr-setup.txt
+    [[ -f $sq_top/profile/mods/oot-remake-randomizer/last-build.txt ]] && pick "$sq_top/profile/mods/oot-remake-randomizer/last-build.txt" squadala/last-build.txt
+fi
 {
     echo "pc: $host"
     echo "collected: $(date '+%Y-%m-%d %H:%M:%S %z')"

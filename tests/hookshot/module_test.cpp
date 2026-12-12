@@ -3127,8 +3127,9 @@ TEST_CASE("hookshot: patch 0089 (copy context): the header is the module's, the 
         REQUIRE(at != std::string::npos);
         const std::size_t end = patch.find("diff --git", at + 1);
         const std::string hunk = patch.substr(at, end == std::string::npos ? std::string::npos : end - at);
-        CHECK(hunk.find("+            \"{ extern unsigned hos_coop_other_site(") != std::string::npos ||
-              hunk.find("+    return (\"extern unsigned hos_coop_other_site(") != std::string::npos);
+        const bool calls_site = hunk.find("+            \"{ extern unsigned hos_coop_other_site(") != std::string::npos ||
+                                hunk.find("+    return (\"extern unsigned hos_coop_other_site(") != std::string::npos;
+        CHECK(calls_site);
         CHECK(hunk.find("\n-") != std::string::npos);
         CHECK(hunk.find("\n+") != std::string::npos);
         std::size_t inline_test = 0;   // (added lines that still test the lists inline)

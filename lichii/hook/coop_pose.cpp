@@ -94,6 +94,48 @@ Quat Unpack(const std::array<std::int16_t, 4>& in) {
     return Normalised({in[0] / 32767.0f, in[1] / 32767.0f, in[2] / 32767.0f, in[3] / 32767.0f});
 }
 
+std::uint32_t PackRot32(const Quat& in) {
+    Quat q = Normalised(in);
+    std::uint32_t largest = 0;
+    for (std::uint32_t i = 1; i < 4; ++i) {
+        if (std::fabs(q[i]) > std::fabs(q[largest])) largest = i;
+    }
+    if (q[largest] < 0.0f) {
+        for (float& v : q) v = -v;
+    }
+    std::uint32_t out = largest << (3 * kRot32Bits);
+    int shift = 2 * kRot32Bits;
+    for (std::uint32_t i = 0; i < 4; ++i) {
+        if (i == largest) continue;
+        const float unit = (std::clamp(q[i], -kRot32Range, kRot32Range) + kRot32Range) / (2.0f * kRot32Range);
+        const auto v = static_cast<std::uint32_t>(std::lround(unit * static_cast<float>(kRot32Steps)));
+        out |= std::min(v, kRot32Steps) << shift;
+        shift -= kRot32Bits;
+    }
+    return out;
+}
+
+Quat UnpackRot32(std::uint32_t packed) {
+    const std::uint32_t largest = (packed >> (3 * kRot32Bits)) & 3u;
+    constexpr std::uint32_t kMask = (1u << kRot32Bits) - 1u;
+    Quat q{};
+    float sum = 0.0f;
+    int shift = 2 * kRot32Bits;
+    for (std::uint32_t i = 0; i < 4; ++i) {
+        if (i == largest) continue;
+        const std::uint32_t v = std::min((packed >> shift) & kMask, kRot32Steps);
+        q[i] = static_cast<float>(v) / static_cast<float>(kRot32Steps) * (2.0f * kRot32Range) - kRot32Range;
+        sum += q[i] * q[i];
+        shift -= kRot32Bits;
+    }
+    q[largest] = std::sqrt(std::max(0.0f, 1.0f - sum));
+    q = Normalised(q);
+    if (q[3] < 0.0f) {
+        for (float& v : q) v = -v;
+    }
+    return q;
+}
+
 std::array<std::int16_t, 3> PackUnit(const Vec3& v) {
     return {ToS16(v[0], proto::kPoseUnit), ToS16(v[1], proto::kPoseUnit),
             ToS16(v[2], proto::kPoseUnit)};
@@ -1029,6 +1071,76 @@ std::optional<Pose> ReadLocal(State& s, CoopPuppet::Guest& guest, std::uint64_t 
     return pose;
 }
 
+// design-pose-rot32 P0 proof: LICHII_COOP_POSE_CAPTURE=<file> writes our Link's whole local pose (every bone: the
+// rotation as RowsToQuat gives it to the packing, translation, scale) at most every 1000 / kSendHz ms, kCaptureFrames
+// poses (~30 s), with the skeleton's bone names and parents first (BoneTableOf), for tests/lichii/pose_test.cpp's
+// "rot32 on a captured pose stream" (POSE_CAPTURE=<file>). Off (no read, no file) without the variable. Log lines:
+// "pose: capture <file>: started (<model>, <n> bones)" and "pose: capture <file>: <n> poses written, closed".
+inline constexpr int kCaptureFrames = 450;
+struct PoseCapture {
+    std::FILE* file = nullptr;
+    std::string path;
+    std::uint32_t skeleton = 0;
+    int frames = 0;
+    std::uint64_t last_ms = 0;
+    bool done = false;
+};
+PoseCapture& Capture() {
+    static PoseCapture capture = [] {
+        PoseCapture c;
+        const char* v = std::getenv("LICHII_COOP_POSE_CAPTURE");
+        if (v == nullptr || *v == '\0' || std::strcmp(v, "0") == 0) c.done = true;
+        else c.path = v;
+        return c;
+    }();
+    return capture;
+}
+
+// Calc thread, under the lock, after ReadLocal (s.still_outbox: every bone of this frame).
+void CaptureFrame(State& s, CoopPuppet::Guest& guest, std::uint64_t player, std::uint64_t now_ms) {
+    PoseCapture& c = Capture();
+    if (c.done || !s.still_outbox) return;
+    const Pose& pose = *s.still_outbox;
+    if (c.file != nullptr && now_ms - std::min(now_ms, c.last_ms) < 1000 / kSendHz) return;
+    if (c.file == nullptr || c.skeleton != pose.skeleton) {
+        const auto table = BoneTableOf(guest, player);
+        if (!table || table->skeleton != pose.skeleton) return;  // (again next frame)
+        if (c.file == nullptr) {
+            c.file = std::fopen(c.path.c_str(), "w");
+            if (c.file == nullptr) {
+                c.done = true;
+                Say(s, "capture " + c.path + ": cannot open, no capture");
+                return;
+            }
+            std::fprintf(c.file, "# squadala pose capture 1 (design-pose-rot32 P0)\n");
+        }
+        c.skeleton = pose.skeleton;
+        std::fprintf(c.file, "skeleton %u %s %zu\n", static_cast<unsigned>(pose.skeleton), s.local_model.c_str(),
+                     table->names.size());
+        for (std::size_t i = 0; i < table->names.size(); ++i) {
+            std::fprintf(c.file, "bone %zu %d %s\n", i, table->parents[i], table->names[i].c_str());
+        }
+        Say(s, "capture " + c.path + ": started (" + s.local_model + ", " + std::to_string(table->names.size()) +
+                   " bones)");
+    }
+    c.last_ms = now_ms;
+    std::fprintf(c.file, "frame %llu\n", static_cast<unsigned long long>(now_ms));
+    for (const BonePose& b : pose.bones) {
+        if (!b.rotation || !b.translation || !b.scale) continue;
+        const Quat& q = *b.rotation;
+        const Vec3& t = *b.translation;
+        const Vec3& k = *b.scale;
+        std::fprintf(c.file, "%u %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g\n", static_cast<unsigned>(b.bone),
+                     q[0], q[1], q[2], q[3], t[0], t[1], t[2], k[0], k[1], k[2]);
+    }
+    if (++c.frames >= kCaptureFrames) {
+        std::fclose(c.file);
+        c.file = nullptr;
+        c.done = true;
+        Say(s, "capture " + c.path + ": " + std::to_string(c.frames) + " poses written, closed");
+    }
+}
+
 inline constexpr std::uint64_t kNaviSearchMs = 500;  // as CoopFairy::Wings::kSearchMs
 static_assert(kNaviMinGapMs * 2 < kFreshMs, "her slot comes well inside kFreshMs");
 
@@ -1353,6 +1465,7 @@ void OnCalcFrame(CoopPuppet::Guest& guest, std::uint64_t main_base,
             s.last_size = local->bones.size();
             s.outbox = std::move(local);
             s.outbox_ms = now_ms;
+            CaptureFrame(s, guest, player, now_ms);  // design-pose-rot32 P0: LICHII_COOP_POSE_CAPTURE only
             s.pieces_outbox.clear();
             for (const std::uint64_t piece : HeldPieces(guest, player)) {
                 if (const auto skel = FindSkeleton(guest, piece)) {

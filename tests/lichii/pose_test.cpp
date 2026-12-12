@@ -6,7 +6,11 @@
 #include <thread>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <random>
+#include <sstream>
 #include <map>
 #include <optional>
 #include <set>
@@ -1864,4 +1868,274 @@ TEST_CASE("audit v4-17 #2: readers on other threads while the calc thread publis
     // (no bound on 'most' here: a reader thread preempted while inside holds every snapshot replaced meanwhile, which is
     // right; 1111 seen once in 20000 on MSVC Release. The bound is proven without timing in the first #2 test, most <= 3.)
     (void)most;
+}
+
+// ------------------------------------------------------------------ design-pose-rot32 P0 (proof in numbers)
+// A rotation as one u32 (PackRot32 / UnpackRot32), not on the wire yet. Limits (design "Not proven (1)"): 0.2 degrees a
+// bone, 6 mm (0.006 model units) at any hand or foot bone, no bone flipping sign between two sends.
+namespace {
+
+using DQuat = std::array<double, 4>;
+
+DQuat ToD(const Quat& q) { return {q[0], q[1], q[2], q[3]}; }
+
+double Degrees(const DQuat& a, const DQuat& b) {  // the angle between two rotations (q and -q are one)
+    const double na = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2] + a[3] * a[3]);
+    const double nb = std::sqrt(b[0] * b[0] + b[1] * b[1] + b[2] * b[2] + b[3] * b[3]);
+    const double dot = std::fabs(a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]) / (na * nb);
+    return 2.0 * std::acos(std::min(1.0, dot)) * 57.29577951308232;
+}
+
+DQuat Mul(const DQuat& a, const DQuat& b) {  // x y z w
+    return {a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+            a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]};
+}
+
+Quat RoundTrip32(const Quat& q) { return CoopPose::UnpackRot32(CoopPose::PackRot32(q)); }
+
+Quat RandomRotation(std::mt19937& rng) {  // uniform over rotations, w >= 0 as RowsToQuat gives them
+    std::normal_distribution<float> n(0.0f, 1.0f);
+    Quat q{n(rng), n(rng), n(rng), n(rng)};
+    const float len = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+    for (float& v : q) v /= len;
+    if (q[3] < 0.0f) {
+        for (float& v : q) v = -v;
+    }
+    return q;
+}
+
+}  // namespace
+
+TEST_CASE("pose: rot32 keeps 100k random rotations within 0.2 degrees, a 4-bone chain within 0.6") {
+    std::mt19937 rng(20261212);
+    double worst = 0.0, worst_s16 = 0.0, chain = 0.0;
+    int wrong_sign = 0, negative_w = 0;
+    for (int i = 0; i < 100000; ++i) {
+        const Quat q = RandomRotation(rng);
+        const Quat d = RoundTrip32(q);
+        worst = std::max(worst, Degrees(ToD(q), ToD(d)));
+        worst_s16 = std::max(worst_s16, Degrees(ToD(q), ToD(CoopPose::Unpack(CoopPose::Pack(q)))));
+        const float dot = q[0] * d[0] + q[1] * d[1] + q[2] * d[2] + q[3] * d[3];
+        if (q[3] > 0.003f && dot <= 0.0f) ++wrong_sign;  // (|w| under ~2 steps: q and -q, both w ~ 0)
+        if (d[3] < 0.0f) ++negative_w;
+    }
+    for (int i = 0; i < 25000; ++i) {  // a shoulder-to-hand chain: four bones, each with its own error
+        DQuat exact{0, 0, 0, 1}, packed{0, 0, 0, 1};
+        for (int k = 0; k < 4; ++k) {
+            const Quat q = RandomRotation(rng);
+            exact = Mul(exact, ToD(q));
+            packed = Mul(packed, ToD(RoundTrip32(q)));
+        }
+        chain = std::max(chain, Degrees(exact, packed));
+    }
+    MESSAGE("rot32: worst bone " << worst << " deg (s16 today " << worst_s16 << "), worst 4-bone chain " << chain
+                                 << " deg, wrong sign " << wrong_sign);
+    CHECK(worst < 0.2);
+    CHECK(chain < 0.6);
+    CHECK(wrong_sign == 0);
+    CHECK(negative_w == 0);
+}
+
+TEST_CASE("pose: rot32 edge cases: identity and half turns exact, ties, zero, -q") {
+    const float s = std::sqrt(0.5f);
+    CHECK(RoundTrip32({0, 0, 0, 1}) == Quat{0, 0, 0, 1});   // the middle value is 0 exactly
+    CHECK(RoundTrip32({0, 0, 0, -1}) == Quat{0, 0, 0, 1});  // -q: the same rotation, w >= 0
+    CHECK(RoundTrip32({0, 0, 0, 0}) == Quat{0, 0, 0, 1});   // not a rotation: identity, as Pack
+    CHECK(RoundTrip32({0, 0, 0, 7}) == Quat{0, 0, 0, 1});   // normalised first
+    for (const Quat q : {Quat{1, 0, 0, 0}, Quat{0, 1, 0, 0}, Quat{0, 0, 1, 0}}) {  // half turns: w = 0
+        CHECK(Degrees(ToD(q), ToD(RoundTrip32(q))) < 1e-4);
+    }
+    for (const Quat q : {Quat{0.5f, 0.5f, 0.5f, 0.5f}, Quat{s, 0, 0, s}, Quat{0, -s, 0, s},
+                         Quat{-0.5f, 0.5f, -0.5f, 0.5f}}) {
+        CHECK(Degrees(ToD(q), ToD(RoundTrip32(q))) < 0.2);  // two or four parts tie for the largest
+    }
+    // Every packed part is 0..kRot32Steps; the left-out part's index sits in bits 31-30.
+    std::mt19937 rng(7);
+    for (int i = 0; i < 1000; ++i) {
+        const std::uint32_t p = CoopPose::PackRot32(RandomRotation(rng));
+        for (int shift : {0, 10, 20}) CHECK(((p >> shift) & 1023u) <= CoopPose::kRot32Steps);
+    }
+    CHECK((CoopPose::PackRot32({0, 0, 1, 0}) >> 30) == 2u);
+}
+
+TEST_CASE("pose: rot32 on a smooth turn: no step jumps, the blend between two sends stays short") {
+    // 2000 slow turns (300 sends each, some through w = 0): the decoded step between two sends is the true step
+    // within twice the packing error, and Nlerp of two decoded sends lands where Nlerp of the true ones does.
+    std::mt19937 rng(11);
+    double worst_step = 0.0, worst_mid = 0.0;
+    int flips = 0, flips_off_zero = 0;
+    for (int path = 0; path < 2000; ++path) {
+        const Quat a = RandomRotation(rng);
+        const Quat b = RandomRotation(rng);
+        Quat prev_q{}, prev_d{};
+        for (int k = 0; k <= 300; ++k) {
+            Quat q = CoopPose::Nlerp(a, b, static_cast<float>(k) / 300.0f);
+            if (q[3] < 0.0f) {
+                for (float& v : q) v = -v;  // as RowsToQuat gives it
+            }
+            const Quat d = RoundTrip32(q);
+            if (k > 0) {
+                worst_step =
+                    std::max(worst_step, std::fabs(Degrees(ToD(prev_d), ToD(d)) - Degrees(ToD(prev_q), ToD(q))));
+                worst_mid = std::max(worst_mid, Degrees(ToD(CoopPose::Nlerp(prev_q, q, 0.5f)),
+                                                        ToD(CoopPose::Nlerp(prev_d, d, 0.5f))));
+                const float dot = prev_d[0] * d[0] + prev_d[1] * d[1] + prev_d[2] * d[2] + prev_d[3] * d[3];
+                if (dot < 0.0f) {
+                    ++flips;
+                    if (std::fabs(d[3]) > 0.003f && std::fabs(prev_d[3]) > 0.003f) ++flips_off_zero;
+                }
+            }
+            prev_q = q;
+            prev_d = d;
+        }
+    }
+    MESSAGE("rot32 smooth turns: step error " << worst_step << " deg, blend error " << worst_mid << " deg, sign flips "
+                                              << flips << ", of them away from w ~ 0: " << flips_off_zero);
+    CHECK(worst_step < 0.4);
+    CHECK(worst_mid < 0.2);
+    CHECK(flips_off_zero == 0);  // a flip only where the sender's own (w >= 0) flips too; Nlerp takes the short way
+}
+
+namespace {
+
+struct CapturedSkeleton {
+    std::vector<int> parents;
+    std::vector<std::string> names;
+    std::vector<std::vector<std::array<float, 10>>> frames;  // per frame, per bone: q4 t3 s3
+};
+
+// The file LICHII_COOP_POSE_CAPTURE wrote (coop_pose.cpp CaptureFrame): its first skeleton.
+std::optional<CapturedSkeleton> ReadCapture(const char* path) {
+    std::ifstream in(path);
+    if (!in) return std::nullopt;
+    CapturedSkeleton c;
+    std::string line;
+    bool skeleton_seen = false;
+    while (std::getline(in, line)) {
+        std::istringstream ls(line);
+        std::string word;
+        ls >> word;
+        if (word == "skeleton") {
+            if (skeleton_seen) break;  // the other age: the first one is enough
+            skeleton_seen = true;
+        } else if (word == "bone") {
+            std::size_t i = 0;
+            int parent = -1;
+            std::string name;
+            ls >> i >> parent >> name;
+            c.parents.push_back(parent);
+            c.names.push_back(name);
+        } else if (word == "frame") {
+            c.frames.emplace_back(c.parents.size(), std::array<float, 10>{0, 0, 0, 1, 0, 0, 0, 1, 1, 1});
+        } else if (!word.empty() && word[0] != '#' && !c.frames.empty()) {
+            const std::size_t bone = std::stoul(word);
+            std::array<float, 10> v{};
+            for (float& x : v) ls >> x;
+            if (bone < c.frames.back().size()) c.frames.back()[bone] = v;
+        }
+    }
+    if (c.parents.empty() || c.frames.empty()) return std::nullopt;
+    return c;
+}
+
+using Affine = std::array<double, 12>;  // 3 rows of 4
+
+Affine Local(const Quat& q, const std::array<float, 10>& v) {
+    const Rows r = CoopPose::QuatToRows(q);
+    Affine m{};
+    for (int row = 0; row < 3; ++row) {
+        for (int col = 0; col < 3; ++col) m[row * 4 + col] = r[row * 3 + col] * v[7 + col];
+        m[row * 4 + 3] = v[4 + row];
+    }
+    return m;
+}
+
+Affine Times(const Affine& a, const Affine& b) {
+    Affine o{};
+    for (int row = 0; row < 3; ++row) {
+        for (int col = 0; col < 4; ++col) {
+            double x = col == 3 ? a[row * 4 + 3] : 0.0;
+            for (int k = 0; k < 3; ++k) x += a[row * 4 + k] * b[k * 4 + col];
+            o[row * 4 + col] = x;
+        }
+    }
+    return o;
+}
+
+// Each bone's model-space place with every rotation sent through pack.
+template <class Pack>
+std::vector<std::array<double, 3>> Places(const CapturedSkeleton& c, const std::vector<std::array<float, 10>>& f,
+                                          Pack pack) {
+    std::vector<Affine> world(f.size());
+    std::vector<std::array<double, 3>> out(f.size());
+    for (std::size_t i = 0; i < f.size(); ++i) {  // bfres: a parent comes before its children
+        const Affine local = Local(pack(Quat{f[i][0], f[i][1], f[i][2], f[i][3]}), f[i]);
+        const int p = c.parents[i];
+        world[i] = p >= 0 && static_cast<std::size_t>(p) < i ? Times(world[static_cast<std::size_t>(p)], local) : local;
+        out[i] = {world[i][3], world[i][7], world[i][11]};
+    }
+    return out;
+}
+
+bool HandOrFoot(std::string name) {
+    std::transform(name.begin(), name.end(), name.begin(),
+                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    return name.find("hand") != std::string::npos || name.find("foot") != std::string::npos ||
+           name.find("toe") != std::string::npos || name.find("finger") != std::string::npos;
+}
+
+}  // namespace
+
+TEST_CASE("pose: rot32 on a captured pose stream (POSE_CAPTURE=<file of LICHII_COOP_POSE_CAPTURE>)") {
+    const char* path = std::getenv("POSE_CAPTURE");
+    if (path == nullptr || *path == '\0') {
+        MESSAGE("rot32 capture: none (POSE_CAPTURE unset): the real-pose numbers wait for one capture");
+        return;
+    }
+    const auto c = ReadCapture(path);
+    REQUIRE(c);
+    const auto exact = [](const Quat& q) { return q; };
+    const auto s16 = [](const Quat& q) { return CoopPose::Unpack(CoopPose::Pack(q)); };
+    double bone_deg = 0.0, any_off = 0.0, limb_off = 0.0, s16_limb_off = 0.0;
+    std::size_t worst_bone = 0, limbs = 0;
+    int flips_off_zero = 0;
+    for (const std::string& name : c->names) limbs += HandOrFoot(name) ? 1 : 0;
+    std::vector<Quat> prev;
+    for (const auto& f : c->frames) {
+        const auto want = Places(*c, f, exact);
+        const auto got = Places(*c, f, RoundTrip32);
+        const auto old = Places(*c, f, s16);
+        std::vector<Quat> now(f.size());
+        for (std::size_t i = 0; i < f.size(); ++i) {
+            const Quat q{f[i][0], f[i][1], f[i][2], f[i][3]};
+            now[i] = RoundTrip32(q);
+            bone_deg = std::max(bone_deg, Degrees(ToD(q), ToD(now[i])));
+            const auto dist = [&](const std::vector<std::array<double, 3>>& o) {
+                const double dx = o[i][0] - want[i][0], dy = o[i][1] - want[i][1], dz = o[i][2] - want[i][2];
+                return std::sqrt(dx * dx + dy * dy + dz * dz);
+            };
+            if (dist(got) > any_off) {
+                any_off = dist(got);
+                worst_bone = i;
+            }
+            if (HandOrFoot(c->names[i])) {
+                limb_off = std::max(limb_off, dist(got));
+                s16_limb_off = std::max(s16_limb_off, dist(old));
+            }
+            if (prev.size() == f.size()) {
+                const Quat& p = prev[i];
+                const float dot = p[0] * now[i][0] + p[1] * now[i][1] + p[2] * now[i][2] + p[3] * now[i][3];
+                if (dot < 0.0f && std::fabs(p[3]) > 0.003f && std::fabs(now[i][3]) > 0.003f) ++flips_off_zero;
+            }
+        }
+        prev = std::move(now);
+    }
+    MESSAGE("rot32 capture " << path << ": " << c->frames.size() << " poses x " << c->names.size() << " bones ("
+                             << limbs << " hand/foot): worst bone " << bone_deg << " deg; worst hand/foot offset "
+                             << limb_off << " units (s16 today " << s16_limb_off << "); worst of any bone " << any_off
+                             << " at " << c->names[worst_bone] << "; sign flips off w ~ 0: " << flips_off_zero);
+    CHECK(limbs > 0);
+    CHECK(bone_deg < 0.2);
+    CHECK(limb_off < 0.006);
+    CHECK(flips_off_zero == 0);
 }

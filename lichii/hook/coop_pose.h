@@ -165,6 +165,17 @@ Quat RowsToQuat(const Rows& m);  // normalised, w >= 0
 Rows QuatToRows(const Quat& q);  // q normalised first; identity if it is 0
 std::array<std::int16_t, 4> Pack(const Quat& q);
 Quat Unpack(const std::array<std::int16_t, 4>& q);
+// design-pose-rot32 P0 (not on the wire yet: phase 1 swaps Pack/Unpack for these): a rotation as ONE u32, "smallest
+// three". The unit quaternion is turned so its largest part is positive; bits 31-30 say which part that is (left out,
+// rebuilt as sqrt(1 - the others squared)); the other three, in x y z w order without it, go as kRot32Bits bits each
+// (bits 29-20, 19-10, 9-0), each over -kRot32Range .. +kRot32Range in kRot32Steps steps (0 exactly at the middle
+// value; the top value 1023 is never made). UnpackRot32 gives the quaternion normalised with w >= 0, as RowsToQuat
+// does on the sender. Worst part error half a step (0.00069), about 0.14 degrees a bone.
+inline constexpr int kRot32Bits = 10;
+inline constexpr std::uint32_t kRot32Steps = (1u << kRot32Bits) - 2;  // 1022: values 0..1022, 511 is 0
+inline constexpr float kRot32Range = 0.70710678f;                   // 1 / sqrt 2: a smaller part never exceeds it
+std::uint32_t PackRot32(const Quat& q);
+Quat UnpackRot32(std::uint32_t packed);
 std::array<std::int16_t, 3> PackUnit(const Vec3& v);  // scaled by protocol::kPoseUnit
 Vec3 UnpackUnit(const std::array<std::int16_t, 3>& v);
 // Shortest-path normalised lerp from a to b; t in [0, 1].

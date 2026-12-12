@@ -8,6 +8,7 @@
 #include <functional>
 #include <cstdlib>
 #include <memory>
+#include <filesystem>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -696,17 +697,30 @@ Adoption Adopting(const std::string& folder) {
         a.status = "the mod loader is not running";
         return a;
     }
-    if (g_rando->Building()) {
+    // fix-rando-players-0142: ready = the folder is built (its seed file and preset) and switched on, or asked on for
+    // the next start (the row shows an ask as on); its place in the list is not part of it. Not while OOTRR makes it
+    // (a refresh rewrites a folder that has both files), but no more waiting on the worker after that: it may still
+    // switch rows it cannot change in this run (Longshot 4), and the Join page waited on it for ever.
+    if (g_rando->Generating()) {
         a.building = true;
         a.status = g_rando->Status();
         return a;
     }
     g_loader->Refresh();   // (a seed built just now: its folder in the rows)
+    std::error_code ec;
+    const std::filesystem::path dir = g_loader->Root() / CoopMods::FromUtf8(folder);
+    const bool built = std::filesystem::is_regular_file(dir / CoopRando::kSeedFile, ec) &&
+                       std::filesystem::is_regular_file(dir / CoopRando::kPresetFile, ec);
     for (const CoopMods::Row& r : g_loader->Rows()) {
-        if (CoopMods::NameSame(r.name, folder) && r.on) {
+        if (built && CoopMods::NameSame(r.name, folder) && r.on) {
             a.ready = true;
             return a;
         }
+    }
+    if (g_rando->Building()) {
+        a.building = true;
+        a.status = g_rando->Status();
+        return a;
     }
     // Not there: why, from its build's end or the plan (row 643: never the last line said, which was AdoptSeed's own
     // "the randomizer is off" step); a build the plan wants and no check started is started now.

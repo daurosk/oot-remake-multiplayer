@@ -1358,6 +1358,10 @@ std::atomic<bool> g_seed_close{false};   // Tick closes the game, out of g_mutex
 bool g_seed_repaint = false;   // (g_mutex) SeedGateWork changed the page: MenuStep publishes it
 bool g_seed_came = false;      // (g_mutex) a new offer: MenuStep brings Longshot's menu to the Multiplayer tab
 constexpr std::uint64_t kSeedGraceMs = 2000;   // (the randomizer's check starts its build at once; asked after this)
+// fix-rando-players-0142: the Building page's ceiling. A build is OOTRR's generate and build, each ended at its own
+// limit (coop_rando.h kRunLimit, 10 minutes): past both and a margin the page shows the failed page with the
+// randomizer's last line, never "Building" for ever.
+constexpr std::uint64_t kSeedWorkCeilingMs = 25ull * 60 * 1000;
 
 // The page for the offer at `state`: its lines (coop_seed_gate.h, each fits a title button), Yes on the question,
 // `why` (a failure's) in the help line under the rows.
@@ -1421,6 +1425,7 @@ bool SeedGateStep() {
 void SeedGateWork() {
     std::optional<CoopSeedGate::Offer> run, working;
     bool poll = false;
+    std::uint64_t since = 0;
     {
         MenuLock lock(__func__);
         run = std::exchange(g_seed_run, std::nullopt);
@@ -1428,6 +1433,7 @@ void SeedGateWork() {
         poll = !run && g_seed && shown && shown->state == CoopPauseMenu::SeedOffer::State::kWorking &&
                g_seed->action == CoopSeedGate::Action::kBuild && NowMs() >= g_seed_since_ms + kSeedGraceMs;
         if (poll) working = g_seed;
+        since = g_seed_since_ms;
     }
     if (run) {
         std::string problem;
@@ -1450,8 +1456,13 @@ void SeedGateWork() {
         return;
     }
     if (!poll) return;
-    const CoopModsRuntime::Adoption a = CoopModsRuntime::Adopting(working->folder);
-    if (!a.ready && a.building) return;
+    CoopModsRuntime::Adoption a = CoopModsRuntime::Adopting(working->folder);
+    if (!a.ready && a.building) {
+        if (NowMs() < since + kSeedWorkCeilingMs) return;
+        a.building = false;   // (the failed page below, with the randomizer's last line)
+        a.status = "still building after " + std::to_string(kSeedWorkCeilingMs / 60000) + " minutes" +
+                   (a.status.empty() ? std::string() : ": " + a.status);
+    }
     MenuLock lock(__func__);
     if (!g_seed) return;
     if (a.ready) {

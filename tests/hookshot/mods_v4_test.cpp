@@ -355,6 +355,34 @@ TEST_CASE("mods v4: the module's own switch with no window is asked at the next 
     CHECK(CoopProfileMods::ReadSwitches(u.profile).empty());
 }
 
+TEST_CASE("mods v4: a seed Longshot has not recorded yet is also switched on at the next start (fix-rando-players-0142)") {
+    // Owner's Join 2026-12-12: the seed built in the game was switched on through the window before Longshot found the
+    // folder, then Longshot added it OFF ("added while the game runs"): profile.json kept it off, no coop-switch.txt.
+    V4 t;
+    Put(t.profile / "mods" / "randomizer-AB" / "romfs" / "a.bin", "s");
+    Put(t.profile / "mods" / "randomizer-AB" / "mod.toml",
+        "id = \"local/randomizer-ab\"\nname = \"randomizer-AB\"\nversion = \"0.9.1\"\n");
+    t.Start();
+    t.edits.SetCaps(true);
+    std::vector<CoopMods::Row> rows;
+    CHECK(t.loader->AskOn("randomizer-AB", true));
+    REQUIRE(t.edits.TakeJson(true, 0).size() == 1);   // (the window is asked as before)
+    std::vector<CoopProfileMods::Switch> saved = CoopProfileMods::ReadSwitches(t.profile);
+    REQUIRE(saved.size() == 1);
+    CHECK(saved[0].id == "local/randomizer-ab");
+    CHECK(saved[0].path == "mods/randomizer-AB");
+    CHECK(saved[0].on);
+    CHECK(t.Row("randomizer-AB", rows)->on);
+    CHECK(t.loader->AskOn("randomizer-AB", true));   // (again: nothing more)
+    CHECK(t.edits.TakeJson(true, 0).empty());
+    CHECK(CoopProfileMods::ReadSwitches(t.profile).size() == 1);
+    // a folder profile.json names: the window alone, as before
+    CHECK(t.loader->AskOn("b-hud", true));
+    saved = CoopProfileMods::ReadSwitches(t.profile);
+    CHECK(saved.size() == 1);
+    CHECK(saved[0].id == "local/randomizer-ab");
+}
+
 TEST_CASE("mods v4: an ask the boot could not make is shown at the next run's start, one profile.json has made is dropped") {
     V4 t;
     std::string error;

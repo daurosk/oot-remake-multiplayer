@@ -8206,7 +8206,11 @@ TEST_CASE("enemies-dying-01111: a mini-boss copy whose owner's is dead dies once
         const proto::ObjectId id = *copy.IdOf(0x100);
         Own(copy, id, 2, 1);  // player 2's; we are player 1
         Tick(copy, 10 * kMs, {body(16)});
-        copy.Receive(LifeSample(id, 0, 16));  // the owner's kill
+        for (const std::uint64_t stamp : {std::uint64_t{0}, Sync::kZeroLastUs}) {  // the owner's kill, a lasting 0 (boss-zero-life-lasting)
+            auto zero = LifeSample(id, 0, 16);
+            zero.state.time.server_time_us = stamp;
+            copy.Receive(zero);
+        }
         auto step = Tick(copy, 20 * kMs, {body(16)});
         REQUIRE(step.writes.size() == 1);  // the replay
         CHECK_FALSE(step.writes[0].direct);
@@ -8234,7 +8238,11 @@ TEST_CASE("enemies-dying-01111: a boss room's copy waits for the director's dyin
     const proto::ObjectId id = *copy.IdOf(0x100);
     Own(copy, id, 2, 1);
     Tick(copy, 10 * kMs, {body(24)});
-    copy.Receive(LifeSample(id, 0, 24));
+    for (const std::uint64_t stamp : {std::uint64_t{0}, Sync::kZeroLastUs}) {  // a lasting 0 (boss-zero-life-lasting)
+        auto zero = LifeSample(id, 0, 24);
+        zero.state.time.server_time_us = stamp;
+        copy.Receive(zero);
+    }
     REQUIRE(Tick(copy, 20 * kMs, {body(24)}).writes.size() == 1);  // the replay
     CHECK(Tick(copy, 500 * kMs, {body(24)}).writes.empty());  // refused, not dying yet: never written (review-boss-0114)
     copy.SetDying({boss});  // the director's outro here (DeathBegunHere in the boss rush's stage)
@@ -10281,7 +10289,11 @@ TEST_CASE("objects: a boss part another game killed that our copy refused dies b
     const proto::ObjectId jelly = *copy.IdOf(0x200);
     Own(copy, boss, 2, 1);
     Own(copy, jelly, 2, 1);
-    copy.Receive(LifeSample(jelly, 0, 1));
+    for (const std::uint64_t stamp : {std::uint64_t{0}, Sync::kZeroLastUs}) {  // a lasting 0 (boss-zero-life-lasting)
+        auto zero = LifeSample(jelly, 0, 1);
+        zero.state.time.server_time_us = stamp;
+        copy.Receive(zero);
+    }
     auto step = Tick(copy, 100 * kMs, walk(20, 1));
     REQUIRE(step.writes.size() == 1);
     CHECK(step.writes[0].address == 0x200);
@@ -10446,7 +10458,11 @@ TEST_CASE("objects: a boss part killed after its owner's death is heard is given
     Tick(copy, 0, {Enemy(0x200, 0x12, 12, 0.0f, kPart)});
     const proto::ObjectId id = *copy.IdOf(0x200);
     Own(copy, id, 2, 1);
-    copy.Receive(LifeSample(id, 0, 12));
+    for (const std::uint64_t stamp : {std::uint64_t{0}, Sync::kZeroLastUs}) {  // a lasting 0 (boss-zero-life-lasting)
+        auto zero = LifeSample(id, 0, 12);
+        zero.state.time.server_time_us = stamp;
+        copy.Receive(zero);
+    }
     auto step = Tick(copy, 100 * kMs, {Enemy(0x200, 0x12, 12, 0.0f, kPart)});
     REQUIRE(step.writes.size() == 1);
     CHECK_FALSE(step.writes[0].direct);
@@ -11782,8 +11798,8 @@ TEST_CASE("objects: a boss copy takes its owner's life 0 as a death only once it
         }
         bool Dead() const { return sync.OwnerSaysDead(0x100); }
     };
-    const auto make = [](const std::string&amp; name) {
-        auto c = std::make_unique&lt;Copy&gt;();
+    const auto make = [](const std::string& name) {
+        auto c = std::make_unique<Copy>();
         c->name = name;
         c->sync.SetHurt(true);
         Tick(c->sync, 0, {Enemy(0x100, 0x11, 21, 0.0f, name)});

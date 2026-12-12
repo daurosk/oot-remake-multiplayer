@@ -3530,13 +3530,17 @@ def game_romfs(game, home, say=print, wait=None):
             # (the holder is slow or stuck: this start's own copy beside, never a resume of the holder's <key>.part)
             part = f"{out}.part{os.getpid()}"
             shutil.rmtree(part, ignore_errors=True)
-            with nup.Nup(game) as n:
-                rels = nup_game_files(n)
-                for rel in rels:
-                    nup.write_under(os.path.join(part, "romfs"), rel, n.read(rel))
-            with open(os.path.join(part, GAME_FILES_STAMP), "w", encoding="utf-8", newline="\n") as f:
-                f.write(f"{key_line}\n{len(rels)} files\n")
-            own = put_in_place(part)
+            try:
+                with nup.Nup(game) as n:
+                    rels = nup_game_files(n)
+                    for rel in rels:
+                        nup.write_under(os.path.join(part, "romfs"), rel, n.read(rel))
+                with open(os.path.join(part, GAME_FILES_STAMP), "w", encoding="utf-8", newline="\n") as f:
+                    f.write(f"{key_line}\n{len(rels)} files\n")
+                own = put_in_place(part)
+            except BaseException:   # (its own copy could not be made: nothing of it stays; said below as not read)
+                shutil.rmtree(part, ignore_errors=True)
+                raise
             say(f"Game files: another start of the game was still taking them out of {os.path.basename(game)} after "
                 f"{GAME_FILES_WAIT if wait is None else wait:.0f} s: "
                 + (f"this start took out its own ({len(rels)} files, kept in {out})." if own

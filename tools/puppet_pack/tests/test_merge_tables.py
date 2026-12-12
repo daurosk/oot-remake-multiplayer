@@ -4385,6 +4385,26 @@ class StartMergeEssentialsTest(ProfileGameNupTest):
             held.close()
         self.assertEqual(mt.game_romfs(self.nup, self.home, say=lambda line: None), romfs)
 
+    def test_a_waiter_whose_own_take_out_fails_leaves_no_part(self):
+        from unittest import mock
+        base = os.path.join(self.home, mt.GAME_FILES_DIR)
+        held = mt.hold_lock(open(os.path.join(self.home, mt.GAME_FILES_LOCK), "a+b"), 0)
+        self.assertTrue(held)
+        try:
+            said = []
+            real = mt.nup.write_under
+
+            def full_after_one(root, rel, data):   # (one file written, then the disk is full)
+                real(root, rel, data)
+                raise OSError("disk full")
+
+            with mock.patch.object(mt.nup, "write_under", side_effect=full_after_one):
+                self.assertEqual(mt.game_romfs(self.nup, self.home, say=said.append, wait=0.3), "")
+            self.assertIn("Game files: not read", said[-1])
+            self.assertFalse([d for d in os.listdir(base) if d.endswith(f".part{os.getpid()}")])
+        finally:
+            held.close()
+
     def test_a_holder_finishing_after_a_waiter_s_copy_keeps_it(self):
         from unittest import mock
         romfs = mt.game_romfs(self.nup, self.home, say=lambda line: None)

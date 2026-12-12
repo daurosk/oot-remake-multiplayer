@@ -375,8 +375,13 @@ Plan Decide(const Want& want, const std::vector<Built>& built, const std::vector
     }
     switch_off_all_but(plan.folder);
     // On, and the first row: its size table (which keeps the larger entry of every other mod) must win.
+    // fix-rando-players-0142: the first of the rows that are on (a queued switch-on shows on), and the order only where
+    // a move takes effect in this run (Want::can_move; Longshot 4 leaves it: the module and the kit's merge do not need
+    // the seed first, and a plan for it never settled).
     const CoopMods::Row* row = RowOf(rows, plan.folder);
-    if (row == nullptr || !row->on || rows.empty() || !CoopMods::NameSame(rows.front().name, plan.folder)) {
+    const auto first_on = std::find_if(rows.begin(), rows.end(), [](const CoopMods::Row& r) { return r.on; });
+    if (row == nullptr || !row->on ||
+        (want.can_move && (first_on == rows.end() || !CoopMods::NameSame(first_on->name, plan.folder)))) {
         plan.on.push_back(plan.folder);
     }
     if (want.guest) {
@@ -759,6 +764,7 @@ std::string MergeInputs(const fs::path& mods_root, const std::vector<fs::path>& 
 
 bool BuiltCurrent(const Built& built, const std::string& tables, const std::optional<std::string>& inputs) {
     if (built.tables == tables) return true;
+    if (inputs.has_value() && built.tables == *inputs) return true;   // (stamped as the tables shipped: MergeInputs)
     return inputs.has_value() && !built.merged_in.empty() && built.merged_in == *inputs;
 }
 
@@ -967,6 +973,15 @@ std::string WinnerOf(const std::vector<CoopMods::Row>& rows, const std::vector<s
     return winner;
 }
 }  // namespace
+
+bool SeedTableWins(const fs::path& mods_root, const std::vector<CoopMods::Row>& rows,
+                   const std::vector<std::string>* indexed, std::string_view seed, std::string* winner) {
+    const std::string w = WinnerOf(rows, indexed, [&](const std::string& name) {
+        return HasSizeTable(mods_root / CoopMods::FromUtf8(Slashed(name)));
+    });
+    if (winner != nullptr) *winner = Slashed(w);
+    return !w.empty() && CoopMods::NameSame(Slashed(w), seed);
+}
 
 std::optional<std::string> OutsideSizeTable(const fs::path& mods_root, const std::vector<CoopMods::Row>& rows,
                                             const std::vector<std::string>* indexed, std::string* merged, std::string* rule) {
@@ -1671,18 +1686,48 @@ void Rando::Start() {
         if (on_now) {
             const std::string now = CurrentTables();
             const std::string inputs = CurrentInputs();
+            // fix-rando-players-0142: the seed's coop-tables.txt only matters when its size table is the one the game
+            // reads. Another winner (the pack after it in the list): no hold and no refresh for it (it looped: the
+            // start merge rewrote the pack's table, the seed was made again, RESTART, the same at the next start).
+            // Another mod's table that wins is OutsideSizeTable's, below.
+            const std::vector<std::string> indexed_now = loader_.Indexed();
+            std::string winner;
+            bool wins = SeedTableWins(loader_.Root(), loader_.Rows(),
+                                      loader_.ExeReadsList() ? &indexed_now : nullptr, playing, &winner);
+            std::string checked = playing;   // (the seed of ours whose table the game reads)
+            if (!wins) {
+                {
+                    const std::lock_guard lock(mutex_);
+                    table_loses_ = playing;
+                }
+                // Two of our seeds on: the one that wins is checked (its table is the one the game reads).
+                std::error_code wec;
+                if (IsSeedFolder(winner) &&
+                    fs::is_regular_file(loader_.Root() / CoopMods::FromUtf8(winner) / kPresetFile, wec)) {
+                    checked = winner;
+                    wins = true;
+                }
+            }
             for (const Built& b : Scan(loader_.Root())) {
                 // (only ours: a refresh checks it; a hand-put seed's table is the kit merge's, OutsideSizeTable)
-                if (!CoopMods::NameSame(b.name, playing) || b.preset.empty() || b.tables == now) continue;
-                if (BuiltCurrent(b, now, inputs)) {
+                if (!CoopMods::NameSame(b.name, checked) || b.preset.empty() || b.tables == now || b.tables == inputs) {
+                    continue;
+                }
+                if (!wins) {
                     if (hooks_.log) {
-                        hooks_.log("randomizer: " + playing + " was built beside other size tables than now, but the "
+                        hooks_.log("randomizer: " + playing + "'s size table is not the one the game reads (" +
+                                   (winner.empty() ? std::string("the puppet pack's or the game's") : winner + "'s") +
+                                   " is): no check, puppets on");
+                    }
+                } else if (BuiltCurrent(b, now, inputs)) {
+                    if (hooks_.log) {
+                        hooks_.log("randomizer: " + checked + " was built beside other size tables than now, but the "
                                    "kit merged every one of them into its table: no refresh, puppets on");
                     }
                 } else {
                     hold_pack_ = true;
                     if (hooks_.log) {
-                        hooks_.log("randomizer: " + playing + " was built beside other size tables than now: the "
+                        hooks_.log("randomizer: " + checked + " was built beside other size tables than now: the "
                                    "co-op puppets wait until it is checked (they could crash the game)");
                     }
                 }
@@ -1915,6 +1960,11 @@ bool Rando::Building() const {
     return building_;
 }
 
+bool Rando::Generating() const {
+    const std::lock_guard lock(mutex_);
+    return generating_;
+}
+
 std::string Rando::Status() const {
     const std::lock_guard lock(mutex_);
     return status_;
@@ -1949,7 +1999,7 @@ Rando::Outcome Rando::For(const std::string& folder) {
         if (settled()) return o;
     }
     const Want want = Wanted(nullptr);
-    const Plan plan = Decide(want, Scan(loader_.Root()), loader_.Rows(), CurrentTables(), CurrentInputs());
+    const Plan plan = Decide(want, Scan(loader_.Root()), loader_.Rows(), TablesFor(want), CurrentInputs());
     if (!want.on) {
         o.why = !plan.why.empty() ? plan.why : std::string("the randomizer is switched off");
         return o;
@@ -2034,6 +2084,7 @@ Want Rando::Wanted(bool* seed_locked) const {
             if (IsSeedFolder(line)) want.host_on.push_back(line);
         }
     }
+    want.can_move = !loader_.V4() && loader_.ExeReadsList();   // (Loader::Move: v4 waits; no list, no order)
     want.guest = loader_.HostValuesSet();
     if (want.guest) {
         std::string hash, folder;
@@ -2180,6 +2231,15 @@ std::string Rando::CurrentInputs() const {
     return MergeInputs(loader_.Root(), OtherSizeTables(loader_.Root(), loader_.Rows()));
 }
 
+std::optional<std::string> Rando::TablesFor(const Want& want) const {
+    if (want.on && !want.seed.empty()) {
+        const std::string folder = FolderFor(want.seed, want.preset.empty() ? "default" : want.preset);
+        const std::lock_guard lock(mutex_);
+        if (!table_loses_.empty() && CoopMods::NameSame(table_loses_, folder)) return std::nullopt;
+    }
+    return CurrentTables();
+}
+
 void Rando::Switch(const Plan& plan) {
     const fs::path host_off = loader_.Root() / kFolder / kHostOffFile;
     if (!plan.remember.empty()) {
@@ -2205,7 +2265,7 @@ void Rando::Switch(const Plan& plan) {
     }
     // AskOn, not the page's SetOn: on Longshot 4 a game the kit starts has no Squadala window to make the switch, so it
     // is made at the next start (Loader::AskOn); the rows show it at once, so the next Check plans nothing more.
-    std::string failed;
+    std::string failed, not_moved;
     for (const std::string& name : plan.off) {
         std::string problem;
         if (!loader_.AskOn(name, false, &problem)) failed += (failed.empty() ? "" : "; ") + name + ": " + problem;
@@ -2216,7 +2276,10 @@ void Rando::Switch(const Plan& plan) {
             failed += (failed.empty() ? "" : "; ") + name + ": " + problem;
             continue;
         }
-        loader_.Move(name, -100000);  // first row: its size table wins (v4: the window's; the start's merge otherwise)
+        // first row: its size table wins (v4: the window's; the start's merge otherwise)
+        if (std::string why; !loader_.Move(name, -100000, &why)) {
+            not_moved += (not_moved.empty() ? "" : "; ") + name + ": " + why;
+        }
     }
     {
         // Said once per plan: a plan the rows cannot take in (a switch refused, a move with no window) comes back at
@@ -2228,6 +2291,9 @@ void Rando::Switch(const Plan& plan) {
         switch_failed_ = failed.empty() ? std::string() : plan.why + ": not switched (" + failed + ")";
         if (key == switch_said_) return;
         switch_said_ = std::move(key);
+    }
+    if (!not_moved.empty() && hooks_.log) {
+        hooks_.log("randomizer: not moved to the first row (" + not_moved + "); the list's order stays as it is");
     }
     if (!failed.empty()) {
         Say(plan.why + ": not switched (" + failed + ")");
@@ -2354,7 +2420,7 @@ void Rando::Check() {
         HashLater(want.host_hand);  // its end runs Check again
         return;
     }
-    const Plan plan = Decide(want, Scan(loader_.Root()), loader_.Rows(), CurrentTables(), CurrentInputs());
+    const Plan plan = Decide(want, Scan(loader_.Root()), loader_.Rows(), TablesFor(want), CurrentInputs());
     if (plan.what != Plan::Do::build && plan.what != Plan::Do::refresh) {
         Switch(plan);
         SayHand(want, !plan.on.empty());  // (a seed switched on: Switch said the restart line)
@@ -2371,6 +2437,7 @@ void Rando::Check() {
             return;  // said already; a change of the settings (or a restart) tries again. (stopped_: the game closes)
         }
         building_ = true;
+        generating_ = true;   // (a build or refresh: its folder is not final from now on; Adopting)
         again_ = false;
         old = std::move(worker_);  // a worker that has ended
     }
@@ -2380,26 +2447,45 @@ void Rando::Check() {
 }
 
 void Rando::Work(Plan plan, Want want) {
+    // fix-rando-players-0142: a switch plan is carried out once. The same plan again right after it is one the rows
+    // cannot take in this run (Longshot 4: a move or a switch waits for the next start): the worker settles instead of
+    // switching again without end (Building() stayed true, the seed gate's Join page waited for ever).
+    const auto same = [](const Plan& a, const Plan& b) {
+        return a.what == b.what && a.folder == b.folder && a.on == b.on && a.off == b.off && a.why == b.why;
+    };
     for (;;) {
+        std::optional<Plan> switched;
         if (plan.what == Plan::Do::build || plan.what == Plan::Do::refresh) {
+            {
+                const std::lock_guard lock(mutex_);
+                generating_ = true;
+            }
             Build(plan, want);
+            {
+                const std::lock_guard lock(mutex_);
+                generating_ = false;
+            }
             loader_.Refresh();
         } else {
             Switch(plan);
+            switched = plan;
         }
         // What next: the settings as they are now. A change that came meanwhile set again_ (its Check saw a worker).
         for (;;) {
             want = Wanted(nullptr);
-            plan = Decide(want, Scan(loader_.Root()), loader_.Rows(), CurrentTables(), CurrentInputs());
+            plan = Decide(want, Scan(loader_.Root()), loader_.Rows(), TablesFor(want), CurrentInputs());
             const std::lock_guard lock(mutex_);
             if (stopped_) {
                 building_ = false;  // the game closes: the seed is made at the next start
+                generating_ = false;
                 return;
             }
             const bool failed = (plan.what == Plan::Do::build || plan.what == Plan::Do::refresh) &&
                                 plan.folder == last_failed_;
-            if (!failed && plan.what != Plan::Do::nothing) {
+            const bool repeat = plan.what == Plan::Do::use && switched && same(plan, *switched);
+            if (!failed && !repeat && plan.what != Plan::Do::nothing) {
                 again_ = false;
+                generating_ = plan.what == Plan::Do::build || plan.what == Plan::Do::refresh;   // (before the build)
                 break;
             }
             if (!again_) {
@@ -2582,7 +2668,9 @@ void Rando::Build(const Plan& plan, const Want& want) {
     // loads it, if a closed game leaves it behind)
     const fs::path stage = control / "_seed-build";
     fs::remove_all(stage, ec);
-    const std::string stamp = TablesStamp(root, OtherSizeTables(root, loader_.Rows()));
+    // fix-rando-players-0142: stamped as the tables shipped (MergeInputs: a mod's kept copy while the kit's merge has
+    // one), which the start merge does not rewrite at each boot; BuiltCurrent takes it.
+    const std::string stamp = MergeInputs(root, OtherSizeTables(root, loader_.Rows()));
     const std::vector<fs::path> merged_staged = MergedSeedTables(root, loader_.Rows());   // (StageSizeTables stages them)
     if (StageSizeTables(root, loader_.Rows(), stage) < 0) {
         fs::remove_all(stage, ec);

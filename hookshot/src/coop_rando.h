@@ -142,6 +142,10 @@ struct Want {
     // same seed whatever the host's settings say (a row off, On turned off, another seed word): it stays on, the
     // host's on / seed / preset are not used to build or switch in this run, and no restart is asked for.
     bool run_same = false;
+    // fix-rando-players-0142: Loader::Move can put the seed first in this run (Hookshot with the Mods list). False on
+    // Longshot 4, where a move waits for a window or the next start: Decide then never plans a switch for the order
+    // alone (Work looped on it for ever, the seed gate's Join page stuck on "Building").
+    bool can_move = true;
 };
 
 struct Plan {
@@ -284,7 +288,9 @@ std::string SeedMergedIn(const std::filesystem::path& mods_root, const std::file
 std::string MergeInputs(const std::filesystem::path& mods_root, const std::vector<std::filesystem::path>& tables);
 // A built seed is current for the other mods' size tables now: built beside them (`tables`, its coop-tables.txt), or
 // the kit merged exactly them into its live table (`inputs` == its merged_in): the game reads every entry of theirs
-// in the seed's table, so no refresh, no hold, no restart after a new kit.
+// in the seed's table, so no refresh, no hold, no restart after a new kit. fix-rando-players-0142: also when its
+// coop-tables.txt is `inputs` itself (a seed stamps MergeInputs since: the tables as their mods shipped them, which the
+// kit's start merge does not rewrite).
 bool BuiltCurrent(const Built& built, const std::string& tables, const std::optional<std::string>& inputs);
 // The mod whose resource size table this run of the game reads, when it is none of co-op's own: any mod with its
 // own size table above the puppet pack (player report #48: a seed made on OOTRR's own page, put into mods by hand).
@@ -302,6 +308,11 @@ std::optional<std::string> OutsideSizeTable(const std::filesystem::path& mods_ro
                                             const std::vector<CoopMods::Row>& rows,
                                             const std::vector<std::string>* indexed,
                                             std::string* merged = nullptr, std::string* rule = nullptr);
+// fix-rando-players-0142: whether `seed`'s size table is the one this run of the game reads (the winner by
+// OutsideSizeTable's order among the mods holding one). `winner`, when given, gets that winner ("" when none).
+// When it is not, the seed's coop-tables.txt says nothing about what the game reads: no hold, no refresh for it.
+bool SeedTableWins(const std::filesystem::path& mods_root, const std::vector<CoopMods::Row>& rows,
+                   const std::vector<std::string>* indexed, std::string_view seed, std::string* winner = nullptr);
 // The kit's size-table merge (#48 step 2: a seed folder from OOTRR's site just works): the kit start writes ONE table,
 // the mod's entries and the puppet pack's (and any other mod's), into the winning mod, and beside its romfs the mark
 // kMergedFile: "coop-merged 1", "table <file in romfs/System/Resource> <FNV-1a 64 of it, 16 lower-case hex>", "pack
@@ -502,6 +513,9 @@ public:
     void Start();
     // Whether a build runs now, and the last line said (for the tab).
     bool Building() const;
+    // Whether OOTRR makes a seed now (a build or refresh step of the worker; its files are not final). False while the
+    // worker only switches rows.
+    bool Generating() const;
     std::string Status() const;
     // Seed gate (CoopModsRuntime::AdoptSeed, row 643): the player asks for a seed again (Yes on the offer): a folder
     // whose build failed earlier in this run is built again (Check passes over last_failed_ silently otherwise), and
@@ -579,6 +593,9 @@ private:
     std::chrono::steady_clock::time_point Now() const;
     std::string CurrentTables() const;    // TablesStamp of the other mods' size tables now
     std::string CurrentInputs() const;    // MergeInputs of the same tables (BuiltCurrent)
+    // Decide's `tables`: CurrentTables, or none when `want`'s seed is the one this run plays and its size table is
+    // not the one the game reads (table_loses_): nothing to refresh it for.
+    std::optional<std::string> TablesFor(const Want& want) const;
     // The presets the OOTRR at `ootrr` builds, tried and kept in kPresetsFile when it is new (#16); the manifest
     // offers only those.
     std::map<std::string, bool> ProbePresets(const std::filesystem::path& ootrr, const std::filesystem::path& control);
@@ -589,6 +606,8 @@ private:
     std::thread worker_;
     bool building_ = false;    // a worker runs (mutex_)
     bool again_ = false;       // the settings changed while it ran (mutex_)
+    bool generating_ = false;  // the worker is in Build (mutex_; Generating)
+    std::string table_loses_;  // set at Start (mutex_): the seed this run plays when another mod's size table wins
     std::string last_failed_;  // the folder whose build failed last (mutex_)
     std::string failed_why_;   // the line its failure said (mutex_; For)
     std::string switch_failed_;  // Switch: the last plan's "not switched" line, empty when every switch took (mutex_)

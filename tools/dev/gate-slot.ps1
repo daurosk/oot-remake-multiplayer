@@ -56,7 +56,7 @@ function Enter-GateSlot([string]$Dir, [int]$Max, [string]$Who, [int]$PollMs = 20
                 return $s
             }
         }
-        $n = [int]($t.Elapsed.TotalSeconds / $SayEverySec)
+        $n = [int][Math]::Floor($t.Elapsed.TotalSeconds / $SayEverySec)
         if ($n -ne $said) {
             $said = $n
             Write-Host ("gate: all {0} gate slots busy ({1}); waiting {2:N0} s so far (a gate waits, it never fails for memory)" -f $Max, $Dir, $t.Elapsed.TotalSeconds)
@@ -93,7 +93,7 @@ function Wait-GateMemory([string]$Dir, [double]$MinFreeGB, [string]$Step, $Slot 
                 $why = if ($free -lt $MinFreeGB) { "free commit {0:N1} GB < {1} GB" -f $free, $MinFreeGB } else { "another gate started a heavy step {0:N0} s ago" -f $gap }
             } finally { $lk.Dispose() }
         } else { $why = 'another gate is checking memory' }
-        $n = [int]($t.Elapsed.TotalSeconds / $SayEverySec)
+        $n = [int][Math]::Floor($t.Elapsed.TotalSeconds / $SayEverySec)
         if ($n -ne $said) { $said = $n; Write-Host ("gate: {0} waits: {1} ({2:N0} s so far)" -f $Step, $why, $t.Elapsed.TotalSeconds) }
         Start-Sleep -Milliseconds $PollMs
     }

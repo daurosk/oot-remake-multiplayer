@@ -1688,6 +1688,9 @@ public:
     // The player who owns the object at `address` (0: the server, none: not
     // known). For coop_enemy_shots.
     std::optional<std::uint8_t> OwnerOf(std::uint64_t address) const;
+    // design-battle-stance-per-player-0142 P0: whether the object at `address` is flagged targeting us by the chase /
+    // wake rule at `now_us` (server time, as the walk's flags: OBJECT_PRESENT bit 2). One map find. Read only.
+    bool TargetingUs(std::uint64_t address, std::uint64_t now_us) const;
     // Its ownership's epoch (0: not known): another one is another ownership, also of the same player.
     std::uint16_t EpochOf(std::uint64_t address) const;
     // Row 178: boss copies' places not taken so far because the owner's was kBossFallBelowStartM below (Poses).

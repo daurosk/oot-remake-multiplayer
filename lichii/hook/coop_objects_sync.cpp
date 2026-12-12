@@ -1870,6 +1870,11 @@ std::uint16_t Sync::EpochOf(std::uint64_t address) const {
     return owner == owners_.end() ? std::uint16_t{0} : owner->second.epoch;
 }
 
+bool Sync::TargetingUs(std::uint64_t address, std::uint64_t now_us) const {
+    const auto it = objects_.find(address);
+    return it != objects_.end() && it->second.chase_until > now_us && !it->second.fish;  // (the walk's flag rule)
+}
+
 std::optional<std::uint8_t> Sync::OwnerOf(std::uint64_t address) const {
     const auto it = objects_.find(address);
     if (it == objects_.end()) {

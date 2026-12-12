@@ -309,6 +309,7 @@ if ((v4)); then
             --game) install_args+=(--game "${build_args[i + 1]}"); i=$((i + 1)) ;;
             --rebuild) install_args+=(--repair) ;;
             --choose-game) install_args+=(--choose-game) ;;
+            --dlss | --no-dlss) install_args+=("${build_args[i]}") ;;   # (NVIDIA DLSS: longshot-install.sh squadala_upscaler_args)
             --exefs | --jobs) i=$((i + 1)) ;;
             --check-only) exit 0 ;;
             *) warn "${build_args[i]} does nothing on Longshot 4." ;;

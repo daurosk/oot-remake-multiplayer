@@ -2878,6 +2878,14 @@ Error check_door_play(const DoorPlay& m) {
   return Error::none;
 }
 
+// STORY_END: u8 player, u32 name hash, u8 bits.
+Error check_story_end(const StoryEnd& m) {
+  if (!valid_player_or_self(m.player_number) || m.name == 0 || (m.bits & ~story_end::skipped) != 0) {
+    return Error::bad_value;
+  }
+  return Error::none;
+}
+
 Error encode_body(const DoorPlay& m, Writer& w) {
   COOP_TRY(check_door_play(m));
   w.u8(m.player_number);
@@ -2892,6 +2900,22 @@ Error decode_body(Reader& r, DoorPlay& m) {
   COOP_READ(r.u64(m.placement));
   COOP_READ(r.u32(m.command));
   return check_door_play(m);
+}
+
+Error encode_body(const StoryEnd& m, Writer& w) {
+  COOP_TRY(check_story_end(m));
+  w.u8(m.player_number);
+  w.u32(m.name);
+  w.u8(m.bits);
+  return Error::none;
+}
+
+Error decode_body(Reader& r, StoryEnd& m) {
+  m = StoryEnd{};
+  COOP_READ(r.u8(m.player_number));
+  COOP_READ(r.u32(m.name));
+  COOP_READ(r.u8(m.bits));
+  return check_story_end(m);
 }
 
 // SWITCH_STATE: u8 player, scene, name, 3 x f32 place, u32 plug, u8 on.
@@ -4481,11 +4505,11 @@ Error decode_body(Reader& r, PvpHurt& m) {
 }
 
 // DBNO_MODE: u8 set by (0 server, 1 to 16), u8 mode (0 off, 1 on), u8 bleed-out
-// seconds, u8 revive tenths of a second, u8 revive life (quarter hearts).
+// seconds, u8 revive tenths of a second, u8 revive life (quarter hearts), u8 boss grow percent (protocol 26).
 Error check_dbno_mode(const DbnoMode& m) {
   if (m.set_by > kMaxPlayers || m.bleed_s < kDbnoMinBleedS || m.bleed_s > kDbnoMaxBleedS ||
       m.revive_tenths < kDbnoMinReviveTenths || m.revive_tenths > kDbnoMaxReviveTenths ||
-      m.revive_life < kDbnoMinReviveLife || m.revive_life > kDbnoMaxReviveLife) {
+      m.revive_life < kDbnoMinReviveLife || m.revive_life > kDbnoMaxReviveLife || m.boss_grow > kDbnoMaxBossGrow) {
     return Error::bad_value;
   }
   return Error::none;
@@ -4498,6 +4522,7 @@ Error encode_body(const DbnoMode& m, Writer& w) {
   w.u8(m.bleed_s);
   w.u8(m.revive_tenths);
   w.u8(m.revive_life);
+  w.u8(m.boss_grow);
   return Error::none;
 }
 
@@ -4509,20 +4534,25 @@ Error decode_body(Reader& r, DbnoMode& m) {
   COOP_READ(r.u8(m.bleed_s));
   COOP_READ(r.u8(m.revive_tenths));
   COOP_READ(r.u8(m.revive_life));
+  COOP_READ(r.u8(m.boss_grow));
   if (mode > 1) return Error::bad_value;
   m.on = mode == 1;
   return check_dbno_mode(m);
 }
 
 // DBNO_STATE: u8 player, u8 state (0 up, 1 downed, 2 out, 3 spectating), u16 bleed-out
-// tenths left, u8 reviver (0 nobody; not the player), u8 progress. Only a
-// downed player has time left, and only one with a reviver has progress.
+// tenths left, u8 reviver (0 nobody; not the player), u8 progress, u8 hold tenths (protocol 26). Only a
+// downed player has time left and a hold (5 to 100), and only one with a reviver has progress.
 Error check_dbno_status(const DbnoStatus& m) {
   if (!valid_player_or_self(m.player_number) || m.state > DbnoState::spectating ||
       m.left_tenths > kDbnoMaxLeftTenths || m.reviver > kMaxPlayers) {
     return Error::bad_value;
   }
-  if (m.state != DbnoState::downed && (m.left_tenths != 0 || m.reviver != 0)) return Error::bad_value;
+  if (m.state != DbnoState::downed && (m.left_tenths != 0 || m.reviver != 0 || m.hold_tenths != 0)) return Error::bad_value;
+  if (m.state == DbnoState::downed &&
+      (m.hold_tenths < kDbnoMinReviveTenths || m.hold_tenths > kDbnoMaxReviveTenths)) {
+    return Error::bad_value;
+  }
   if (m.reviver == 0 && m.progress != 0) return Error::bad_value;
   if (m.reviver != 0 && m.reviver == m.player_number) return Error::bad_value;
   return Error::none;
@@ -4535,6 +4565,7 @@ Error encode_body(const DbnoStatus& m, Writer& w) {
   w.u16(m.left_tenths);
   w.u8(m.reviver);
   w.u8(m.progress);
+  w.u8(m.hold_tenths);
   return Error::none;
 }
 
@@ -4546,6 +4577,7 @@ Error decode_body(Reader& r, DbnoStatus& m) {
   COOP_READ(r.u16(m.left_tenths));
   COOP_READ(r.u8(m.reviver));
   COOP_READ(r.u8(m.progress));
+  COOP_READ(r.u8(m.hold_tenths));
   if (state > static_cast<std::uint8_t>(DbnoState::spectating)) return Error::bad_value;
   m.state = static_cast<DbnoState>(state);
   return check_dbno_status(m);
@@ -4763,6 +4795,7 @@ MessageType type_of(const Message& message) {
       MessageType::possess_state, MessageType::round_state, MessageType::side_set,
       MessageType::hv_score,
       MessageType::ocarina_bend,
+      MessageType::story_end,
   };
   static_assert(std::size(kTypes) == std::variant_size_v<Message>);
   return kTypes[message.index()];
@@ -4858,6 +4891,7 @@ bool allowed_on_channel(MessageType type, std::uint8_t channel) {
     case MessageType::switch_state:
     case MessageType::dungeon_event:
     case MessageType::door_play:
+    case MessageType::story_end:
     case MessageType::save_ask:
     case MessageType::save_part:
     case MessageType::pvp_mode:
@@ -5034,6 +5068,7 @@ bool may_send(Sender from, MessageType type) {
     case MessageType::switch_state:
     case MessageType::dungeon_event:
     case MessageType::door_play:
+    case MessageType::story_end:
     case MessageType::save_ask:
     case MessageType::save_part:
     case MessageType::pvp_mode:
@@ -5104,7 +5139,7 @@ auto* player_field(M& message) {
                       std::is_same_v<T, SignCut> || std::is_same_v<T, SaveAsk> ||
                       std::is_same_v<T, SavePart> || std::is_same_v<T, PlayerLife> ||
                       std::is_same_v<T, PvpHit> || std::is_same_v<T, PvpHurt> ||
-                      std::is_same_v<T, DungeonEvent> || std::is_same_v<T, SwitchState> ||
+                      std::is_same_v<T, DungeonEvent> || std::is_same_v<T, SwitchState> || std::is_same_v<T, StoryEnd> ||
                       std::is_same_v<T, DoorPlay> ||
                       std::is_same_v<T, PlayerRide> || std::is_same_v<T, NaviSample> || std::is_same_v<T, NaviState> ||
                       std::is_same_v<T, PlayerInput> ||
@@ -5271,6 +5306,7 @@ Error decode(std::span<const std::uint8_t> bytes, Message& out) {
     case MessageType::sign_cut: return decode_as<SignCut>(body, out);
     case MessageType::dungeon_event: return decode_as<DungeonEvent>(body, out);
     case MessageType::door_play: return decode_as<DoorPlay>(body, out);
+    case MessageType::story_end: return decode_as<StoryEnd>(body, out);
     case MessageType::switch_state: return decode_as<SwitchState>(body, out);
     case MessageType::platform_clock: return decode_as<PlatformClock>(body, out);
     case MessageType::platform_counter: return decode_as<PlatformCounter>(body, out);

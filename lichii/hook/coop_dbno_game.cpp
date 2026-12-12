@@ -27,6 +27,7 @@
 #include "coop/host/session.hpp"
 #include "coop/net/client.hpp"
 #include "coop_actor_events.h"
+#include "coop_boss.h"
 #include "coop_dbno_body.h"
 #include "coop_emote_body.h"
 #include "coop_objects.h"
@@ -423,6 +424,8 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
     // Row 350: the game's own Game Over is the sign of a real death (a gap in the life is not).
     const std::uint64_t game_overs = CoopSave::GameOverSaves();
     in.game_over = game_overs != std::exchange(g.game_overs, game_overs);
+    // design-dbno-boss-revive-grow-0142: our boss fight runs (present thread, as CoopBoss::Frame before us).
+    in.boss_fight = CoopBoss::Fighting();
     const Output out = g.machine.Frame(in);
     g.own_number.store(self, std::memory_order_relaxed);
     g.own_state.store(static_cast<std::uint8_t>(g.machine.Now()), std::memory_order_relaxed);
@@ -638,9 +641,13 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
                 View v{View::Kind::reviving, NameOf(client, rev.target), 0, 0.0f, rev.holding};
                 float told = 0.0f;
                 std::uint64_t told_at_us = 0;
+                std::uint64_t hold_us = rules.ReviveUs();
                 {
                     std::lock_guard lock(g.mutex);
-                    if (const auto e = g.roster.Downed(rev.target)) {
+                    const auto e = g.roster.Downed(rev.target);
+                    // design-dbno-boss-revive-grow-0142: the downed game's hold (longer in a boss fight) is our pace.
+                    hold_us = Roster::HoldUs(e, rules);
+                    if (e) {
                         v.left_us = Roster::LeftUs(*e, now_us);
                         told_at_us = e->at_us;
                         if (e->status.reviver == self) {
@@ -649,7 +656,7 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
                     }
                 }
                 // P4: the ring fills from our press, pulled to the downed game's value (coop_dbno.h ReviveRing).
-                v.progress = g.ring.Frame(now_us, rev.target, rev.holding, rules.ReviveUs(), told, told_at_us);
+                v.progress = g.ring.Frame(now_us, rev.target, rev.holding, hold_us, told, told_at_us);
                 view = std::move(v);
             }
         });

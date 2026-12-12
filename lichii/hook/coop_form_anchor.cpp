@@ -225,6 +225,8 @@ void Anchor::Begin(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t l
     const std::optional<std::uint32_t> live_lock = std::exchange(live_lock_, std::nullopt);  // (this Begin's only)
     const bool zl = std::exchange(zl_set_, false);           // (design-forms-known-issues-0141: this Begin's only)
     target_at_ = std::exchange(target_set_, std::nullopt);
+    const std::vector<NearPlayer> near_players = std::exchange(near_set_, {});  // (fix-form-target-player-0142)
+    near_.reset();
     const bool placed_last = std::exchange(placed_, false);
     malloc_tried_ = state_done_ = false;
     if (main != main_) {
@@ -325,6 +327,11 @@ void Anchor::Begin(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t l
                     hold_.read_off = std::max(hold_.read_off.value_or(0.0f), read);
                 }
             }
+        }
+        // fix-form-target-player-0142: ZL held with no live lock: the nearest player up close ahead of the form.
+        if (hold_.on && !lock_) {
+            near_ = NearPlayerAhead(form_at_, form_rows_, reach_.r, near_players);
+            if (near_ && (!hold_.near || near_->flat_m < hold_.near->flat_m)) hold_.near = near_;
         }
         place_at_ = PlaceNow(aim);
         out_ = hold_.on;
@@ -523,9 +530,30 @@ std::optional<CoopPuppet::Call> Anchor::FreeCall(CoopPuppet::Guest& guest, std::
     return c;
 }
 
+std::optional<NearPick> NearPlayerAhead(const std::array<float, 3>& at, const std::optional<std::array<float, 9>>& rows,
+                                        float r, const std::vector<NearPlayer>& players) {
+    if (!rows || !std::isfinite(r) || r <= 0) return std::nullopt;
+    const float fx = (*rows)[2], fz = (*rows)[8];
+    const float l = std::sqrt(fx * fx + fz * fz);
+    if (!std::isfinite(l) || l < 1e-3f) return std::nullopt;
+    std::optional<NearPick> best;
+    for (const NearPlayer& p : players) {
+        const float dx = p.at[0] - at[0], dz = p.at[2] - at[2];
+        if (!std::isfinite(dx) || !std::isfinite(dz) || !std::isfinite(p.at[1])) continue;
+        const float ahead = (dx * fx + dz * fz) / l;
+        const float flat = std::sqrt(dx * dx + dz * dz);
+        // (ahead of the form, but short of where Link stands r out; within reach)
+        if (!(ahead > 0.0f) || !(ahead < r) || !(flat <= kNearReachFactor * r)) continue;
+        if (!best || flat < best->flat_m) best = NearPick{p.number, p.at, ahead, flat};
+    }
+    return best;
+}
+
 std::array<float, 3> Anchor::PlaceNow(std::optional<float> aim) const {
     if (hold_.on) {
-        return LockPlace(form_at_, form_rows_, reach_.r, lock_ ? target_at_ : std::nullopt);
+        // fix-form-target-player-0142: no live lock yet: the nearest player up close ahead (NearPlayerAhead), if any.
+        return LockPlace(form_at_, form_rows_, reach_.r,
+                         lock_ ? target_at_ : near_ ? std::optional<std::array<float, 3>>(near_->at) : std::nullopt);
     }
     return aim && std::isfinite(*aim) ? AimPlace(form_at_, *aim) : LeadPlace(form_at_, form_rows_);
 }
@@ -540,8 +568,17 @@ std::string Anchor::HoldLine(const std::string& head) const {
     std::snprintf(tail, sizeof tail, ", Link %.2f m out (kind %.2f m, capped %s), dy %.2f m, read off %s, slope %s: ",
                   static_cast<double>(reach_.r), static_cast<double>(reach_.kind_m), reach_.capped ? "yes" : "no",
                   static_cast<double>(hold_.dy), read, slope);
+    // fix-form-target-player-0142: whether a player up close ahead was offered (Link half-way to them) this hold.
+    std::string near = "; no player ahead within R";
+    if (hold_.near) {
+        char text[96];
+        std::snprintf(text, sizeof text, "; player P%u %.2f m ahead (%.2f m away): Link half-way to them",
+                      static_cast<unsigned>(hold_.near->number), static_cast<double>(hold_.near->ahead_m),
+                      static_cast<double>(hold_.near->flat_m));
+        near = text;
+    }
     return "anchor lock: zl f" + std::to_string(hold_.from) + ": " + head + tail +
-           HoldVerdict(reach_.capped, hold_.dy, hold_.read_off, slope_);
+           HoldVerdict(reach_.capped, hold_.dy, hold_.read_off, slope_) + near;
 }
 
 void Anchor::HoldEnd(const char* why) {

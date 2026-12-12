@@ -2633,15 +2633,15 @@ TEST_CASE("down but not out: types 470 to 472, mode and state on the session cha
 
   // The defaults are the ones a server starts with: on, 45 s, 5 s (row 174), three hearts.
   Message mode = DbnoMode{};
-  CHECK(std::get<DbnoMode>(mode) == DbnoMode{0, true, 45, 50, 12});
+  CHECK(std::get<DbnoMode>(mode) == DbnoMode{0, true, 45, 50, 12, 25});  // 25: boss fights grow the hold (protocol 26)
   CHECK_FALSE(sender_of(mode));  // no player field: the server says who set it
   Bytes b = must_encode(mode);
-  REQUIRE(b.size() == kHeaderSize + 5);
+  REQUIRE(b.size() == kHeaderSize + 6);
   Message back;
   REQUIRE(decode(b, back) == Error::none);
   CHECK(back == mode);
 
-  Message state = DbnoStatus{0, DbnoState::downed, 123, 2, 200};
+  Message state = DbnoStatus{0, DbnoState::downed, 123, 2, 200, 63};
   CHECK(check_received(state, Sender::client, kChannelSession) == Error::none);
   CHECK_FALSE(set_sender(state, 2));  // nobody revives themselves
   CHECK(set_sender(state, 1));
@@ -2649,7 +2649,7 @@ TEST_CASE("down but not out: types 470 to 472, mode and state on the session cha
   CHECK(check_received(state, Sender::client, kChannelSession) == Error::wrong_sender);
   CHECK(check_received(state, Sender::server, kChannelSession) == Error::none);
   b = must_encode(state);
-  REQUIRE(b.size() == kHeaderSize + 6);
+  REQUIRE(b.size() == kHeaderSize + 7);
   REQUIRE(decode(b, back) == Error::none);
   CHECK(back == state);
 
@@ -2674,16 +2674,23 @@ TEST_CASE("bad down but not out messages are refused") {
   CHECK(encode(DbnoMode{0, true, 45, 30, kDbnoMaxReviveLife + 1}, out) == Error::bad_value);
   // Off still carries rules within the limits, so turning it on again needs no second message.
   CHECK(encode(DbnoMode{0, false, 0, 30, 12}, out) == Error::bad_value);
+  CHECK(encode(DbnoMode{0, true, 45, 30, 12, kDbnoMaxBossGrow + 1}, out) == Error::bad_value);  // protocol 26
 
   CHECK(encode(DbnoStatus{kMaxPlayers + 1, DbnoState::up, 0, 0, 0}, out) == Error::bad_value);
   CHECK(encode(DbnoStatus{0, static_cast<DbnoState>(4), 0, 0, 0}, out) == Error::bad_value);
   CHECK(encode(DbnoStatus{0, DbnoState::spectating, 0, 2, 0}, out) == Error::bad_value);  // a reviver while spectating
-  CHECK(encode(DbnoStatus{0, DbnoState::downed, kDbnoMaxLeftTenths + 1, 0, 0}, out) == Error::bad_value);
+  CHECK(encode(DbnoStatus{0, DbnoState::downed, kDbnoMaxLeftTenths + 1, 0, 0, 50}, out) == Error::bad_value);
   CHECK(encode(DbnoStatus{0, DbnoState::up, 1, 0, 0}, out) == Error::bad_value);      // time left while up
   CHECK(encode(DbnoStatus{0, DbnoState::out, 0, 2, 0}, out) == Error::bad_value);     // a reviver while out
-  CHECK(encode(DbnoStatus{0, DbnoState::downed, 10, 0, 9}, out) == Error::bad_value); // progress, nobody reviving
-  CHECK(encode(DbnoStatus{2, DbnoState::downed, 10, 2, 9}, out) == Error::bad_value); // itself
-  CHECK(encode(DbnoStatus{0, DbnoState::downed, 10, kMaxPlayers + 1, 9}, out) == Error::bad_value);
+  CHECK(encode(DbnoStatus{0, DbnoState::downed, 10, 0, 9, 50}, out) == Error::bad_value); // progress, nobody reviving
+  CHECK(encode(DbnoStatus{2, DbnoState::downed, 10, 2, 9, 50}, out) == Error::bad_value); // itself
+  CHECK(encode(DbnoStatus{0, DbnoState::downed, 10, kMaxPlayers + 1, 9, 50}, out) == Error::bad_value);
+  // Protocol 26, the hold: a downed player tells one within the rules' limits, nobody else any.
+  CHECK(encode(DbnoStatus{0, DbnoState::downed, 10, 0, 0, 0}, out) == Error::bad_value);
+  CHECK(encode(DbnoStatus{0, DbnoState::downed, 10, 0, 0, kDbnoMinReviveTenths - 1}, out) == Error::bad_value);
+  CHECK(encode(DbnoStatus{0, DbnoState::downed, 10, 0, 0, kDbnoMaxReviveTenths + 1}, out) == Error::bad_value);
+  CHECK(encode(DbnoStatus{0, DbnoState::up, 0, 0, 0, 50}, out) == Error::bad_value);
+  CHECK(encode(DbnoStatus{0, DbnoState::spectating, 0, 0, 0, 50}, out) == Error::bad_value);
 
   CHECK(encode(DbnoRevive{0, 0, true}, out) == Error::bad_value);                // nobody
   CHECK(encode(DbnoRevive{2, 2, true}, out) == Error::bad_value);                // itself
@@ -2698,12 +2705,29 @@ TEST_CASE("bad down but not out messages are refused") {
   b = must_encode(DbnoMode{});
   b[kHeaderSize + 2] = 0;  // bleed-out seconds
   CHECK(decode(b, back) == Error::bad_value);
-  b = must_encode(DbnoStatus{0, DbnoState::downed, 10, 0, 0});
+  b = must_encode(DbnoMode{});
+  b[kHeaderSize + 5] = kDbnoMaxBossGrow + 1;  // boss grow
+  CHECK(decode(b, back) == Error::bad_value);
+  b = must_encode(DbnoMode{});
+  b.pop_back();  // a protocol 25 DBNO_MODE: no boss grow
+  CHECK(decode(b, back) != Error::none);
+  b = must_encode(DbnoStatus{0, DbnoState::downed, 10, 0, 0, 50});
   b[kHeaderSize + 1] = 4;  // state
   CHECK(decode(b, back) == Error::bad_value);
-  b = must_encode(DbnoStatus{0, DbnoState::downed, 10, 0, 0});
+  b = must_encode(DbnoStatus{0, DbnoState::downed, 10, 0, 0, 50});
   b[kHeaderSize + 1] = 0;  // up, with time left
   CHECK(decode(b, back) == Error::bad_value);
+  b = must_encode(DbnoStatus{0, DbnoState::downed, 10, 0, 0, 50});
+  b[kHeaderSize + 6] = 101;  // hold past 10 s
+  CHECK(decode(b, back) == Error::bad_value);
+  b[kHeaderSize + 6] = 0;    // downed with no hold
+  CHECK(decode(b, back) == Error::bad_value);
+  b = must_encode(DbnoStatus{0, DbnoState::downed, 10, 0, 0, 50});
+  b.pop_back();  // a protocol 25 DBNO_STATE: no hold
+  CHECK(decode(b, back) != Error::none);
+  b = must_encode(DbnoStatus{0, DbnoState::downed, 10, 0, 0, 100});
+  REQUIRE(decode(b, back) == Error::none);
+  CHECK(std::get<DbnoStatus>(back).hold_tenths == 100);
   b = must_encode(DbnoRevive{0, 2, true});
   b[kHeaderSize + 2] = 2;  // holding
   CHECK(decode(b, back) == Error::bad_value);
@@ -3047,6 +3071,27 @@ TEST_CASE("door play: type 590, the session channel, both ways, checked fields (
   REQUIRE(decode(out, back) == Error::none);
   REQUIRE(std::holds_alternative<DoorPlay>(back));
   CHECK(std::get<DoorPlay>(back) == m);
+}
+
+TEST_CASE("story end: type 365, the session channel, a round trip and checked fields (story-skip-together)") {
+  CHECK(static_cast<int>(MessageType::story_end) == 365);
+  CHECK(channel_of(MessageType::story_end) == kChannelSession);
+  CHECK(allowed_on_channel(MessageType::story_end, kChannelSession));
+  CHECK_FALSE(allowed_on_channel(MessageType::story_end, kChannelPlayerSamples));
+  CHECK(may_send(Sender::client, MessageType::story_end));
+  CHECK(may_send(Sender::server, MessageType::story_end));
+  for (const StoryEnd& m : {StoryEnd{0, flag_hash("KokiriForest_Meet_DekuTree_MeetDekuTree_01"), 0},
+                            StoryEnd{16, 0xffffffffu, story_end::skipped}}) {
+    Bytes b = must_encode(m);
+    CHECK(b.size() == kHeaderSize + 6);
+    Message back;
+    REQUIRE(decode(b, back) == Error::none);
+    CHECK(std::get<StoryEnd>(back) == m);
+  }
+  Bytes out;
+  CHECK(encode(StoryEnd{0, 0, 0}, out) == Error::bad_value);   // no name
+  CHECK(encode(StoryEnd{0, 5, 2}, out) == Error::bad_value);   // an unknown bit
+  CHECK(encode(StoryEnd{17, 5, 0}, out) == Error::bad_value);  // no such player
 }
 
 TEST_CASE("switch state: type 356, the session channel, a round trip and checked fields (room-objects)") {

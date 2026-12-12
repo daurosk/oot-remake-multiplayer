@@ -289,3 +289,119 @@ TEST_CASE("bsc-scenes-ledger: the end line says our intro, outro and beaten, a d
         CHECK(Count(left, "intro=yes outro=no beaten=no") == 1);
     }
 }
+
+// ---- design-boss-target-steer-0142 phase 0: the boss aim watch ----
+
+namespace {
+
+using CoopBossWatch::AimBody;
+using CoopBossWatch::AimContact;
+using CoopBossWatch::AimRead;
+using CoopBossWatch::AimWatch;
+using CoopBossWatch::AimWho;
+
+constexpr std::uint64_t kBoss = 0x5000;
+constexpr std::uint64_t kLink = 0x6000;
+constexpr std::uint64_t kCopy2 = 0x7000;    // player 2's real-Player copy
+constexpr std::uint64_t kPuppet3 = 0x8000;  // player 3's pack puppet
+
+const std::vector<AimBody> kBodies{{kCopy2, 0xa2, 2, true}, {kPuppet3, 0xa3, 3, false}};
+
+AimRead Slot(std::uint64_t target, float since_set) {
+    AimRead r;
+    r.key = kBoss;
+    r.actor = "Enemy_DungeonBoss_Gohma";
+    r.kind = 2;
+    r.target = target;
+    r.since_set = since_set;
+    r.who = CoopBossWatch::Classify(target, kLink, kBodies, &r.player);
+    return r;
+}
+
+bool Has(const std::vector<std::string>& lines, const std::string& part) {
+    for (const auto& l : lines) {
+        if (l.find(part) != std::string::npos) return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+TEST_CASE("boss aim: slot 0's actor is classified as ours, a real-Player copy, a puppet, other or none") {
+    std::uint8_t p = 9;
+    CHECK(CoopBossWatch::Classify(0, kLink, kBodies, &p) == AimWho::none);
+    CHECK(p == 0);
+    CHECK(CoopBossWatch::Classify(kLink, kLink, kBodies, &p) == AimWho::ours);
+    CHECK(CoopBossWatch::Classify(kCopy2, kLink, kBodies, &p) == AimWho::copy);
+    CHECK(p == 2);
+    CHECK(CoopBossWatch::Classify(kPuppet3, kLink, kBodies, &p) == AimWho::puppet);
+    CHECK(p == 3);
+    CHECK(CoopBossWatch::Classify(0x9999, kLink, kBodies, &p) == AimWho::other);
+    CHECK(CoopBossWatch::Classify(kLink, 0, kBodies, &p) == AimWho::other);  // our Link not known
+}
+
+TEST_CASE("boss aim: one line a second with the changes and re-sets of that second, an end line when it leaves") {
+    AimWatch w;
+    std::vector<std::string> all;
+    const auto step = [&](std::uint64_t t, const AimRead& r) {
+        const std::vector<AimRead> reads{r};
+        for (auto& l : w.Step(t, reads, {})) all.push_back(l);
+    };
+    // 0.0-0.5 s: our Link, set once at the start and the timer running on
+    for (int i = 0; i < 30; ++i) step(i * 16'667ull, Slot(kLink, 10.0f + i));
+    CHECK(all.empty());
+    // 0.5 s: the AI turns to player 2's copy (a change and a set), 0.75 s: set again on the same copy (a set)
+    for (int i = 30; i < 45; ++i) step(i * 16'667ull, Slot(kCopy2, float(i - 30)));
+    for (int i = 45; i < 61; ++i) step(i * 16'667ull, Slot(kCopy2, float(i - 45)));
+    REQUIRE(all.size() == 1);
+    CHECK(Has(all, "boss aim: Enemy_DungeonBoss_Gohma slot0=copy P2 (0x7000) kind=2"));
+    CHECK(Has(all, "last 1 s: changes=1 sets=2 hits=0"));
+    // leaves our owned list: the end line, with the frames by who
+    all.clear();
+    for (auto& l : w.Step(2'000'000, {}, {})) all.push_back(l);
+    REQUIRE(all.size() == 1);
+    CHECK(Has(all, "boss aim: Enemy_DungeonBoss_Gohma end:"));
+    CHECK(Has(all, "ours=30 copy=31"));
+    CHECK(Has(all, "actor changes=1 sets=2"));
+    CHECK(w.Watched() == 0);
+}
+
+TEST_CASE("boss aim: a boss's hits on other players' bodies are said and summed per player (N2)") {
+    AimWatch w;
+    const std::vector<AimRead> reads{Slot(kCopy2, 1.0f)};
+    w.Step(0, reads, {});
+    const std::vector<AimContact> hits{{kBoss, 2, true, 4}, {kBoss, 3, false, 0}, {0x1234, 2, true, 4}};
+    const auto lines = w.Step(16'667, reads, hits);
+    CHECK(Has(lines, "hit P2's real-Player copy (sum 4; 1 hits so far) (N2)"));
+    CHECK(Has(lines, "hit P3's pack puppet (sum 0; 2 hits so far) (N2)"));
+    CHECK(lines.size() == 2);  // the hit of an actor that is no watched boss is not ours to say
+    const auto end = w.Step(100'000, {}, {});
+    REQUIRE(end.size() == 1);
+    CHECK(Has(end, "hits on real-Player copies P2:1, on puppets P3:1"));
+}
+
+TEST_CASE("boss aim: the Life step's table holds only published bodies, only with a boss, notes a hit once") {
+    CoopBossWatch::AimContacts c;
+    CHECK_FALSE(c.Holds(0xa2));  // nothing published (solo)
+    const std::vector<std::uint64_t> bosses{kBoss};
+    c.Publish(kBodies, {});
+    CHECK_FALSE(c.Holds(0xa2));  // bodies but no boss of ours
+    c.Publish(kBodies, bosses);
+    CHECK(c.Holds(0xa2));
+    CHECK(c.Holds(0xa3));
+    CHECK_FALSE(c.Holds(0xa4));
+    c.Note(0xa2, 11, kBoss, 4);
+    c.Note(0xa2, 11, kBoss, 4);    // the same record again: once
+    c.Note(0xa2, 12, 0x9999, 4);   // not a boss of ours
+    c.Note(0xa3, 13, kBoss, 0);
+    const auto got = c.Take();
+    REQUIRE(got.size() == 2);
+    CHECK(got[0].player == 2);
+    CHECK(got[0].real);
+    CHECK(got[0].sum == 4);
+    CHECK(got[1].player == 3);
+    CHECK_FALSE(got[1].real);
+    CHECK(c.Take().empty());
+    c.Publish({}, {});
+    CHECK_FALSE(c.Holds(0xa2));
+}

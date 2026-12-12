@@ -247,6 +247,7 @@ private:
             if (why.empty()) {
                 done_.insert(taken.name);
                 joined_.insert(taken.name);
+                last_joined_from_ = taken.player;
                 notes_.push_back("player " + std::to_string(taken.player) + " started the story cutscene " +
                                  taken.name + (taken.held ? " earlier, now near us: playing it here too (late)"
                                                           : " near us: playing it here too"));
@@ -262,6 +263,8 @@ public:
     // Log lines since the last call.
     std::vector<std::string> TakeNotes();
     std::size_t Waiting() const { return pending_.size(); }
+    // The starter of the cutscene Next last returned (story-skip-together: its STORY_END skips ours).
+    std::uint8_t LastJoinedFrom() const { return last_joined_from_; }
 
 private:
     struct Pending {
@@ -283,6 +286,132 @@ private:
     std::vector<Pending> pending_;
     std::set<std::string> done_;    // asked, sent or played here this visit
     std::set<std::string> joined_;  // asked because another player started it
+    std::uint8_t last_joined_from_ = 0;
+    std::vector<std::string> notes_;
+};
+
+// Skip together (design-story-skip-together-0142, docs/scenes.md "Skip
+// together"): the starter's end of a shared story cutscene ends it for every
+// game that joined it from them, as the boss intros do (coop_boss_scenes.h).
+// The starter's game, once the event it started and sent is over (played out
+// or skipped), sends STORY_END (type 365: the hash of the name it sent). A
+// game that joined that cutscene from that player and still runs it calls the
+// game's own skip (CoopBoss::ForceSkip, the boss intros' force skip), again
+// every kSkipEveryUs for up to kSkipForUs after the end came (the clock also
+// covers our late start), and stops once its event is gone. Never skipped:
+// an event that is not the joined name (the caller's Same check), a cutscene
+// we started by our own trigger (we joined nothing), a joiner's own skip
+// (nothing is sent), anything after a scene change (all forgotten). Solo: no
+// start is sent, so no end is sent and none comes. Pure; the hook reads the
+// game and does what Step says.
+inline constexpr std::uint64_t kSkipEveryUs = 500'000;
+inline constexpr std::uint64_t kSkipForUs = 6'000'000;
+// A start (ours or joined) our game has not begun to run this long after it
+// was sent or asked (the requester's kJoinUs, plus a second) never ran here.
+inline constexpr std::uint64_t kRunWaitUs = kJoinUs + 1'000'000;
+// STORY_END's name: flag_hash of the story name or setting the start was sent by.
+std::uint32_t EndHash(std::string_view name);
+
+class SkipTogether {
+public:
+    struct Step {
+        std::optional<std::uint32_t> send;  // STORY_END for our own start (its name's hash)
+        bool skip = false;                  // the game's own skip of the event that runs now
+        std::uint8_t player = 0;            // with skip: the starter whose end it follows
+        std::string name;                   // with skip: the joined cutscene
+    };
+    // Our scene (empty: a load, nothing changes). A new scene forgets everything.
+    void Visit(const std::string& scene);
+    // Our game started `name` and it was sent to the others (DUNGEON_EVENT).
+    void Sent(const std::string& name, std::uint64_t now_us);
+    // We asked our game for `name`, which `player` started (Joiner::Next).
+    void Joined(std::uint8_t player, const std::string& name, std::uint64_t now_us);
+    // `player`'s STORY_END (network, taken on the frame).
+    void Ended(std::uint8_t player, std::uint32_t hash, std::uint8_t bits, std::uint64_t now_us);
+    // Once a frame. `running`: our game runs an event (nothing: not read; nothing changes). `same(name)`: the
+    // event our game runs now is `name` (asked only when a skip try is due, at most every kSkipEveryUs).
+    template <typename Same>
+    Step Tick(std::optional<bool> running, std::uint64_t now_us, Same&& same) {
+        Step out;
+        if (!running) {
+            return out;
+        }
+        if (own_) {
+            if (*running) {
+                own_->ran = true;
+            } else if (own_->ran) {
+                out.send = own_->hash;
+                notes_.push_back("our story cutscene " + own_->name +
+                                 " is over: the players who joined it end theirs (STORY_END)");
+                own_.reset();
+            } else if (now_us - own_->at_us > kRunWaitUs) {
+                own_.reset();
+            }
+        }
+        for (std::size_t i = 0; i < joins_.size();) {
+            Join& j = joins_[i];
+            const std::string who = "player " + std::to_string(j.player) + "'s " + j.name;
+            bool drop = false;
+            if (*running) {
+                j.ran = true;
+            }
+            if (!*running && j.ran) {
+                if (j.end_us != 0) {
+                    notes_.push_back(who + ": ours is over (" + std::to_string(j.tries) + " skip calls)");
+                }
+                drop = true;
+            } else if (j.end_us != 0 && now_us - j.end_us > kSkipForUs) {
+                notes_.push_back(who + ": ours still runs " + std::to_string(kSkipForUs / 1'000'000) +
+                                 " s after theirs ended (" + std::to_string(j.tries) +
+                                 " skip calls): left to play out");
+                drop = true;
+            } else if (!j.ran && now_us - j.at_us > kRunWaitUs && j.end_us == 0) {
+                drop = true;  // never ran here (the requester gave up): nothing to skip
+            } else if (j.end_us != 0 && *running && !out.skip &&
+                       (j.skip_at == 0 || now_us - j.skip_at >= kSkipEveryUs)) {
+                j.skip_at = now_us;
+                if (same(j.name)) {
+                    ++j.tries;
+                    out.skip = true;
+                    out.player = j.player;
+                    out.name = j.name;
+                } else if (!j.other_said) {
+                    j.other_said = true;
+                    notes_.push_back(who + " ended, but our game runs another event: not skipped");
+                }
+            }
+            if (drop) {
+                joins_.erase(joins_.begin() + static_cast<std::ptrdiff_t>(i));
+            } else {
+                ++i;
+            }
+        }
+        return out;
+    }
+    std::vector<std::string> TakeNotes();
+    bool Idle() const { return !own_ && joins_.empty(); }
+
+private:
+    struct Own {
+        std::string name;
+        std::uint32_t hash = 0;
+        std::uint64_t at_us = 0;
+        bool ran = false;
+    };
+    struct Join {
+        std::uint8_t player = 0;
+        std::string name;
+        std::uint32_t hash = 0;
+        std::uint64_t at_us = 0;
+        bool ran = false;          // our game ran an event since we asked it (ours: we ask only with none running)
+        std::uint64_t end_us = 0;  // the starter's STORY_END came (0: not yet)
+        std::uint64_t skip_at = 0;
+        unsigned tries = 0;
+        bool other_said = false;
+    };
+    std::string scene_;
+    std::optional<Own> own_;
+    std::vector<Join> joins_;
     std::vector<std::string> notes_;
 };
 

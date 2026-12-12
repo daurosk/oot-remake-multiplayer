@@ -2375,3 +2375,87 @@ TEST_CASE("pvp native: p2b: fire on a raised Deku Shield lands as guard_broken, 
     w.Note(2, 5);
     CHECK(SettleWithheld(w, BlockResult(2, 1, 5, O::guard_broken), 1) == WithheldSettle::replay);
 }
+
+TEST_CASE("pvp native fix-pvp-gate-closed-hits-0142: a closed gate's hit carries the strike path B still owes") {
+    const NativeMatch by_place{1, false};
+    const NativeMatch exact{1, true};
+    const std::uint32_t closed = 0;
+    const std::uint32_t hot1 = 1u << 1;
+    // Hot and owed: the game's own hit deals the strike's amount (not its own sum), once, with its reaction.
+    auto c = NativeStep(by_place, 12, closed, hot1, 8);
+    CHECK(c.carried);
+    CHECK(c.take == 8);
+    CHECK_FALSE(c.refused);
+    CHECK_FALSE(c.credit);
+    // Exact (the copy's sword or body) while closed: the same.
+    c = NativeStep(exact, 12, closed, 0, 8);
+    CHECK(c.carried);
+    CHECK(c.take == 8);
+    // Nothing owed: refused as before.
+    c = NativeStep(by_place, 12, closed, hot1, 0);
+    CHECK(c.refused);
+    CHECK_FALSE(c.carried);
+    CHECK(c.take == 0);
+    // Owed, but the game counted 0 (our guard): refused, nothing carried.
+    c = NativeStep(exact, 0, closed, hot1, 8);
+    CHECK(c.refused);
+    CHECK_FALSE(c.carried);
+    // Not hot, a place match: an enemy's hit beside the copy, untouched even while owed.
+    c = NativeStep(by_place, 12, closed, 0, 8);
+    CHECK(c.take == 12);
+    CHECK_FALSE(c.carried);
+    CHECK_FALSE(c.refused);
+    // Open gate: credited as before; a heal is never touched.
+    c = NativeStep(by_place, 12, hot1, hot1, 8);
+    CHECK(c.credit);
+    CHECK(c.take == 12);
+    CHECK_FALSE(c.carried);
+    c = NativeStep(exact, -8, closed, hot1, 8);
+    CHECK(c.take == -8);
+    CHECK_FALSE(c.carried);
+    // Another player's owed take is not this one's: the caller peeks P(m.number)'s only (OwedTakes below).
+}
+
+TEST_CASE("pvp native fix-pvp-gate-closed-hits-0142: an owed take is carried once and gone after kNetPaidUs") {
+    OwedTakes owed;
+    CHECK_FALSE(owed.Peek(1, 1000).has_value());
+    owed.Owe(1, 8, 42, 1000);
+    auto o = owed.Peek(1, 1000 + kNetPaidUs - 1);
+    REQUIRE(o.has_value());
+    CHECK(o->amount == 8);
+    CHECK(o->seq == 42);
+    CHECK_FALSE(owed.Peek(2, 1000).has_value());  // only P1's
+    CHECK_FALSE(owed.Peek(1, 999).has_value());   // a clock step back: none
+    CHECK_FALSE(owed.Peek(1, 1000 + kNetPaidUs).has_value());  // expired with the paid window
+    // Taken once: a second contact of the same swing finds nothing.
+    CHECK(owed.Take(1, 1500).has_value());
+    CHECK_FALSE(owed.Peek(1, 1500).has_value());
+    CHECK_FALSE(owed.Take(1, 1500).has_value());
+    // A newer strike replaces the older one; a 0 take owes nothing; cleared when the replay dealt it.
+    owed.Owe(1, 4, 1, 2000);
+    owed.Owe(1, 6, 2, 2100);
+    REQUIRE(owed.Peek(1, 2200).has_value());
+    CHECK(owed.Peek(1, 2200)->amount == 6);
+    owed.Clear(1);
+    CHECK_FALSE(owed.Peek(1, 2200).has_value());
+    owed.Owe(1, 0, 3, 3000);
+    CHECK_FALSE(owed.Peek(1, 3000).has_value());
+    owed.Owe(3, 4, 4, 3000);
+    owed.Reset();
+    CHECK_FALSE(owed.Peek(3, 3000).has_value());
+    // Out of range numbers are ignored.
+    owed.Owe(0, 4, 5, 3000);
+    owed.Owe(proto::kMaxPlayers + 1, 4, 5, 3000);
+    CHECK_FALSE(owed.Peek(0, 3000).has_value());
+    // The flow: a strike paid at 1 s, its swing's touch 100 ms later while P1 is hot carries it, a second touch is
+    // refused.
+    owed.Owe(1, 8, 7, 1'000'000);
+    const auto first = owed.Peek(1, 1'100'000);
+    auto c = NativeStep(NativeMatch{1, false}, 12, 0, 1u << 1, first ? first->amount : 0);
+    CHECK(c.carried);
+    if (c.carried) owed.Take(1, 1'100'000);
+    const auto second = owed.Peek(1, 1'150'000);
+    c = NativeStep(NativeMatch{1, false}, 12, 0, 1u << 1, second ? second->amount : 0);
+    CHECK(c.refused);
+    CHECK(c.take == 0);
+}

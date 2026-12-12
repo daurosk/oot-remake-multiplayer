@@ -136,9 +136,11 @@ inline std::vector<Message> object_messages() {
   all.push_back(PvpHurt{1, 3, 6, 0, pvp_hurt::died});
   all.push_back(DbnoMode{});
   all.push_back(DbnoMode{2, false, kDbnoMaxBleedS, kDbnoMinReviveTenths, kDbnoMaxReviveLife});
+  all.push_back(DbnoMode{1, true, 45, 50, 12, 0});
+  all.push_back(DbnoMode{1, true, 45, 50, 12, kDbnoMaxBossGrow});
   all.push_back(DbnoStatus{});
-  all.push_back(DbnoStatus{0, DbnoState::downed, 450, 0, 0});
-  all.push_back(DbnoStatus{3, DbnoState::downed, kDbnoMaxLeftTenths, 1, 255});
+  all.push_back(DbnoStatus{0, DbnoState::downed, 450, 0, 0, kDbnoMinReviveTenths});
+  all.push_back(DbnoStatus{3, DbnoState::downed, kDbnoMaxLeftTenths, 1, 255, kDbnoMaxReviveTenths});
   all.push_back(DbnoStatus{2, DbnoState::out, 0, 0, 0});
   all.push_back(DbnoRevive{0, 2, true});
   all.push_back(DbnoRevive{4, 1, false});
@@ -160,6 +162,8 @@ inline std::vector<Message> every_message() {
   all.push_back(RejoinClaim{claim});
   all.push_back(DungeonEvent{1, "InsideTheDekuTree", "InsideTheDekuTree_Gimmick_RoomD_PlatformUp"});
   all.push_back(DoorPlay{1, 0x508e2bd85d7a21eaull, 0x9c2d1f00u});
+  all.push_back(StoryEnd{1, 0x12345678u, story_end::skipped});
+  all.push_back(StoryEnd{0, 7, 0});
   all.push_back(BossScene{2, "InsideTheDekuTree", 0, BossSceneKind::intro_start, {6.7f, 47.0f, 67.6f}});
   all.push_back(BossScene{0, "InsideGanonCastle", 9, BossSceneKind::outro_end, {}});
   all.push_back(BossHeart{0, 3, false, 16});

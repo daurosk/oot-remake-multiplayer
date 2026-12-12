@@ -2,6 +2,8 @@
 // Shared story cutscenes: who joins another player's cutscene (coop_shared_scenes.h).
 #include "coop_shared_scenes.h"
 
+#include "coop/protocol/codec.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -290,6 +292,50 @@ std::span<const Need> Needs(std::string_view name) {
         return kSariaGift;
     }
     return {};
+}
+
+std::uint32_t EndHash(std::string_view name) {
+    return coop::protocol::flag_hash(name);
+}
+
+void SkipTogether::Visit(const std::string& scene) {
+    if (scene.empty() || scene == scene_) {
+        return;
+    }
+    scene_ = scene;
+    own_.reset();
+    joins_.clear();
+}
+
+void SkipTogether::Sent(const std::string& name, std::uint64_t now_us) {
+    own_ = Own{name, EndHash(name), now_us, false};
+}
+
+void SkipTogether::Joined(std::uint8_t player, const std::string& name, std::uint64_t now_us) {
+    const std::uint32_t hash = EndHash(name);
+    std::erase_if(joins_, [&](const Join& j) { return j.hash == hash; });
+    Join j;
+    j.player = player;
+    j.name = name;
+    j.hash = hash;
+    j.at_us = now_us;
+    joins_.push_back(std::move(j));
+}
+
+void SkipTogether::Ended(std::uint8_t player, std::uint32_t hash, std::uint8_t bits, std::uint64_t now_us) {
+    for (Join& j : joins_) {
+        if (j.player == player && j.hash == hash && j.end_us == 0) {
+            j.end_us = now_us;
+            notes_.push_back("player " + std::to_string(player) + "'s " + j.name + " ended in their game" +
+                             ((bits & 1) != 0 ? " (skipped)" : "") + ": ours is skipped while it runs");
+            return;
+        }
+    }
+    // Not joined from that player (our own start of it, another name, a scene change): nothing to skip.
+}
+
+std::vector<std::string> SkipTogether::TakeNotes() {
+    return std::exchange(notes_, {});
 }
 
 bool OnFromEnv(std::string_view text) {

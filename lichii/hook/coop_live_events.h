@@ -110,6 +110,30 @@ struct Place {
 };
 std::span<const Place> Places();
 
+// design-boss-door-entry-0142 phase 0 (docs/dungeons-boss.md "Boss doors"): each boss room's entry door, read from
+// the Banc files by tools/puppet_pack/boss_doors.py (generated rows; run the tool again, do not edit). Kept apart
+// from Places() on purpose: a door entry is one game's own, never a shared played event (HavePlayedEvent), so these
+// events must never reach the shared decider. The door actors are Obj_<Dungeon>_SwitchShutter_* (no "Boss" in the
+// name, so CoopHvSpirit::BossDoor matches none of them): find the door by its place.
+struct BossDoor {
+    std::uint8_t boss;                // CoopBoss::Rooms() index (BOSS_SCENE boss 0-7)
+    std::string_view scene;           // Banc folder
+    std::uint64_t door;               // the door placement's Hash (a locked one: IsChainLockDoorOpen.<door>)
+    float x, y, z;                    // its Translate
+    float forward_x, forward_z;       // its forward on the ground, from its Rotate
+    int room;                         // its DefaultDungeonRoomIndex
+    std::string_view shutter_event;   // ShutterEvent, "" none
+    std::string_view normal_event;    // NomralEvent (the game's spelling), "" none
+    std::string_view chain_event;     // OpenChainShutterEvent (asked while its lock is on), "" none
+    std::uint64_t lock;               // its boss lock placement (CoopDungeon::LockDoorOf), 0 none
+    std::string_view appear;          // the boss's appear setting, "" for a placed boss (Gohma)
+    bool door_asks_appear;            // the door's own event is the appear setting (Jabu-Jabu)
+    float asker_x, asker_y, asker_z;  // else: the room's EventRequestActor that asks it
+};
+std::span<const BossDoor> BossDoors();
+// The row of a boss room (CoopBoss::Rooms() index), or null.
+const BossDoor* BossDoorOf(std::uint8_t boss);
+
 // How near our Link must be to one of the event's places for it to start
 // here. The Deku Tree's slingshot room: its door and the chest ledge are
 // 11 and 17 m from the ladder's asker; the compass room's asker is 20 m

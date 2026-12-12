@@ -11,6 +11,8 @@
 #include <string>
 #include <vector>
 
+#include "coop_boss.h"
+#include "coop_boss_scenes.h"
 #include "coop_dungeon.h"
 #include "coop_fairy.h"
 #include "coop_live_events.h"
@@ -1183,4 +1185,95 @@ TEST_CASE("intro-ocarina: while the game runs another event it asked for, a stor
     // Without the wrap (the emulator) `other` cannot be known and is ignored.
     StartSource plain;
     CHECK(plain.Frame(std::nullopt, true, false, true, find) == "Dm_Kokiri_0150");
+}
+
+// design-boss-door-entry-0142 phase 0: the boss doors table (coop_live_places.cpp kBossDoors, boss_doors.py).
+TEST_CASE("boss doors: one row per boss room, in the room's scene, appear setting as the room's appear bodies") {
+    const auto doors = CoopLiveEvents::BossDoors();
+    REQUIRE(doors.size() == CoopBoss::Rooms().size());
+    REQUIRE(doors.size() == 8);
+    for (std::uint8_t i = 0; i < doors.size(); ++i) {
+        const auto& d = doors[i];
+        CAPTURE(d.scene);
+        CHECK(d.boss == i);
+        CHECK(CoopLiveEvents::BossDoorOf(i) == &d);
+        const auto* room = CoopBoss::RoomByIndex(i);
+        REQUIRE(room != nullptr);
+        CHECK(d.scene == room->scene);
+        CHECK(d.door != 0);
+        CHECK(std::isfinite(d.x));
+        CHECK(std::abs(std::hypot(d.forward_x, d.forward_z) - 1.0f) < 0.02f);
+        CHECK_FALSE((d.shutter_event.empty() && d.normal_event.empty()));
+        // A placed boss (Gohma) has no appear setting; every event-appear boss has one (row 361).
+        CHECK(d.appear.empty() == CoopBoss::AppearBodies(*room).empty());
+        if (d.door_asks_appear) {
+            CHECK((d.shutter_event == d.appear || d.normal_event == d.appear));
+        }
+    }
+    CHECK(CoopLiveEvents::BossDoorOf(8) == nullptr);
+    // Only Jabu-Jabu's door asks the appear setting itself; the others' is asked by an asker in the room.
+    CHECK(doors[2].door_asks_appear);
+    CHECK(doors[2].appear == "Get_StoneOfWater_BossAppear");
+}
+
+TEST_CASE("boss doors: a lock is the door's boss lock, following the door's shared IsChainLockDoorOpen Bool") {
+    std::set<std::uint8_t> locked;
+    for (const auto& d : CoopLiveEvents::BossDoors()) {
+        if (d.lock == 0) {
+            continue;
+        }
+        CAPTURE(d.scene);
+        locked.insert(d.boss);
+        const auto* lock = CoopDungeon::LockDoorOf(d.lock);
+        REQUIRE(lock != nullptr);
+        CHECK(lock->boss);
+        CHECK_FALSE(d.chain_event.empty());
+        const auto flags = CoopDungeon::LockDoorFlags();
+        const auto it = std::find_if(flags.begin(), flags.end(), [&](const auto& f) { return f.hash == lock->flag; });
+        REQUIRE(it != flags.end());
+        CHECK(it->door == d.door);
+        CHECK(it->boss);
+        CHECK(std::string_view(it->scene) == d.scene);
+    }
+    // Forest, Fire, Water, Shadow: the boss key's door. Spirit's boss-key door is not the Twinrova room's own
+    // door (it leads to room 32, 81 units from the room's centre): its entry door has no lock.
+    CHECK(locked == std::set<std::uint8_t>{3, 4, 5, 6});
+}
+
+TEST_CASE("boss doors: no door or appear event is a shared played event (a door entry is one game's own)") {
+    std::set<std::string_view> names;
+    for (const auto& d : CoopLiveEvents::BossDoors()) {
+        for (auto n : {d.shutter_event, d.normal_event, d.chain_event, d.appear}) {
+            if (!n.empty()) {
+                names.insert(n);
+            }
+        }
+    }
+    for (const auto& p : CoopLiveEvents::Places()) {
+        CHECK(names.count(p.event) == 0);
+    }
+    for (const auto& f : CoopDungeon::Flags()) {
+        CHECK(names.count(CoopDungeon::EventOf(f.hash)) == 0);
+    }
+}
+
+TEST_CASE("boss doors: the door and the appear asker are in the boss's area (Forest and Shadow doors by height not)") {
+    const auto bosses = CoopBossScenes::Bosses();
+    for (const auto& d : CoopLiveEvents::BossDoors()) {
+        CAPTURE(d.scene);
+        const auto* room = CoopBoss::RoomByIndex(d.boss);
+        REQUIRE(room != nullptr);
+        // Around the room's circle: every door is within the antechamber ring.
+        const float flat = std::hypot(d.x - room->centre_x, d.z - room->centre_z);
+        CHECK(flat <= room->radius + CoopBossScenes::kAnteGrow);
+        const auto& b = bosses[d.boss];
+        const bool in = CoopBossScenes::InArea(b, d.scene, std::nullopt, d.scene, CoopBoss::Vec{d.x, d.y, d.z});
+        // Phase 0 finding (docs/dungeons-boss.md "Boss doors"): Forest's door (59.5) is below the area's height band
+        // (71 - 6) and Shadow's (42.0) above it (6 + 6): a Link waiting at those doors is not in the area today.
+        CHECK(in == (d.boss != 3 && d.boss != 6));
+        if (!d.appear.empty() && !d.door_asks_appear) {
+            CHECK(CoopBossScenes::InArea(b, d.scene, std::nullopt, d.scene,
+                                         CoopBoss::Vec{d.asker_x, d.asker_y, d.asker_z}));
+        }
+    }
 }

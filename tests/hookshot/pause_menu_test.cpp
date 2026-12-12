@@ -2649,6 +2649,12 @@ TEST_CASE("pause tab: Co-op settings' host rows while hosting: the rules in forc
     CHECK(chat(Input::kRight) == "/dbno hold 5.5");
     SelectRow(m, "Revive hearts");
     CHECK(chat(Input::kRight) == "/dbno hearts 3.5");
+    SelectRow(m, "Revives take longer in boss fights");   // design-dbno-boss-revive-grow-0142: default On
+    CHECK(RowNamed(m.view(), "Revives take longer in boss fights")->on);
+    CHECK(chat(Input::kDecide) == "/dbno boss off");
+    s.dbno_boss = false;
+    m.SetSession(s);
+    CHECK(chat(Input::kDecide) == "/dbno boss on");
     SelectRow(m, "Down but not out");
     CHECK(chat(Input::kDecide) == "/dbno off");
     // At the ends they go round, as the other choices do.
@@ -3770,7 +3776,8 @@ TEST_CASE("pause tab: G2: Game rules in the design's order, Down but not out, Sh
     SelectRow(m, "Down but not out");
     m.Press(Input::kDecide);
     CHECK(m.page() == Page::kDownButNotOut);
-    CHECK(Names(m) == std::vector<std::string>{"Down but not out", "Bleed-out time", "Revive hold", "Revive hearts"});
+    CHECK(Names(m) == std::vector<std::string>{"Down but not out", "Bleed-out time", "Revive hold", "Revive hearts",
+                                               "Revives take longer in boss fights"});
     m.Press(Input::kBack);
     CHECK(Selected(m) == "Down but not out");
     SelectRow(m, "Difficulty");

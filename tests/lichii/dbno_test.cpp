@@ -75,6 +75,7 @@ struct Game {
     bool give_up = false;  // row 330: A held (downed)
     bool game_over = false;       // row 350: the game's Game Over saved (one frame: Step clears it)
     bool villain = false;         // Heroes vs Villains
+    bool boss_fight = false;      // design-dbno-boss-revive-grow-0142: CoopBoss::Fighting
     // Teammate::here as the glue's ShownHere gives it outside a dungeon (in
     // the game, our place, a position); false: the test sets it itself.
     bool auto_here = true;
@@ -105,6 +106,7 @@ struct Game {
         in.give_up = give_up;
         in.game_over = std::exchange(game_over, false);
         in.villain = villain;
+        in.boss_fight = boss_fight;
         Output out = machine.Frame(in);
         if (out.move_beside != 0) {
             ++beside_asks;
@@ -307,7 +309,7 @@ TEST_CASE("dbno: a lethal hit downs, tells everyone, shields, and the bleed-out 
     CHECK(o.guard == Guard::shielded);
     CHECK(g.Saw(Event::went_down));
     REQUIRE(g.sent.size() == 1);
-    CHECK(g.sent[0] == proto::DbnoStatus{0, State::downed, 450, 0, 0});
+    CHECK(g.sent[0] == proto::DbnoStatus{0, State::downed, 450, 0, 0, 50});
     CHECK(o.left_us == 45 * kS);
     CHECK(o.reviver == 0);
 
@@ -778,10 +780,10 @@ TEST_CASE("dbno roster: the others' states, their time running down, and leaving
     CoopDbno::Roster roster;
     CHECK(roster.StateOf(2) == State::up);
     CHECK_FALSE(roster.Downed(2));
-    roster.Set(proto::DbnoStatus{2, State::downed, 300, 0, 0}, 5 * kS);
+    roster.Set(proto::DbnoStatus{2, State::downed, 300, 0, 0, 50}, 5 * kS);
     roster.Set(proto::DbnoStatus{3, State::out, 0, 0, 0}, 5 * kS);
-    roster.Set(proto::DbnoStatus{0, State::downed, 300, 0, 0}, 5 * kS);    // no player: nothing
-    roster.Set(proto::DbnoStatus{200, State::downed, 300, 0, 0}, 5 * kS);
+    roster.Set(proto::DbnoStatus{0, State::downed, 300, 0, 0, 50}, 5 * kS);    // no player: nothing
+    roster.Set(proto::DbnoStatus{200, State::downed, 300, 0, 0, 50}, 5 * kS);
     CHECK(roster.StateOf(2) == State::downed);
     CHECK(roster.StateOf(3) == State::out);
     CHECK(roster.StateOf(0) == State::up);
@@ -794,7 +796,7 @@ TEST_CASE("dbno roster: the others' states, their time running down, and leaving
     CHECK(CoopDbno::Roster::LeftUs(*e, 90 * kS) == 0);
     CHECK(CoopDbno::Roster::LeftUs(*e, 1 * kS) == 30 * kS);
     // While someone revives them it stands still.
-    roster.Set(proto::DbnoStatus{2, State::downed, 300, 1, 40}, 5 * kS);
+    roster.Set(proto::DbnoStatus{2, State::downed, 300, 1, 40, 50}, 5 * kS);
     CHECK(CoopDbno::Roster::LeftUs(*roster.Downed(2), 15 * kS) == 30 * kS);
 
     roster.Left(2);
@@ -962,15 +964,17 @@ TEST_CASE("dbno rules: the server's message, and the host's ask kept within the 
     CHECK(r.revive_life == 8);
     CHECK_FALSE(Rules{}.on);  // off until the server says
 
-    CHECK(CoopDbno::Ask(true, 60, 25, 8) == proto::DbnoMode{0, true, 60, 25, 8});
-    CHECK(CoopDbno::Ask(false, 0, 0, 0) ==
+    CHECK(r.boss_grow == proto::kDbnoBossGrowDefault);
+    CHECK(CoopDbno::RulesOf(proto::DbnoMode{2, true, 60, 25, 8, 0}).boss_grow == 0);
+    CHECK(CoopDbno::Ask(true, 60, 25, 8, 25) == proto::DbnoMode{0, true, 60, 25, 8});
+    CHECK(CoopDbno::Ask(false, 0, 0, 0, 0) ==
           proto::DbnoMode{0, false, proto::kDbnoMinBleedS, proto::kDbnoMinReviveTenths,
-                          proto::kDbnoMinReviveLife});
-    CHECK(CoopDbno::Ask(true, 100000, 100000, 100000) ==
+                          proto::kDbnoMinReviveLife, 0});
+    CHECK(CoopDbno::Ask(true, 100000, 100000, 100000, 100000) ==
           proto::DbnoMode{0, true, proto::kDbnoMaxBleedS, proto::kDbnoMaxReviveTenths,
-                          proto::kDbnoMaxReviveLife});
+                          proto::kDbnoMaxReviveLife, proto::kDbnoMaxBossGrow});
     std::vector<std::uint8_t> bytes;
-    CHECK(proto::encode(proto::Message{CoopDbno::Ask(true, -5, -5, -5)}, bytes) == proto::Error::none);
+    CHECK(proto::encode(proto::Message{CoopDbno::Ask(true, -5, -5, -5, -5)}, bytes) == proto::Error::none);
 }
 
 TEST_CASE("dbno chat command: /dbno shows, on and off and the three numbers change, the rest is chat or bad") {
@@ -999,7 +1003,7 @@ TEST_CASE("dbno chat command: /dbno shows, on and off and the three numbers chan
 
     for (const char* bad : {"/dbno maybe", "/dbno time", "/dbno time x", "/dbno time 2.5", "/dbno time -3",
                             "/dbno hold 2.55", "/dbno hearts 1.1", "/dbno hearts 1.", "/dbno hearts .5",
-                            "/dbno time 99999", "/dbno speed 3", "/dbno time 3 4"}) {
+                            "/dbno time 99999", "/dbno speed 3", "/dbno time 3 4", "/dbno boss", "/dbno boss maybe"}) {
         CAPTURE(bad);
         REQUIRE(Parse(bad));
         CHECK(Parse(bad)->kind == Command::Kind::bad);
@@ -1011,6 +1015,13 @@ TEST_CASE("dbno chat command: /dbno shows, on and off and the three numbers chan
     CHECK(CoopDbno::Applied(now, *Parse("/dbno hearts 5")) == proto::DbnoMode{0, true, 90, 50, 20});
     CHECK(CoopDbno::Applied(now, *Parse("/dbno off")) == proto::DbnoMode{0, false, 90, 50, 12});
     CHECK(CoopDbno::Applied(now, *Parse("/dbno time 5")).bleed_s == proto::kDbnoMinBleedS);
+    // design-dbno-boss-revive-grow-0142: the boss-fight growth on or off, the rest kept.
+    CHECK(Parse("/dbno boss off")->boss == false);
+    CHECK(Parse("/dbno Boss ON")->boss == true);
+    CHECK(CoopDbno::Applied(now, *Parse("/dbno boss off")) == proto::DbnoMode{0, true, 90, 50, 12, 0});
+    now.boss_grow = 0;
+    CHECK(CoopDbno::Applied(now, *Parse("/dbno boss on")).boss_grow == proto::kDbnoBossGrowDefault);
+    CHECK(CoopDbno::Applied(now, *Parse("/dbno hearts 5")).boss_grow == 0);
 }
 
 TEST_CASE("dbno texts: the clock, the rules, our own notices and the others'") {
@@ -1021,11 +1032,12 @@ TEST_CASE("dbno texts: the clock, the rules, our own notices and the others'") {
 
     CHECK(CoopDbno::RulesLine(Rules{}, 1, "") == "Down but not out is off: at no hearts you die");
     CHECK(CoopDbno::RulesLine(On(), 1, "") ==
-          "Down but not out is on: 0:45 to be revived, hold B 5 s, back with 3 hearts");
+          "Down but not out is on: 0:45 to be revived, hold B 5 s, back with 3 hearts, longer in boss fights");
     Rules r = On();
     r.revive_tenths = 25;
     r.revive_life = 2;
     r.set_by = 2;
+    r.boss_grow = 0;
     CHECK(CoopDbno::RulesLine(r, 1, "Saria") ==
           "Down but not out is on: 0:45 to be revived, hold B 2.5 s, back with 1/2 heart (Saria changed it)");
     CHECK(CoopDbno::RulesLine(r, 2, "Saria").ends_with("(you changed it)"));
@@ -2030,4 +2042,172 @@ TEST_CASE("dbno hv: a Villain holding the revive button revives nobody, a Hero b
     CHECK(g.RunHeld(kS, 2).reviver == 0);
     CHECK(g.machine.Now() == State::downed);
     CHECK(g.RunHeld(kS, 3).reviver == 3);
+}
+
+// --- design-dbno-boss-revive-grow-0142: the hold grows with each down in a boss fight ---
+
+TEST_CASE("dbno boss grow: the hold, 25% more per earlier down, whole tenths, capped at 3x and 10 s") {
+    Rules r = On();  // 5 s, 25%
+    CHECK(r.HoldTenths(0) == 50);
+    CHECK(r.HoldTenths(1) == 63);   // 62.5 rounded
+    CHECK(r.HoldTenths(2) == 75);
+    CHECK(r.HoldTenths(3) == 88);
+    CHECK(r.HoldTenths(4) == 100);  // the 5th down: 10 s
+    CHECK(r.HoldTenths(9) == 100);  // never past kDbnoMaxReviveTenths
+    CHECK(r.HoldTenths(255) == 100);
+    r.revive_tenths = 20;
+    CHECK(r.HoldTenths(10) == 60);  // 3 x the rules' hold
+    r.revive_tenths = proto::kDbnoMinReviveTenths;
+    CHECK(r.HoldTenths(0) == proto::kDbnoMinReviveTenths);
+    r.boss_grow = 0;                // the host's row off
+    r.revive_tenths = 50;
+    CHECK(r.HoldTenths(7) == 50);
+    r.boss_grow = proto::kDbnoMaxBossGrow;
+    CHECK(r.HoldTenths(1) == 100);
+}
+
+namespace {
+// Down in the fight, then held by player 1 until up; returns the hold told and how long it took.
+std::pair<std::uint8_t, std::uint64_t> DownAndRevive(Game& g) {
+    g.sent.clear();
+    g.Down();
+    REQUIRE(!g.sent.empty());
+    const std::uint8_t told = g.sent.back().hold_tenths;
+    const std::uint64_t from = g.now;
+    for (int i = 0; i < 400 && g.machine.Now() == State::downed; ++i) {
+        g.machine.Hold(1, true, g.now);
+        g.Step();
+    }
+    REQUIRE(g.machine.Now() == State::up);
+    g.Run(3 * kS);  // past the mercy shield
+    return {told, g.now - 3 * kS - from};
+}
+}  // namespace
+
+TEST_CASE("dbno boss grow: the 1st, 2nd and 5th down in a boss fight, the revive counted to the told hold") {
+    Game g;
+    g.boss_fight = true;
+    auto [t1, us1] = DownAndRevive(g);
+    CHECK(t1 == 50);
+    CHECK(us1 >= 5 * kS);
+    CHECK(us1 <= 5 * kS + 2 * kFrame);
+    auto [t2, us2] = DownAndRevive(g);
+    CHECK(t2 == 63);
+    CHECK(us2 >= 6'300'000);
+    CHECK(us2 <= 6'300'000 + 2 * kFrame);
+    DownAndRevive(g);
+    DownAndRevive(g);
+    auto [t5, us5] = DownAndRevive(g);
+    CHECK(t5 == 100);
+    CHECK(us5 >= 10 * kS);
+    // Every status sent is one the codec takes (hold_tenths within the limits).
+    g.Down();
+    for (const auto& s : g.sent) {
+        std::vector<std::uint8_t> bytes;
+        CHECK(proto::encode(proto::Message{s}, bytes) == proto::Error::none);
+    }
+}
+
+TEST_CASE("dbno boss grow: the progress told and the revive moment follow the grown hold") {
+    Game g;
+    g.boss_fight = true;
+    DownAndRevive(g);
+    g.Down();
+    const Output half = g.RunHeld(3'150'000);  // half of 6.3 s
+    CHECK(half.state == State::downed);
+    CHECK(half.progress == doctest::Approx(0.5f).epsilon(0.05));
+    CHECK(g.sent.back().hold_tenths == 63);
+    CHECK(g.sent.back().progress == doctest::Approx(127).epsilon(0.1));
+}
+
+TEST_CASE("dbno boss grow: no fight, or the host's row off: the rules' hold every time") {
+    Game g;
+    CHECK(DownAndRevive(g).first == 50);
+    CHECK(DownAndRevive(g).first == 50);
+    Game h;
+    h.boss_fight = true;
+    h.rules.boss_grow = 0;
+    CHECK(DownAndRevive(h).first == 50);
+    CHECK(DownAndRevive(h).first == 50);
+}
+
+TEST_CASE("dbno boss grow: the count is forgotten 10 s after the fight, kept through a shorter gap") {
+    Game g;
+    g.boss_fight = true;
+    DownAndRevive(g);
+    g.boss_fight = false;           // a moment out of the fight phase (a reload, the outro's end)
+    g.Run(CoopDbno::kBossDownsKeepUs - kS);
+    g.boss_fight = true;
+    CHECK(DownAndRevive(g).first == 63);
+    g.boss_fight = false;
+    g.Run(CoopDbno::kBossDownsKeepUs + kFrame);
+    g.boss_fight = true;
+    CHECK(DownAndRevive(g).first == 50);
+    // A down outside a fight is not counted and takes the rules' hold.
+    g.boss_fight = false;
+    CHECK(DownAndRevive(g).first == 50);
+    g.boss_fight = true;
+    CHECK(DownAndRevive(g).first == 63);
+}
+
+TEST_CASE("dbno boss grow: the host changes the rules mid-hold: the hold follows at the next frame") {
+    Game g;
+    g.boss_fight = true;
+    DownAndRevive(g);
+    g.Down();
+    CHECK(g.sent.back().hold_tenths == 63);
+    g.rules.boss_grow = 0;
+    g.Run(kS);
+    CHECK(g.sent.back().hold_tenths == 50);
+}
+
+TEST_CASE("dbno boss grow: the reviver's ring at the downed game's told 6.3 s hold fills in 6.3 s and never stalls") {
+    // The downed game (g) counts and tells; the reviver's ring takes its DBNO_STATE (one frame late) and its hold.
+    Game g;
+    g.boss_fight = true;
+    DownAndRevive(g);
+    g.Down();
+    CoopDbno::Roster roster;
+    CoopDbno::ReviveRing ring;
+    const Rules reviver_rules = On();  // the reviver's own rules: 5 s, which would run ahead and stall
+    std::size_t seen = 0;
+    float last = 0.0f;
+    float at_half_second = 0.0f;
+    std::uint64_t full_at = 0;
+    const std::uint64_t start = g.now;
+    for (int i = 0; i < 200 && g.machine.Now() == State::downed; ++i) {
+        g.machine.Hold(1, true, g.now);
+        g.Step();
+        for (; seen < g.sent.size(); ++seen) {
+            proto::DbnoStatus s = g.sent[seen];
+            s.player_number = 2;
+            roster.Set(s, g.now);
+        }
+        const auto e = roster.Downed(2);
+        const std::uint64_t hold_us = CoopDbno::Roster::HoldUs(e, reviver_rules);
+        const float told = e && e->status.reviver == 1 ? static_cast<float>(e->status.progress) / 255.0f : 0.0f;
+        const float shown = ring.Frame(g.now, 2, true, hold_us, told, e ? e->at_us : 0);
+        CHECK(shown >= last - 0.0001f);  // never goes back
+        if ((g.now - start) % 500'000 < kFrame && g.now - start >= 500'000) {
+            CHECK(shown > at_half_second);  // and never stands still for half a second
+            at_half_second = shown;
+        }
+        last = shown;
+        if (shown >= 0.999f && full_at == 0) full_at = g.now - start;
+        if (e) CHECK(hold_us == 6'300'000);
+    }
+    CHECK(g.machine.Now() == State::up);
+    CHECK(last >= 0.95f);
+    CHECK(g.now - start >= 6'300'000);
+    CHECK(g.now - start <= 6'300'000 + 2 * kFrame);
+}
+
+TEST_CASE("dbno boss grow: the ring's pace before any state of this down (no entry, or hold 0) is the rules'") {
+    const Rules rules = On();
+    CHECK(CoopDbno::Roster::HoldUs(std::nullopt, rules) == rules.ReviveUs());
+    CoopDbno::Roster::Entry e;
+    e.status = proto::DbnoStatus{2, State::downed, 300, 0, 0, 0};
+    CHECK(CoopDbno::Roster::HoldUs(e, rules) == rules.ReviveUs());
+    e.status.hold_tenths = 88;
+    CHECK(CoopDbno::Roster::HoldUs(e, rules) == 8'800'000);
 }

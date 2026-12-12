@@ -78,6 +78,7 @@
 #include "coop_boss_shield.h"
 #include "coop_boss_shooter_table.h"
 #include "coop_boss_shots.h"
+#include "coop_boss_watch.h"  // design-boss-target-steer-0142 phase 0: TheAimContacts
 #include "coop_every.h"
 #include "coop_boss_scenes.h"
 #include "coop_shooter_probe.h"
@@ -3597,6 +3598,11 @@ int World(std::uint32_t event, std::uint64_t a, std::uint64_t b) {
         // A new hit is a new copy of the record the step took last (Life+0x1b20.., CoopHitReplay::Fingerprint; the
         // attack id alone repeats across hits of one attack, review-b213-1) in a step that did not take our replay.
         if (a != 0 && a == CoopDbno::OurLifeComponent()) {
+            if (replay_taken != CoopHitReplay::kNoId) {
+                // fix-pvp-gate-closed-hits-0142: our replay dealt its strike: nothing is owed for a copy's sword to
+                // carry any more (the replay names no player: every owed take).
+                CoopPvpNativeGame::OwedSettled(0);
+            }
             static std::atomic<std::uint64_t> last_life{0};
             static std::atomic<std::uint64_t> last_print{CoopHitReplay::kNoPrint};
             CoopHitReplay::Record rec{};
@@ -3751,6 +3757,17 @@ int World(std::uint32_t event, std::uint64_t a, std::uint64_t b) {
                 CoopPvpNative::RecordHasAttack(hit.record)) {
                 hit.attacker = CoopHitReplay::ResolveAttacker(hit.record, CoopRuntimeRead);
                 CoopHorseHit::TheSteps().Note(hit);
+            }
+        }
+        // design-boss-target-steer-0142 phase 0 (N2, read only): a hit of a boss we own on another player's body here
+        // (their real-Player copy or pack puppet, CoopBoss::AimFrame publishes their Life components; none in solo or
+        // with no boss of ours), noted once per record with the step's sum, for the aim watch's "boss aim:" lines.
+        if (taken_copy && replay_taken == CoopHitReplay::kNoId && CoopBossWatch::TheAimContacts().Holds(a)) {
+            CoopPvpNative::CopyRecord rec{};
+            if (CoopRuntime::Read(a + CoopHitReplay::kHitRecord, rec.data(), sizeof rec) &&
+                CoopPvpNative::RecordHasAttack(rec)) {
+                CoopBossWatch::TheAimContacts().Note(a, CoopHitReplay::Fingerprint(*taken_copy),
+                                                     CoopHitReplay::ResolveAttacker(rec, CoopRuntimeRead), *sum);
             }
         }
         // Difficulty (coop_difficulty.h): what the game takes of the frame's own damage. What another

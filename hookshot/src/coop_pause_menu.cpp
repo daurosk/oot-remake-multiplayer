@@ -313,6 +313,8 @@ const std::vector<Command>& Commands() {
         {"/dbno time 60", "The host only: how long a downed player waits for a revive, 10 to 240 seconds."},
         {"/dbno hold 5", "The host only: how long A is held to revive, 0.5 to 10 seconds (halves allowed)."},
         {"/dbno hearts 3", "The host only: the hearts a revived player gets (halves allowed)."},
+        {"/dbno boss on, /dbno boss off",
+         "The host only: in boss fights, each earlier down makes a revive take longer."},
         // Difficulty (docs/play-online.md "Difficulty"; lichii/hook/coop_difficulty.cpp ParseCommand).
         {"/difficulty", "Says the difficulty: enemies' life, their damage and how many there are."},
         {"/difficulty hard",
@@ -617,6 +619,14 @@ void Menu::HostRuleLines(std::vector<Line>& out, bool guest) const {
                    false, dbno_read});
     out.push_back({hearts, Act::kDbnoHearts,
                    mine ? std::string("The hearts a revived player gets back (0.5 to 20, as /dbno hearts).")
+                        : dbno_help,
+                   false, dbno_read});
+    // design-dbno-boss-revive-grow-0142: the native On/Off box, as the Down but not out row.
+    const Row boss = Toggle("Revives take longer in boss fights", session_.dbno_boss);
+    out.push_back({dbno_read ? Info(boss) : boss, Act::kDbnoBoss,
+                   mine ? std::string("On: each time the same player goes down again in a boss fight, their revive "
+                                      "is held a quarter longer (at most three times as long); back to normal after "
+                                      "the fight (as /dbno boss on and /dbno boss off).")
                         : dbno_help,
                    false, dbno_read});
 }
@@ -1245,7 +1255,7 @@ std::vector<Menu::Line> Menu::Lines() const {
             }
         };
         if (page_ == Page::kDownButNotOut) {
-            take({Act::kDbno, Act::kDbnoTime, Act::kDbnoHold, Act::kDbnoHearts});
+            take({Act::kDbno, Act::kDbnoTime, Act::kDbnoHold, Act::kDbnoHearts, Act::kDbnoBoss});
             break;
         }
         if (page_ == Page::kSharedItems) {
@@ -2709,6 +2719,7 @@ void Menu::Decide(Act act) {
     case Act::kPvp:
     case Act::kPartyWait:
     case Act::kDbno:
+    case Act::kDbnoBoss:
     case Act::kHv:
     case Act::kHvFriendlyFire:
     case Act::kHvRounds:
@@ -3063,6 +3074,12 @@ void Menu::Change(Act act, int step) {
         if (session_.rules) {
             const bool want = step > 0 ? true : step < 0 ? false : !session_.dbno;
             request_ = Request{Request::Kind::kChat, want ? "/dbno on" : "/dbno off"};
+        }
+        break;
+    case Act::kDbnoBoss:
+        if (session_.rules) {
+            const bool want = step > 0 ? true : step < 0 ? false : !session_.dbno_boss;
+            request_ = Request{Request::Kind::kChat, want ? "/dbno boss on" : "/dbno boss off"};
         }
         break;
     case Act::kDbnoTime:      // (steps of 5 seconds, 10 to 240, round)

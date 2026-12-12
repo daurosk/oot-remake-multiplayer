@@ -1363,6 +1363,241 @@ function Set-SquadalaSelfTunic([string]$ProfileDir, [switch]$Quiet) {
     return $self
 }
 
+# --- Where Squadala's home goes (fix-disk-path-follows-longshot-0142; Discord help post 12-11, v0.14.0: Longshot on E:,
+# C: almost full, the first start filled C:). The builder hard-links the game's unpacked files from its cache into the
+# game folder (<home>\longshot-<tag>\builds\) only when both are on one drive; across drives it copies them (about
+# 26 GB). So the home goes on the drive of the build cache (the player's Longshot's), else of their Longshot, else of the
+# kit; %LOCALAPPDATA%\Squadala only when that is the same drive (as 0.14.0) or SQUADALA_HOME names a place. A home put
+# elsewhere is named in %LOCALAPPDATA%\Squadala-home.txt (longshot-find.ps1 Get-SquadalaHome), so every script finds it.
+
+$script:SquadalaFirstBuildBytes = 26GB   # (the game's unpacked files: into a cold cache, or copied from a cache on another drive)
+# (tests: a drive -> free bytes table instead of the real drives, e.g. @{ 'C:' = 1GB; 'E:' = 900GB })
+$script:SquadalaTestFree = $null
+
+# 'C:' for C:\x, '' when there is no drive letter (a network path: never compared, never moved to).
+function Get-SquadalaDriveOf([string]$Path) {
+    if (-not $Path) { return '' }
+    try { $r = [System.IO.Path]::GetPathRoot([System.IO.Path]::GetFullPath($Path)) } catch { return '' }
+    if ($r -match '^([A-Za-z]:)\\?$') { return $Matches[1].ToUpperInvariant() }
+    return ''
+}
+
+# Free bytes on the drive of $Path, -1 when unknown.
+function Get-SquadalaFreeBytes([string]$Path) {
+    $d = if ($Path -match '^([A-Za-z]:)\\?$') { $Matches[1].ToUpperInvariant() } else { Get-SquadalaDriveOf $Path }
+    if (-not $d) { return [long]-1 }
+    if ($script:SquadalaTestFree) { if ($script:SquadalaTestFree.ContainsKey($d)) { return [long]$script:SquadalaTestFree[$d] } return [long]-1 }
+    try { return [long](New-Object System.IO.DriveInfo("$d\")).AvailableFreeSpace } catch { return [long]-1 }
+}
+
+# The top folder of $Path's drive (E:\ for E:\Games\x).
+function Get-SquadalaDriveTop([string]$Path) {
+    try { return [System.IO.Path]::GetPathRoot([System.IO.Path]::GetFullPath($Path)) } catch { return '' }
+}
+
+# Has the builder cache $Cache been filled before (a first build there unpacks the game into it).
+function Test-SquadalaCacheWarm([string]$Cache) {
+    if (-not $Cache) { return $false }
+    try { return [bool]((Test-Path -LiteralPath $Cache -PathType Container) -and @(Get-ChildItem -LiteralPath $Cache -Force -ErrorAction Stop | Select-Object -First 1).Count) } catch { return $false }
+}
+
+# The builder cache for a home: the player's Longshot's ($Base.Cache); else the one install.json kept when it is on the
+# home's drive; else Longshot's per-user default when %LOCALAPPDATA% is on the home's drive (0.14.0's); else
+# <home>\longshot-cache, so a home off C: never fills C: with the cache either.
+function Get-SquadalaCacheFor($Base, [string]$SqHome, $Was = $null) {
+    if ($Base -and $Base.Cache) { return [string]$Base.Cache }
+    $d = Get-SquadalaDriveOf $SqHome
+    if ($Was -and "$($Was.cache)" -and (Get-SquadalaDriveOf "$($Was.cache)") -eq $d) { return [string]$Was.cache }
+    $default = Join-Path (Get-LongshotLocalAppData) 'Longshot\cache\longshot-builder'
+    if ((Get-SquadalaDriveOf $default) -eq $d) { return $default }
+    return (Join-Path $SqHome 'longshot-cache')
+}
+
+# The kit's top folder (the one with Start Squadala.bat): $Kit is its 'Squadala files' (clean layout) or the kit itself.
+function Get-SquadalaKitTop([string]$Kit) {
+    if ((Split-Path -Leaf $Kit) -ieq 'Squadala files') { return (Split-Path -Parent $Kit) }
+    return $Kit
+}
+
+# The folder of the player's Longshot: <root> of a launcher's <root>\data\versions\<v>, else the version folder itself.
+function Get-SquadalaLongshotRoot([string]$Version) {
+    if (-not $Version) { return '' }
+    if ($Version -match '^(.*)\\data\\versions\\[^\\]+\\?$') { return $Matches[1] }
+    return $Version.TrimEnd('\')
+}
+
+# A folder the home may go to: missing, empty, or a Squadala home already (install.json).
+function Test-SquadalaHomeFree([string]$Dir) {
+    if (-not (Test-Path -LiteralPath $Dir)) { return $true }
+    if (-not (Test-Path -LiteralPath $Dir -PathType Container)) { return $false }
+    if (Test-Path -LiteralPath (Join-Path $Dir 'install.json')) { return $true }
+    return (-not @(Get-ChildItem -LiteralPath $Dir -Force -ErrorAction SilentlyContinue).Count)
+}
+
+# Where the home should be, when not where it is: @{ Home; Drive; Why; Adopt } or $null (it stays: SQUADALA_HOME set,
+# moved before, the wanted drive is %LOCALAPPDATA%'s, or no place there has room). $Current: Get-SquadalaHome.
+# Adopt: the place is a Squadala home already (a move before, whose pointer is gone): it is named again, never copied
+# over; such a place is taken only when $Current holds nothing of its own or only the spare copy a move left (MOVED.txt).
+function Select-SquadalaHomePlace([string]$Kit, $Base, [string]$Current) {
+    if ($env:SQUADALA_HOME) { return $null }
+    $default = Get-SquadalaDefaultHome
+    if ((Get-SquadalaPathKey $Current) -ne (Get-SquadalaPathKey $default)) { return $null }
+    $top = Get-SquadalaKitTop $Kit
+    $lsRoot = if ($Base) { Get-SquadalaLongshotRoot ([string]$Base.Version) } else { '' }
+    if ($Base -and (Test-SquadalaCacheWarm ([string]$Base.Cache)) -and (Get-SquadalaDriveOf ([string]$Base.Cache))) {
+        $anchor = [string]$Base.Cache; $why = "next to your Longshot's build cache"
+    } elseif ($lsRoot -and (Get-SquadalaDriveOf $lsRoot)) {
+        $anchor = $lsRoot; $why = 'next to your Longshot'
+    } else {
+        $anchor = $top; $why = 'next to the Squadala folder'
+    }
+    $want = Get-SquadalaDriveOf $anchor
+    if (-not $want -or $want -eq (Get-SquadalaDriveOf $default)) { return $null }
+    $free = Get-SquadalaFreeBytes $anchor
+    if ($free -ge 0 -and $free -lt $script:SquadalaFreeBytes) { return $null }   # (no room there either: the check after says so)
+    $tries = @()
+    foreach ($d in @($top, $lsRoot)) {
+        if (-not $d -or (Get-SquadalaDriveOf $d) -ne $want) { continue }
+        $parent = Split-Path -Parent $d
+        if ($parent) { $tries += Join-Path $parent 'Squadala-data' }
+    }
+    $dt = Get-SquadalaDriveTop $anchor
+    if ($dt) { $tries += Join-Path $dt 'Squadala-data' }
+    $own = @(Get-ChildItem -LiteralPath $Current -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'MOVED.txt' }).Count
+    $spare = Test-Path -LiteralPath (Join-Path $Current 'MOVED.txt') -PathType Leaf
+    foreach ($t in $tries) {
+        if (-not (Test-SquadalaHomeFree $t)) { continue }
+        $adopt = Test-Path -LiteralPath (Join-Path $t 'install.json') -PathType Leaf
+        if ($adopt -and $own -and -not $spare) { continue }   # (two homes: neither is copied over the other)
+        try {
+            New-Item -ItemType Directory -Force -Path $t -ErrorAction Stop | Out-Null
+            return @{ Home = $t; Drive = $want; Why = $why; Adopt = $adopt }
+        } catch { }
+    }
+    return $null
+}
+
+# Names $Dir in %LOCALAPPDATA%\Squadala-home.txt (written beside, then moved over).
+function Set-SquadalaHomePointer([string]$Dir) {
+    $ptr = Get-SquadalaHomePointer
+    [System.IO.File]::WriteAllText("$ptr.new", $Dir.TrimEnd('\') + [Environment]::NewLine, (New-Object System.Text.UTF8Encoding($false)))
+    Move-Item -LiteralPath "$ptr.new" -Destination $ptr -Force
+}
+
+# Every file and folder under $Dir, folders before their content; a junction is listed, never walked into.
+function Get-SquadalaTreeItems([string]$Dir, [string[]]$Skip = @()) {
+    foreach ($e in @((New-Object System.IO.DirectoryInfo($Dir)).EnumerateFileSystemInfos())) {
+        if ($Skip -contains (Get-SquadalaPathKey $e.FullName)) { continue }
+        $e
+        if ($e -is [System.IO.DirectoryInfo] -and -not ($e.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { Get-SquadalaTreeItems $e.FullName $Skip }
+    }
+}
+
+# Empties $Dir (a copy this start made): files deleted, junctions removed as links only, never followed.
+function Clear-SquadalaCopy([string]$Dir) {
+    foreach ($e in @(Get-ChildItem -LiteralPath $Dir -Force -ErrorAction SilentlyContinue)) {
+        try {
+            if ($e.PSIsContainer -and ($e.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { [System.IO.Directory]::Delete($e.FullName, $false) }
+            elseif ($e.PSIsContainer) { Clear-SquadalaCopy $e.FullName; [System.IO.Directory]::Delete($e.FullName, $false) }
+            else { $e.Attributes = [System.IO.FileAttributes]::Normal; $e.Delete() }
+        } catch { }
+    }
+}
+
+# $Text with every $From path (case-insensitive) turned into $To, in plain and in JSON-escaped spelling.
+function Convert-SquadalaHomePaths([string]$Text, [string]$From, [string]$To) {
+    $Text = [regex]::Replace($Text, [regex]::Escape(($From -replace '\\', '\\')), ($To -replace '\\', '\\').Replace('$', '$$'), 'IgnoreCase')
+    $Text = [regex]::Replace($Text, [regex]::Escape($From), $To.Replace('$', '$$'), 'IgnoreCase')
+    return $Text
+}
+
+# Moves a home from $From (%LOCALAPPDATA%\Squadala) to $To (made empty by Select-SquadalaHomePlace). Copied, every file's
+# size checked, then $To is named in Squadala-home.txt: all but the game folders (longshot-*\builds\, built again on the
+# new drive from the cache there) and game-files\ (links only, made again). Paths of $From in install.json and the
+# profiles' profile.json become $To's. Then, on $From, only what the start makes again goes (longshot-*, downloads,
+# tools, pack, game-files: the 0.14.1 old-kit cleanup rule); the profiles (saves, settings, mods), install.json and
+# anything else stay, with MOVED.txt saying where Squadala is now. Returns the lines to say; throws when the copy failed
+# (nothing on $From removed and no pointer written then; $To is emptied again).
+function Move-SquadalaHome([string]$From, [string]$To) {
+    $From = $From.TrimEnd('\'); $To = $To.TrimEnd('\')
+    $skip = @(Get-ChildItem -LiteralPath $From -Directory -Force -Filter 'longshot-*' -ErrorAction SilentlyContinue | ForEach-Object { Get-SquadalaPathKey (Join-Path $_.FullName 'builds') })
+    $skip += Get-SquadalaPathKey (Join-Path $From 'game-files')
+    $fromKey = Get-SquadalaPathKey $From
+    $nl = [Environment]::NewLine
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    $bytes = [long]0
+    try {
+        foreach ($e in @(Get-SquadalaTreeItems $From $skip)) {
+            $rel = $e.FullName.Substring($From.Length).TrimStart('\')
+            $dest = Join-Path $To $rel
+            if ($e.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+                if ($e -is [System.IO.DirectoryInfo]) {
+                    # (a junction the kit made, as local co-op's: made again, naming the new home when it named the old)
+                    $target = "$(@((Get-Item -LiteralPath $e.FullName -Force).Target)[0])"
+                    if ($target.StartsWith('\\?\')) { $target = $target.Substring(4) }
+                    $tk = Get-SquadalaPathKey $target
+                    if ($tk -eq $fromKey -or $tk.StartsWith($fromKey + '\')) { $target = Join-Path $To $target.Substring($From.Length).TrimStart('\') }
+                    if (-not (Test-Path -LiteralPath $dest)) { New-Item -ItemType Junction -Path $dest -Value $target -ErrorAction Stop | Out-Null }
+                }
+                continue
+            }
+            if ($e -is [System.IO.DirectoryInfo]) { New-Item -ItemType Directory -Force -Path $dest -ErrorAction Stop | Out-Null; continue }
+            Copy-Item -LiteralPath $e.FullName -Destination $dest -Force -ErrorAction Stop
+            if ((New-Object System.IO.FileInfo($dest)).Length -ne $e.Length) { throw "$dest is not whole after the copy" }
+            $bytes += $e.Length
+        }
+        $jsons = @(Join-Path $To 'install.json') + @(Get-ChildItem -LiteralPath $To -Directory -Force -Filter 'profile*' -ErrorAction SilentlyContinue | ForEach-Object { Join-Path $_.FullName 'profile.json' })
+        foreach ($j in $jsons) {
+            if (-not (Test-Path -LiteralPath $j -PathType Leaf)) { continue }
+            $t = [System.IO.File]::ReadAllText($j)
+            $n = Convert-SquadalaHomePaths $t $From $To
+            if ($n -ne $t) { [System.IO.File]::WriteAllText($j, $n, $utf8) }
+        }
+        Set-SquadalaHomePointer $To
+    } catch {
+        $why = $_.Exception.Message
+        Clear-SquadalaCopy $To
+        throw "Squadala could not be moved to $($To): $why. Nothing was removed from $From."
+    }
+    $freed = [long]0
+    foreach ($e in @(Get-ChildItem -LiteralPath $From -Force -ErrorAction SilentlyContinue)) {
+        if ($e.PSIsContainer -and ($e.Name -like 'longshot-*' -or $e.Name -in @('downloads', 'tools', 'pack', 'game-files'))) { $freed += Remove-SquadalaTree $e.FullName }
+    }
+    $note = "Squadala now lives in $To (moved there on $([DateTime]::Now.ToString('yyyy-MM-dd')), the drive of your Longshot or of the Squadala folder).$nl" +
+        "This folder keeps only your saves, settings and mods from before the move, as a spare copy. Squadala no longer uses it:$nl" +
+        "once the game runs from $To, you can delete it.$nl"
+    try { [System.IO.File]::WriteAllText((Join-Path $From 'MOVED.txt'), $note, $utf8) } catch { }
+    return @(
+        ("Squadala moved its folder from {0} to {1} ({2:N1} GB copied; your saves, settings and mods with it)." -f $From, $To, ($bytes / 1GB)),
+        ("{0:N1} GB of old game files on {1} were removed; the game is built again on {2} (a few minutes). {3} keeps a spare copy of your saves, settings and mods: delete it once the game runs (MOVED.txt there says so)." -f ($freed / 1GB), (Get-SquadalaDriveOf $From), (Get-SquadalaDriveOf $To), $From)
+    )
+}
+
+# The free-space check before the build writes the game: 4 GB on the home's drive, plus the game's unpacked files
+# (about 26 GB) on the cache's drive when the cache is cold and on the home's when the cache is on another drive (the
+# builder copies them). $Built: the game is built already (nothing big is written then). Returns '' when there is room,
+# else the words to say.
+function Test-SquadalaRoom([string]$SqHome, [string]$Cache, [bool]$Built = $false) {
+    $hd = Get-SquadalaDriveOf $SqHome
+    $cd = Get-SquadalaDriveOf $Cache
+    $need = @{}
+    if ($hd) { $need[$hd] = [double]$script:SquadalaFreeBytes }
+    if (-not $Built) {
+        if ($cd -and -not (Test-SquadalaCacheWarm $Cache)) { $need[$cd] = [double]$need[$cd] + $script:SquadalaFirstBuildBytes }
+        if ($hd -and $cd -and $hd -ne $cd) { $need[$hd] = [double]$need[$hd] + $script:SquadalaFirstBuildBytes }
+    }
+    foreach ($d in @($need.Keys | Sort-Object)) {
+        $free = Get-SquadalaFreeBytes $(if ($d -eq $hd) { $SqHome } else { $Cache })
+        if ($free -lt 0 -or $free -ge $need[$d]) { continue }
+        $what = if ($d -eq $hd -and $d -eq $cd) { "Squadala's folder ($SqHome) and Longshot's build cache ($Cache)" } elseif ($d -eq $hd) { "Squadala's folder ($SqHome)" } else { "Longshot's build cache ($Cache)" }
+        $w = "Squadala needs about {0:N0} GB free on {1} for {2}; it has {3:N1} GB. Nothing was written." -f ($need[$d] / 1GB), $d, $what, ($free / 1GB)
+        if ($d -eq $hd) { $w += ' Free some space there, or put Squadala on another drive: set SQUADALA_HOME to a folder there (docs/setup.md, "Choose another folder"), then start Squadala again.' }
+        else { $w += ' Free some space there, then start Squadala again.' }
+        return $w
+    }
+    return ''
+}
+
 function Invoke-SquadalaV4Start([string]$Kit, $Source, [switch]$Repair, [switch]$AskLocal, [switch]$Restart, [switch]$ChooseGame) {
     $sq = Get-SquadalaHome
     $was = Read-SquadalaInstallJson $sq
@@ -1400,18 +1635,32 @@ function Invoke-SquadalaV4Start([string]$Kit, $Source, [switch]$Repair, [switch]
     } else {
         Write-Host 'No Longshot found: Squadala brings what it needs.'
     }
-    # (4 GB free before anything is written)
-    New-Item -ItemType Directory -Force -Path $sq | Out-Null
-    $drive = [System.IO.Path]::GetPathRoot([System.IO.Path]::GetFullPath($sq))
-    try {
-        $free = (New-Object System.IO.DriveInfo($drive)).AvailableFreeSpace
-        if ($free -lt $script:SquadalaFreeBytes) {
-            Write-Host ("Squadala needs about 4 GB free on {0} (it has {1:N1} GB). Free some space, then start Squadala again." -f $drive, ($free / 1GB)) -ForegroundColor Yellow
-            return 1
+    # (fix-disk-path-follows-longshot-0142: the home goes on the drive of the build cache / the Longshot / the kit, never
+    # forced onto %LOCALAPPDATA%'s drive; an install there is moved once, Move-SquadalaHome)
+    $place = Select-SquadalaHomePlace $Kit $base $sq
+    if ($place) {
+        if ($place.Adopt) {
+            try { Set-SquadalaHomePointer $place.Home; Write-Host "Squadala uses its folder $($place.Home) again ($($place.Why)); $sq is left as it is." }
+            catch { $place = $null }
+        } elseif (@(Get-ChildItem -LiteralPath $sq -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'MOVED.txt' }).Count) {
+            Write-Host "Moving Squadala's folder to $($place.Home), $($place.Why), so the game is not built on $(Get-SquadalaDriveOf $sq)..."
+            try { foreach ($line in @(Move-SquadalaHome $sq $place.Home)) { Write-Host $line } }
+            catch { Write-Host $_.Exception.Message -ForegroundColor Yellow; $place = $null }
+        } else {
+            try { Set-SquadalaHomePointer $place.Home; Write-Host "Squadala puts its game in $($place.Home), $($place.Why) (not on $(Get-SquadalaDriveOf $sq))." }
+            catch { $place = $null }
         }
-    } catch { }
-
+        if ($place) { $sq = $place.Home; $was = Read-SquadalaInstallJson $sq }
+    }
     $versionDir = Join-Path $sq "longshot-$tag"
+    $cache = Get-SquadalaCacheFor $base $sq $was
+    # (room before anything is written: 4 GB beside Squadala, plus the game's unpacked files where the build puts them)
+    $room = Test-SquadalaRoom $sq $cache ([bool](Get-ChildItem -LiteralPath (Join-Path $versionDir 'builds') -Force -ErrorAction SilentlyContinue | Select-Object -First 1))
+    if ($room) { Write-Host $room -ForegroundColor Yellow; return 1 }
+    try { New-Item -ItemType Directory -Force -Path $sq -ErrorAction Stop | Out-Null }
+    catch { Write-Host "Squadala's folder $sq cannot be made ($($_.Exception.Message)). Is its drive there? Start Squadala again once it is." -ForegroundColor Yellow; return 1 }
+    $drive = [System.IO.Path]::GetPathRoot([System.IO.Path]::GetFullPath($sq))
+
     $head = if ($base) { 'Making Squadala from your Longshot...' } else { 'Setting up Squadala...' }
     # (the list's install says its own lines: what it downloads and how big)
     if ($Source.Manifest) { Write-Host $head } else { Write-Host $head -NoNewline }
@@ -1468,7 +1717,6 @@ function Invoke-SquadalaV4Start([string]$Kit, $Source, [switch]$Repair, [switch]
         }
         if ($base -and $base.Profile) { Write-Host "Your Longshot settings were copied once (from $($base.Profile))." }
     }
-    $cache = if ($base) { $base.Cache } else { Join-Path (Get-LongshotLocalAppData) 'Longshot\cache\longshot-builder' }
     $from = if ($base) { $base.Version } elseif ($asked) { $asked } else { '' }
     $record = @{
         v = 1; kit = $Kit; version_dir = $versionDir; program_sha256 = $sha; made_for = $Source.MadeFor

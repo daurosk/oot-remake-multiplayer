@@ -1033,6 +1033,14 @@ void Session::dispatch_player_message(ConnectionId id, Connection& c, std::uint8
     ++stats_.relayed;
     return;
   }
+  if (std::holds_alternative<StoryEnd>(message)) {
+    // story-skip-together: relayed to the others in the sender's scene now (the start went there), never kept.
+    set_sender(message, c.number);
+    if (c.scene.empty()) return;
+    send_to_scene(c.scene, id, channel, message);
+    ++stats_.relayed;
+    return;
+  }
   if (const auto* name = std::get_if<PlayerName>(&message)) {
     on_player_name(id, c, name->nickname);
     return;
@@ -1725,7 +1733,8 @@ void Session::on_dbno_mode(ConnectionId id, Connection& c, const DbnoMode& m) {
   send_to_others(id, kChannelSession, dbno_);
   log(std::string("down but not out ") + (dbno_.on ? "on" : "off") + " (bleed " +
       std::to_string(dbno_.bleed_s) + " s, hold " + std::to_string(dbno_.revive_tenths) +
-      " tenths, " + std::to_string(dbno_.revive_life) + " quarter hearts) by player " +
+      " tenths, " + std::to_string(dbno_.revive_life) + " quarter hearts, boss grow " +
+      std::to_string(dbno_.boss_grow) + " %) by player " +
       std::to_string(c.number));
 }
 

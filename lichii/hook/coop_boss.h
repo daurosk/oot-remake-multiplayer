@@ -67,6 +67,10 @@ namespace coop::net {
 struct Event;
 }
 
+namespace CoopPuppet {
+class Guest;
+}
+
 namespace CoopBoss {
 
 struct Vec {
@@ -400,6 +404,11 @@ void ForgetFights();
 // For /teleport (coop_teleport.h), present thread:
 // - our boss fight runs (its intro, fight or outro phase);
 bool Fighting();
+// design-boss-target-steer-0142 phase 0 (proof N1-N3): the calc thread, once a frame (coop_objects.cpp, beside the
+// _Pvp Life publish): reads Target slot 0 of every boss this game owns while another player's body is here, publishes
+// those bodies' Life components for the Life step's N2 note, and logs the aim watch's lines ("boss aim: ...").
+// Read only. Nothing while no shared walk names a boss of ours (solo: never).
+void AimFrame(CoopPuppet::Guest& guest);
 // - the game's scene change, as the pull into a boss room asks it (taken
 //   only while an event runs); an empty `start` is the scene's own start, an
 //   empty `scene` clears an earlier request;
@@ -409,6 +418,19 @@ bool AskSceneChange(Core::System& system, std::uint64_t main_base, std::string_v
 bool MoveLink(Core::System& system, std::uint64_t main_base, const Vec& to);
 // - test only (`face X Z`): our Link turned on the spot to face the world point (x, z).
 bool FaceLink(Core::System& system, std::uint64_t main_base, float x, float z);
+
+// The game's own skip of the event that runs now (SeqOneShotEventRequestForceSkip's call, made from the cave on the
+// game's calc thread): the boss intros' skip, shared with the shared story cutscenes (story-skip-together,
+// coop_shared_scenes.h SkipTogether). False when it cannot be asked (LICHII_COOP_BOSS=0: no cave caller; no main).
+bool ForceSkip(std::uint64_t main_base);
+// The last force skip's outcome: `seq` rises once per outcome; `event` the event skipped (0: no event to skip);
+// `x0` what the game's skip returned.
+struct SkipResult {
+    std::uint32_t seq = 0;
+    std::uint64_t event = 0;
+    std::uint64_t x0 = 0;
+};
+SkipResult LastSkip();
 
 // Boss cutscenes for the area (coop_boss_scenes.h), present thread, for the hook:
 // - our game's PlayerStatus.MaxLife this frame (nothing: unread);

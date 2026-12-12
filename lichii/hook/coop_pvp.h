@@ -220,6 +220,10 @@ struct PendingGive {
     // written is its landing first (Follow).
     std::uint32_t writes_at_ask = 0;
     bool written = false;
+    // fix-pvp-gate-closed-hits-0142: the striker (0: none named), and whether the game's own hit carried this give
+    // (CoopObjects::CarryPvpHit): its replay withdrawn, never written.
+    std::uint8_t player = 0;
+    bool carried = false;
 };
 
 // Our Link's life between two reads, against the PvP hurts waiting on it. `expect` is a life, so every change that

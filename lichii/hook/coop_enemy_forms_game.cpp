@@ -731,6 +731,8 @@ private:
             anchor_.SetZl(s.zl_held.load(std::memory_order_acquire) && !g_menu.load(std::memory_order_acquire) &&
                           !g_event.load(std::memory_order_acquire));
             anchor_.SetLockR(CoopFormAnchor::LockR(kind_->camera_radius_m));
+            // fix-form-target-player-0142: the players our lock-on can take, for a ZL hold with no lock yet.
+            anchor_.SetNearPlayers(CoopFormAnchor::TheNearPlayers().Get());
             if (live_lock) {
                 live_at = LockPlace(guest, main, *live_lock);
                 anchor_.SetLockTarget(live_at);

@@ -34,7 +34,8 @@ constexpr bool kWorld =
     std::is_same_v<T, WorldBreak> || std::is_same_v<T, WorldMove> || std::is_same_v<T, WorldPlace> ||
     std::is_same_v<T, WorldHit> || std::is_same_v<T, SignCut> || std::is_same_v<T, GrassCut> ||
     std::is_same_v<T, DropSpawn> || std::is_same_v<T, DropTake> || std::is_same_v<T, DropAsk> ||
-    std::is_same_v<T, DungeonEvent> || std::is_same_v<T, DoorPlay> || std::is_same_v<T, SwitchState> ||
+    std::is_same_v<T, DungeonEvent> || std::is_same_v<T, StoryEnd> || std::is_same_v<T, DoorPlay> ||
+    std::is_same_v<T, SwitchState> ||
     std::is_same_v<T, PlatformClock> ||
     std::is_same_v<T, PlatformCounter> || std::is_same_v<T, TimeOfDay> ||
     // Things carried between games (bombs, lifted objects) and the warp to a partner.

@@ -428,3 +428,38 @@ values, so "true/false" of a Set is not read, only where and when it runs):
 
 Not carried anywhere: F32 / Vec3 keys (MoveRadius, StartJumpPos, CorePos, MoveCenterPos ...: from place, or no
 carried kind), one-module triggers (WasQuickGuarded, IsWeakPointOpen, IsEscape), keys with no writer.
+
+## Boss target steer, phase 0 proof (design-boss-target-steer-0142, 2026-12-12)
+
+Read only; nothing is set. The boss owner's game logs `coop: boss aim:` lines (`CoopBoss::AimFrame`,
+`CoopBossWatch::AimWatch`, tests `tests/lichii/boss_watch_test.cpp`): once a second per boss it owns while another
+player's body is in its scene, who Target slot 0 names (`ours`, `copy Pn` = player n's real-Player copy,
+`puppet Pn` = their pack puppet or _Pvp donor, `other`, `none`) with the slot's raw words and that second's
+changes / re-sets / hits; each hit of the boss on another player's body (`hit Pn's real-Player copy (sum s; ...)
+(N2)`, from the game's Life step, patch 0007); at the fight's end one `end:` line with the totals.
+
+| Not proven | Answer | How it was read |
+|---|---|---|
+| N1 where a slot holds its actor; which call sets one | **Found.** Slot n = `[[actor+0x270]+0x418] + 0x28 + n*0x130`. Kind u8 `+0x12a` (2 = an actor target), the game's ActorLink at `+0x08` (record `+0x10`, u32 generation `+0x18`, -1 none; the record names the actor at `+0x40` while its `+0x48` equals the generation), affiliation u8 `+0xdf`, FrameTimeSinceTargetSet f32 `+0x124`. Set calls: main+0x9dfe50 (slot, const slot* src; for a src of kind 2 it tail-calls main+0x9df6c0, the ActorLink copy) is what `OneShotTargetSetTargetInfoByPtr` runs; main+0x88eb10 (slot, perceive data, options) is what `OneShotTargetSetFromPerceptionID` runs (the AI's own pick of a seen emitter) | `dump/main.plain` with capstone: `QueryTargetGetTargetInfoActor` run main+0x2aee610 and its output binding main+0x59ce20; `OneShotTargetSetTargetInfoByPtr` run main+0x2953cf0; `OneShotTargetSetFromPerceptionID` run main+0x2952ca0. Constants: `CoopBossWatch::aim_addr`. The live check is the `kind= link=` words of the owner's line |
+| N2 a boss attack's contact on a real-Player copy outside PvP | **Open: needs the owner's run.** The line `boss aim: <boss> hit Pn's real-Player copy` counts each hit record whose attacker is a boss we own on their copy's Life; none in a fight where slot 0 named `copy Pn` while the boss attacked = no contact | `AimContacts` (Life step) |
+| N3 how often the game re-writes slot 0 | **Open: needs the owner's run.** `changes=` (its actor changed) and `sets=` (FrameTimeSinceTargetSet went back: a set, same actor or not) per second and in the end line | `AimWatch` |
+| N4 attacks that read the target's Player state | Table below (node names; a C++ node may read more: the `coop: null read` line in the same fight shows it) | the bosses' AI dumps, coord `reports/build-boss-event-flag-0142-p0-tools/out` and `reports/bsc-miniboss-read-tools/out` |
+
+N4 per boss (the AI nodes of the boss's own files that read a Player-only state of the target; "clean" = none by
+name):
+
+| Boss | Nodes | N4 |
+|---|---|---|
+| Gohma | none (only her event's `OneShotSetOwnAsInstrumentPlayer`) | clean |
+| King Dodongo | `QueryPerceptionFilterConditionIsPlayerInteracted` in `PerceptionSetTargetBomb` (his bomb pick, not his target) | clean |
+| Barinade | none | clean |
+| Phantom Ganon | none by name; `PlayerOnlyBoss` today (held his phase 2 with a puppet, coop_dbno_game.cpp) | open |
+| Volvagia | none (event only) | clean |
+| Morpha | `QueryTargetIsSwim` (actionseq.root) | open |
+| Bongo Bongo | body: `QueryGetPlayerStatusIsActiveGlassTruth`; hands: `OneShotEnemyRequestPredationEatDamageToPlayer`, `QueryBongoBongoCatchPosition` (the grab), `QueryTargetIsAfterRevivalFairyInvincible` | open |
+| Twinrova (Kotake, Koume) | `QueryTargetGetTargetEquipedMirrorShieldAbsorbElement` (the manager's actionseq and utility) | open |
+| Ganondorf | none by name; `PlayerOnlyBoss` today | open |
+| Ganon | none by name | clean |
+| Dead Hand (mini-boss) | hand: `OneShotEnemyRequestPredationEatDamageToPlayer`, `OneShotEnemyRequestRestraintSuperArmorEndToPlayer`, `QueryIsPlayerChild` | open |
+
+A boss with an open N4 keeps its turn row and is not steered (design section 2).

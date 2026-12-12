@@ -314,6 +314,19 @@ public:
         }
     }
 
+    // Present thread (fix-pvp-gate-closed-hits-0142): the newest queued hit of `amount` on `actor` is dropped
+    // before it is written; false: none waits.
+    bool DropQueued(std::uint64_t actor, std::int32_t amount) {
+        std::lock_guard lock(hits_mutex_);
+        for (auto it = hits_.rbegin(); it != hits_.rend(); ++it) {
+            if (it->actor == actor && it->amount == amount) {
+                hits_.erase(std::next(it).base());
+                return true;
+            }
+        }
+        return false;
+    }
+
     // Game thread (the Mover's Step, under the Mover's own lock): writes every queued hit not older than
     // kHitLateMs into its copy's Life component. `alive(actor)` says whether the actor is still one to hit.
     std::vector<Written> Run(CoopPuppet::Guest& guest, std::uint64_t now_ms,

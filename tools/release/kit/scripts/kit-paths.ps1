@@ -4793,10 +4793,17 @@ function Invoke-KitDiscordStatus([string]$Kit, [string]$ExeDir) {
 # again after a build (-Fresh). The v3 functions above stay only for the kit's v3 start until phase I6 removes it
 # (DESIGN ANSWER Coordinator #276, 01:42 UTC 12-07).
 
-# Squadala home (longshot-find.ps1 Get-SquadalaHome: SQUADALA_HOME, else %LOCALAPPDATA%\Squadala).
+# Squadala home (longshot-find.ps1 Get-SquadalaHome: SQUADALA_HOME, else the folder %LOCALAPPDATA%\Squadala-home.txt
+# names, else %LOCALAPPDATA%\Squadala).
 function Get-KitV4Home {
     if (Get-Command Get-SquadalaHome -ErrorAction SilentlyContinue) { return (Get-SquadalaHome) }
     if ($env:SQUADALA_HOME) { return $env:SQUADALA_HOME }
+    $p = Join-Path $env:LOCALAPPDATA 'Squadala-home.txt'
+    if (Test-Path -LiteralPath $p -PathType Leaf) {
+        $h = ''
+        try { $h = ([System.IO.File]::ReadAllText($p)).Trim() } catch { }
+        if ($h -and [System.IO.Path]::IsPathRooted($h)) { return $h }
+    }
     return (Join-Path $env:LOCALAPPDATA 'Squadala')
 }
 

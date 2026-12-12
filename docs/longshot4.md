@@ -67,7 +67,7 @@ shipping a built game (it is made from the player's own copy of the game and mus
 
 ### Install 3: what is where
 
-Squadala home is `%LOCALAPPDATA%\Squadala` (Linux `~/.local/share/squadala`):
+Squadala home is `%LOCALAPPDATA%\Squadala` (Linux `~/.local/share/squadala`), or, from 0.14.1, a `Squadala-data` folder on the drive (file system) of the builder cache / the player's Longshot / the kit when that is another one, named by `%LOCALAPPDATA%\Squadala-home.txt` (Linux `<data home>/squadala-home.txt`): the builder hard-links the game's unpacked files from the cache only on one drive and copies them (about 26 GB) across drives. `SQUADALA_HOME` wins. An install already in the default place is moved once (`Move-SquadalaHome` / `squadala_move_home`: copied and checked, then only what the start makes again is removed there; saves, settings, mods, install.json and any .nup stay as a spare copy with `MOVED.txt`):
 
 | Path | Holds |
 |---|---|

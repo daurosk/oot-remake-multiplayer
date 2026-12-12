@@ -52,7 +52,7 @@ constexpr bool kIn<T, List<U...>> = (std::is_same_v<T, U> || ...);
 using Private = List<FlagSet, FlagState, FlagSnapshot, FlagReset, FlagOrigin, SaveAsk, SavePart, ObjectPresent,
                      ObjectOwner, HandoverAsk, HandoverState, ObjectSpawn, ObjectSample, ObjectRemove, ObjectGroup,
                      Damage, BossRoom, BossScene, BossHeart, BossAlive, FishLure, WorldBreak, WorldMove, WorldPlace,
-                     WorldHit, SignCut, GrassCut, DropSpawn, DropTake, DropAsk, DungeonEvent, SwitchState,
+                     WorldHit, SignCut, GrassCut, DropSpawn, DropTake, DropAsk, DungeonEvent, DoorPlay, SwitchState,
                      PlatformClock, PlatformCounter, TimeOfDay, BombTake, BombAnswer, BombShare, LiftAsk,
                      LiftAnswer, LiftPlace, LiftShare, JoinPartner>;
 using Public = List<Hello, Welcome, Refused, PlayerJoined, PlayerLeft, Ping, Pong, PlayerStatus, Chat, PlayerSample,

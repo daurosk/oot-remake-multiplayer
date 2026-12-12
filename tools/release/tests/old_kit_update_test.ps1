@@ -50,21 +50,24 @@ try {
     New-Item -ItemType Directory -Force -Path $play | Out-Null
     & $tar -x -f $OldZip -C $play
     $kit = @(Get-ChildItem -LiteralPath $play -Directory)[0].FullName
-    $oldVersion = ([System.IO.File]::ReadAllLines((Join-Path $kit 'VERSION.txt'))[0])
-    Write-Host "old kit: $oldVersion"
-    $optFile = Join-Path $kit 'coop-options.ini'
+    # The old kit's home: "Squadala files\" when it is a clean kit itself (0.14.0 on, design-kit-cleanup), else its top.
+    $oldClean = Test-Path -LiteralPath (Join-Path $kit 'Squadala files\scripts\update.ps1')
+    $okh = if ($oldClean) { Join-Path $kit 'Squadala files' } else { $kit }
+    $oldVersion = ([System.IO.File]::ReadAllLines((Join-Path $okh 'VERSION.txt'))[0])
+    Write-Host "old kit: $oldVersion$(if ($oldClean) { ' (clean kit)' })"
+    $optFile = Join-Path $okh 'coop-options.ini'
     $opt = [System.IO.File]::ReadAllText($optFile) -replace '(?m)^pvp = off', 'pvp = on'
     # (the local zip has no attestation: the signature check is the release-attest workflow's, on the real assets)
     $opt += "`r`n# mine`r`nverify_signature = no`r`n"
     [System.IO.File]::WriteAllText($optFile, $opt)
-    $game = Join-Path $kit 'hookshot\game'
+    $game = Join-Path $okh 'hookshot\game'
     # (-CharSel: longshot.exe beside mods\, where the start's Character Select step and the stamp's exefs line both look)
     $exeRel = if ($CharSel) { 'hookshot\game' } else { 'hookshot\game\bin' }
-    New-Item -ItemType Directory -Force -Path (Join-Path $kit $exeRel), (Join-Path $kit 'hookshot\work\build') | Out-Null
-    [System.IO.File]::WriteAllText((Join-Path $kit "$exeRel\longshot.exe"), 'built game')
-    [System.IO.File]::WriteAllText((Join-Path $kit "$exeRel\coop.ini"), "name=Tester`r`n")
-    [System.IO.File]::WriteAllText((Join-Path $kit 'hookshot\work\build\obj.o'), 'compiled')
-    [System.IO.File]::WriteAllText((Join-Path $kit 'logs\coop.log'), 'a log')
+    New-Item -ItemType Directory -Force -Path (Join-Path $okh $exeRel), (Join-Path $okh 'hookshot\work\build'), (Join-Path $okh 'logs') | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $okh "$exeRel\longshot.exe"), 'built game')
+    [System.IO.File]::WriteAllText((Join-Path $okh "$exeRel\coop.ini"), "name=Tester`r`n")
+    [System.IO.File]::WriteAllText((Join-Path $okh 'hookshot\work\build\obj.o'), 'compiled')
+    [System.IO.File]::WriteAllText((Join-Path $okh 'logs\coop.log'), 'a log')
     # The game as the old kit built it: its stamp, as hookshot-build.ps1 writes it.
     function Get-Stamp([string]$K) {
         $kv = @{}
@@ -74,7 +77,7 @@ try {
         $ph = (@(Get-ChildItem -LiteralPath (Join-Path $K 'hookshot\patches') -Filter '*.patch' -File | Sort-Object Name) | ForEach-Object { Sha $_.FullName }) -join ','
         return "release=$($kv['TOOLS.txt.release'])`ncommit=$($kv['PIN.commit'])`npatches=$ph"
     }
-    $oldStamp = Get-Stamp $kit
+    $oldStamp = Get-Stamp $okh
     # (an IPS32 code patch with one record: the kit reads and strips it as his)
     function Get-Ips([string]$Data) { , [byte[]](@([System.Text.Encoding]::ASCII.GetBytes('IPS32')) + @(0, 1, 0x49, 0x10, 0, 4) + @([System.Text.Encoding]::ASCII.GetBytes($Data)) + @([System.Text.Encoding]::ASCII.GetBytes('EEOF'))) }
     $csCode = 'exefs\E0F3CCFAF50065AE4EA01EB5AEB13B1A45DA3348.ips'
@@ -88,7 +91,7 @@ try {
         [System.IO.File]::WriteAllBytes((Join-Path $cs $csCode), (Get-Ips 'old1'))
         $q = Join-Path $Work 'old-cs.ps1'
         [System.IO.File]::WriteAllText($q, 'param($K, $G, $Out); . (Join-Path $K ''scripts\kit-paths.ps1''); [System.IO.File]::WriteAllText($Out, (Get-KitCharacterSelectWant (Get-KitCharacterSelectPin $K) ''ui'') + ''|'' + (Get-KitExefsStampLine $G))')
-        & $ps -NoProfile -ExecutionPolicy Bypass -File $q $kit $game (Join-Path $Work 'old-cs.txt') | Out-Null
+        & $ps -NoProfile -ExecutionPolicy Bypass -File $q $okh $game (Join-Path $Work 'old-cs.txt') | Out-Null
         $csOld, $exefsOld = [System.IO.File]::ReadAllText((Join-Path $Work 'old-cs.txt')) -split '\|', 2
         [System.IO.File]::WriteAllText((Join-Path $cs 'coop-charsel.txt'), "$csOld`n")
         Check ($csOld -match ' ui cz' -and $exefsOld -match '^\nexefs=OoT Character Select/exefs/') "the old kit's Character Select stamp and the game's code patch line [$csOld]"
@@ -97,10 +100,10 @@ try {
         [System.IO.File]::WriteAllText($optFile, $opt)
     }
     [System.IO.File]::WriteAllText((Join-Path $game 'coop-built-from.txt'), $oldStamp)
-    Check ((Select-String -LiteralPath (Join-Path $kit 'scripts\hookshot-build.ps1') -SimpleMatch '$stamp = "release=$($toolsPin.release)`ncommit=$($pin.commit)`npatches=$patchHash"' -Quiet)) 'the old kit''s game stamp is the one this test writes'
+    Check ((Select-String -LiteralPath (Join-Path $okh 'scripts\hookshot-build.ps1') -SimpleMatch '$stamp = "release=$($toolsPin.release)`ncommit=$($pin.commit)`npatches=$patchHash"' -Quiet)) 'the old kit''s game stamp is the one this test writes'
     $mine = @{}
     foreach ($f in "$exeRel\longshot.exe", "$exeRel\coop.ini", 'hookshot\game\coop-built-from.txt', 'hookshot\work\build\obj.o', 'logs\coop.log') {
-        $mine[$f] = Sha (Join-Path $kit $f)
+        $mine[$f] = Sha (Join-Path $okh $f)
     }
 
     # --- The new release, as GitHub lists it
@@ -132,9 +135,10 @@ try {
     $env:OOT_COOP_UPDATE_API = $list
 
     # --- What the old kit's play.ps1 does on start: -Status, then the update from a copy of its updater with -Launch
-    $updater = Join-Path $kit 'scripts\update.ps1'
-    $status = (& $ps -NoProfile -ExecutionPolicy Bypass -File $updater -Status -Kit $kit | Out-String).Trim()
-    if ($newClean) {
+    # (play.ps1 passes -Kit its own parent: the home of a clean kit, the top of an old-layout one)
+    $updater = Join-Path $okh 'scripts\update.ps1'
+    $status = (& $ps -NoProfile -ExecutionPolicy Bypass -File $updater -Status -Kit $okh | Out-String).Trim()
+    if ($newClean -and -not $oldClean) {
         # The 0.11.3-0.13.7 updaters take a release only with <zip>.sha256: they never see a clean kit (they reach it through
         # the 0.13.8 bridge, K5). The release's Update.bat (the new updater) put at the old top does the update at once.
         Check ($status -eq 'current') "the old kit's own updater does not take the clean $Tag [$status]"
@@ -149,7 +153,7 @@ try {
         Check ($status -eq "newer $Tag") "the old kit's -Status says 'newer $Tag' [$status]"
         $copy = Join-Path $Work 'update-copy.ps1'
         Copy-Item -LiteralPath $updater -Destination $copy
-        $out = & $ps -NoProfile -ExecutionPolicy Bypass -File $copy -Kit $kit -Launch 2>&1 | ForEach-Object { "$_" }
+        $out = & $ps -NoProfile -ExecutionPolicy Bypass -File $copy -Kit $okh -Launch 2>&1 | ForEach-Object { "$_" }
         $code = $LASTEXITCODE
         $out | ForEach-Object { Write-Host "     | $_" }
         Check ($code -eq 3) "the old kit's update -Launch ends with 3 (updated: start the new kit) [$code]"
@@ -178,7 +182,9 @@ try {
     $oldTag = [regex]::Match($oldVersion, 'release ([^ )]+)').Groups[1].Value
     # The old version's own files are kept in backup-<old>\ at the top (an old -> old update) or in the home's previous\<old>\
     # (the tidy-up's moves of an update to a clean kit).
-    $oldMan = @((Join-Path $kit "backup-$oldTag\MANIFEST.txt"), (Join-Path $kh "previous\$oldTag\MANIFEST.txt")) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    # (a clean old kit: its kept files are top-relative too, so its MANIFEST.txt is in <kept>\Squadala files\)
+    $oldMan = @((Join-Path $kit "backup-$oldTag\MANIFEST.txt"), (Join-Path $kh "previous\$oldTag\MANIFEST.txt"),
+        (Join-Path $kh "previous\$oldTag\Squadala files\MANIFEST.txt"), (Join-Path $kh "backup-$oldTag\Squadala files\MANIFEST.txt")) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
     Check ([bool]$oldMan) "the old version is kept (backup-$oldTag\ or previous\$oldTag\)"
     $oldFiles = if ($oldMan) { @([System.IO.File]::ReadAllLines($oldMan) | Where-Object { $_ -and -not $_.StartsWith('#') }) } else { @() }
     $left = @($oldFiles | Where-Object { $files -notcontains $_ -and (Test-Path -LiteralPath (Join-Path $kit $_)) })
@@ -231,11 +237,18 @@ try {
         $o = cmd /c ('"' + (Join-Path $kit 'Tools\Revert.bat') + '" -Yes < NUL') 2>&1 | ForEach-Object { "$_" }
         $code = $LASTEXITCODE
         $ErrorActionPreference = 'Stop'
-        $back = if (Test-Path -LiteralPath (Join-Path $kit 'VERSION.txt')) { [System.IO.File]::ReadAllLines((Join-Path $kit 'VERSION.txt'))[0] } else { '' }
-        Check ($code -eq 0 -and $back -eq $oldVersion -and -not (Test-Path -LiteralPath $kh)) "Revert across: back on $oldTag, the old layout [$code, $back] [$(@($o | Select-Object -Last 2) -join ' / ')]"
-        foreach ($f in $mine.Keys) { Check ((Sha (Join-Path $kit $f)) -eq $mine[$f]) "Revert across: kept: $f" }
+        $back = if (Test-Path -LiteralPath (Join-Path $okh 'VERSION.txt')) { [System.IO.File]::ReadAllLines((Join-Path $okh 'VERSION.txt'))[0] } else { '' }
+        if ($oldClean) {
+            # (a clean old kit: back on it in the same clean layout, the top the same entries)
+            $topB = @(Get-ChildItem -LiteralPath $kit | ForEach-Object Name | Sort-Object)
+            Check ($code -eq 0 -and $back -eq $oldVersion -and (Compare-Object $topB $newTop).Count -eq 0) "Revert: back on $oldTag, the clean layout [$code, $back] [$($topB -join ', ')] [$(@($o | Select-Object -Last 2) -join ' / ')]"
+        } else {
+            Check ($code -eq 0 -and $back -eq $oldVersion -and -not (Test-Path -LiteralPath $kh)) "Revert across: back on $oldTag, the old layout [$code, $back] [$(@($o | Select-Object -Last 2) -join ' / ')]"
+        }
+        foreach ($f in $mine.Keys) { Check ((Test-Path -LiteralPath (Join-Path $okh $f)) -and (Sha (Join-Path $okh $f)) -eq $mine[$f]) "$(if ($oldClean) { 'Revert' } else { 'Revert across' }): kept: $f" }
         $ErrorActionPreference = 'Continue'
-        $o = cmd /c ('"' + (Join-Path $kit 'Update.bat') + '" -Yes < NUL') 2>&1 | ForEach-Object { "$_" }
+        # (Update.bat: in Tools\ of a clean kit, at the old top after a Revert across the layout)
+        $o = cmd /c ('"' + (Join-Path $kit $(if ($oldClean) { 'Tools\Update.bat' } else { 'Update.bat' })) + '" -Yes < NUL') 2>&1 | ForEach-Object { "$_" }
         $code = $LASTEXITCODE
         $ErrorActionPreference = 'Stop'
         $fwd = if (Test-Path -LiteralPath (Join-Path $kh 'VERSION.txt')) { [System.IO.File]::ReadAllLines((Join-Path $kh 'VERSION.txt'))[0] } else { '' }

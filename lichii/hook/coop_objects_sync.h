@@ -1734,6 +1734,10 @@ public:
     std::size_t PartKillsHeld() const { return part_kills_held_; }
     // Copies dead here whose owner still showed life after every resend (a lost kill: the games stay split).
     std::size_t SplitKills() const { return split_kills_; }
+    // design-copy-most-life-0142 P0: boss copies whose most differed from their owner's for kMostHoldUs (once per
+    // difference), and those of them that read level again; both since the start (the 30 s count line says each window).
+    std::size_t MostDiffers() const { return most_differs_; }
+    std::size_t MostLevelAgain() const { return most_level_again_; }
     std::size_t HurtsLate() const { return hurt_late_; }
 
 private:
@@ -1947,6 +1951,11 @@ private:
         // dropped when the raise is asked; the copy is behind until its game took it). Only a rise of the owner's
         // life marks a copy behind: one below it by our own hit not yet in the owner's samples is not.
         bool refill_behind = false;
+        // design-copy-most-life-0142 P0 (count only): a boss copy's owner's most life, from its samples (component
+        // 16 max), and since when it differs from the copy's own most (0: level); most_noted: said once for it.
+        std::optional<std::int32_t> owner_max;
+        std::uint64_t most_differs_since = 0;
+        bool most_noted = false;
         bool death_given = false;      // a dying copy boss's remaining life went to its own Life step (once)
         // row 342 P3 / design-form-unlock-counts 2b: the players a KILL_CREDIT was sent to for its death. CreditKill
         // (the last hitter) puts in the first and only killer; the shared-kill fan-out (Flush) every other player in
@@ -2365,6 +2374,16 @@ private:
     std::size_t part_kills_stepped_ = 0;  // of those, another game's kills of a boss part copy (rows 257/258)
     std::size_t part_kills_held_ = 0;     // boss-body-life: rows 257/258 kills waiting for the owner's death
     std::size_t split_kills_ = 0;  // copies dead here, owner alive after the resends
+    // design-copy-most-life-0142 P0: the count (totals, and the window the 30 s count line said last).
+    static constexpr std::uint64_t kMostHoldUs = 2'000'000;
+    static constexpr std::uint64_t kMostCountUs = 30'000'000;
+    std::size_t most_differs_ = 0;
+    std::size_t most_level_again_ = 0;
+    std::size_t most_differs_said_ = 0;
+    std::size_t most_level_said_ = 0;
+    std::uint64_t most_count_at_ = 0;
+    void NoteMost(Object& o, std::int32_t owner_max, std::uint64_t now_us);
+    void CountMost(std::uint64_t now_us);
     BlastNear blast_near_;
     BlastNear shot_hit_near_;
     std::size_t blast_drops_ = 0;

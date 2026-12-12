@@ -11758,3 +11758,93 @@ TEST_CASE("objects: design-150: a mirror boss copy stunned here sends no DAMAGE 
         }
     }
 }
+
+// design-copy-most-life-0142 P0 (count only): a boss copy whose most differs from its owner's sample most for 2 s is
+// said once ("copy most N, its owner's M"), its end ("level again") too, and the 30 s count line sums the window.
+namespace {
+struct MostCopy {
+    Sync sync;
+    proto::ObjectId id;
+    proto::ObjectSample s;
+    std::string name;
+    explicit MostCopy(std::string n = "Enemy_DungeonBoss_Ganondorf") : name(std::move(n)) {
+        sync.SetHurt(true);
+        sync.SetLifeEvents(true);
+        RTick(sync, 0, {Enemy(0x100, 0x11, 2, 0.0f, name)});  // its own most: 2 (Enemy)
+        id = *sync.IdOf(0x100);
+        Own(sync, id, 2, 1);
+        s.player_number = 2;
+        s.id = id;
+        s.epoch = 1;
+    }
+    void Sample(std::uint64_t ms, std::int32_t max) {
+        s.state.life = proto::ObjectLife{2, max};
+        sync.Receive(s);
+        RTick(sync, ms * kMs, {Enemy(0x100, 0x11, 2, 0.0f, name)});
+    }
+    std::size_t Notes(std::string_view part) {
+        std::size_t n = 0;
+        for (const std::string& note : sync.TakeNotes()) n += note.find(part) != std::string::npos ? 1 : 0;
+        return n;
+    }
+};
+} // namespace
+
+TEST_CASE("objects: copy most: a boss copy's most differing from its owner's for 2 s is said once, then level again") {
+    MostCopy c;
+    c.Sample(10, 40);
+    c.Sample(1000, 40);
+    CHECK(c.Notes("copy most 2, its owner's 40") == 0);  // (held 2 s first: one late sample is harmless)
+    CHECK(c.sync.MostDiffers() == 0);
+    c.Sample(2100, 40);
+    CHECK(c.Notes("copy most 2, its owner's 40: Enemy_DungeonBoss_Ganondorf") == 1);
+    c.Sample(2500, 40);
+    c.Sample(4000, 40);
+    CHECK(c.Notes("copy most 2, its owner's 40") == 0);  // once per difference
+    CHECK(c.sync.MostDiffers() == 1);
+    c.Sample(4200, 2);
+    CHECK(c.Notes("copy most level again (2)") == 1);
+    CHECK(c.sync.MostLevelAgain() == 1);
+    // A second difference is a new one.
+    c.Sample(5000, 30);
+    c.Sample(7100, 30);
+    CHECK(c.Notes("copy most 2, its owner's 30") == 1);
+    CHECK(c.sync.MostDiffers() == 2);
+}
+
+TEST_CASE("objects: copy most: a difference shorter than 2 s is not counted") {
+    MostCopy c;
+    c.Sample(10, 40);
+    c.Sample(1500, 2);
+    c.Sample(3000, 40);
+    c.Sample(4000, 2);
+    CHECK(c.sync.MostDiffers() == 0);
+    CHECK(c.sync.MostLevelAgain() == 0);
+    CHECK(c.Notes("copy most") == 0);
+}
+
+TEST_CASE("objects: copy most: a plain enemy copy and an owner sample without a most are not counted") {
+    MostCopy plain("Enemy_Stalchild");
+    plain.Sample(10, 40);
+    plain.Sample(2500, 40);
+    CHECK(plain.sync.MostDiffers() == 0);
+    MostCopy old;
+    old.Sample(10, 0);  // (an older owner, or a lifeless sample)
+    old.Sample(2500, 0);
+    CHECK(old.sync.MostDiffers() == 0);
+}
+
+TEST_CASE("objects: copy most: the 30 s count line sums the window, said only when something changed") {
+    MostCopy c;
+    c.Sample(10, 40);
+    c.Sample(2100, 40);
+    c.sync.TakeNotes();
+    // RTick starts at kRefillT0: the count window opened at the first walk.
+    c.Sample(30'100, 40);
+    CHECK(c.Notes("copy most count (30 s): differs 1, level again 0, never level 1") == 1);
+    c.Sample(61'000, 40);
+    CHECK(c.Notes("copy most count") == 0);  // nothing new in that window
+    c.Sample(62'000, 2);
+    c.Sample(92'000, 2);
+    CHECK(c.Notes("copy most count (30 s): differs 0, level again 1, never level 0") == 1);
+}

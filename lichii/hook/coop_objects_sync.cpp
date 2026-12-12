@@ -2574,6 +2574,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         scene_since_ = now_us;
     }
     ++walk_;  // fix-527-boss K4 (MinionMakerJustLost)
+    CountMost(now_us);  // design-copy-most-life-0142 P0
 
     // What this walk shows: new enemies get ids, known ones their life and
     // place; a drop of life on a copy we do not own is our hit.
@@ -5218,6 +5219,7 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
                 o->refill_behind = o->owner_life_rose;
             }
             o->owner_life = life;
+            NoteMost(*o, sample->state.life->max, now_us);  // design-copy-most-life-0142 P0 (count only)
             const std::int32_t have = o->hurt_until != 0 ? o->hurt_target : *o->life;
             if (life <= have) {
                 o->owner_life_rose = false;  // (nothing to raise: its own game refilled it too, or never fell)
@@ -5559,6 +5561,64 @@ bool Sync::TestStun(std::string_view name, const std::optional<proto::Vec3>& nea
     }
     best->stun_due = true;
     return true;
+}
+
+// design-copy-most-life-0142 P0 (count only, nothing written): does a boss copy's most life ever differ from its
+// owner's? A raise through the copy's Life step (the refill raise above) cannot pass the copy's own most, so a copy
+// whose most is lower stays behind its owner for the whole fight. Counted per boss / boss-part copy (the raise's
+// scope; a plain enemy copy follows its owner only down): a difference held kMostHoldUs is said once, and its end.
+void Sync::NoteMost(Object& o, std::int32_t owner_max, std::uint64_t now_us) {
+    if (!IsBossOrPart(o.name) || owner_max <= 0 || o.max <= 0) {
+        return;  // (an older owner's or a lifeless sample: no most to compare)
+    }
+    o.owner_max = owner_max;
+    const bool dying = o.dead_at != 0 || o.owner_life_zero || (o.life && *o.life <= 0);
+    if (owner_max == o.max) {
+        if (o.most_noted) {
+            ++most_level_again_;
+            notes_.emplace_back("copy most level again (" + std::to_string(o.max) + "): " + o.name);
+        }
+        o.most_differs_since = 0;
+        o.most_noted = false;
+        return;
+    }
+    if (dying) {
+        return;  // (not while it dies: its life is ending, its most decides nothing)
+    }
+    if (o.most_differs_since == 0) {
+        o.most_differs_since = std::max<std::uint64_t>(now_us, 1);
+    } else if (!o.most_noted && now_us - o.most_differs_since >= kMostHoldUs) {
+        o.most_noted = true;
+        ++most_differs_;
+        notes_.emplace_back("copy most " + std::to_string(o.max) + ", its owner's " + std::to_string(owner_max) +
+                            ": " + o.name);
+    }
+}
+
+// design-copy-most-life-0142 P0: every kMostCountUs, when anything changed in the window, one count line: copies that
+// came to differ, came level again, and still differ (noted and not level yet).
+void Sync::CountMost(std::uint64_t now_us) {
+    if (most_count_at_ == 0 || now_us < most_count_at_) {
+        most_count_at_ = std::max<std::uint64_t>(now_us, 1);
+        return;
+    }
+    if (now_us - most_count_at_ < kMostCountUs) {
+        return;
+    }
+    most_count_at_ = now_us;
+    const std::size_t differs = most_differs_ - most_differs_said_;
+    const std::size_t level = most_level_again_ - most_level_said_;
+    if (differs == 0 && level == 0) {
+        return;
+    }
+    most_differs_said_ = most_differs_;
+    most_level_said_ = most_level_again_;
+    std::size_t still = 0;
+    for (const auto& [id, o] : objects_) {
+        still += o.most_noted ? 1 : 0;
+    }
+    notes_.emplace_back("copy most count (30 s): differs " + std::to_string(differs) + ", level again " +
+                        std::to_string(level) + ", never level " + std::to_string(still));
 }
 
 bool Sync::TakeOwnerLife(Object& o, std::int32_t owner_life, std::vector<LifeWrite>& writes, std::string_view why) {

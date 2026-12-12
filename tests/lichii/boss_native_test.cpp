@@ -5786,10 +5786,28 @@ void LateMoveBusy(bool made_ours, LateAsk ai) {
     for (const std::string& n : t.TakeNotes()) {
         said = said || n.find("its own move made late was not taken") != std::string::npos;
     }
-    CHECK(said == (ai == LateAsk::none));  // (an unknown taker: said, as before)
+    CHECK_FALSE(said);  // (residual-0142: an unknown taker: asked again first, said only at the bound)
     CHECK(t.Totals().late_busy_own_runs == (ai == LateAsk::same ? 1 : 0));
     CHECK(t.Totals().late_busy_stale == (ai == LateAsk::other ? 1 : 0));
-    CHECK(t.Totals().action_slot_busy == (ai == LateAsk::none ? 1 : 0));
+    CHECK(t.Totals().late_busy_again == (ai == LateAsk::none ? 1 : 0));
+    CHECK(t.Totals().action_slot_busy == 0);
+    if (ai == LateAsk::none) {
+        // fix-enemy-late-move-busy-residual-0142: the late move must still run: asked again next frame, kBusyAsks
+        // times (never twice in one frame), then said once and dropped.
+        for (int i = 0; i < Table::kBusyAsks; ++i) {
+            auto n = t.Step(g, false, 0, kMain);
+            REQUIRE(n);
+            CHECK(n->function == kMain + addr::kRequestActionVerb);
+            CHECK(g.Get<std::int32_t>(kBlock + addr::kReqVerb) == 30);
+            CHECK_FALSE(t.Step(g, true, addr::kActionSlotBusy, kMain));
+        }
+        CHECK(t.Totals().late_busy_again == Table::kBusyAsks);
+        CHECK(t.Totals().action_slot_busy == 1);
+        for (const std::string& n : t.TakeNotes()) {
+            said = said || n.find("its own move made late was not taken") != std::string::npos;
+        }
+        CHECK(said);
+    }
     // Out of its queue either way: 30 is never asked again.
     for (int i = 0; i < 5; ++i) {
         if (auto n = t.Step(g, false, 0, kMain)) {
@@ -5811,8 +5829,81 @@ TEST_CASE("native boss: fix-enemy-late-move-busy: late move busy by its AI's new
     SUBCASE("made ours after our hit (phase 6)") { LateMoveBusy(true, LateAsk::other); }
 }
 
-TEST_CASE("native boss: fix-enemy-late-move-busy: late move busy with no ask of its AI seen is said, as before") {
-    LateMoveBusy(false, LateAsk::none);
+TEST_CASE("native boss: fix-enemy-late-move-busy: late move busy with no taker seen is asked again kBusyAsks frames, "
+          "then said") {
+    SUBCASE("our event (own time)") { LateMoveBusy(false, LateAsk::none); }
+    SUBCASE("made ours after our hit (phase 6)") { LateMoveBusy(true, LateAsk::none); }
+}
+
+// fix-enemy-late-move-busy-residual-0142 (row 777): two late moves for one slot. Several calls go out a frame and the
+// round serves the same enemy again, so the second late move is asked in the frame the first one took the slot: the
+// game answers it busy, with no ask of its AI in game_asks. The same verb (its AI's repeat, kept skipped): the game runs
+// it, taken, not said. Another verb (a death after a hit reaction): it is the newer ask, so it goes in next frame.
+namespace {
+void TwoLateOneFrame(bool made_ours, bool same) {
+    Table t;
+    t.SetOn(true, true);
+    t.Publish({Gohma(Role::copy)});
+    t.Receive(kActor, BossBsa{3, 4, std::nullopt, {}});
+    FakeGuest g;
+    const std::int32_t at = 4;
+    g.Write(kBsa + addr::kBsaBrainVerb, &at, 4);
+    CHECK_FALSE(t.Step(g, false, 0, kMain));
+    const std::int32_t second = same ? 30 : 31;
+    CHECK(t.OnActionVerb(kBsa, GameRequest(30, kNode), true, false));      // its reaction, skipped as a copy
+    CHECK(t.OnActionVerb(kBsa, GameRequest(second, kNode), true, false));  // and its next ask, skipped too
+    if (made_ours) {
+        t.NoteOwnHit(kActor);
+        CHECK_FALSE(t.Step(g, false, 0, kMain));
+        t.Publish({Gohma(Role::owner)});
+        REQUIRE(t.Totals().made_ours_late == 1);
+    } else {
+        t.SetEvent(true);
+    }
+    auto c = t.Step(g, false, 0, kMain);
+    REQUIRE(c);
+    CHECK(c->function == kMain + addr::kMalloc);
+    t.TakeNotes();
+    c = t.Step(g, true, kBlock, kMain);
+    REQUIRE(c);
+    CHECK(c->function == kMain + addr::kRequestActionVerb);
+    CHECK(g.Get<std::int32_t>(kBlock + addr::kReqVerb) == 30);
+    c = t.Step(g, true, addr::kActionTaken, kMain);  // the same frame: the round serves it again
+    REQUIRE(c);
+    CHECK(c->function == kMain + addr::kRequestActionVerb);
+    CHECK(g.Get<std::int32_t>(kBlock + addr::kReqVerb) == second);
+    CHECK_FALSE(t.Step(g, true, addr::kActionSlotBusy, kMain));  // our late 30 took the slot this frame
+    CHECK(t.Totals().late_busy_own_runs == (same ? 1 : 0));
+    CHECK(t.Totals().late_busy_again == (same ? 0 : 1));
+    CHECK(t.Totals().late_busy_stale == 0);
+    CHECK(t.Totals().action_slot_busy == 0);
+    if (!same) {
+        c = t.Step(g, false, 0, kMain);  // next frame: 31 goes in
+        REQUIRE(c);
+        CHECK(c->function == kMain + addr::kRequestActionVerb);
+        CHECK(g.Get<std::int32_t>(kBlock + addr::kReqVerb) == 31);
+        CHECK_FALSE(t.Step(g, true, addr::kActionTaken, kMain));
+    }
+    bool said = false;
+    for (const std::string& n : t.TakeNotes()) {
+        said = said || n.find("its own move made late was not taken") != std::string::npos;
+    }
+    CHECK_FALSE(said);
+    CHECK(t.Totals().copy_own_late == (same ? 2 : 3));
+    for (int i = 0; i < 5; ++i) {  // (both out of its queue)
+        if (auto n = t.Step(g, false, 0, kMain)) {
+            CHECK(n->function != kMain + addr::kRequestActionVerb);
+            CHECK_FALSE(t.Step(g, true, 0, kMain));
+        }
+    }
+}
+}  // namespace
+
+TEST_CASE("native boss: fix-enemy-late-move-busy-residual: a late move busy by our own late move of that frame") {
+    SUBCASE("same verb, our event") { TwoLateOneFrame(false, true); }
+    SUBCASE("same verb, made ours") { TwoLateOneFrame(true, true); }
+    SUBCASE("another verb, our event: next frame") { TwoLateOneFrame(false, false); }
+    SUBCASE("another verb, made ours: next frame") { TwoLateOneFrame(true, false); }
 }
 
 // fix-enemy-move-heal-giveup-0141 (row 604): the owner's move answered busy, and healed, with no own ask of it seen

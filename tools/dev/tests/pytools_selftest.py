@@ -170,5 +170,43 @@ class Selection(unittest.TestCase):
         self.assertEqual(got, sorted(" ".join(s["run"]) for s in st))
 
 
+class XdistCap(unittest.TestCase):
+    """tooling-gate-global-cap-0143: the gate caps xdist workers per pytest (SQUADALA_XDIST_MAX)."""
+
+    def setUp(self):
+        self.old = os.environ.pop("SQUADALA_XDIST_MAX", None)
+
+    def tearDown(self):
+        os.environ.pop("SQUADALA_XDIST_MAX", None)
+        if self.old is not None:
+            os.environ["SQUADALA_XDIST_MAX"] = self.old
+
+    def test_xdist_step_capped(self):
+        s = {"run": ["python", "tools/x/test_x.py", "-v"], "xdist": 8}
+        self.assertEqual(pytools.argv_of(s)[5:7], ["-n", "8"])
+        os.environ["SQUADALA_XDIST_MAX"] = "4"
+        self.assertEqual(pytools.argv_of(s)[5:7], ["-n", "4"])
+        os.environ["SQUADALA_XDIST_MAX"] = "16"
+        self.assertEqual(pytools.argv_of(s)[5:7], ["-n", "8"])
+
+    def test_explicit_n_capped_auto_kept(self):
+        os.environ["SQUADALA_XDIST_MAX"] = "3"
+        got = pytools.argv_of({"run": ["python", "-m", "pytest", "a.py", "-n", "12", "--numprocesses", "2"]})
+        self.assertEqual(got[4:], ["-n", "3", "--numprocesses", "2"])
+        got = pytools.argv_of({"run": ["python", "-m", "pytest", "a.py", "-n", "auto"]})
+        self.assertEqual(got[4:], ["-n", "auto"])
+
+    def test_auto_workers_env_capped(self):
+        os.environ["SQUADALA_XDIST_MAX"] = "2"
+        step = {"run": ["python", "-c", "import os; print('W=' + os.environ['PYTEST_XDIST_AUTO_NUM_WORKERS'])"]}
+        _, status, _, out = pytools.run_unlocked(step, 60)
+        self.assertEqual(status, "PASS")
+        self.assertIn("W=2", out)
+
+    def test_bad_value_is_no_cap(self):
+        os.environ["SQUADALA_XDIST_MAX"] = "x"
+        self.assertEqual(pytools.capped(9), 9)
+
+
 if __name__ == "__main__":
     unittest.main()

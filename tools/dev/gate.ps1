@@ -20,6 +20,9 @@
 #   tools\dev\gate.ps1 -Worktree ..\wt-fix-x                         # a fixer's worktree at its HEAD (must be clean)
 #   tools\dev\gate.ps1 -Ref <sha> -Tier release -LogName integrator  # release tier, one COORD-LOG line at the end
 # Prints one line at the end: GATE <tier> <sha> tree=<hash12> PASS|FAIL <steps> total=<s>s receipt=<file>|-
+# Machine-wide cap (tools/dev/gate-slot.ps1): at most -MaxGates (8) gates run at once (others wait for a slot); a heavy
+# step (build+ctest, python, kit) starts only while free commit >= -MinFreeGB (20) and reruns after a memory wait when
+# it died of WinError 1455; pytest gets at most -XdistMax (4) xdist workers. Every wait is a 'gate: ...' line.
 # Exit: 0 pass (or a receipt already there), 1 usage/worktree, 2 a step failed, 5 another gate runs on this worktree.
 param(
     [string]$Ref = '',
@@ -32,7 +35,13 @@ param(
     [switch]$Force,
     [switch]$NoBuild,          # skip build + ctest (only for trying the gate itself; such a run writes NO receipt)
     [string]$LogName = '',
-    [string]$ReceiptDir = ''
+    [string]$ReceiptDir = '',
+    # machine-wide cap (tooling-gate-global-cap-0143; tools\dev\gate-slot.ps1): gates WAIT, they never fail for memory
+    [int]$MaxGates = 0,        # gates at once on this machine (default $env:SQUADALA_GATE_MAX or 8; at most 8)
+    [double]$MinFreeGB = -1,   # a heavy step starts only while free commit >= this (default $env:SQUADALA_GATE_MIN_FREE_GB or 20)
+    [int]$XdistMax = 0,        # pytest xdist workers per pytest process (default $env:SQUADALA_XDIST_MAX or 4)
+    [string]$SlotDir = '',     # shared slot/lock dir (default <OOT REMAKE>\gate-slots)
+    [switch]$NoCap             # no slot, no memory wait (trying the gate itself only)
 )
 $ErrorActionPreference = 'Continue'
 $sw = [Diagnostics.Stopwatch]::StartNew()
@@ -48,6 +57,15 @@ $BuildDir = [IO.Path]::GetFullPath($BuildDir)
 if (-not $ReceiptDir) { $ReceiptDir = Join-Path $Root 'gate' }
 if ($Jobs -le 0) { $Jobs = [Environment]::ProcessorCount }
 if ($TestJobs -le 0) { $TestJobs = [Math]::Min(8, $Jobs) }
+if ($MaxGates -le 0) { $MaxGates = if ($env:SQUADALA_GATE_MAX) { [int]$env:SQUADALA_GATE_MAX } else { 8 } }
+$MaxGates = [Math]::Max(1, [Math]::Min(8, $MaxGates))
+if ($MinFreeGB -lt 0) { $MinFreeGB = if ($env:SQUADALA_GATE_MIN_FREE_GB) { [double]$env:SQUADALA_GATE_MIN_FREE_GB } else { 20 } }
+if ($XdistMax -le 0) { $XdistMax = if ($env:SQUADALA_XDIST_MAX) { [int]$env:SQUADALA_XDIST_MAX } else { 4 } }
+if (-not $SlotDir) { $SlotDir = Join-Path $Root 'gate-slots' }
+$memRetries = 3
+. (Join-Path $PSScriptRoot 'gate-slot.ps1')
+# every pytest this gate starts (pytools.py steps, '-n auto' steps of code_tree.py pysteps/kit) gets at most $XdistMax workers
+$env:SQUADALA_XDIST_MAX = "$XdistMax"; $env:PYTEST_XDIST_AUTO_NUM_WORKERS = "$XdistMax"
 # No Windows hard-error boxes (they take focus from the owner's game): ctest and every test exe inherit this process's
 # error mode, so an exe that cannot start (0xc0000142, a missing DLL) or crashes just returns its exit code.
 # 0x8003 = SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX
@@ -91,19 +109,33 @@ if (-not $Force) {
 $lockPath = Join-Path $Root ("gate-" + ($wtName -replace '[^A-Za-z0-9_.-]', '_') + '.lock')
 $lock = $null
 try { $lock = [IO.File]::Open($lockPath, 'OpenOrCreate', 'ReadWrite', 'None') } catch { Say "gate: another gate runs on $wtName ($lockPath)"; exit 5 }
+# ---------- machine-wide gate slot (waits; never fails) ----------
+$slot = $null
+if ($NoCap) { Say 'gate: -NoCap: no gate slot, no memory wait' }
+else { $slot = Enter-GateSlot -Dir $SlotDir -Max $MaxGates -Who "$wtName $short $Tier" }
 $steps = New-Object System.Collections.ArrayList
 $work = Join-Path $ReceiptDir ("run-$short-$Tier")
 New-Item -ItemType Directory -Force $work | Out-Null
 $listFile = Join-Path $work 'changed.txt'
 if ($known) { [IO.File]::WriteAllLines($listFile, [string[]]$changed) }
 
-function Step([string]$name, [string]$cmd, [scriptblock]$body) {
+function Step([string]$name, [string]$cmd, [scriptblock]$body, [switch]$Heavy) {
     # $body runs the step; its exit code is $LASTEXITCODE; its output goes to <work>\<name>.log
+    # A -Heavy step waits for free commit first, and runs again (after a memory wait) when it failed for the paging file.
     $t0 = $sw.Elapsed.TotalSeconds
     $log = Join-Path $work ($name + '.log')
-    $global:LASTEXITCODE = 0
-    try { $out = & $body; $rc = $global:LASTEXITCODE; $out | Out-File -Encoding utf8 $log } catch { $rc = 99; "$_" | Out-File -Encoding utf8 $log }
-    if ($null -eq $rc) { $rc = 0 }
+    for ($try = 1; ; $try++) {
+        if ($Heavy -and -not $NoCap) { [void](Wait-GateMemory -Dir $SlotDir -MinFreeGB $MinFreeGB -Step $name -Slot $slot) }
+        $global:LASTEXITCODE = 0
+        try { $out = & $body; $rc = $global:LASTEXITCODE; $out | Out-File -Encoding utf8 $log } catch { $rc = 99; "$_" | Out-File -Encoding utf8 $log }
+        if ($null -eq $rc) { $rc = 0 }
+        if ($rc -and $Heavy -and -not $NoCap -and $try -le $memRetries -and (Test-MemoryFailure $log)) {
+            Copy-Item -LiteralPath $log (Join-Path $work ("$name.mem$try.log")) -Force -ErrorAction SilentlyContinue
+            Say ("gate: {0} ran out of commit (paging file, WinError 1455 class); waits for memory and runs again ({1}/{2})" -f $name, $try, $memRetries)
+            continue
+        }
+        break
+    }
     $s = [math]::Round($sw.Elapsed.TotalSeconds - $t0, 1)
     $last = "$(Get-Content $log -Tail 1 -ErrorAction SilentlyContinue)".Trim()
     [void]$steps.Add([ordered]@{ name = $name; cmd = $cmd; exit = $rc; seconds = $s; last = $last })
@@ -128,7 +160,7 @@ try {
     else {
         $dba = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $db, '-Worktree', $Worktree, '-BuildDir', $BuildDir, '-Test', '-Jobs', $Jobs, '-TestJobs', $TestJobs)
         if ($move) { $dba += @('-Ref', $sha) }
-        Step 'build-test' ("dev-build.ps1 -Test -Jobs $Jobs -TestJobs $TestJobs" + $(if ($move) { " -Ref $short" } else { '' })) { & powershell @dba 2>&1 }
+        Step 'build-test' ("dev-build.ps1 -Test -Jobs $Jobs -TestJobs $TestJobs" + $(if ($move) { " -Ref $short" } else { '' })) { & powershell @dba 2>&1 } -Heavy
     }
     if (((& git -C $Worktree rev-parse HEAD) -join '').Trim() -ne $sha) { throw "worktree is not at $sha" }
 
@@ -137,11 +169,11 @@ try {
     $pyJobs = [Math]::Min(8, [Math]::Max(4, [int]($Jobs / 2)))
     if (Test-Path $pyt) {
         $a = @('-B', $pyt, '--jobs', $pyJobs); if ($Tier -eq 'fix' -and $known) { $a += @('--changed', $info.merge_base) }
-        Step 'python' ("pytools.py" + $(if ($a.Count -gt 4) { " --changed $($info.merge_base.Substring(0, 9))" } else { ' (all)' })) { & $py @a 2>&1 }
+        Step 'python' ("pytools.py" + $(if ($a.Count -gt 4) { " --changed $($info.merge_base.Substring(0, 9))" } else { ' (all)' })) { & $py @a 2>&1 } -Heavy
     } else {
         $a = @('-B', $ctPy, '--repo', $Worktree, 'pysteps', '--run', '--jobs', $pyJobs, '--json', (Join-Path $work 'python.json'))
         if ($Tier -eq 'fix' -and $known) { $a += @('--changed', "@$listFile") }
-        Step 'python' ("code_tree.py pysteps --run" + $(if ($Tier -eq 'fix' -and $known) { ' --changed <diff>' } else { ' (all)' })) { & $py @a 2>&1 }
+        Step 'python' ("code_tree.py pysteps --run" + $(if ($Tier -eq 'fix' -and $known) { ' --changed <diff>' } else { ' (all)' })) { & $py @a 2>&1 } -Heavy
     }
 
     # 3. content check
@@ -172,7 +204,7 @@ try {
         # 6. the kit tests (build.yml windows-kit steps)
         Step 'kit' 'code_tree.py pysteps --job windows-kit --run' {
             & $py -B $ctPy --repo $Worktree pysteps --job windows-kit --run --jobs 6 --json (Join-Path $work 'kit.json') 2>&1
-        }
+        } -Heavy
         # 7. linux -Werror class: g++-13 syntax pass of the changed .cpp files in WSL
         $cpps = @($cpp | Where-Object { $_ -match '\.(cpp|cc|cxx)$' -and (Test-Path (Join-Path $Worktree $_)) })
         if ($cpps.Count -eq 0) { Skip 'gcc-syntax' 'no .cpp in a known diff' }
@@ -184,6 +216,7 @@ try {
     Say "gate: $_"
 } finally {
     if ($lock) { $lock.Dispose(); Remove-Item -LiteralPath $lockPath -Force -ErrorAction SilentlyContinue }
+    if ($slot) { $slot.Dispose() }
 }
 
 # ---------- receipt: only when every step passed, the build ran and the worktree is still at the sha ----------

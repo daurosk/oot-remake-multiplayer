@@ -97,14 +97,30 @@ def shard(steps, i, n):
     return [steps[k] for k in sorted(part[i - 1])]
 
 
+def xdist_max():
+    """The cap on xdist workers per pytest process: SQUADALA_XDIST_MAX (tools/dev/gate.ps1 sets it, default 4; ~30 gates
+    at once with 8-16 workers each ran the machine out of commit, WinError 1455). 0 = no cap."""
+    try:
+        return max(0, int(os.environ.get("SQUADALA_XDIST_MAX", "0")))
+    except ValueError:
+        return 0
+
+
+def capped(n):
+    cap = xdist_max()
+    return min(n, cap) if cap else n
+
+
 def argv_of(step):
     if step.get("xdist"):
         # a plain unittest file ('python FILE -v') run by pytest with that many xdist workers: same TestCases,
         # proven equal counts (pytools_selftest checks the file has no load_tests)
-        return [sys.executable, "-m", "pytest", step["run"][1], "-q", "-n", str(step["xdist"]), "-p", "no:cacheprovider"]
+        return [sys.executable, "-m", "pytest", step["run"][1], "-q", "-n", str(capped(int(step["xdist"]))), "-p", "no:cacheprovider"]
     out = []
     for k, a in enumerate(step["run"]):
-        if k == 0 and a == "python":
+        if k > 0 and step["run"][k - 1] in ("-n", "--numprocesses") and a.isdigit():
+            out.append(str(capped(int(a))))
+        elif k == 0 and a == "python":
             out.append(sys.executable)
         elif "*" in a and not a.startswith("-"):
             hits = sorted(os.path.relpath(p, ROOT).replace("\\", "/") for p in glob.glob(os.path.join(ROOT, a)))
@@ -143,6 +159,7 @@ def run_unlocked(step, timeout):
         env[k] = os.pathsep.join(os.path.join(ROOT, x) for x in v.split(":")) if k == "PYTHONPATH" else v
     env.setdefault("PYTHONIOENCODING", "utf-8")
     env.setdefault("PYTEST_XDIST_AUTO_NUM_WORKERS", str(max(2, (os.cpu_count() or 4) // 2)))   # '-n auto' steps
+    env["PYTEST_XDIST_AUTO_NUM_WORKERS"] = str(capped(int(env["PYTEST_XDIST_AUTO_NUM_WORKERS"])))
     # 'python' on PATH is this interpreter, as setup-python makes it in CI (the .ps1 steps call plain 'python')
     env["PATH"] = os.path.dirname(sys.executable) + os.pathsep + env.get("PATH", "")
     t = time.monotonic()
@@ -211,6 +228,7 @@ def main(argv=None):
     ap.add_argument("-j", "--jobs", type=int, default=max(2, (os.cpu_count() or 4) // 2),
                     help="steps side by side (default half the CPU threads: the xdist steps use the rest)")
     ap.add_argument("--timeout", type=int, default=1200, help="seconds per step")
+    ap.add_argument("--xdist-max", type=int, help="at most this many xdist workers per pytest (default $SQUADALA_XDIST_MAX, else no cap)")
     ap.add_argument("--list", action="store_true", help="print the selection, run nothing")
     ap.add_argument("--only", metavar="REGEX", help="only steps whose command matches REGEX")
     ap.add_argument("--skip", metavar="REGEX", help="leave out steps whose command matches REGEX")
@@ -219,6 +237,8 @@ def main(argv=None):
     ap.add_argument("--write-costs", action="store_true",
                     help="after a full run, store each step's measured seconds as its 'cost' in pytools.json")
     a = ap.parse_args(argv)
+    if a.xdist_max is not None:
+        os.environ["SQUADALA_XDIST_MAX"] = str(a.xdist_max)
 
     data = load()
     steps = for_os(data["steps"], a.os)

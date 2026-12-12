@@ -4412,7 +4412,7 @@ TEST_CASE("native player: an actor class without the known setter ends the sessi
     CHECK(g_native_fails[0].second.find("setter") != std::string::npos);
 }
 
-TEST_CASE("native player: put back on its player's place with the game's setter, given up after 90 frames") {
+TEST_CASE("native player: put back on its player's place with the game's setter, given up after 5 put-backs") {
     NativeReset reset;
     g_native_fails.clear();
     CoopPuppet::SetNativeAllowed(0xffffu);
@@ -4427,7 +4427,6 @@ TEST_CASE("native player: put back on its player's place with the game's setter,
     CHECK(CoopPuppet::NativeAllowed() == 0xffffu);
 
     // Its player 1 m away: nudged a small step toward them (row 405, coop_native_keep.h; at most kNudgeMaxMps).
-    // 5 m away: put there with the game's setter.
     d.SetInput(Wants({At(1, 1.0f, 0, 0, "Player_Child")}));
     const auto nudge = Frame(d, g, 400);
     REQUIRE(nudge.size() == 1);
@@ -4436,22 +4435,37 @@ TEST_CASE("native player: put back on its player's place with the game's setter,
     const auto stepped = g.guest.Get<std::array<float, 3>>(kActor + addr::kActorPosition);
     CHECK(stepped[0] > 0.0f);
     CHECK(stepped[0] <= CoopNativeKeep::kNudgeMaxMps * static_cast<float>(CoopNativeKeep::kMaxStepMs) / 1000.0f);
-    d.SetInput(Wants({At(1, 5.0f, 0, 0, "Player_Child")}));
-    auto calls = Frame(d, g, 433);
+    // design-native-keep-patience-0142: 3 m away (past kNativeFarM, under kFarNowM): no put at once, it walks
+    // (a nudge on the ground plane) while the wait runs; 7 m away: put there at once with the game's setter.
+    d.SetInput(Wants({At(1, 3.0f, 0, 0, "Player_Child")}));
+    const auto waits = Frame(d, g, 433);
+    REQUIRE(waits.size() == 1);
+    const auto walked = g.guest.Get<std::array<float, 3>>(kActor + addr::kActorPosition);
+    CHECK(walked[0] > stepped[0]);
+    CHECK(walked[0] - stepped[0] <= CoopNativeKeep::kNudgeMaxMps * 0.033f + 1e-5f);
+    d.SetInput(Wants({At(1, 7.0f, 0, 0, "Player_Child")}));
+    auto calls = Frame(d, g, 466);
     REQUIRE(calls.size() == 1);
     CHECK(calls[0].function == kBase + addr::kSetMatrix);
     CHECK(calls[0].x[0] == kActor);
-    CheckPosition(g.guest, kActor + addr::kActorPosition, 5.0f, 0, 0);
-    CHECK(Frame(d, g, 466).empty());  // it stayed there: nothing more
+    CheckPosition(g.guest, kActor + addr::kActorPosition, 7.0f, 0, 0);
+    CHECK(Frame(d, g, 499).empty());  // it stayed there: nothing more
     CHECK(g_native_fails.empty());
 
-    // It never follows (the game has it back where it was each frame): the session's real Players end.
-    std::uint64_t t = 500;
-    for (std::uint32_t i = 0; i < Director::kNativeFarFrames + 5 && g_native_fails.empty(); ++i, t += 33) {
+    // It never follows (the game has it back where it was each frame): put back once every kFarWaitMs, and after
+    // kNativeFarPuts in a row (~3 s, as the 90 frames before) the session's real Players end.
+    d.SetInput(Wants({At(1, 5.0f, 0, 0, "Player_Child")}));
+    std::uint64_t t = 532;
+    const std::uint64_t from = t;
+    int puts = 0;
+    for (std::uint32_t i = 0; i < 400 && g_native_fails.empty(); ++i, t += 33) {
         g.guest.Set(kActor + addr::kActorPosition, std::array<float, 3>{0, 0, 0});
         Frame(d, g, t);
+        if (g.guest.Get<std::array<float, 3>>(kActor + addr::kActorPosition)[0] > 4.9f) ++puts;
     }
     REQUIRE(g_native_fails.size() == 1);
+    CHECK(puts == static_cast<int>(Director::kNativeFarPuts));
+    CHECK(t - from >= Director::kNativeFarPuts * static_cast<std::uint64_t>(CoopNativeKeep::kFarWaitMs) - 200);
     CHECK(g_native_fails[0].first == 1);
     CHECK(g_native_fails[0].second.find("does not follow") != std::string::npos);
     CHECK(CoopPuppet::NativeAllowed() == 0u);

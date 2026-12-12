@@ -1233,10 +1233,12 @@ public:
     int NativeTimeouts(std::uint8_t number) const {
         return number < native_timeouts_.size() ? native_timeouts_[number] : 0;
     }
-    // Row 11: a real Player farther than this from its player's place is put there (the game's own setter);
-    // put back this many frames in a row, it does not follow its player's input: the session's real Players end.
+    // Row 11: a real Player farther than this from its player's place is put there (the game's own setter), after
+    // CoopNativeKeep::kFarWaitMs past it (design-native-keep-patience-0142); put back this many times in a row with
+    // no frame under kNativeFarM between them (~3 s at 600 ms each, as the 90 frames before), it does not follow its
+    // player's input: the session's real Players end.
     static constexpr float kNativeFarM = 1.5f;
-    static constexpr std::uint32_t kNativeFarFrames = 90;
+    static constexpr std::uint32_t kNativeFarPuts = 5;
     // Row 381: one frame of a real Player's settle (Slot::native_settling) from its own AS command `own` (slot 0, as
     // PlayerReader::read_animation reads the sender's: nothing = not read). A command that is not one of the Player's
     // stand-and-move ones (Planner::IsNativeMoveCommand) starts or restarts it; it ends once the command has been one
@@ -1420,8 +1422,11 @@ private:
         Show seen = Show::show;
         bool model_checked = false;         // a tunic puppet's model (kTunicModelCheckMs)
         bool native = false;                // a real Player_<Age> (coop_native_player.h): run by the game
-        std::uint32_t native_far = 0;       // its frames in a row put back on its player's place (row 11)
+        std::uint32_t native_far = 0;       // its put-backs in a row, no frame under kNativeFarM between (row 11)
         std::uint64_t native_keep_ms = 0;   // row 405: the last frame CoopNativeKeep::Step ran (0: none yet)
+        // design-native-keep-patience-0142: how long it has been past kNativeFarM (CoopNativeKeep::Keep::far_ms;
+        // 0: not). Cleared with native_keep_ms, always.
+        double native_far_ms = 0.0;
         CoopNativeKeep::Meter native_keep_meter;  // row 405: its proof line
         // JUMP (CoopNativeKeep::InAir): it holds something and its player is in the air: put on their whole place
         // each frame (NativeKeep), gravity 0 (NativeGravity).

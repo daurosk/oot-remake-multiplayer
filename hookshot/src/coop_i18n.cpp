@@ -332,6 +332,9 @@ constexpr Entry kzh_Hans[] = {
     // Row 208: the Lobby tab while this game is not in the session yet
     {"The host has to let you in.", "房主需要让你进入。"},
     {"They answer with /allow in their chat. This page joins by itself once they do.", "房主在聊天里输入 /allow 回应。回应后这里会自动加入。"},
+    // (design-host-approval-unanswered P2: the held join's clock, m:ss)
+    {"The host has not answered yet ({}).", "房主还没有回应（{}）。"},
+    {"They may be in a cutscene. Message them, or keep this page open: you get in when they answer.", "房主可能正在过场中。给房主发消息，或保持此页打开：房主回应后你就会进入。"},
     {"The host's game has not answered yet.", "房主的游戏还没有回应。"},
     {"Ask the host to choose Host (Multiplayer tab, or the title screen). Keep this page open: it joins by itself.", "请房主选择「创建房间」（「联机」页或标题画面）。保持此页打开：会自动加入。"},
     {"Ask the host to choose Host (Multiplayer tab, or the title screen). If they host already, send them this answer code: {}", "请房主选“创建房间”（联机页或标题）。已建的话，把这个回应码发给他：{}"},
@@ -1164,6 +1167,11 @@ constexpr Entry kzh_Hans[] = {
     {"Turns {} away, as /deny in the chat does. They can ask again.", "拒绝 {}，和聊天里的 /deny 一样。对方可以再申请。"},
     {"{} asks to join your game. Lets them in, as /allow in the chat does.", "{} 申请加入你的游戏。放行，和聊天里的 /allow 一样。"},
     {"{} asks to join your game.", "{} 申请加入你的游戏。"},
+    // design-host-approval-unanswered P2: the host's held knock line (CoopLobbyTab::KnockBanner)
+    {"{} asks to join. Open the menu (-) to answer.", "{} 申请加入。打开菜单（-）来回应。"},
+    {"{} asks to join.", "{} 申请加入。"},
+    {"{} and {} more ask to join. Open the menu (-) to answer.", "{} 和另外 {} 人申请加入。打开菜单（-）来回应。"},
+    {"{} and {} more ask to join.", "{} 和另外 {} 人申请加入。"},
     {"Turns {} away. They can ask again.", "拒绝 {}。对方可以再申请。"},
     {"{} asks for a password", "{} 需要密码"},
     {"NG+ {}", "NG+ {}"},
@@ -1627,6 +1635,9 @@ constexpr Entry kzh_Hant[] = {
     // Row 208: the Lobby tab while this game is not in the session yet
     {"The host has to let you in.", "房主需要讓你進入。"},
     {"They answer with /allow in their chat. This page joins by itself once they do.", "房主在聊天裡輸入 /allow 回應。回應後這裡會自動加入。"},
+    // (design-host-approval-unanswered P2: the held join's clock, m:ss)
+    {"The host has not answered yet ({}).", "房主還沒有回應（{}）。"},
+    {"They may be in a cutscene. Message them, or keep this page open: you get in when they answer.", "房主可能正在過場中。傳訊息給房主，或保持此頁開啟：房主回應後你就會進入。"},
     {"The host's game has not answered yet.", "房主的遊戲還沒有回應。"},
     {"Ask the host to choose Host (Multiplayer tab, or the title screen). Keep this page open: it joins by itself.", "請房主選擇「建立房間」（「連線」頁或標題畫面）。保持此頁開啟：會自動加入。"},
     {"Ask the host to choose Host (Multiplayer tab, or the title screen). If they host already, send them this answer code: {}", "請房主選「建立房間」（連線頁或標題）。已建的話，把這個回應碼發給他：{}"},
@@ -2456,6 +2467,11 @@ constexpr Entry kzh_Hant[] = {
     {"Turns {} away, as /deny in the chat does. They can ask again.", "拒絕 {}，和聊天裡的 /deny 一樣。對方可以再申請。"},
     {"{} asks to join your game. Lets them in, as /allow in the chat does.", "{} 申請加入你的遊戲。放行，和聊天裡的 /allow 一樣。"},
     {"{} asks to join your game.", "{} 申請加入你的遊戲。"},
+    // design-host-approval-unanswered P2: the host's held knock line (CoopLobbyTab::KnockBanner)
+    {"{} asks to join. Open the menu (-) to answer.", "{} 申請加入。打開選單（-）來回應。"},
+    {"{} asks to join.", "{} 申請加入。"},
+    {"{} and {} more ask to join. Open the menu (-) to answer.", "{} 和另外 {} 人申請加入。打開選單（-）來回應。"},
+    {"{} and {} more ask to join.", "{} 和另外 {} 人申請加入。"},
     {"Turns {} away. They can ask again.", "拒絕 {}。對方可以再申請。"},
     {"{} asks for a password", "{} 需要密碼"},
     {"NG+ {}", "NG+ {}"},
@@ -3168,6 +3184,9 @@ constexpr Shape kShapes[] = {
     {"", " asks to join your game. Lets them in, as /allow in the chat does.",
      "{} asks to join your game. Lets them in, as /allow in the chat does.", false},
     {"", " asks to join your game.", "{} asks to join your game.", false},
+    {"", " asks to join. Open the menu (-) to answer.", "{} asks to join. Open the menu (-) to answer.", false},
+    {"", " asks to join.", "{} asks to join.", false},
+    {"The host has not answered yet (", ").", "The host has not answered yet ({}).", false},
     {"", " asks for a password", "{} asks for a password", false},
     {"Your name is in use in that game: joined with", " after it.",
      "Your name is in use in that game: joined with{} after it.", false},
@@ -3658,6 +3677,8 @@ constexpr SplitShape kSplitShapes[] = {
     // New Game+'s help while unlocked (coop_pause_menu.cpp): the hearts kept, then the level now.
     {{"Start a new file with this on: you keep your ", " hearts, and enemies and bosses get 50% more life and 25% more damage for each level (up to NG+ ", " now). In a game you host your level counts for everyone. Off: the game as it is.", "", "", "", ""}, 0, 4, "Start a new file with this on: you keep your {} hearts, and enemies and bosses get 50% more life and 25% more damage for each level (up to NG+ {} now). In a game you host your level counts for everyone. Off: the game as it is.", 0},
     {{"Let in ", " (+", ")"}, 0, 3, "Let in {} (+{})", 0},
+    {{"", " and ", " more ask to join. Open the menu (-) to answer."}, 0, 3, "{} and {} more ask to join. Open the menu (-) to answer.", 0},
+    {{"", " and ", " more ask to join."}, 0, 3, "{} and {} more ask to join.", 0},
     {{"More players (", "/", ")"}, 0, 3, "More players ({}/{})", 0},
     {{"Local games (", ")"}, 0, 2, "Local games ({})", 0},
     {{"Online games (", ")"}, 0, 2, "Online games ({})", 0},

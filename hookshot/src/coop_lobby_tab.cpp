@@ -941,11 +941,10 @@ Waiting WaitingText(int state, const std::string& answer, bool held, std::uint64
 
 std::string KnockBanner(const std::vector<std::string>& asking, bool short_form) {
     if (asking.empty()) return {};
-    const std::string who = asking.size() == 1
-                                ? asking.front()
-                                : asking.front() + " and " + std::to_string(asking.size() - 1) + " more";
-    const char* verb = asking.size() == 1 ? " asks to join" : " ask to join";
-    return who + verb + (short_form ? "." : ". Open the menu (-) to answer.");
+    // (in the menu's language, as the other banner lines: the name goes in as it is, never looked up)
+    const std::string more =
+        asking.size() == 1 ? std::string(" asks to join") : " and " + std::to_string(asking.size() - 1) + " more ask to join";
+    return CoopI18n::TrAround("", asking.front(), more + (short_form ? "." : ". Open the menu (-) to answer."));
 }
 
 }  // namespace CoopLobbyTab

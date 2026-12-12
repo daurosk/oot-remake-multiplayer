@@ -36,6 +36,7 @@
 #include <cmath>
 #include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -55,6 +56,7 @@
 #include "coop_puppet.h"
 #include "coop_svc.h"
 #include "coop_frame_top.h"
+#include "coop_every.h"
 
 namespace CoopBoss {
 namespace {
@@ -681,6 +683,15 @@ CoopBossWatch::Watch& TheWatch() {
     return watch;
 }
 
+// design-boss-target-steer-0142 phase 0 (proof N1-N3): the bosses we own in the newest walk (Watch below), read each
+// calc frame by AimFrame; the aim watch's tallies (coop_boss_watch.h AimWatch). One mutex for both.
+std::mutex aim_mutex;
+std::vector<std::pair<std::uint64_t, std::string>> aim_bosses;  // (actor, name) of our bosses and own-owner parts
+CoopBossWatch::AimWatch& TheAimWatch() {
+    static CoopBossWatch::AimWatch watch;
+    return watch;
+}
+
 // bsc-scenes-ledger: the fight of our scene, as BOSS_SCENE's boss index: its dungeon boss room's, else Ganondorf's or
 // Ganon's death scene (CoopBossBeaten::DeathScene).
 std::optional<std::uint8_t> FightOfScene(const std::optional<std::string>& scene) {
@@ -724,6 +735,15 @@ void Watch(bool event_running, const std::optional<std::string>& scene) {
         scenes[i].beaten = i < 8 ? TheGlue().sync.Defeated(b)
                                  : std::find(beaten.begin(), beaten.end(), b) != beaten.end();
     }
+    {
+        // design-boss-target-steer-0142 phase 0: the bosses (and own-owner parts) this game owns, alive: AimFrame's.
+        std::vector<std::pair<std::uint64_t, std::string>> ours;
+        for (const auto& r : walk->reads) {
+            if (!r.copy && r.owner != 0 && !r.dead) ours.emplace_back(r.key, r.actor);
+        }
+        std::lock_guard aim_lock(aim_mutex);
+        aim_bosses = std::move(ours);
+    }
     std::lock_guard lock(watch_mutex);
     for (const auto& line : TheWatch().Step(walk->at_us, event_running, walk->reads, scenes)) {
         LOG_INFO(Core, "coop: {}", line);
@@ -751,6 +771,82 @@ void Frame(Core::System& system, std::uint64_t main_base, const std::optional<st
     CoopBossNative::TheTable().SetEvent(boss_event);
     TheGlue().Frame(system, main_base, scene, position, event_running, shut_in, session, server_now_us);
     Watch(event_running, scene);
+}
+
+// design-boss-target-steer-0142 phase 0 (proof N1-N3; coop_boss_watch.h AimWatch): read only, once a calc frame.
+void AimFrame(CoopPuppet::Guest& guest) {
+    namespace A = CoopBossWatch::aim_addr;
+    std::vector<std::pair<std::uint64_t, std::string>> bosses;
+    {
+        std::lock_guard lock(aim_mutex);
+        bosses = aim_bosses;
+    }
+    // Other players' bodies here: their real Player wearing their look (the real-Player copy), else their pack
+    // puppet seen by enemies and their live _Pvp bodies (a twin is the real Player too when it is the dressed one).
+    std::vector<CoopBossWatch::AimBody> bodies;
+    const auto& director = CoopPuppet::TheDirector();
+    for (std::uint8_t n = 1; n <= coop::protocol::kMaxPlayers; ++n) {
+        const std::uint64_t real = director.NativeDressedActor(n);
+        for (const std::uint64_t actor :
+             {real, director.LivePvpActor(n), director.LivePvpParkedActor(n), director.LiveSeenActor(n)}) {
+            if (actor == 0 || std::any_of(bodies.begin(), bodies.end(),
+                                          [actor](const CoopBossWatch::AimBody& b) { return b.actor == actor; })) {
+                continue;
+            }
+            CoopBossWatch::AimBody b{actor, 0, n, actor == real};
+            std::uint64_t table = 0;
+            if (guest.Read(actor + A::kActorComponents, &table, 8) && table != 0) {
+                guest.Read(table + CoopBossNative::addr::kComponentLife, &b.life, 8);
+            }
+            bodies.push_back(b);
+        }
+    }
+    // No boss of ours or nobody else's body here (solo never has a walk): nothing read, nothing published, but a
+    // fight that was watched still gets its end line.
+    std::vector<CoopBossWatch::AimRead> reads;
+    std::vector<std::uint64_t> keys;
+    if (!bosses.empty() && !bodies.empty()) {
+        const std::uint64_t link = CoopObjects::OurLinkActor().value_or(0);
+        for (const auto& [key, name] : bosses) {
+            std::uint64_t table = 0, target = 0;
+            std::array<std::uint8_t, A::kSlotSize> slot{};
+            if (!guest.Read(key + A::kActorComponents, &table, 8) || table == 0 ||
+                !guest.Read(table + A::kComponentTarget, &target, 8) || target == 0 ||
+                !guest.Read(target + A::kSlots, slot.data(), slot.size())) {
+                continue;
+            }
+            CoopBossWatch::AimRead r;
+            r.key = key;
+            r.actor = name;
+            std::memcpy(&r.record, &slot[A::kSlotLinkRecord], 8);
+            std::memcpy(&r.generation, &slot[A::kSlotLinkGeneration], 4);
+            std::memcpy(&r.flags, &slot[A::kSlotFlags], 4);
+            std::memcpy(&r.since_set, &slot[A::kSlotSinceSet], 4);
+            r.kind = slot[A::kSlotKind];
+            r.affiliation = slot[A::kSlotAffiliation];
+            std::uint64_t actor = 0;
+            std::uint32_t generation = 0;
+            if (r.kind == A::kKindActor && r.record != 0 && r.generation != 0xffffffffu &&
+                guest.Read(r.record + A::kRecordGeneration, &generation, 4) && generation == r.generation &&
+                guest.Read(r.record + A::kRecordActor, &actor, 8)) {
+                r.target = actor;
+            }
+            r.who = CoopBossWatch::Classify(r.target, link, bodies, &r.player);
+            reads.push_back(std::move(r));
+            keys.push_back(key);
+        }
+    }
+    CoopBossWatch::TheAimContacts().Publish(bodies, keys);
+    const auto contacts = CoopBossWatch::TheAimContacts().Take();
+    std::vector<std::string> lines;
+    {
+        std::lock_guard lock(aim_mutex);
+        if (reads.empty() && contacts.empty() && TheAimWatch().Watched() == 0) return;
+        lines = TheAimWatch().Step(CoopEvery::NowUs(), reads, contacts);
+    }
+    for (const auto& line : lines) {
+        LOG_INFO(Core, "coop: {}", line);
+    }
 }
 
 bool Fighting() {
@@ -815,6 +911,11 @@ void ForgetFights() {
     {
         std::lock_guard lock(watch_mutex);
         TheWatch().Forget();  // bsc-watch: those fights' tallies end without a line
+    }
+    {
+        std::lock_guard lock(aim_mutex);
+        aim_bosses.clear();
+        TheAimWatch().Forget();  // design-boss-target-steer-0142 phase 0: no end lines for a forgotten fight
     }
     LOG_INFO(Core, "coop: boss: the host loaded a save: the fights this session knew are forgotten");
 }

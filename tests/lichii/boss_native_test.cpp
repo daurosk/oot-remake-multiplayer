@@ -6006,6 +6006,33 @@ TEST_CASE("native boss: fix-enemy-move-heal-residual: the last try spent on a ho
     CHECK(t.Totals().heal_given_up == 0);
 }
 
+TEST_CASE("native boss: fix-enemy-move-heal-residual: a last-try hold that ends with nothing running is asked again") {
+    Table t;
+    t.SetOn(true, true);
+    FakeGuest g;
+    SlotVerb(g, 40);
+    PutIn(t, g, 233, addr::kActionSlotBusy);
+    BusyPastRetries(t, g);
+    for (std::uint64_t i = 0; i < Table::kHealHoldSteps + 10 * Table::kHealSteps; ++i) {
+        if (t.Step(g, false, 0, kMain)) {
+            Busy(t, g);
+            if (t.Totals().heal_asks == Table::kHealTries - 1) {
+                break;
+            }
+        }
+    }
+    REQUIRE(t.Totals().heal_asks == Table::kHealTries - 1);
+    SlotVerb(g, 41);
+    REQUIRE(FramesToAsk(t, g, Table::kHealSteps + 5) > 0);
+    Busy(t, g);
+    CHECK(FramesToAsk(t, g, 5 * Table::kHealSteps) == 0);  // held
+    SlotVerb(g, 0);  // the move ended, the slot runs nothing
+    REQUIRE(FramesToAsk(t, g, 2) > 0);  // the last try, given back, asked now (not given up)
+    CHECK_FALSE(t.Step(g, true, addr::kActionTaken, kMain));
+    CHECK(t.Totals().heal_hold_ended == 1);
+    CHECK(t.Totals().heal_given_up == 0);
+}
+
 
 // design-150-darklink-mirror-0141 phase 1: each game's Dark Link mirrors its own Link (one life, one death).
 TEST_CASE("native boss: design-150: the mirror boss is Dark Link (and his parts), the switch is on unless 0") {

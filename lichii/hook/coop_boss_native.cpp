@@ -1144,17 +1144,19 @@ bool Table::HealHeld(CoopPuppet::Guest& guest, std::uint64_t bsa, Entry& e) {
     const bool waited = std::exchange(e.heal_waiting, false);
     const std::int32_t slot = e.put_action->slot;
     std::int32_t runs = -1;
-    if (slot < 0 || static_cast<std::size_t>(slot) >= addr::kBsaActionSlots ||
-        !guest.Read(addr::ActionVerbAt(bsa, static_cast<std::size_t>(slot)), &runs, sizeof runs) || runs <= 0 ||
-        runs == e.put_action->verb) {
+    const bool read = slot >= 0 && static_cast<std::size_t>(slot) < addr::kBsaActionSlots &&
+                      guest.Read(addr::ActionVerbAt(bsa, static_cast<std::size_t>(slot)), &runs, sizeof runs);
+    if (waited && (!read || runs != e.heal_held_verb)) {
+        // The hold ended, whatever the slot runs now (another move, nothing, or the owner's verb): the try spent on
+        // the hold is asked now, not given up.
+        ++counts_.heal_hold_ended;
+        e.heal_tries = std::min(e.heal_tries, kHealTries - 1);
+    }
+    if (!read || runs <= 0 || runs == e.put_action->verb) {
         e.heal_held_verb = -1;
         return false;
     }
     if (runs != e.heal_held_verb) {
-        if (waited) {
-            ++counts_.heal_hold_ended;
-            e.heal_tries = std::min(e.heal_tries, kHealTries - 1);  // (the try spent on the hold: asked now)
-        }
         e.heal_held_verb = runs;  // (this try is made: the hold, if any, starts here)
         e.heal_held_since = steps_;
         return false;

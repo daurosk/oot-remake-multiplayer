@@ -149,6 +149,12 @@ nothing is released and nothing changes (solo, co-op idle and today's co-op paus
    `PlanFor`): PreGamePause 0xb584333e and GamePause 0xba597383 go only while a menu kind is in front (+, -, the R item
    choice, forms); PostGamePause 0x90ddf88b (the closing state) also for `kTailUs` = 1 s after one was in front, so the
    close does not stop the world; otherwise nothing goes and the load check pauses as the game does.
+   **An event's menu** (fix-emerald-menu-stuck-0141, `CoopPauseWorld::EventMenuNow`, the 3-argument `GateFor`): the
+   + / - menu (`kMenu` only) in front while an event runs is the event's own (the Kokiri Emerald's Key Items open
+   performance, docs/game-ui.md); it keeps the game's pause: no hold goes, PostGamePause in its tail neither, until no
+   menu is in front past the tail. The ocarina's notes and the R item choice never latch (the free ocarina is itself an
+   event). A player's own - menu open when an event starts on their game latches too: the original game's pause for
+   the rest of that menu.
    **The ocarina's notes** (design-pause-run-v2 phase 1a, owner 2026-12-03 "nothing pauses in multiplayer"): the notes
    screen `Ocarina_00` is a fifth menu kind (`MenuKind::kOcarina`): open = one of patch 0018's running screens has the
    `UIOcarinaScreen` vtable main+0x4bea4f8 (guest 0x84c0a4f8, named by its factory 0x84c0a860: `tools/game_scan/vtables.py`)

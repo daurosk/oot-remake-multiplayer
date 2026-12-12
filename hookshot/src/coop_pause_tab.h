@@ -1215,6 +1215,33 @@ inline constexpr std::uint64_t kHopMaxMs = 8000, kHopGapMs = 500;
 // screen, a load, typing) ends the hop at once with no more taps (kGiveUp); `lit`: the - menu's current category
 // (-1 not readable: waits).
 HopStep CharactersHopNext(CharactersHop& h, bool ours, bool minus_open, int lit, std::uint64_t now_ms);
+// fix-emerald-menu-stuck-0141: the Key Items "open performance" an event opens the - menu for (the Kokiri Emerald's
+// Dm_Kokiri_0130, GameData UI_IsImportantMenuOpenPerformance). Read from main 1.1.1: the strip (UIMenuOverlayScreen)
+// keeps that flag at +0x35d from its opening (f_80a88a40) and +0x35f once its reveal began (slot 96, f_83406560); the
+// menu manager's pouch object (+0x4e8) keeps the performance's step at +0x314: the stone flies onto the page (1 -> 2),
+// the strip plays its reveal and names tab 0 Key Items (3 -> 4), Key Items' screen waits its own animation and shows
+// its A key (5 -> 6, f_833fdaa0). SeqQueryIsClosableMinusMenuByBbutton (f_8331b980) lets B or A close the menu only at
+// 6, so a step that never moves keeps the menu up for good (the report: neither player could shut it).
+inline constexpr std::uint64_t kStripPerformance = 0x35d;   // strip +: u8 1 while opened for the performance
+inline constexpr std::uint64_t kStripRevealBegun = 0x35f;   // strip +: u8 1 once its reveal began
+inline constexpr std::uint64_t kPouchStep = 0x314;          // pouch object +: s32 the performance's step
+inline constexpr std::uint64_t kPouchReady = 0x311;         // pouch object +: u8 1 while Key Items' screen runs it
+inline constexpr int kPerformanceDone = 6;                  // the step at which B or A closes the menu
+// The backstop: a step below 6 that has not moved for this long, with B or A pressed, is set to 6 (the game's own
+// end of the performance) so the game's own close takes the next press and the event goes on. The whole performance
+// takes a few seconds in the original game.
+inline constexpr std::uint64_t kPerformanceStuckMs = 10000;
+struct PerformanceWatch {
+    bool on = false;
+    int step = -2;                 // the step last read (-1 not readable)
+    std::uint64_t step_ms = 0;     // when it was first read at that value (or last unstuck)
+};
+enum class PerformanceAct { kNone, kSay, kUnstick };
+// One strip update. `on`: the - menu's strip is open (state 1 or 2) with kStripPerformance set; `step`: the pouch
+// object's kPouchStep (-1 not readable); `pressed`: B or A was pressed since the last update. kSay: on or the step
+// changed (one log line each); kUnstick: on, the step readable, below kPerformanceDone, unchanged for
+// kPerformanceStuckMs, and pressed (the module writes kPerformanceDone and logs it; at most once per stuck spell).
+PerformanceAct PerformanceNext(PerformanceWatch& w, bool on, int step, bool pressed, std::uint64_t now_ms);
 // Row 288: the Characters page held while its layouts are not in the game (coop_rando.h OutsideLayouts: opening it
 // would crash). The page is the - menu's tab left of Key Items and the game's graph steps to it on its own L (ZL as
 // well: its tab keys come in pairs, MinusPad's R / ZR); the mouse's clicks on the strip are L and R taps through this

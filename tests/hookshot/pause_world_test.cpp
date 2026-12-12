@@ -591,3 +591,43 @@ TEST_CASE("pause world: the map change event waits for the menu to shut while th
     CHECK_FALSE(P::RefuseMapChangeUnderMenu("Dm_SY_BancChangeGoX", true));    // exact name only
     CHECK_FALSE(P::RefuseMapChangeUnderMenu("", true));
 }
+
+// fix-emerald-menu-stuck-0141: the Kokiri Emerald's event opens the - menu on Key Items for its "open performance",
+// which lets B or A close it only once its steps end; it was made for a paused world. A menu an event opened keeps the
+// game's pause (no hold goes), through its closing tail; a menu the player opens lets them go as before.
+TEST_CASE("pause world: a menu an event opened keeps the game's pause (#emerald)") {
+    using K = P::MenuKind;
+    // The latch: on while a menu kind is in front and an event runs; kept while that menu stays (the event's word may
+    // flicker) and through its closing tail; gone once no menu kind is in front past the tail.
+    CHECK_FALSE(P::EventMenuNow(false, K::kMenu, false, false));   // the player's own menu
+    CHECK(P::EventMenuNow(false, K::kMenu, false, true));          // the event's menu
+    CHECK(P::EventMenuNow(true, K::kMenu, false, false));          // still that menu
+    CHECK(P::EventMenuNow(true, K::kNone, true, false));           // its closing tail
+    CHECK_FALSE(P::EventMenuNow(true, K::kNone, false, true));     // gone past the tail (an event alone: no menu)
+    CHECK_FALSE(P::EventMenuNow(false, K::kNone, true, true));     // no menu: never on
+    // Only the + / - menu: the free ocarina is an event (Dm_SY_Ocarina), its notes and the item choice keep phase 1a
+    // (their holds go in a session), latched before or not.
+    CHECK_FALSE(P::EventMenuNow(false, K::kOcarina, false, true));
+    CHECK_FALSE(P::EventMenuNow(false, K::kQuick, false, true));
+    CHECK_FALSE(P::EventMenuNow(false, K::kForms, false, true));
+    CHECK_FALSE(P::EventMenuNow(true, K::kOcarina, false, true));
+    CHECK_FALSE(P::EventMenuNow(true, K::kQuick, true, true));
+    CHECK(P::MayGo(0xba597383u, P::GateFor(K::kOcarina, false, P::EventMenuNow(false, K::kOcarina, false, true))));
+    // The gate: under the event's menu no hold may go, not even PostGamePause in the tail.
+    for (const std::uint32_t key : {0xb584333eu, 0xba597383u, 0x90ddf88bu}) {
+        CAPTURE(key);
+        CHECK_FALSE(P::MayGo(key, P::GateFor(K::kMenu, false, true)));
+        CHECK_FALSE(P::MayGo(key, P::GateFor(K::kNone, true, true)));
+        CHECK(P::MayGo(key, P::GateFor(K::kMenu, false, false)));   // the player's menu: as before
+        Memory m;
+        m.Manager({1});
+        m.Put32(kArray + P::kHoldKey, key);
+        const P::Snapshot s = P::Take(m.Reader(), kBase);
+        REQUIRE(s.ok);
+        CHECK(P::PlanFor(true, true, false, s, P::GateFor(K::kMenu, false, true)) == P::Plan::kWait);
+        CHECK(P::PlanFor(true, true, false, s, P::GateFor(K::kMenu, false, false)) == P::Plan::kRelease);
+    }
+    // The 2-argument gate is unchanged (the player's menus).
+    CHECK(P::GateFor(K::kMenu, false, false).menu_up == P::GateFor(K::kMenu, false).menu_up);
+    CHECK(P::GateFor(K::kNone, true, false).tail == P::GateFor(K::kNone, true).tail);
+}

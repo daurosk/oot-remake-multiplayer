@@ -138,6 +138,30 @@ const char* MenuName(MenuKind k);
 constexpr MenuGate GateFor(MenuKind k, bool tail) {
     return MenuGate{k != MenuKind::kNone, k == MenuKind::kNone && tail};
 }
+// fix-emerald-menu-stuck-0141 (Discord, 0.14.0 co-op: after the Kokiri Emerald get a pause menu came up that neither
+// player could shut): a menu an EVENT opened keeps the game's own pause, as in the original game. The Emerald's event
+// (Dm_Kokiri_0130's EventOpenPerformanceImportantMenu) opens the - menu on Key Items for its "open performance"
+// (GameData UI_IsImportantMenuOpenPerformance): the stone flies onto the page, the strip reveals the tab, Key Items
+// shows its A key, and only then does SeqQueryIsClosableMinusMenuByBbutton let B or A close it (the menu manager's
+// pouch object +0x314 reads 6; main 1.1.1 f_8331b980, f_833fdaa0, UIMenuOverlayScreen slot 96 f_83406560). That
+// performance was made for a paused world; "World runs in menus" let the menu's holds go under it. A player cannot open
+// the + or - menu during an event, so the + / - menu (kMenu) in front while an event runs is the event's own. Only
+// kMenu: the free ocarina's notes (kOcarina) are shown under an event of their own (Dm_SY_Ocarina / PlayOcarina_Base),
+// and so may the R item choice (kQuick); their holds still go in a session (design-pause-run-v2 phase 1a, owner
+// 2026-12-03 "nothing pauses in multiplayer"). The latch holds while that menu is in front and through its closing
+// tail (PostGamePause), and ends once another kind or no menu is in front past the tail. A player's own - menu open
+// when an event starts on their game (a shared flag, a remote item) latches too: the original game's pause for the
+// rest of that menu, nothing stuck.
+inline bool EventMenuNow(bool was, MenuKind k, bool tail, bool event_running) {
+    if (k == MenuKind::kNone) return was && tail;   // (its closing tail stays the game's too)
+    if (k != MenuKind::kMenu) return false;         // (the ocarina's notes, the item choice: never the event's menu)
+    return was || event_running;
+}
+// The gate with the latch: under an event's menu no hold goes (the plan waits, the world stays paused, our Link's
+// input is the game's, the picture the game's frozen one).
+constexpr MenuGate GateFor(MenuKind k, bool tail, bool event_menu) {
+    return event_menu ? MenuGate{} : GateFor(k, tail);
+}
 // fix-tp-event (NEXT2-101): the game's map change event (Dm_SY_BancChangeGo: a loading zone, Longshot's teleport,
 // /teleport, the down-but-not-out respawn) is not started while the world runs under a menu. In solo the menu's hold
 // keeps a taken one waiting until the menu shuts. Run under the open menu, the event ended in about 1 s with no load

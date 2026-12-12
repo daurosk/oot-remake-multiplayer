@@ -49,6 +49,7 @@ std::atomic<bool> g_skip_said{false};      // the skip's line, once a process
 bool g_let_go = false;                     // a menu hold let go since the menu last came up (the game's thread)
 bool g_was_up = false;
 std::uint64_t g_last_menu_us = 0;          // the last update with a menu kind in front (PostGamePause's tail, InTail)
+bool g_event_menu = false;                 // fix-emerald-menu-stuck-0141: the menu in front is an event's (EventMenuNow)
 bool g_failed = false;                     // a release failed in this session: menus pause as in 0.12.0
 bool g_fallback_logged = false;            // the fallback's line, once per session
 bool g_release_logged = false;             // the first menu release's line, once per session
@@ -199,6 +200,14 @@ bool CanPicture() {
 std::uint64_t Read64(std::uint64_t a) {
     std::uint64_t v = 0;
     return Read(a, &v, sizeof v) ? v : 0;
+}
+
+// The game's event manager: an event (cutscene, talk, item get) runs while [[main + 0x4e94840] + 0x68] is set
+// (coop_pause_tab_module.cpp EventNow, lichii/hook/coop_live_events.h kEventStatePtr / kEventSession).
+constexpr std::uint64_t kEventStatePtr = 0x4e94840, kEventSession = 0x68;
+bool EventSessionNow() {
+    const std::uint64_t manager = Read64(Base() + kEventStatePtr);
+    return manager != 0 && Read64(manager + kEventSession) != 0;
 }
 
 bool Call2(void* ctx, std::uint64_t fn, std::uint64_t a0, std::uint64_t a1, std::uint64_t* r = nullptr) {
@@ -770,7 +779,16 @@ void OnScreen(void* ctx, MenuKind (*kind_now)()) noexcept {
         if (menu_up) g_last_menu_us = now_us;
         // (the gate: no menu kind in front, no hold goes but PostGamePause in its tail: LoadCheck once its load starts
         // pauses; the ocarina's notes are a menu kind, design-pause-run-v2 phase 1a)
-        const MenuGate gate = GateFor(menu, InTail(g_last_menu_us, now_us));
+        const bool tail = InTail(g_last_menu_us, now_us);
+        // (fix-emerald-menu-stuck-0141: a menu an event opened keeps the game's pause: EventMenuNow)
+        if (const bool event_menu = EventMenuNow(g_event_menu, menu, tail, menu_up && EventSessionNow());
+            event_menu != g_event_menu) {
+            g_event_menu = event_menu;
+            Log(event_menu ? std::string("coop: pause world: a menu an event opened (") + MenuName(menu) +
+                                 "; the Kokiri Emerald's Key Items, #emerald): its pause is the game's, nothing let go"
+                           : std::string("coop: pause world: the event's menu is gone: menus let their holds go again"));
+        }
+        const MenuGate gate = GateFor(menu, tail, g_event_menu);
         const bool in_force = CoopPauseWorldMode::InForce();
         if (menu != g_kind) {
             // (the menu shut or changed: its line, if the world never ran under it; a new menu looks its layer up anew)

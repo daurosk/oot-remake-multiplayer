@@ -159,12 +159,12 @@ TEST_CASE("stance probe: session only, the site checked once, one counted line e
     REQUIRE(lines.size() == 1);
     CHECK(lines[0].starts_with("stance: 300 of 300 looks in battle, 300 held only by others' copies (targeting_us=0); "
                                "last: ready=1 nearest fighting Enemy_Lizalfos 8.0 m owner 2"));
-    CHECK(p.GetCounts() == Probe::Counts{});
+    CHECK(p.GetCounts() == Probe::Counts{1, 1, 1});  // the look at the line's time opens the next window
 
     // The session ends: nothing more is looked at.
     p.Publish({}, 1000 + Probe::kLineMs);
     p.Frame(m.reader(), kMain, kLink, 1000 + Probe::kLineMs + Probe::kLookMs);
-    CHECK(p.GetCounts().looks == 0);
+    CHECK(p.GetCounts().looks == 1);  // still only the look at the line's time
 }
 
 TEST_CASE("stance probe: another build's words at the read site: said once, nothing looked at") {

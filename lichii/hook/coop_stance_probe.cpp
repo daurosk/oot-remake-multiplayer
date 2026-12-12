@@ -177,6 +177,25 @@ void Probe::Frame(const Reader& read, std::uint64_t main_base, std::uint64_t lin
     if (!*site_ok_) {
         return;
     }
+    // The line first, so each line counts the looks of one kLineMs window: [line_ms_, line_ms_ + kLineMs).
+    if (line_ms_ == 0) {
+        line_ms_ = now_ms;
+    }
+    if (now_ms - line_ms_ >= kLineMs) {
+        line_ms_ = now_ms;
+        if (counts_.ready > 0) {
+            std::string text = "stance: " + std::to_string(counts_.ready) + " of " + std::to_string(counts_.looks) +
+                               " looks in battle, " + std::to_string(counts_.others_only) +
+                               " held only by others' copies (targeting_us=0); last: " + last_ready_;
+            if (!last_others_.empty() && last_others_ != last_ready_) {
+                text += "; last others-only: " + last_others_;
+            }
+            lines_.push_back(std::move(text));
+        }
+        counts_ = {};
+        last_ready_.clear();
+        last_others_.clear();
+    }
     if (now_ms - looked_ms_ >= kLookMs) {
         looked_ms_ = now_ms;
         const Look look = ReadLook(read, main_base, link, fights_);
@@ -192,25 +211,6 @@ void Probe::Frame(const Reader& read, std::uint64_t main_base, std::uint64_t lin
             }
         }
     }
-    if (line_ms_ == 0) {
-        line_ms_ = now_ms;
-    }
-    if (now_ms - line_ms_ < kLineMs) {
-        return;
-    }
-    line_ms_ = now_ms;
-    if (counts_.ready > 0) {
-        std::string text = "stance: " + std::to_string(counts_.ready) + " of " + std::to_string(counts_.looks) +
-                           " looks in battle, " + std::to_string(counts_.others_only) +
-                           " held only by others' copies (targeting_us=0); last: " + last_ready_;
-        if (!last_others_.empty() && last_others_ != last_ready_) {
-            text += "; last others-only: " + last_others_;
-        }
-        lines_.push_back(std::move(text));
-    }
-    counts_ = {};
-    last_ready_.clear();
-    last_others_.clear();
 }
 
 std::vector<std::string> Probe::TakeLines() {

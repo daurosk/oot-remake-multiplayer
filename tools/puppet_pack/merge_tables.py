@@ -100,7 +100,10 @@ MEMBERS_KEEP = "_coop-archives"   # a mod's own copies of archives the pack's me
 # (4: row 519, an actor pack's .bgyml member both changed is merged field by field and Character Select's player-pack
 # files are kept over a seed's (merge_params, PLAYER_PACKS): a kit merged before served the winner's whole member, so it
 # re-merges once from its kept copies)
-MEMBERS_HEAD = "coop-members 4"
+# (5: fix-map-tab-missing-0142, the pack's edits made on a lower mod's copy when the pack itself wins the archive
+# (Longshot 4 profiles can list coop-puppet last): a kit merged before served the pack's strip without Character
+# Select's header (no Map tab) and the pack's title without a seed's, so it re-merges once from its kept copies)
+MEMBERS_HEAD = "coop-members 5"
 # Row 356: the game's layout category table (which archive holds each layout). The pack adds co-op's chat window
 # (coop_talk.py: CoopTalk_00 under Common); the Character Select mod ships his own copy (his four layouts under
 # Common) and wins it, so the game never loaded CoopTalk_00 and chat stayed on the banner. merge_members merges it like
@@ -987,8 +990,9 @@ def merge_members(root, romfs, say=print):
     UI/Layout2Archive/Common, for its own page, picker and header). Longshot serves the winner's whole file, so the
     pack's members (its texts, MenuOverlay_00, PlusMenu_00) were lost. The winner's copy gets every member the pack
     changed from the game's own archive (romfs) where the winner left that member as the game has it; a member both
-    changed stays the winner's and is named (a decision for the two mods: the pause header). Its own copy is kept in
-    `<mod>/_coop-archives/<path>` with `<path>.txt` (`coop-members 4` / `out <the file written>` / `in <the pack's
+    changed gets the pack's edit made on the mod's copy (pack_edit), whichever of the two wins (fix-map-tab-missing-0142:
+    the pack winning too), else stays the winner's and is named. Its own copy is kept in
+    `<mod>/_coop-archives/<path>` with `<path>.txt` (`coop-members 5` / `out <the file written>` / `in <the pack's
     copy>` / `fit <size path> <size>`), so the next start merges again only when one of them changed, from the kept
     copy; --undo puts it back. Needs the game's romfs (to tell which member changed); without it nothing is merged.
     Texture archives two mods ship go to merge_textures_one (TEXTURES_NOTE), kept and stamped in the same place.
@@ -1057,7 +1061,8 @@ def merge_members(root, romfs, say=print):
             try:
                 need = (merge_textures_one(root, codec, rel, win_name, win_path, game, say, others)
                         if is_texture_archive(rel) else
-                        merge_members_one(root, codec, rel, win_name, win_path, pack, game, say, others))
+                        merge_members_one(root, codec, rel, win_name, win_path, pack, game, say, others,
+                                          pack_wins=win_path == pack_path))
             except (OSError, ValueError, KeyError, IndexError, MergeError, sarc.SarcError) as e:
                 if pack is not None:
                     tell(f"{area_of(rel)}: {win_name}'s {rel} could not be merged with the puppet pack's ({e}): the co-op menus' "
@@ -1706,9 +1711,10 @@ def in_line(root, path, source):
     return f"{os.path.relpath(path, root).replace(os.sep, '/')} {n} {h}"
 
 
-def merge_members_one(root, codec, rel, win_name, win_path, pack_path, game, say, others=()):
+def merge_members_one(root, codec, rel, win_name, win_path, pack_path, game, say, others=(), pack_wins=False):
     """Merges one archive: the pack's members (pack_path, or None) and those of the other mods under the winner
-    (others [(name, path)] in load order). Returns the size the written file needs, or 0."""
+    (others [(name, path)] in load order). pack_wins: the winner is the puppet pack itself (pack_path is then None).
+    Returns the size the written file needs, or 0."""
     path = os.path.join(win_path, "romfs", *rel.split("/"))
     pack_file = os.path.join(pack_path, "romfs", *rel.split("/")) if pack_path else None
     game_romfs = game
@@ -1782,6 +1788,7 @@ def merge_members_one(root, codec, rel, win_name, win_path, pack_path, game, say
     # a member two of them changed is the nearer one's, as it was when that mod won the file.
     take, both, lengths, ontop, labels_kept, labelled = {}, [], [], [], [], []
     fields_kept, charsel_kept = [], []   # (row 519: actor-pack members merged field by field; his kept on Link's packs)
+    made_under = []   # (fix-map-tab-missing-0142: (member, mod) the pack's edit was made on, the pack winning)
     names_of = {p: n for n, p in others}
     charsel = {}   # (mod path -> ships_snail_layout, asked once)
 
@@ -1838,6 +1845,21 @@ def merge_members_one(root, codec, rel, win_name, win_path, pack_path, game, say
                 take[name] = datas   # (the winner left it as the game has it, or has none)
             elif name not in both:
                 made = None
+                if pack_wins and not is_actor_pack(rel):
+                    # fix-map-tab-missing-0142 (owner, 0.14.1 rc: no Map tab, L/R still reached the Map page): on
+                    # Longshot 4 the profile can list coop-puppet last, so the pack wins Common and this mod's change
+                    # was dropped: Character Select's MenuOverlay_00 (his header, which shows the strip's slot 3, the
+                    # Map once his Characters tab fills slot 0) lost, the pack's strip served alone. The pack's edit is
+                    # made on this mod's copy, as when the mod wins (the nearer mod's first: the loop's order).
+                    try:
+                        made = pack_edit(rel, name, {**games, **theirs, **take, name: datas}, theirs[name])
+                    except (ui_pack.UiPackError, OSError, ValueError, KeyError, IndexError, struct.error) as e:
+                        say(f"Menus: co-op's {name} could not be made on {names_of.get(mod_path, 'the other mod')}'s "
+                            f"({e}).")
+                    if made is not None:
+                        take[name] = made
+                        made_under.append((name, names_of.get(mod_path, "the other mod")))
+                        continue
                 if mod_path == pack_path:   # (the pack's change made again on the winner's: both kept)
                     try:
                         made = pack_edit(rel, name, {**games, **theirs}, datas)
@@ -1906,11 +1928,12 @@ def merge_members_one(root, codec, rel, win_name, win_path, pack_path, game, say
     if lift_check and player_liftable(codec, path, rel) is False:
         # Row 511 G3 (iii): still none after the merge (the edit raised, or the winner's ActorParam unreadable).
         say(f"Actor packs: {win_name}'s Player_Child has no LiftableRef: {LIFT_NOTE} (every carry of it is refused).")
-    lost = "other mod's change" if is_actor_pack(rel) else "co-op part"
+    lost = "other mod's change" if is_actor_pack(rel) or pack_wins else "co-op part"
     say(f"{area_of(rel)}: the game reads {win_name}'s {rel}; merged in {whose} members ({len(take)}: "
         f"{', '.join(sorted(take)) or 'none'}). Its own copy is kept in {win_name}/{MEMBERS_KEEP}."
         + (f" Both changed {', '.join(sorted(ontop))}: co-op's part made on {win_name}'s (both kept)."
            if ontop else "")
+        + "".join(f" Both changed {n}: co-op's part made on {m}'s (both kept)." for n, m in sorted(made_under))
         + "".join(f" Both changed {n}: the fields of each kept." for n in sorted(fields_kept))
         + "".join(f" Both changed {n}: Character Select's kept so its characters can be shown ({seed}'s change of it"
                   f" is missing)." for n, seed in sorted(charsel_kept))

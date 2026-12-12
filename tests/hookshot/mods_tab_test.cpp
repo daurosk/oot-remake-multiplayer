@@ -397,6 +397,40 @@ TEST_CASE("mods tab: row 447 - a long OOTRR settings string is pasted whole and 
     }
 }
 
+// design-rando-settings-menu-0143 phase 1: a pasted string's help says what it changes (the words OOTRR's decode gives,
+// CoopModsRuntime::RandoSettingsSummary), the row's own help after it; nothing asked for an empty or invalid value.
+TEST_CASE("mods tab: the Settings string row's help names what a valid settings string changes") {
+    Mods m;
+    Put(m.root / CoopRando::kFolder / "mod.json", CoopRando::ManifestText());
+    m.loader->Refresh();
+    std::vector<std::string> asked;
+    std::string words;
+    Tab tab({m.loader.get(), nullptr, nullptr, [&](const std::string& s) {
+                 asked.push_back(s);
+                 return words;
+             }});
+    tab.Show();
+    tab.Click(static_cast<std::size_t>(RowNamed(tab.view(), "OoT Remake Randomizer")), 0);
+    REQUIRE(tab.on_mod_page());
+    const int row = RowNamed(tab.view(), "Settings string");
+    REQUIRE(row > 0);
+    tab.Select(static_cast<std::size_t>(row));
+    const std::string own = tab.view().help;
+    CHECK(asked.empty());  // (no string: nothing to word)
+    tab.Press(Input::kRight);
+    REQUIRE(tab.TakePasteRequest());
+    tab.Paste("  OOTRR1-AMAQAJQBAETQCAJTAEAU4AICNEAQA3QC7IAYOAIBABQKQ \r\n", false);
+    REQUIRE(m.loader->Value(CoopRando::kId, "settings") == "OOTRR1-AMAQAJQBAETQCAJTAEAU4AICNEAQA3QC7IAYOAIBABQKQ");
+    tab.Select(static_cast<std::size_t>(row));
+    CHECK(tab.view().help == own);  // not known yet: the row's own help
+    REQUIRE_FALSE(asked.empty());
+    CHECK(asked.back() == "OOTRR1-AMAQAJQBAETQCAJTAEAU4AICNEAQA3QC7IAYOAIBABQKQ");
+    words = "Custom: 2 changed: Kokiri Forest: Open; Enemy health: 1.25x";
+    const std::string help = tab.view().help;
+    CHECK_MESSAGE(help.rfind(words, 0) == 0, help);  // first; the row's own words after it as far as the box's page rule lets them
+    CHECK(CoopModsTab::HelpPages(help).size() == 1);  // (one page of the help box)
+}
+
 // Row 359 (rc11 hand shots): the host cycled the randomizer's Settings preset and put it back to Default; every step
 // was a Set, so a seed was built for Keysanity (and sent to the guest, who built it too). A "restart" choice is now
 // browsed with Left / Right and set by A only.

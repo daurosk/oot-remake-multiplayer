@@ -610,8 +610,10 @@ std::vector<Tab::Line> Tab::Lines() const {
             // English words (Q2: shown as OOTRR words them in every language), then the row's own help as far as fits.
             if (const std::string valid = CoopRando::SettingsString(s.value); !valid.empty()) {
                 if (const std::string words = src_.rando_settings(valid); !words.empty()) {
+                    // (one sentence after the other, not a new line: the box shows the first page alone, and a page
+                    // ends at a line end, which would leave the row's own words out)
                     const std::vector<std::string> pages =
-                        HelpPages(words + "\n" + (l.own_help ? l.help : CoopI18n::Tr(l.help)));
+                        HelpPages(words + (words.back() == '.' ? " " : ". ") + (l.own_help ? l.help : CoopI18n::Tr(l.help)));
                     l.help = pages.empty() ? words : pages.front();
                     l.own_help = true;
                 }

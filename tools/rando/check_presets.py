@@ -8,7 +8,10 @@ downloaded, its SHA-256 checked, and `ootrr settings-dump --decode <string>` run
     HF Ocarina of Time Item and Song from Ocarina of Time need no Spiritual Stones);
   - open and open_fast differ only in gerudo_fortress (open / fast), as docs/randomizer.md says;
   - no preset turns on shuffle_silver_rupees (OOTRR 0.8.2 to 0.9.1 make such a seed but their build fails: "Silver Rupee not
-    found in the scenes"; owner 11-29, full_open).
+    found in the scenes"; owner 11-29, full_open);
+  - `ootrr serve --stdio` (the game's encoder, design-rando-settings-menu-0143 phase 1) answers the shared request fixture
+    tests/data/ootrr-encode-request.txt, given as a FILE on stdin with its token in OOTRR_STDIO_TOKEN, with its string,
+    and encodes each preset's decoded settings back to the same settings (values: the bytes may differ).
 Any failure, a failed download or a wrong checksum included, exits 1 with one line saying what. Never skipped.
 
     python tools/rando/check_presets.py [--ootrr <path to an ootrr(.exe) of the pinned release>]
@@ -32,6 +35,10 @@ import zipfile
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 HEADER = ROOT / "hookshot" / "src" / "coop_rando.h"
 PIN = ROOT / "tools" / "release" / "kit" / "hookshot" / "OOTRR.txt"
+FIXTURE = ROOT / "tests" / "data" / "ootrr-encode-request.txt"  # tests/data/README-ootrr.txt
+FIXTURE_TOKEN = "CoopFixtureToken0123456789abcdef"
+FIXTURE_STRING = "OOTRR1-AMAQAJQBAETQCAJTAEAU4AICNEAQA3QC7IAYOAIBABQKQ"
+HELLO = b"OOTRR stdio "
 
 
 class Fail(Exception):
@@ -123,6 +130,66 @@ def decode(ootrr, string):
         raise Fail("ootrr settings-dump output is not JSON: %s" % e)
 
 
+def request(path, body, token):
+    """The bytes the game sends serve --stdio (coop_rando_tool.cpp Request): CRLF lines, then the body."""
+    body = body.encode("utf-8") if isinstance(body, str) else body
+    head = ("POST %s HTTP/1.1\r\nHost: 127.0.0.1:1\r\nOrigin: http://127.0.0.1:1\r\nX-OOTRR-Token: %s\r\n"
+            "Content-Type: application/json\r\nContent-Length: %d\r\n\r\n" % (path, token, len(body)))
+    return head.encode("ascii") + body
+
+
+def read_answer(out, token):
+    """(status, body as JSON) from serve --stdio's output: the hello line with our token, the status line, headers,
+    Content-Length bytes of body. Fail when it is not one."""
+    at = out.find(HELLO)
+    if at < 0:
+        raise Fail("serve --stdio gave no hello line: %r" % out[:200])
+    eol = out.find(b"\r\n", at)
+    if eol < 0 or out[at + len(HELLO):eol] != token.encode("ascii"):
+        raise Fail("serve --stdio answered with another token")
+    rest = out[eol + 2:]
+    m = re.match(rb"HTTP/1\.1 (\d{3})", rest)
+    if not m:
+        raise Fail("serve --stdio's answer has no HTTP status line")
+    head, _, body = rest.partition(b"\r\n\r\n")
+    n = re.search(rb"\r\ncontent-length: *(\d+)", head, re.I)
+    if n:
+        body = body[:int(n.group(1))]
+    try:
+        return int(m.group(1)), json.loads(body.decode("utf-8"))
+    except ValueError as e:
+        raise Fail("serve --stdio's body is not JSON: %s" % e)
+
+
+def serve(ootrr, request_file, token):
+    """One serve --stdio run: the request FILE as stdin (as the game gives it), the token in the child's environment."""
+    env = dict(os.environ, OOTRR_STDIO_TOKEN=token)
+    with open(request_file, "rb") as f:
+        r = subprocess.run([str(ootrr), "serve", "--stdio", "--no-update-check"], stdin=f, capture_output=True,
+                           env=env, timeout=120)
+    return read_answer(r.stdout, token)
+
+
+def round_trip(ootrr, decoded, tmp):
+    """The fixture's request answers the fixture's string; each preset's decoded settings encode back to them."""
+    bad = []
+    status, body = serve(ootrr, FIXTURE, FIXTURE_TOKEN)
+    if status != 200 or body.get("settings_string") != FIXTURE_STRING:
+        bad.append("the request fixture: HTTP %d %r, want %s" % (status, body.get("settings_string") or body, FIXTURE_STRING))
+    token = "CheckPresetsToken0123456789abcde"
+    for name, d in sorted(decoded.items()):
+        req = pathlib.Path(tmp) / ("encode-%s.req" % name)
+        req.write_bytes(request("/api/settings/encode", json.dumps({"settings": d["settings"]}, separators=(",", ":")), token))
+        status, body = serve(ootrr, req, token)
+        if status != 200:
+            bad.append("%s: encode answered HTTP %d: %s" % (name, status, body.get("error", body)))
+        elif body.get("settings") != d["settings"]:
+            diff = sorted(k for k in set(d["settings"]) | set(body.get("settings", {}))
+                          if d["settings"].get(k) != body.get("settings", {}).get(k))
+            bad.append("%s: encode changed the settings: %s" % (name, ", ".join(diff)))
+    return bad
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--ootrr", help="an ootrr of the pinned release (default: download it)")
@@ -133,7 +200,7 @@ def main(argv=None):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:  # Windows: ootrr.exe may still be locked at exit
             ootrr = pathlib.Path(a.ootrr) if a.ootrr else fetch_ootrr(pin, tmp)
             decoded = {n: decode(ootrr, s) for n, s in presets.items()}
-        bad = check(decoded)
+            bad = check(decoded) + round_trip(ootrr, decoded, tmp)
     except Fail as e:
         print("check_presets: FAIL: %s" % e)
         return 1
@@ -142,7 +209,8 @@ def main(argv=None):
     if bad:
         return 1
     print("check_presets: OK: %s decoded with OOTRR %s: door_of_time_escape moat; open / open_fast differ only in "
-          "gerudo_fortress" % (", ".join(sorted(presets)), pin["release"]))
+          "gerudo_fortress; serve --stdio answers the request fixture and encodes each back to its settings"
+          % (", ".join(sorted(presets)), pin["release"]))
     return 0
 
 

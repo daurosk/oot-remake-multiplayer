@@ -57,6 +57,22 @@ class CheckPresets(unittest.TestCase):
         p["warnings"] = ["unknown bits"]
         self.assertIn("warns", cp.check({"open": p})[0])
 
+    # design-rando-settings-menu-0143 phase 1: the request the game sends serve --stdio, and its answer read.
+    def test_request_is_the_shared_fixture(self):
+        body = '{"settings":{"enemy_health":125,"open_forest":"open"}}'
+        self.assertEqual(cp.request("/api/settings/encode", body, cp.FIXTURE_TOKEN), cp.FIXTURE.read_bytes())
+
+    def test_answer_read(self):
+        tok = cp.FIXTURE_TOKEN
+        body = b'{"settings_string":"OOTRR1-X"}'
+        out = (b"stderr first\n" + cp.HELLO + tok.encode() + b"\r\nHTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(body)
+               + body + b"late stderr")
+        self.assertEqual(cp.read_answer(out, tok), (200, {"settings_string": "OOTRR1-X"}))
+        with self.assertRaises(cp.Fail):
+            cp.read_answer(b"error: no stdio\n", tok)
+        with self.assertRaises(cp.Fail):
+            cp.read_answer(cp.HELLO + b"other\r\nHTTP/1.1 200 OK\r\n\r\n{}", tok)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -635,6 +635,11 @@ jobs:
         run: |
           $j = [Math]::Min([int]$env:NUMBER_OF_PROCESSORS, 8)
           ctest --test-dir build -C Release --output-on-failure --interactive-debug-mode 0 -j $j
+      # design-rando-settings-menu-0143 F8: the pinned OOTRR (downloaded, SHA-256 checked) through the module's own
+      # RunProgram: settings-dump, the request fixture on serve --stdio's stdin as a FILE with the token in the child's
+      # environment only, and the kit strings' decode + encode round trip. Fails when the case does not run.
+      - name: Randomizer settings - the real OOTRR through RunProgram
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/rando/real_ootrr_test.ps1 -Exe build/tests
       # Our Longshot patches' Windows code (host/*.c, gpu/vk/*.cpp and their includers), compiled syntax only with
       # Longshot's own llvm-mingw clang and build.py's flags: nothing else in CI compiles it for Windows (the Linux jobs
       # build the renderer alone, for Linux), and 0.11.4's patch 0025 reached a game build with a character literal
@@ -895,6 +900,11 @@ jobs:
       # CTEST_PARALLEL_LEVEL is the runner's share of the PC, ci-runners-more)
       - name: Test
         run: ctest --test-dir build --output-on-failure -j "${CTEST_PARALLEL_LEVEL:-$(nproc)}"
+      # design-rando-settings-menu-0143 F8: the pinned Linux OOTRR through the module's posix RunProgram (as the
+      # windows job's step; one build of each tier: clang fast, gcc full)
+      - name: Randomizer settings - the real OOTRR through RunProgram
+        if: matrix.job == 'gcc' || matrix.job == 'clang'
+        run: bash tools/rando/real_ootrr_test.sh build/tests
       - name: Linux Longshot kit tests
         if: matrix.job == 'gcc'
         run: |

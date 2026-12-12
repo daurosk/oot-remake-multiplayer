@@ -76,7 +76,7 @@ building the older game described on the rest of this page. **Your Longshot is o
   **View** on a Steam Deck, for the Multiplayer tab) and the other players show as their names without a Link. Each
   start switches it on if it is not on yet; if you switch it off in the Mods tab it stays off.
   `--game <your .nup>` names the game file. `--fsr4` does nothing there yet.
-- **NVIDIA DLSS on Longshot 4** (from 0.14.2): Squadala's builder asks for NVIDIA's license before it builds with DLSS. A
+- **NVIDIA DLSS on Longshot 4** (from 0.14.3): Squadala's builder asks for NVIDIA's license before it builds with DLSS. A
   start from a terminal asks once when your own Longshot builds with DLSS, or when Squadala's profile has DLSS without the
   license (`y` builds with it, `n` without). A start without a terminal never stops on it: the game is built without
   DLSS and the start says so. `bash start-squadala.sh --dlss` from a terminal asks and builds it in; `--no-dlss` takes it out.

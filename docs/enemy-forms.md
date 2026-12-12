@@ -242,6 +242,14 @@ factors and the game's own distance). Leave rules are the same for every kind.
   enemy kind, the scene) on each change, every 5 s and after a player joins, and `FORM_MOVES`: every move our form's
   game took (the request action verb answered taken), the newest 8 of the epoch, at each new one and 5 times a
   second (docs/protocol.md "Enemy forms"). Back to Link: `PLAYER_FORM` off, once. Solo or forms off: nothing sent.
+  Our place in `PLAYER_SAMPLE` is the form's own place while it is live, never our hidden Link's (he stands 0.35 m
+  ahead of the form, and while ZL is held up to 2.5 m ahead for the lock-on): the others put our form's copy on that
+  place every frame, so a ZL press no longer throws the copy forward (fix-form-target-player-0142).
+- **Z-target a player in a form.** While ZL is held and nothing is locked yet, our hidden Link stands outside the
+  form's body (its radius + 0.25 m, at most 2.5 m) along its facing, because the lock-on looks from him. A player
+  closer than that in front of the form would be behind him, so when a player our lock-on can take (PvP on, their
+  copy up, in our scene) stands ahead of the form inside that distance, he stands half-way to the nearest one
+  instead, as he does on a live lock. The hold's `anchor lock: zl` line says which player was offered.
 - **Their form, shown.** Every other game makes the pack's `CoopFormCopy_<X>` (made beside each form by
   `build.py --enemy-forms`: the form's own files without `SensorHitRef`, so it neither gives nor takes a hit: the
   form's game already landed each hit, and hits on the form are its own game's) at that player's sampled place,

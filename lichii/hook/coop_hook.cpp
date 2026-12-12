@@ -147,6 +147,8 @@
 #include "coop_enemy_forms_unlock.h"
 #include "coop_form_unlock_notice.h"
 #include "coop_form_copies_game.h"
+#include "coop_form_anchor.h"  // fix-form-target-player-0142: SentPlace
+#include "coop_navi_pos.h"     // fix-form-target-player-0142: our form's root (OwnForm)
 #include "coop_voice.h"
 #include "coop_settings.h"
 #include "coop_spawn.h"
@@ -3185,6 +3187,14 @@ private:
         }
         // Native puppets phase 3: lifted, what our Link plays is logged (design-carry-free-actions P3: sent unchanged).
         CoopLiftPlayerGame::CarriedPose(reading);
+        // fix-form-target-player-0142: while our enemy form is live, our place is the form's (its root, published by
+        // the forms caller each frame), never our hidden Link's kLeadM / ZL-hold place ahead of it: the others put our
+        // form's copy on this place every frame (CoopFormAnchor::SentPlace).
+        if (reading) {
+            if (const auto own = CoopNaviPos::TheOwnForm().Get()) {
+                reading->position = CoopFormAnchor::SentPlace(reading->position, own->root);
+            }
+        }
         if (reading) {
             view.position = reading->position;
             view.scene = reading->scene;

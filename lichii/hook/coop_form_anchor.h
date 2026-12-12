@@ -16,10 +16,12 @@
 #pragma once
 
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <utility>
@@ -223,6 +225,70 @@ inline std::array<float, 3> LockPlace(const std::array<float, 3>& at, const std:
     if (!std::isfinite(l) || l < 1e-3f) return at;
     return {at[0] + fx / l * r, at[1], at[2] + fz / l * r};
 }
+// fix-form-target-player-0142 (owner 12-12: "targeting works but its very clunky"): another player our lock-on can
+// take (their _Pvp copy, up, in our scene), at the place our copy of them shows now (CoopPvpNativeGame::Frame
+// publishes them, TheNearPlayers). With ZL held and no lock yet Link stands r out along the form's facing (LockPlace),
+// and the lock-on's area check is a 180 degree fan from HIS place and facing (design-forms-known-issues-0141 section
+// 2): a player in front of the form but less than r ahead is behind him and is never taken (owner rc-0141-3 log 12-12:
+// 7 Wolfos holds "no target ... clean" while its swings touched P2's copy 7 times). NearPlayerAhead picks the nearest
+// (flat) player ahead of the form (along its flat facing: above 0 and under r) within kNearReachFactor x r flat; the
+// hold then stands Link on the line to it by LockPlace's own target rule (half-way, never under kLeadM), as for a
+// live lock. None: no rows, no such player (Link r out along the facing as before).
+struct NearPlayer {
+    std::uint8_t number = 0;
+    std::array<float, 3> at{};
+};
+struct NearPick {
+    std::uint8_t number = 0;
+    std::array<float, 3> at{};
+    float ahead_m = 0;  // along the form's flat facing
+    float flat_m = 0;   // flat distance from the form's place
+};
+inline constexpr float kNearReachFactor = 2.0f;
+std::optional<NearPick> NearPlayerAhead(const std::array<float, 3>& at, const std::optional<std::array<float, 9>>& rows,
+                                        float r, const std::vector<NearPlayer>& players);
+// The lockable players, from the present thread (Publish, every frame PvP's glue runs with a session) to the forms
+// caller (Get). A list older than kNearStaleMs (no session, glue off, PvP gone) reads as none.
+class NearPlayers {
+public:
+    static constexpr std::int64_t kNearStaleMs = 250;
+    void Publish(std::vector<NearPlayer> players) {
+        std::lock_guard lock(mutex_);
+        players_ = std::move(players);
+        at_ = std::chrono::steady_clock::now();
+        set_ = true;
+    }
+    std::vector<NearPlayer> Get() const {
+        std::lock_guard lock(mutex_);
+        if (!set_ || std::chrono::steady_clock::now() - at_ > std::chrono::milliseconds(kNearStaleMs)) return {};
+        return players_;
+    }
+
+private:
+    mutable std::mutex mutex_;
+    std::vector<NearPlayer> players_;
+    std::chrono::steady_clock::time_point at_{};
+    bool set_ = false;
+};
+inline NearPlayers& TheNearPlayers() {
+    static NearPlayers n;
+    return n;
+}
+
+// fix-form-target-player-0142 (owner 12-12: "on other players screen they teleport forward"): the place our
+// PLAYER_SAMPLE sends. The other games put a formed player's copy (plain or Foe) on that place every frame
+// (coop_form_copies_game.cpp); it was our hidden Link's, which the Anchor keeps kLeadM ahead of the form and, while
+// ZL is held, r ahead (LockPlace: Wolfos 2.25 m), so each ZL press threw the copy forward (owner log: copy "gap to
+// the sample ... max 0.992 m", Link "2.25 m off"). While our form is live (form_root: the root the forms caller
+// publishes each frame, CoopNaviPos::OwnForm) the form's own place is sent; else (or not finite) Link's.
+inline std::array<float, 3> SentPlace(const std::array<float, 3>& link, const std::optional<std::array<float, 3>>& form_root) {
+    if (!form_root || !std::isfinite((*form_root)[0]) || !std::isfinite((*form_root)[1]) ||
+        !std::isfinite((*form_root)[2])) {
+        return link;
+    }
+    return *form_root;
+}
+
 // The winner line's verdict: clean = not capped, |dy| <= kCleanDyM, read off <= kCleanReadM (unread: not judged),
 // |slope| <= kCleanSlope or none (n/a). Only a CLEAN "no target" sends phase 2 (design section 6).
 inline constexpr float kCleanDyM = 0.1f, kCleanReadM = 0.05f, kCleanSlope = 0.1f;
@@ -393,6 +459,12 @@ public:
     // form's facing). The hold is on while ZL is held and a form is live; form swap / end and Drop end it.
     void SetZl(bool held) { zl_set_ = held; }
     void SetLockTarget(std::optional<std::array<float, 3>> at) { target_set_ = at; }
+    // fix-form-target-player-0142, before Begin (that Begin only; not set: none): the players our lock-on can take
+    // (TheNearPlayers). While ZL is held with no live lock, the nearest ahead of the form closer than R
+    // (NearPlayerAhead) is the hold's target place, so a player up close is in front of Link's lock-on fan.
+    void SetNearPlayers(std::vector<NearPlayer> players) { near_set_ = std::move(players); }
+    // This frame's pick (none: no hold, a live lock, or no player ahead within R).
+    const std::optional<NearPick>& NearNow() const { return near_; }
     // The current kind's reach (LockR of its camera_radius_m); kept until set again.
     void SetLockR(const LockReach& reach) { reach_ = reach; }
     bool HoldOn() const { return hold_.on; }
@@ -486,7 +558,10 @@ private:
         int from = 0, frames = 0;              // formed_ at its first frame; its frames
         float dy = 0;                          // the last set's height - the form's
         std::optional<float> read_off;         // max over the hold: Link's read place - the last set place
+        std::optional<NearPick> near;          // fix-form-target-player-0142: the nearest player offered this hold
     } hold_;
+    std::vector<NearPlayer> near_set_;  // SetNearPlayers, this Begin's only
+    std::optional<NearPick> near_;      // this frame's pick (NearNow)
     bool out_ = false;                     // the last set was a hold place (Link may stand R out)
     std::array<float, 3> last_form_at_{};  // the form's place at the last formed frame (the leave's set)
     std::optional<std::array<float, 3>> slope_from_;  // the form's place where the slope's 0.5 m walk began

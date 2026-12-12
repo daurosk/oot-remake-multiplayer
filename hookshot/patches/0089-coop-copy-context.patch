@@ -1,0 +1,469 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: coop-fetch <coop-fetch@localhost>
+Date: Fri, 11 Dec 2026 20:15:13 -0900
+Subject: [PATCH] Co-op copy context: another player's actor update marks its
+ save writes (log only)
+
+oot-remake-multiplayer's design-copy-context-0142 phase 1: every real
+Player in our game runs the game's whole Player code against the one
+save, and patches 0078 / 0080 / 0085 guard its writes one site at a
+time. nx2/coop_copy_ctx.py wraps (patch 0005's Lifter.wraps) the actor
+update pair main+0x2c1d740 / main+0x2c1fab0 (x0 the actor, one vtable,
+no direct callers) and 16 save setters (struct members: hash in w3, the
+f32 one in w2; flags: hash in w2 / w3 / w1) of main e0f3ccfa, words and
+build id checked. host/coop_native_guard.c: hos_coop_other_kind(actor),
+the per-site guards' test in one home (kind bits: a listed copy, a
+seat's Link, named Coop...); hos_coop_other_site, which 0078 / 0080 /
+0085's Lifter.unless texts now call (same answer; the module counts
+each hit in / outside the context); hos_coop_copy_ctx_wrap, the filter
+host/coop_world.c sends ids 49-52 to: an update calls the module only
+for another player's actor, a setter only while a note is open. The
+module's export hos_coop_copy_ctx (host/hos_coop_copy_ctx.h) keeps the
+notes per guest context (Ctx: a fiber may resume on another thread).
+Every game function runs as shipped. A game rebuild.
+---
+ host/coop_native_guard.c  | 74 +++++++++++++++++++++++++++++++++++++++
+ host/coop_world.c         |  5 +++
+ host/hos_coop_copy_ctx.h  | 73 ++++++++++++++++++++++++++++++++++++++
+ nx2/coop_copy_ctx.py      | 67 +++++++++++++++++++++++++++++++++++
+ nx2/coop_hooks.py         |  2 ++
+ nx2/coop_player_pos.py    | 21 +++++------
+ nx2/coop_player_slot.py   | 26 +++++++-------
+ nx2/coop_player_status.py | 25 +++++++------
+ 8 files changed, 258 insertions(+), 35 deletions(-)
+ create mode 100644 host/hos_coop_copy_ctx.h
+ create mode 100644 nx2/coop_copy_ctx.py
+
+diff --git a/host/coop_native_guard.c b/host/coop_native_guard.c
+index 6a11f0f1b..9fce277c3 100644
+--- a/host/coop_native_guard.c
++++ b/host/coop_native_guard.c
+@@ -13,6 +13,8 @@
+ #endif
+ #include "hos_coop_native_guard.h"
+ #include "hos_coop_seat_links.h"   /* (patch 0078) */
++#include "hos_coop_copy_ctx.h"    /* (patch 0089) */
++#include "hos.h"                  /* (patch 0089: Ctx, A64_PTR) */
+ #include <stddef.h>
+ #ifdef _WIN32
+ #define WIN32_LEAN_AND_MEAN
+@@ -85,3 +87,75 @@ int hos_coop_seat_link(uint64_t table) {
+     }
+     return 0;
+ }
++
++/* (patch 0089, design-copy-context-0142) Another player's actor, by the test patches 0078 / 0080 / 0085 make at their
++   sites, in one home: kind bits (hos_coop_copy_ctx.h) for an actor named Coop... (every actor the co-op pack makes),
++   or one whose component table ([actor+0x270]) the module lists as a remote copy (hos_coop_native_copy) or a local
++   co-op seat's Link (hos_coop_seat_link); 0 for our Link, the game's actors and a null actor. Any bit = "another
++   player's" at the per-site guards (the same answer as their old inline test). Any game thread. */
++#define COOP_NULL_BELOW 0x100000ULL   /* (as nx2/coop_null_guards.py: the guest's first MB is unmapped) */
++#define COOP_ACTOR_NAME 0x260
++#define COOP_ACTOR_TABLE 0x270
++
++unsigned hos_coop_other_kind(uint64_t actor) {
++    if (actor < COOP_NULL_BELOW) return 0;
++    const uint64_t n = *(const uint64_t *)A64_PTR(actor + COOP_ACTOR_NAME);
++    const uint64_t t = *(const uint64_t *)A64_PTR(actor + COOP_ACTOR_TABLE);
++    const unsigned char *s = n >= COOP_NULL_BELOW ? (const unsigned char *)A64_PTR(n) : NULL;
++    const int real = t >= COOP_NULL_BELOW;
++    return hos_coop_kind_bits(s, real && hos_coop_native_copy(t), real && hos_coop_seat_link(t));
++}
++
++/* The module's copy context (hos_coop_copy_ctx.h): its export hos_coop_copy_ctx, looked up once as above; NULL
++   without the module or with one from before 0089 (then nothing below calls it). */
++static const HosCoopCopyCtx *copy_ctx;   /* (atomic) */
++static int copy_ctx_looked;              /* (atomic) 1 once looked up with the module on */
++
++static const HosCoopCopyCtx *find_copy_ctx(void) {
++    if (__atomic_load_n(&copy_ctx_looked, __ATOMIC_ACQUIRE)) return __atomic_load_n(&copy_ctx, __ATOMIC_RELAXED);
++    if (!hos_coop_world_on()) return NULL;
++#ifdef _WIN32
++    HMODULE m = GetModuleHandleA("hookshot_coop.dll");
++    hos_coop_copy_ctx_fn f = m ? (hos_coop_copy_ctx_fn)(void *)GetProcAddress(m, "hos_coop_copy_ctx") : NULL;
++#else
++    void *m = dlopen("hookshot_coop.so", RTLD_NOW | RTLD_NOLOAD);
++    hos_coop_copy_ctx_fn f = (hos_coop_copy_ctx_fn)(m ? dlsym(m, "hos_coop_copy_ctx")
++                                                      : dlsym(RTLD_DEFAULT, "hos_coop_copy_ctx"));
++#endif
++    const HosCoopCopyCtx *w = f ? f() : NULL;
++    __atomic_store_n(&copy_ctx, w, __ATOMIC_RELAXED);
++    __atomic_store_n(&copy_ctx_looked, 1, __ATOMIC_RELEASE);
++    return w;
++}
++
++/* A per-site guard's test (nx2/coop_player_pos.py, coop_player_slot.py, coop_player_status.py): hos_coop_other_kind,
++   and for "another player's" the module's count of this site's hit in / outside the context (N8). */
++unsigned hos_coop_other_site(unsigned site, uint64_t actor, void *ctx) {
++    const unsigned k = hos_coop_other_kind(actor);
++    if (k) {
++        const HosCoopCopyCtx *m = find_copy_ctx();
++        if (m && __atomic_load_n(&m->on, __ATOMIC_RELAXED)) m->site(site, k, actor, ctx);
++    }
++    return k;
++}
++
++/* The copy context's wraps (host/coop_world.c hos_coop_wrap sends ids HOS_COOP_WRAP_COPY_UPDATE..SAVE_SET_W1 here,
++   nx2/coop_copy_ctx.py ROWS). The filter is here, in C: an actor update calls the module only for another player's
++   actor (and its return only while a note is open), a save setter only while a note is open somewhere; solo, with
++   the context off or without the module, a wrap costs a load or two. Always 0: the game's function runs. */
++int hos_coop_copy_ctx_wrap(uint32_t id, int phase, Ctx *c) {
++    const HosCoopCopyCtx *m = find_copy_ctx();
++    if (!m || !__atomic_load_n(&m->on, __ATOMIC_RELAXED)) return 0;
++    if (id == HOS_COOP_WRAP_COPY_UPDATE) {
++        if (phase == 0) {
++            __atomic_fetch_add((uint32_t *)&m->updates, 1u, __ATOMIC_RELAXED);
++            const unsigned k = hos_coop_other_kind(c->x[0]);
++            if (k) m->enter(k, c->x[0], c, c->x[31]);
++        } else if (__atomic_load_n(&m->open, __ATOMIC_RELAXED)) {
++            m->leave(c, c->x[31]);   /* (x[31]: the SP of the call, as at phase 0) */
++        }
++        return 0;
++    }
++    if (phase == 0 && __atomic_load_n(&m->open, __ATOMIC_RELAXED)) m->write(id, c->x, c);
++    return 0;
++}
+diff --git a/host/coop_world.c b/host/coop_world.c
+index b5dc1ec46..fa2aa0d53 100644
+--- a/host/coop_world.c
++++ b/host/coop_world.c
+@@ -15,6 +15,7 @@
+ #endif
+ #include "hos.h"
+ #include "hos_coop_world.h"
++#include "hos_coop_copy_ctx.h"   /* (patch 0089) */
+ #include <stddef.h>
+ #ifdef _WIN32
+ #define WIN32_LEAN_AND_MEAN
+@@ -59,7 +60,11 @@ void hos_coop_world_event(uint32_t event, uint64_t a, uint64_t b) {
+     if (find()) __atomic_load_n(&world, __ATOMIC_RELAXED)(event, a, b);
+ }
+ 
++int hos_coop_copy_ctx_wrap(uint32_t id, int phase, Ctx *c);   /* (patch 0089, host/coop_native_guard.c) */
++
+ int hos_coop_wrap(uint32_t id, int phase, Ctx *A64_NOESC c) {
++    /* (patch 0089) the copy context's wraps: filtered in C first, the module only for another player's update */
++    if (id >= HOS_COOP_WRAP_COPY_UPDATE && id <= HOS_COOP_WRAP_SAVE_SET_W1) return hos_coop_copy_ctx_wrap(id, phase, c);
+     if (!find()) return 0;
+     hos_coop_wrap_fn p = __atomic_load_n(&wrap, __ATOMIC_RELAXED);
+     return p ? p(id, phase, c->x, c) : 0;
+diff --git a/host/hos_coop_copy_ctx.h b/host/hos_coop_copy_ctx.h
+new file mode 100644
+index 000000000..fc0a5c410
+--- /dev/null
++++ b/host/hos_coop_copy_ctx.h
+@@ -0,0 +1,73 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later
++   The copy context on Hookshot (oot-remake-multiplayer, reports/design-copy-context-0142.md; its patch 0089).
++
++   Every real Player in our game (our Link, another player's native copy, a local co-op seat's Link) runs the game's
++   whole Player code against the ONE save of this game. The guards of patches 0078 / 0080 / 0085 close one save write at
++   a time. The copy context marks the whole update instead: Hookshot wraps the game's actor update pair (main+0x2c1d740
++   and main+0x2c1fab0, both x0 = the actor, neighbour slots of one vtable, no direct callers) and the game's save setters
++   (struct members and flags, below). When the updating actor is another player's (hos_coop_other_kind, host/
++   coop_native_guard.c: the very test the per-site guards make, in one home), the module notes "this actor, this kind" for
++   the guest context that runs it; a save write made while that note is open is the copy's (or the seat's) write. Phase 1
++   only logs it (once per member and caller) and counts the per-site guards' hits against it (N8).
++
++   The note is kept per guest context (the Ctx), not per host thread: Longshot runs nn::async fibers that may resume on
++   another host thread (host/hos_thread.c "fibers"), while a fiber's lifted frames keep their Ctx wherever they run.
++   A nest is told apart by the guest SP at the wrapped call (x[31], the same at its return).
++
++   Wrap ids (nx2/coop_copy_ctx.py ROWS: one id may cover several functions with the same registers):
++   - HOS_COOP_WRAP_COPY_UPDATE: the actor update pair (x0 = the actor).
++   - HOS_COOP_WRAP_SAVE_SET_W3 / _W2 / _W1: the save setters whose member (or flag) hash is in w3 / w2 / w1. A setter
++     given hash 0 writes nothing (the struct setters' `cbz w3` / `cbz w2`, the flag setters' `cbz w2` / `cbz w1`).
++   The module's export hos_coop_copy_ctx() gives the table below (NULL: a module without the context: Hookshot then
++   never calls it). Called on the game's threads and fibers: quick, no lock the game waits on, no game call.
++   Hookshot's host/hos_coop_copy_ctx.h is the same file (tests/hookshot/module_test.cpp checks it). Plain C. */
++#ifndef HOS_COOP_COPY_CTX_H
++#define HOS_COOP_COPY_CTX_H
++
++#include <stdint.h>
++
++#define HOS_COOP_WRAP_COPY_UPDATE 49u   /* main+0x2c1d740 / main+0x2c1fab0: the game updates one actor (x0) */
++#define HOS_COOP_WRAP_SAVE_SET_W3 50u   /* a save setter, member hash in w3 (struct x2) or flag hash in w3 */
++#define HOS_COOP_WRAP_SAVE_SET_W2 51u   /* a save setter, hash in w2 (the f32 member setter: struct x1; flag setters) */
++#define HOS_COOP_WRAP_SAVE_SET_W1 52u   /* a save setter, flag hash in w1 */
++
++/* Kind bits of hos_coop_other_kind (0: our Link, a puppet, any other actor). The per-site guards take any bit as
++   "another player's"; the bits say which test said so (phase 2 refuses by kind, feel guards ask COPY only). */
++#define HOS_COOP_KIND_COPY 1u    /* its component table is a listed remote copy's (patch 0053's hos_coop_native_copy) */
++#define HOS_COOP_KIND_SEAT 2u    /* its component table is a local co-op seat's Link's (hos_coop_seat_link) */
++#define HOS_COOP_KIND_NAMED 4u   /* its name starts with "Coop" (every actor the co-op pack makes) */
++
++/* The per-site guards that stay on hos_coop_other_kind (N8: each counts its "other" hits in / outside the context). */
++#define HOS_COOP_SITE_POS 1u          /* 0078 main+0x608220: PlayerStatus.CurrentPos (frame step main+0x6080c0) */
++#define HOS_COOP_SITE_DIR 2u          /* 0080 DIR_SITE main+0x60827c: PlayerStatus.CurrentDir */
++#define HOS_COOP_SITE_SLOT 3u         /* 0080 SLOT_SITE main+0x6082c4: the saved place (system-12 block) */
++#define HOS_COOP_SITE_STATUS_FIRST 4u /* 0085 S1..S11 = 4..14, in coop_player_status.py SITES order */
++#define HOS_COOP_SITE_COUNT 15u       /* ids 1..14 */
++
++/* The name test of the per-site guards: the first four bytes of the actor's name (NULL: none). */
++static inline uint32_t hos_coop_kind_bits(const unsigned char *name, int listed_copy, int seat) {
++    uint32_t k = 0;
++    if (name && name[0] == 'C' && name[1] == 'o' && name[2] == 'o' && name[3] == 'p') k |= HOS_COOP_KIND_NAMED;
++    if (listed_copy) k |= HOS_COOP_KIND_COPY;
++    if (seat) k |= HOS_COOP_KIND_SEAT;
++    return k;
++}
++
++typedef struct HosCoopCopyCtx {
++    uint32_t on;     /* (atomic) 0: the context is off (LICHII_COOP_COPY_CTX=0, or no game): Hookshot calls nothing */
++    uint32_t open;   /* (atomic) guest contexts with a note open now; 0: a setter wrap calls nothing */
++    uint32_t updates;   /* (atomic, Hookshot adds 1 per actor update while on: the module's per-60 s count, N4) */
++    uint32_t reserved;
++    /* the update of `actor` (kind bits, never 0) starts on guest context `ctx` with guest SP `sp` */
++    void (*enter)(uint32_t kind, uint64_t actor, void *ctx, uint64_t sp);
++    /* an update (any actor's) returns on `ctx` at guest SP `sp`: closes the note opened at that SP, if any */
++    void (*leave)(void *ctx, uint64_t sp);
++    /* a wrapped save setter is called (id HOS_COOP_WRAP_SAVE_SET_*, x = the guest registers, phase 0); returns 0 */
++    int (*write)(uint32_t id, uint64_t *x, void *ctx);
++    /* a per-site guard said "another player's" (kind bits) for `actor` on `ctx` */
++    void (*site)(uint32_t site, uint32_t kind, uint64_t actor, void *ctx);
++} HosCoopCopyCtx;
++
++typedef const HosCoopCopyCtx *(*hos_coop_copy_ctx_fn)(void);   /* the module's export hos_coop_copy_ctx */
++
++#endif
+diff --git a/nx2/coop_copy_ctx.py b/nx2/coop_copy_ctx.py
+new file mode 100644
+index 000000000..68492e276
+--- /dev/null
++++ b/nx2/coop_copy_ctx.py
+@@ -0,0 +1,67 @@
++"""Co-op: the copy context (oot-remake-multiplayer's patch 0089, reports/design-copy-context-0142.md; host/
++hos_coop_copy_ctx.h).
++
++Every real Player in our game runs the game's whole Player code against the ONE save of this game; patches 0078 / 0080
++/ 0085 guard its writes one site at a time. The context marks the whole update instead: the actor update pair and the
++game's save setters are wrapped (Lifter.wraps, patch 0005: every direct, tail and indirect call reaches the wrapper),
++and host/coop_native_guard.c hos_coop_copy_ctx_wrap tells the module which update is another player's and which setter
++runs inside it. Phase 1 only logs and counts; every function runs as shipped.
++
++ROWS: (wrap id as in host/hos_coop_copy_ctx.h, main offset, its first words), as coop_world_wraps.WRAPS. One id may
++cover several functions: the id says which register holds the hash (the module reads only that).
++- HOS_COOP_WRAP_COPY_UPDATE (49): main+0x2c1d740 and main+0x2c1fab0, neighbour slots of one vtable (data
++  main+0x4b25fb0 / 0x4b25fb8, the only data words naming them; no bl or b reaches them): x0 = the actor
++  (`mov x19, x0`, `ldr x8, [x19, #0x270]` its component table). The first calls the Player step main+0x2e73160 (patch
++  0060's and 0085's S1/S8/S9 sites), the action step main+0x4aaa80, the attention pick main+0x206d80.
++- HOS_COOP_WRAP_SAVE_SET_W3 (50): the struct member setters (x0 the game data, value in w1/x1/s0/[x1], x2 the struct
++  handle, w3 the member hash; `cbz w3` at +0x20 tail-calls the type's core, whose own `cbz w3` writes nothing):
++  bool main+0x608a10 (85 bl) and main+0xbf8dc0 (9), +0x128 main+0x9b39e0 (52) and main+0x3748350 (13), +0x2a8
++  main+0x9b3ba0 (27), the vector main+0x608850 (12: 0078's CurrentPos, 0080's CurrentDir), +0x8a8 main+0x375f320 (8),
++  +0x7e8 main+0x1116890 (2); and the flag setter main+0xd5e860 (9: x1 value, w3 hash, `cbz w3` returns).
++- HOS_COOP_WRAP_SAVE_SET_W2 (51): the f32 member setter main+0x44c5d0 (23: x1 the struct handle, w2 the hash, s0 the
++  value) and the queued flag setters main+0x163b70 (76), 0x3e0980 (20), 0x57bcc0 (10), 0x57af30 (7), 0xfc42d0 (6)
++  (w1 value, w2 hash; `cbz w2` returns before the queue).
++- HOS_COOP_WRAP_SAVE_SET_W1 (52): the flag setter main+0xba6f80 (11: s0 value, w1 hash, `cbz w1` returns).
++The getters of the same shape (bool main+0x179f70, f32 main+0x607f70, ...: they store into [x1]) are not wrapped.
++Addresses: build e0f3ccfa (main+), found by the setters' shared head (ldrb w8, [x2, #0xc]; tbnz; ldr x9, [x2]; cbz x9;
++cbz w3) and the flag setters' (cbz wH; ldr x8, [x0, #table]; cbz x8; ... cmp w12, wH); coord-multiplayer's
++reports/design-copy-context-0142-appendix.md lists them with their callers.
++"""
++import coop_world_wraps
++
++MAIN = coop_world_wraps.MAIN
++BUILD_ID = coop_world_wraps.BUILD_ID
++UPDATE = 49    # HOS_COOP_WRAP_COPY_UPDATE
++SET_W3 = 50    # HOS_COOP_WRAP_SAVE_SET_W3
++SET_W2 = 51    # HOS_COOP_WRAP_SAVE_SET_W2
++SET_W1 = 52    # HOS_COOP_WRAP_SAVE_SET_W1
++STRUCT_HEAD = (0xd503237f, 0xd100c3ff, 0xa9027bfd, 0x910083fd, 0x39403048)   # pacibsp; sub sp, #0x30; stp x29, x30;
++                                                                            # add x29; ldrb w8, [x2, #0xc]
++STRUCT_HEAD_40 = (0xd503237f, 0xd10103ff, 0xa9037bfd, 0x9100c3fd, 0x39403048)   # (sub sp, #0x40)
++ROWS = (
++    (UPDATE, 0x2c1d740, (0xd503237f, 0x6db923e9, 0xa9017bfd, 0xa9026ffc, 0x910043fd, 0xa90367fa)),
++    (UPDATE, 0x2c1fab0, (0xd503237f, 0x6db82beb, 0x6d0123e9, 0xa9027bfd, 0x910083fd, 0xa9036ffc)),
++    (SET_W3, 0x608a10, STRUCT_HEAD + (0x37000a88,)),
++    (SET_W3, 0xbf8dc0, STRUCT_HEAD + (0x37000a88,)),
++    (SET_W3, 0x9b39e0, STRUCT_HEAD + (0x37000a48,)),
++    (SET_W3, 0x3748350, STRUCT_HEAD + (0x37000908,)),
++    (SET_W3, 0x9b3ba0, STRUCT_HEAD + (0x370008a8,)),
++    (SET_W3, 0x608850, STRUCT_HEAD_40 + (0x370009a8,)),
++    (SET_W3, 0x375f320, STRUCT_HEAD + (0x37000a28,)),
++    (SET_W3, 0x1116890, STRUCT_HEAD_40 + (0x370005a8,)),
++    (SET_W3, 0xd5e860, (0xd503237f, 0xd10103ff, 0xa9027bfd, 0xf9001bf3, 0x910083fd, 0x34000583)),
++    (SET_W2, 0x44c5d0, (0xd503237f, 0xd100c3ff, 0xa9027bfd, 0x910083fd, 0x39403028, 0x37000a68)),
++    (SET_W2, 0x163b70, (0xd503237f, 0xd100c3ff, 0xa9017bfd, 0xf90013f3, 0x910043fd, 0x340008a2)),
++    (SET_W2, 0x3e0980, (0xd503237f, 0xd100c3ff, 0xa9017bfd, 0xf90013f3, 0x910043fd, 0x34000522)),
++    (SET_W2, 0x57bcc0, (0xd503237f, 0xd100c3ff, 0xa9017bfd, 0xf90013f3, 0x910043fd, 0x34000542)),
++    (SET_W2, 0x57af30, (0xd503237f, 0xd10083ff, 0xa9017bfd, 0x910043fd, 0x340008c2, 0xf943d008)),
++    (SET_W2, 0xfc42d0, (0xd503237f, 0xd10083ff, 0xa9017bfd, 0x910043fd, 0x34000582, 0xf9407008)),
++    (SET_W1, 0xba6f80, (0xd503237f, 0xd100c3ff, 0xa9017bfd, 0xf90013f3, 0x910043fd, 0x34000561)),
++)
++
++
++def install(lifter, img, build_id):
++    """The rows into lifter.wraps (coop_world_wraps.install: build id and words checked; a function Hookshot hooks or
++    edits by name is left out). Returns how many went in."""
++    print("co-op copy context: the actor update pair and %d save setters" % (len(ROWS) - 2))
++    return coop_world_wraps.install(lifter, img, build_id, wraps=ROWS)
+diff --git a/nx2/coop_hooks.py b/nx2/coop_hooks.py
+index c579b67d3..a75b1c260 100644
+--- a/nx2/coop_hooks.py
++++ b/nx2/coop_hooks.py
+@@ -101,6 +101,8 @@ def install(lifter, img, build_id):
+     coop_player_slot.install(lifter, img, build_id)
+     import coop_player_status   # (patch 0085: another player's Player never writes our PlayerStatus)
+     coop_player_status.install(lifter, img, build_id)
++    import coop_copy_ctx   # (patch 0089: the copy context: actor update pair + save setter wraps)
++    coop_copy_ctx.install(lifter, img, build_id)
+     import coop_gauge_lift   # (patch 0074: the heart gauge takes an enemy form's life in instead of Link's)
+     coop_gauge_lift.install(lifter, img, build_id)
+     return len(FRAME_SITES) + 1
+diff --git a/nx2/coop_player_pos.py b/nx2/coop_player_pos.py
+index 983e69a13..ed8637921 100644
+--- a/nx2/coop_player_pos.py
++++ b/nx2/coop_player_pos.py
+@@ -53,23 +53,24 @@ WORDS = ((0x6080e8, 0xf9400c15),   # ldr x21, [x0, #0x18]: the actor
+          (0x3752a7c, 0x340003e3))  # cbz w3, main+0x3752af8: returns 0 (the flag's path, main+0x608998)
+ 
+ 
++SITE_ID = 1   # (patch 0089) HOS_COOP_SITE_POS in host/hos_coop_copy_ctx.h
++
++
+ def text():
+-    """(condition, C instead) for Lifter.unless"""
++    """(condition, C instead) for Lifter.unless. The test is host/coop_native_guard.c hos_coop_other_site (patch 0089:
++    hos_coop_other_kind, the one home of "named Coop..., a listed copy or a seat's Link", plus the copy context's count
++    of this site's hits, N8)"""
+     return ("c->x[21] >= 0x%xULL" % NULL_BELOW,
+-            "{ extern int hos_coop_native_copy(uint64_t table); extern int hos_coop_seat_link(uint64_t table); "
+-            "const uint64_t coop_n = *(uint64_t *)A64_PTR(c->x[21] + 0x260); "
+-            "const unsigned char *coop_s = coop_n >= 0x%xULL ? (const unsigned char *)A64_PTR(coop_n) : 0; "
+-            "const uint64_t coop_t = *(uint64_t *)A64_PTR(c->x[21] + 0x270); "
+-            "const int coop_ours = coop_s && coop_s[0] == 'C' && coop_s[1] == 'o' && coop_s[2] == 'o' && "
+-            "coop_s[3] == 'p'; "
+-            "if (coop_ours || (coop_t >= 0x%xULL && (hos_coop_native_copy(coop_t) || hos_coop_seat_link(coop_t)))) { "
++            "{ extern unsigned hos_coop_other_site(unsigned site, uint64_t actor, void *ctx); "
++            "const unsigned coop_k = hos_coop_other_site(%du, c->x[21], c); "
++            "if (coop_k) { "
+             "extern void hos_log(const char *fmt, ...); static volatile long said; "
+             "if (said++ < 4) hos_log(\"coop: player pos: actor %%#llx (%%s) is another player's: PlayerStatus.\"\n"
+             "\"CurrentPos stays our Link's (nx2/coop_player_pos.py)\", (unsigned long long)c->x[21], "
+-            "coop_ours ? \"ours by name\" : \"listed\"); "
++            "(coop_k & 4u) ? \"ours by name\" : \"listed\"); "
+             "c->x[3] = 0; } "
+             "else c->x[3] = (uint64_t)(((uint32_t)c->x[3] & 0xffffu) | 0x%08xu); }"
+-            % (NULL_BELOW, NULL_BELOW, HASH & 0xffff0000))
++            % (SITE_ID, HASH & 0xffff0000))
+ 
+ 
+ def install(lifter, img, build_id):
+diff --git a/nx2/coop_player_slot.py b/nx2/coop_player_slot.py
+index 4ba1395f5..b62133f44 100644
+--- a/nx2/coop_player_slot.py
++++ b/nx2/coop_player_slot.py
+@@ -66,17 +66,19 @@ WORDS = ((0x6080e8, 0xf9400c15),   # ldr x21, [x0, #0x18]: the actor
+          (0x3752a7c, 0x340003e3))  # cbz w3, main+0x3752af8: returns 0 (the flag's path, main+0x608998)
+ 
+ 
+-def other_test():
+-    """C declarations that end with coop_other (1: the actor in x21 is another player's), as patch 0078's test"""
+-    return ("extern int hos_coop_native_copy(uint64_t table); extern int hos_coop_seat_link(uint64_t table); "
++DIR_SITE_ID = 2    # (patch 0089) HOS_COOP_SITE_DIR in host/hos_coop_copy_ctx.h
++SLOT_SITE_ID = 3   # (patch 0089) HOS_COOP_SITE_SLOT
++
++
++def other_test(site):
++    """C declarations that end with coop_other (1: the actor in x21 is another player's), as patch 0078's test: host/
++    coop_native_guard.c hos_coop_other_site (patch 0089: hos_coop_other_kind, one home, plus the copy context's count of
++    this site's hits, N8; `site` = HOS_COOP_SITE_DIR / _SLOT of host/hos_coop_copy_ctx.h)"""
++    return ("extern unsigned hos_coop_other_site(unsigned site, uint64_t actor, void *ctx); "
+             "extern void hos_log(const char *fmt, ...); "
+-            "const uint64_t coop_n = *(uint64_t *)A64_PTR(c->x[21] + 0x260); "
+-            "const unsigned char *coop_s = coop_n >= 0x%xULL ? (const unsigned char *)A64_PTR(coop_n) : 0; "
+-            "const uint64_t coop_t = *(uint64_t *)A64_PTR(c->x[21] + 0x270); "
+-            "const int coop_named = coop_s && coop_s[0] == 'C' && coop_s[1] == 'o' && coop_s[2] == 'o' && "
+-            "coop_s[3] == 'p'; "
+-            "const int coop_other = coop_named || (coop_t >= 0x%xULL && (hos_coop_native_copy(coop_t) || "
+-            "hos_coop_seat_link(coop_t))); " % (NULL_BELOW, NULL_BELOW))
++            "const unsigned coop_k = hos_coop_other_site(%du, c->x[21], c); "
++            "const int coop_named = (coop_k & 4u) != 0; "
++            "const int coop_other = coop_k != 0; " % site)
+ 
+ 
+ def said(what):
+@@ -89,7 +91,7 @@ def said(what):
+ def dir_text():
+     """(condition, C instead) for Lifter.unless at DIR_SITE: w3 = 0 for another player's Player, else the movk"""
+     return ("c->x[21] >= 0x%xULL" % NULL_BELOW,
+-            "{ " + other_test() + "if (coop_other) { " + said("PlayerStatus.CurrentDir") + "c->x[3] = 0; } "
++            "{ " + other_test(DIR_SITE_ID) + "if (coop_other) { " + said("PlayerStatus.CurrentDir") + "c->x[3] = 0; } "
+             "else c->x[3] = (uint64_t)(((uint32_t)c->x[3] & 0xffffu) | 0x%08xu); }" % (DIR_HASH & 0xffff0000))
+ 
+ 
+@@ -97,7 +99,7 @@ def slot_text():
+     """(condition, C instead) for Lifter.unless at SLOT_SITE: x8 = 0 (past the block) for another player's Player, else
+     the load as shipped"""
+     return ("c->x[21] >= 0x%xULL" % NULL_BELOW,
+-            "{ " + other_test() + "if (coop_other) { " + said("the saved place") + "c->x[8] = 0; } "
++            "{ " + other_test(SLOT_SITE_ID) + "if (coop_other) { " + said("the saved place") + "c->x[8] = 0; } "
+             "else c->x[8] = *(uint64_t *)A64_PTR(c->x[24] + 0x1f0); }")
+ 
+ 
+diff --git a/nx2/coop_player_status.py b/nx2/coop_player_status.py
+index 05a604efe..5871bd4b4 100644
+--- a/nx2/coop_player_status.py
++++ b/nx2/coop_player_status.py
+@@ -51,6 +51,7 @@ BUILD_ID = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348"
+ NULL_BELOW = 0x100000    # (as nx2/coop_null_guards.py: the guest's first MB is unmapped)
+ 
+ # (name, the movk's main offset, the member hash, the hash register, the part register, the member's name in the log)
++SITE_FIRST = 4   # (patch 0089) HOS_COOP_SITE_STATUS_FIRST in host/hos_coop_copy_ctx.h: S1..S11 = 4..14
+ SITES = (("S1", 0x2e767f8, 0xd59b0d24, 2, 19, "NayruTime(0xd59b0d24)"),
+          ("S2", 0x2e78008, 0xd59b0d24, 2, 19, "NayruTime(0xd59b0d24)"),
+          ("S3", 0x2e780b8, 0xd59b0d24, 2, 19, "NayruTime(0xd59b0d24)"),
+@@ -140,25 +141,23 @@ WORDS = ((0x2e73194, 0xaa0003f3),   # mov x19, x0: the Player update's part (S1,
+          (0x2e739e8, 0x36000060))   # tbz w0, #0, main+0x2e739f4: w0 = 0 skips the request
+ 
+ 
+-def text(hash_, h, p, member):
++def text(hash_, h, p, member, site):
+     """(condition, C instead) for Lifter.unless at one site: w<h> = 0 for another player's Player (its actor is
+-    [x<p> + 0x18]), else the movk as shipped"""
++    [x<p> + 0x18]), else the movk as shipped. The test is host/coop_native_guard.c hos_coop_other_site (patch 0089:
++    hos_coop_other_kind, one home, plus the copy context's count of this site's hits, N8; `site` as
++    HOS_COOP_SITE_STATUS_FIRST + the row's index in SITES)"""
+     return ("c->x[%d] >= 0x%xULL" % (p, NULL_BELOW),
+-            "{ extern int hos_coop_native_copy(uint64_t table); extern int hos_coop_seat_link(uint64_t table); "
++            "{ extern unsigned hos_coop_other_site(unsigned site, uint64_t actor, void *ctx); "
+             "const uint64_t coop_a = *(uint64_t *)A64_PTR(c->x[%d] + 0x18); "
+-            "const uint64_t coop_n = coop_a >= 0x%xULL ? *(uint64_t *)A64_PTR(coop_a + 0x260) : 0; "
+-            "const unsigned char *coop_s = coop_n >= 0x%xULL ? (const unsigned char *)A64_PTR(coop_n) : 0; "
+-            "const uint64_t coop_t = coop_a >= 0x%xULL ? *(uint64_t *)A64_PTR(coop_a + 0x270) : 0; "
+-            "const int coop_named = coop_s && coop_s[0] == 'C' && coop_s[1] == 'o' && coop_s[2] == 'o' && "
+-            "coop_s[3] == 'p'; "
+-            "if (coop_named || (coop_t >= 0x%xULL && (hos_coop_native_copy(coop_t) || hos_coop_seat_link(coop_t)))) { "
++            "const unsigned coop_k = hos_coop_other_site(%du, coop_a, c); "
++            "if (coop_k) { "
+             "extern void hos_log(const char *fmt, ...); static volatile long said; "
+             "if (said++ < 4) hos_log(\"coop: player status: actor %%#llx (%%s) is another player's: PlayerStatus.%s \"\n"
+             "\"stays our Link's (nx2/coop_player_status.py)\", (unsigned long long)coop_a, "
+-            "coop_named ? \"ours by name\" : \"listed\"); "
++            "(coop_k & 4u) ? \"ours by name\" : \"listed\"); "
+             "c->x[%d] = 0; } "
+             "else c->x[%d] = (uint64_t)(((uint32_t)c->x[%d] & 0xffffu) | 0x%08xu); }"
+-            % (p, NULL_BELOW, NULL_BELOW, NULL_BELOW, NULL_BELOW, member, h, h, h, hash_ & 0xffff0000))
++            % (p, site, member, h, h, h, hash_ & 0xffff0000))
+ 
+ 
+ def install(lifter, img, build_id):
+@@ -176,11 +175,11 @@ def install(lifter, img, build_id):
+             print("co-op player status: main+%#x is not the code it was made for: left out" % off)
+             return 0
+     n = 0
+-    for name, site, hash_, h, p, member in SITES:
++    for i, (name, site, hash_, h, p, member) in enumerate(SITES):
+         if MAIN + site in lifter.unless:
+             print("co-op player status: %s main+%#x has a guard already: left out" % (name, site))
+             continue
+-        lifter.unless[MAIN + site] = text(hash_, h, p, member)
++        lifter.unless[MAIN + site] = text(hash_, h, p, member, SITE_FIRST + i)
+         n += 1
+     print("co-op player status: %d sites: only our Link writes PlayerStatus NayruTime, 0x56390f26, 0xf1b4a5cc, "
+           "0x53ce72f8 and 0x239a10a3" % n)
+-- 
+2.56.0.windows.4
+

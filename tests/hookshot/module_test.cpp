@@ -3101,6 +3101,51 @@ TEST_CASE("hookshot: patch 0078 (row 509): the seat Links' header is the module'
           std::string::npos);
 }
 
+TEST_CASE("hookshot: patch 0089 (copy context): the header is the module's, the wraps, the filter and one test home") {
+    const std::string patch = ReadFile(kRepo / "hookshot" / "patches" / "0089-coop-copy-context.patch");
+    CHECK(NewFile(patch, "host/hos_coop_copy_ctx.h") == ReadFile(kRepo / "hookshot" / "src" / "hos_coop_copy_ctx.h"));
+    const std::string rows = NewFile(patch, "nx2/coop_copy_ctx.py");
+    // The actor update pair and the 16 setters (words checked at kit build): 18 rows, 4 ids.
+    for (const char* row : {"(UPDATE, 0x2c1d740,", "(UPDATE, 0x2c1fab0,", "(SET_W3, 0x608a10,", "(SET_W3, 0x608850,",
+                            "(SET_W3, 0xd5e860,", "(SET_W2, 0x44c5d0,", "(SET_W2, 0x163b70,", "(SET_W1, 0xba6f80,"})
+        CHECK(rows.find(row) != std::string::npos);
+    std::size_t n = 0;
+    for (std::size_t at = rows.find("\n    (SET_W"); at != std::string::npos; at = rows.find("\n    (SET_W", at + 1)) ++n;
+    CHECK(n == 16);
+    CHECK(rows.find("UPDATE = 49") != std::string::npos);
+    CHECK(rows.find("SET_W1 = 52") != std::string::npos);
+    // host/coop_world.c sends ids 49-52 to the filter before the module; the filter calls the module only for another
+    // player's update (and setters only while a note is open).
+    CHECK(patch.find("+    if (id >= HOS_COOP_WRAP_COPY_UPDATE && id <= HOS_COOP_WRAP_SAVE_SET_W1) return "
+                     "hos_coop_copy_ctx_wrap(id, phase, c);") != std::string::npos);
+    CHECK(patch.find("+            if (k) m->enter(k, c->x[0], c, c->x[31]);") != std::string::npos);
+    CHECK(patch.find("+    if (phase == 0 && __atomic_load_n(&m->open, __ATOMIC_RELAXED)) m->write(id, c->x, c);") !=
+          std::string::npos);
+    // One test home: 0078 / 0080 / 0085's texts call hos_coop_other_site, their inline copies of the test are gone.
+    for (const char* file : {"nx2/coop_player_pos.py", "nx2/coop_player_slot.py", "nx2/coop_player_status.py"}) {
+        const std::size_t at = patch.find(std::string("diff --git a/") + file + " ");
+        REQUIRE(at != std::string::npos);
+        const std::size_t end = patch.find("diff --git", at + 1);
+        const std::string hunk = patch.substr(at, end == std::string::npos ? std::string::npos : end - at);
+        CHECK(hunk.find("+            \"{ extern unsigned hos_coop_other_site(") != std::string::npos ||
+              hunk.find("+    return (\"extern unsigned hos_coop_other_site(") != std::string::npos);
+        CHECK(hunk.find("\n-") != std::string::npos);
+        CHECK(hunk.find("\n+") != std::string::npos);
+        std::size_t inline_test = 0;   // (added lines that still test the lists inline)
+        for (std::size_t p = hunk.find("\n+"); p != std::string::npos; p = hunk.find("\n+", p + 1)) {
+            const std::string line = hunk.substr(p, hunk.find('\n', p + 1) - p);
+            if (line.find("hos_coop_native_copy(coop_t)") != std::string::npos) ++inline_test;
+        }
+        CHECK(inline_test == 0);
+    }
+    CHECK(patch.find("+unsigned hos_coop_other_kind(uint64_t actor) {") != std::string::npos);
+    CHECK(patch.find("+SITE_FIRST = 4") != std::string::npos);
+    const std::string module = ReadFile(kRepo / "hookshot" / "src" / "coop_hookshot.cpp");
+    CHECK(module.find("COOP_HOOKSHOT_EXPORT const HosCoopCopyCtx* hos_coop_copy_ctx(void) {") != std::string::npos);
+    CHECK(module.find("        SetBossNative();\n        SetCopyCtx();\n") != std::string::npos);
+    CHECK(module.find("Env(\"LICHII_COOP_COPY_CTX\")") != std::string::npos);
+}
+
 TEST_CASE("hookshot: patch-v4 0030 (row 521 seat case): the seat bodies' header is the module's, the export and the five areas are there") {
     const std::string patch = ReadFile(kRepo / "hookshot" / "patches-v4" / "0030-coop-v4-area-own-link.patch");
     CHECK(NewFile(patch, "host/hos_coop_seat_bodies.h") ==

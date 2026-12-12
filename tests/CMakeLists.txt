@@ -288,6 +288,7 @@ target_sources(coop_tests PRIVATE hookshot/module_test.cpp hookshot/draw_test.cp
   hookshot/pause_world_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_pause_world.cpp
   hookshot/ui_heap_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_ui_heap.cpp
   hookshot/pause_world_module_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_pause_world_module.cpp
+  hookshot/copy_ctx_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_copy_ctx.cpp
   hookshot/event_run_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_event_run.cpp
   hookshot/owner_fix_revert_proof_test.cpp
   hookshot/chatbox_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_chatbox.cpp

@@ -216,6 +216,8 @@
 #include "hos_coop_native_guard.h"
 #include "hos_coop_lift_prompt.h"
 #include "hos_coop_seat_links.h"
+#include "hos_coop_copy_ctx.h"   // design-copy-context-0142 (patch 0089)
+#include "coop_copy_ctx.h"
 #include "hos_coop_seat_bodies.h"
 #include "hos_coop_pads.h"
 #include "coop_host_sym.h"
@@ -587,6 +589,15 @@ void LogFlagNative() {
 // 0; the action verbs also need LICHII_COOP_BOSS_ACTIONS not 0.
 bool WrapIn(std::uint32_t id) {  // (as CoopHookshot::HasWrap)
     return id < 64 && (g_world_wraps.load() >> id & 1) != 0;
+}
+// design-copy-context-0142 phase 1 (patch 0089, coop_copy_ctx.h): the copy context, on unless LICHII_COOP_COPY_CTX=0
+// (log only: it changes nothing in the game). Said once a hello: whether this hookshot.exe has the wraps.
+void SetCopyCtx() {
+    const bool on = CoopCopyCtx::Switch(Env("LICHII_COOP_COPY_CTX").c_str());
+    CoopCopyCtx::TheTable().SetOn(on);
+    LOG_INFO(Core, "coop: copy ctx: {} (LICHII_COOP_COPY_CTX); the actor update {}, the save setters {}", on ? "on" : "off",
+             WrapIn(HOS_COOP_WRAP_COPY_UPDATE) ? "wrapped" : "not wrapped in this hookshot.exe (patch 0089)",
+             WrapIn(HOS_COOP_WRAP_SAVE_SET_W3) ? "wrapped" : "not wrapped");
 }
 void SetBossNative() {
     const bool brain = WrapIn(HOS_COOP_WRAP_BRAIN_VERB) && Env("LICHII_COOP_BOSS_NATIVE") != "0";
@@ -3179,6 +3190,10 @@ void Frame(void* ctx, int site) {
         return;   // (original game: not even the window's title)
     }
     if (site == HOS_COOP_SITE_FRAME) {
+        // design-copy-context-0142: stale notes marked, the per-60 s "copy ctx" lines (none while nothing happened).
+        for (const std::string& line : CoopCopyCtx::TheTable().OnFrame(SteadyMs())) LOG_INFO(Core, "coop: {}", line);
+    }
+    if (site == HOS_COOP_SITE_FRAME) {
         // The play-test bridge's hold (docs/playtest.md): first, before any co-op work and with no lock of ours held,
         // so a held frame has not run at all and nothing else waits on it. Off: one atomic load.
         CoopPlaytest::AtFrame();
@@ -3364,6 +3379,7 @@ int World(std::uint32_t event, std::uint64_t a, std::uint64_t b) {
         // the module's start read an empty mask and turned it off in every game (rc3 smoke, 0.13.0).
         CoopNativePlayerGame::SetWrapsPresent(CoopPlayerInput::WrapsIn(level.wraps));
         SetBossNative();
+        SetCopyCtx();
         SetBossOrders();
         SetBossShooter();
         SetShooterProbe();
@@ -5855,6 +5871,58 @@ COOP_HOOKSHOT_EXPORT const uint64_t* hos_coop_seat_links(void) {
     return CoopNativeGuard::SeatWords();
 }
 static_assert(CoopNativeGuard::kSeatSlots == HOS_COOP_SEAT_SLOTS);
+// design-copy-context-0142 phase 1 (patch 0089, hos_coop_copy_ctx.h): the copy context's words and calls for
+// Hookshot's host/coop_native_guard.c (hos_coop_copy_ctx_wrap, hos_coop_other_site). Game threads and fibers: no lock.
+namespace {
+void CopyCtxEnter(uint32_t kind, uint64_t actor, void* ctx, uint64_t sp) {
+    CoopCopyCtx::TheTable().Enter(kind, actor, ctx, sp);
+}
+void CopyCtxLeave(void* ctx, uint64_t sp) {
+    CoopCopyCtx::TheTable().Leave(ctx, sp);
+}
+// The first write of each key: one line naming the setter, the hash, the caller and the actor (its name, its player).
+void CopyCtxSay(const CoopCopyCtx::NewKey& k) {
+    BridgeGuest guest;
+    std::uint64_t name_at = 0, table = 0;
+    char name[40] = {};
+    if (guest.Read(k.actor + 0x260, &name_at, sizeof name_at) && name_at >= 0x100000)
+        guest.Read(name_at, name, sizeof name - 1);
+    guest.Read(k.actor + CoopNativeGuard::kActorTable, &table, sizeof table);
+    const std::uint8_t player = table != 0 ? CoopNativeGuard::CopyOf(table) : 0;
+    const std::uint64_t base = CoopRuntime::MainBase();
+    const std::string from = base != 0 && k.caller >= base ? fmt::format("main+{:#x}", k.caller - base - 4)
+                                                            : fmt::format("{:#x}", k.caller);
+    LOG_INFO(Core, "coop: copy ctx: {} {:#x} ({}{}) wrote {} hash {:#010x} at {}", CoopCopyCtx::BitsName(k.kind),
+             k.actor, name[0] ? name : "?", player ? fmt::format(", P{}", player) : std::string(),
+             CoopCopyCtx::SetterName(k.id), k.hash, from);
+}
+int CopyCtxWrite(uint32_t id, uint64_t* x, void* ctx) {
+    static CoopBoundary::Site site{"hos_coop_copy_ctx.write"};
+    return CoopExportGuard::Guard(site, 0, [&]() -> int {
+        if (auto k = CoopCopyCtx::TheTable().Write(id, x, ctx)) CopyCtxSay(*k);
+        return 0;
+    });
+}
+void CopyCtxSite(uint32_t site_id, uint32_t kind, uint64_t actor, void* ctx) {
+    CoopCopyCtx::TheTable().Site(site_id, kind, actor, ctx);
+}
+}  // namespace
+COOP_HOOKSHOT_EXPORT const HosCoopCopyCtx* hos_coop_copy_ctx(void) {
+    static HosCoopCopyCtx* const words = [] {
+        HosCoopCopyCtx& w = CoopCopyCtx::TheTable().Words();
+        w.enter = &CopyCtxEnter;
+        w.leave = &CopyCtxLeave;
+        w.write = &CopyCtxWrite;
+        w.site = &CopyCtxSite;
+        return &w;
+    }();
+    return words;
+}
+static_assert(CoopCopyCtx::kCopy == HOS_COOP_KIND_COPY && CoopCopyCtx::kSeat == HOS_COOP_KIND_SEAT &&
+              CoopCopyCtx::kNamed == HOS_COOP_KIND_NAMED);
+static_assert(CoopCopyCtx::kWrapSetW3 == HOS_COOP_WRAP_SAVE_SET_W3 && CoopCopyCtx::kWrapSetW2 == HOS_COOP_WRAP_SAVE_SET_W2 &&
+              CoopCopyCtx::kWrapSetW1 == HOS_COOP_WRAP_SAVE_SET_W1);
+static_assert(CoopCopyCtx::kSites == HOS_COOP_SITE_COUNT);
 static_assert(CoopNativeGuard::kSeatFirst == CoopLocalGame::LocalNumber(1));
 // Row 521 seat case (patch-v4 0030, hos_coop_seat_bodies.h): the seats' Links' rigid bodies, for Hookshot's
 // coop.areaOwnLink (the map, room and save areas see only our Link).

@@ -27,6 +27,7 @@
   {"name": "Co-op's own - menu screen (CoopMenu_00) tests", "area": "puppet_pack", "run": ["python", "tools/puppet_pack/tests/test_coop_menu.py", "-v"], "cost": 2.5},
   {"name": "Mods tab layout inside its panels (owner6) tests", "area": "puppet_pack", "run": ["python", "tools/puppet_pack/tests/test_mods_tab_layout.py", "-v"], "cost": 1.0},
   {"name": "Co-op's chat window (CoopTalk_00) tests", "area": "puppet_pack", "run": ["python", "tools/puppet_pack/tests/test_coop_talk.py", "-v"], "cost": 0.9},
+  {"name": "Co-op's chat log (CoopChat_00) tests", "area": "puppet_pack", "run": ["python", "tools/puppet_pack/tests/test_coop_chat.py", "-v"], "cost": 0.9},
   {"name": "Form swap screen (CoopFormSwap_00) tests", "area": "puppet_pack", "run": ["python", "tools/puppet_pack/tests/test_form_swap_ui.py", "-v"], "cost": 1.6},
   {"name": "Difficulty designed enemies tests", "area": "puppet_pack", "run": ["python", "tools/puppet_pack/tests/test_designed_enemies.py", "-v"], "cost": 0.7},
   {"name": "Enemy forms' actors (row 342) tests", "area": "puppet_pack", "run": ["python", "tools/puppet_pack/tests/test_enemy_forms.py", "-v"], "cost": 2.9},

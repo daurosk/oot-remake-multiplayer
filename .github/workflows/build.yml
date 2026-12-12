@@ -250,6 +250,8 @@ jobs:
         run: python tools/puppet_pack/tests/test_mods_tab_layout.py -v
       - name: Co-op's chat window (CoopTalk_00) tests
         run: python tools/puppet_pack/tests/test_coop_talk.py -v
+      - name: Co-op's chat log (CoopChat_00) tests
+        run: python tools/puppet_pack/tests/test_coop_chat.py -v
       - name: Form swap screen (CoopFormSwap_00) tests
         run: python tools/puppet_pack/tests/test_form_swap_ui.py -v
       - name: Difficulty designed enemies tests

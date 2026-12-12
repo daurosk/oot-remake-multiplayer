@@ -32,6 +32,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <algorithm>
 #include <array>
 #include <deque>
 #include <functional>
@@ -554,6 +555,16 @@ void Finish(Player& player, std::uint64_t result, CoopPuppet::Guest& guest, std:
             const std::string& who, const Say& say, bool debug);
 // Whether `name` is one of the names in a ", "-joined Playing list.
 bool AlreadyPlaying(std::string_view playing, std::string_view name);
+// Row 707 phase 2: the step names our Link's footstep component emits and the sender relays (host log
+// tributoo-20261211-202024: 'FootStep', 'EquipmentNoise_FootStep'); a body that steps by itself plays its own.
+inline constexpr std::array<std::string_view, 2> kOwnSteps{"FootStep", "EquipmentNoise_FootStep"};
+inline bool OwnStep(std::string_view name) {
+    return std::find(kOwnSteps.begin(), kOwnSteps.end(), name) != kOwnSteps.end();
+}
+// The caller (Director::HeardCall), before Next on a body that steps by itself: its waiting step names go.
+inline void DropOwnSteps(Heard& heard) {
+    for (const auto name : kOwnSteps) heard.Remove(name);
+}
 
 // --- Row 316: her Navi's red (Status_Red) ----------------------------------------------------------------------
 // The game's own Navi turns red at low life (AI/Navi.utility.root.ainb in Pack/Actor/Npc_Navi: OneShotASPlay of the

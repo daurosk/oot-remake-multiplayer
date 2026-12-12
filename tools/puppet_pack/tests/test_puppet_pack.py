@@ -3015,6 +3015,8 @@ class FullBuildTest(unittest.TestCase):
         self.assertEqual([a["actor"] for a in man["actors"]], ["CoopPuppet_Child", "CoopPuppet_Adult"])
         self.assertIs(man["sound"], True)
         self.assertEqual(man["footsteps"], "puppet")
+        # row 707 phase 2: the native copies' own footstep param (none made in this romfs: no copy, "player")
+        self.assertEqual(man["native_footsteps"], "puppet" if man["native_copies"] else "player")
         self.assertIsNone(man["sound_user"])
         # The puppet's footstep param has its own entry; the made-up table has none for the
         # player's file, so it is the file plus the margin.
@@ -3134,6 +3136,7 @@ class FullBuildTest(unittest.TestCase):
         man = json.loads(build.read(os.path.join(mod, "coop_puppet.json")))
         self.assertIs(man["sound"], True)
         self.assertEqual(man["footsteps"], "player")
+        self.assertEqual(man["native_footsteps"], "player")
         self.assertEqual([a["footstep"] for a in man["actors"] if not a["tunic"]], [None, None])
         d = zs.Dicts.from_romfs(self.romfs)
         files = sarc.read(d.decompress(build.read(os.path.join(mod, "romfs", "Pack/Actor/CoopPuppet_Child.pack.zs"))))

@@ -337,6 +337,42 @@ TEST_CASE("link sound: a sound its own animation already plays, or one not in it
     CHECK(p.heard.Empty());
 }
 
+TEST_CASE("link sound: a body that steps by itself gets no relayed step names (row 707 phase 2)") {
+    FakeGuest g = Puppet();
+    Player p;
+    Budget b;
+    const auto say = [](const std::string&) {};
+    const auto none = [] { return std::string(); };
+    CHECK(OwnStep("FootStep"));
+    CHECK(OwnStep("EquipmentNoise_FootStep"));
+    CHECK_FALSE(OwnStep("FootStep_Grass"));
+    CHECK_FALSE(OwnStep("Pl_Voice"));
+    p.assets["FootStep"] = 0xf00;
+    p.assets["EquipmentNoise_FootStep"] = 0xf08;
+    p.assets["Pl_Voice"] = 0xf10;
+    // A native copy with its own footstep param: its player's relayed steps are dropped, their voice still starts.
+    p.heard.Push("FootStep", 1000);
+    p.heard.Push("EquipmentNoise_FootStep", 1000);
+    DropOwnSteps(p.heard);
+    CHECK(p.heard.Empty());
+    CHECK_FALSE(Next(p, b, g, kMain, kActor, kUser, kBlock, 1000, none, "P2", say, false));
+    CHECK(p.heard.Empty());
+    p.heard.Push("FootStep", 1100);
+    p.heard.Push("Pl_Voice", 1100);
+    DropOwnSteps(p.heard);
+    CHECK(p.heard.Size() == 1);
+    auto c = Next(p, b, g, kMain, kActor, kUser, kBlock, 1100, none, "P2", say, false);
+    REQUIRE(c);
+    CHECK(p.name == "Pl_Voice");
+    Finish(p, 0, g, kBlock, "P2", say, false);
+    // The player's file on the copy (--player-footsteps, an older pack) or a puppet: the step starts, as before.
+    Player q;
+    q.assets["FootStep"] = 0xf00;
+    q.heard.Push("FootStep", 1200);
+    REQUIRE(Next(q, b, g, kMain, kActor, kUser, kBlock, 1200, none, "P2", say, false));
+    CHECK(q.name == "FootStep");
+}
+
 TEST_CASE("link sound: a new puppet forgets the assets, and no sound user plays nothing") {
     FakeGuest g = Puppet();
     Player p;

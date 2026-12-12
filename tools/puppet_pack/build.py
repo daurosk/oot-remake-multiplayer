@@ -1007,6 +1007,12 @@ def slink_path(actor):
     return f"{SLINK_DIR}{actor}{SLINK_SUFFIX}"
 
 
+def footstep_entry(table, members, path, data, src):
+    """The size-table entry of an own footstep param (a puppet's, a native copy's): the player's file it stands in
+    for (the game's entries run about 5.3 KB over the file), plus any bytes it is longer."""
+    return max((table.get(src) or 0) + max(0, len(data) - len(members[src])), len(data) + PACK_SIZE_MARGIN)
+
+
 def puppet_slink(doc, actor, user):
     """The puppet's own SLink param naming `user`: (member path, bytes, the player's member path)."""
     src = ref_to_member(doc["Components"].get("SLinkRef"))
@@ -3708,8 +3714,7 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
                 raise BuildError(f"the player's footstep param {src} is not in the pack")
             # Sized as the player's file it stands in for (the game's entries run about 5.3 KB over
             # the file), plus any bytes it is longer.
-            src_size = table.get(src)
-            fs_size = max((src_size or 0) + max(0, len(data) - len(members[src])), len(data) + PACK_SIZE_MARGIN)
+            fs_size = footstep_entry(table, members, path, data, src)
             table.add_new(path, fs_size)
             footstep = {"param": path, "size": fs_size}
         if slink_path(actor) in names:
@@ -3925,7 +3930,8 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
                                                   projects=link_projects,
                                                   pvp_clients=clients if clients and not pvp_failed else None,
                                                   client_chains=client_chains, characters=native_characters,
-                                                  attention_members=attention_members or None)
+                                                  attention_members=attention_members or None,
+                                                  own_steps=sound and not player_footsteps)
 
     impacts = []
     for name, elink_user, slink_user, key in IMPACTS if template is not None else ():
@@ -4176,6 +4182,9 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
         "sound": sound,
         "effects": effects,
         "footsteps": "player" if player_footsteps or not sound else "puppet",
+        # row 707 phase 2: the native copies' own footstep param (add_native_copies own_steps); the module then starts
+        # no relayed step name on a shown copy (it steps by itself: one source per step). "player": the old file.
+        "native_footsteps": "puppet" if native_copies and sound and not player_footsteps else "player",
         "perception": bool(seen_by),
         "body": bool(any_body),
         "cloth": bool(cloth),

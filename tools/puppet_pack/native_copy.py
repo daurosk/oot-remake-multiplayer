@@ -444,14 +444,18 @@ def native_cloth(cs, cloth_path):
     return cs
 
 
-def build_native_copy(members, age, collect, flatten, pvp_clients=None, file=None, cloth_path=None):
+def build_native_copy(members, age, collect, flatten, pvp_clients=None, file=None, cloth_path=None, footstep=None):
     """(files {member: bytes}, the ActorParam document, report {what: names}) for `CoopNative_<age>` from the
     members of the game's `Player_<age>` pack. `collect` / `flatten` are build.collect_members /
     build.flatten_actor_param (passed in: build imports this module). `pvp_clients` (build.attention_clients):
     the PvP twin `..._Pvp` instead (the module docstring); its report's "attention" maps each
     attention file it made to the EnemyCommon file it is cut from. G4: `file`, a character's copy
     `CoopNative_<age>_C<file>` (`members` then carry the character's AnimationParams); `cloth_path`, its own cloth.
-    Both together: that character's PvP twin `CoopNative_<age>_C<file>_Pvp`."""
+    Both together: that character's PvP twin `CoopNative_<age>_C<file>_Pvp`. `footstep` (build.puppet_footstep, or
+    None with --player-footsteps / --no-sound: the player's file, as before): row 707 phase 2 (design-fix-510 F1), the
+    copy's own footstep param with the puppet's three changes, so it is no second "ProcType Player" stepper writing the
+    game's one step pool (main+0x4402d0) and its steps play on its own user. Its report's "footstep" maps the file
+    to the player's file it stands in for (sizes; add_native_copies pops it)."""
     if age not in AGES:
         raise NativeCopyError(f"no such age {age!r}")
     pvp = pvp_clients is not None
@@ -463,6 +467,12 @@ def build_native_copy(members, age, collect, flatten, pvp_clients=None, file=Non
     doc = {"Components": comps}
     files = collect(members, doc)
     report = {}
+    own_step = footstep(doc, actor) if footstep is not None else None
+    if own_step:
+        if own_step[2] not in members:
+            raise NativeCopyError(f"the player's footstep param {own_step[2]} is not in the pack")
+        files[own_step[0]] = own_step[1]  # its $parent, the player's file and that one's parent, stay in the pack
+        comps["SoundFootStepRef"] = "?" + own_step[0]
 
     phys_src = _ref(comps["PhysicsRef"])
     phys = _merged(members, phys_src)
@@ -525,6 +535,9 @@ def build_native_copy(members, age, collect, flatten, pvp_clients=None, file=Non
         react_src = _ref(comps["ReactionRef"])  # (native_pvp_attention checked it is in the pack)
         comps["ReactionRef"] = _put(files, react_src, actor, pvp_reaction(members, react_src))  # row 383
         report["components"].append("ReactionRef")
+    if own_step:
+        report["components"].append("SoundFootStepRef")
+        report["footstep"] = {own_step[0]: own_step[2]}
     return files, doc, report
 
 
@@ -583,7 +596,8 @@ def _entry(table, members, src_paths, data, margin):
 
 
 def add_native_copies(romfs, out_romfs, dicts, table, ai_rows, new_ai, new_gai, log=print, projects=None,
-                      pvp_clients=None, client_chains=None, characters=None, attention_members=None):
+                      pvp_clients=None, client_chains=None, characters=None, attention_members=None,
+                      own_steps=False):
     """Writes `Pack/Actor/CoopNative_<Age>.pack.zs` for each age the romfs has, with its ActorInfo / GameActorInfo
     rows and size-table entries (as the stand-ins: build.py). `pvp_clients` (build.attention_clients, a
     `--puppet-pvp` pack): also each age's PvP twin `CoopNative_<Age>_Pvp`, its attention files sized by
@@ -594,6 +608,8 @@ def add_native_copies(romfs, out_romfs, dicts, table, ai_rows, new_ai, new_gai, 
     G4: `characters` ({age: [{"file", "project", "params", "cloth_path", "heaps"}]}, build.build): each character's
     copy `CoopNative_<Age>_C<file>`, made after that age's Link copy; `params` ({member: bytes}) are its AnimationParams
     (their size-table entries are the puppets', set before). Without its age's Link copy no character copy is made.
+    `own_steps` (row 707 phase 2): each copy gets its own footstep param (build_native_copy `footstep`); False
+    (--player-footsteps, --no-sound) keeps the player's file on every copy, as before.
     Returns the manifest's "native_copies" list
     [{"actor", "from", "pack", "pack_bytes", "changed"}]; an age whose player pack lacks a piece is left out
     with a log line (the module then keeps that age's copies on the puppet)."""
@@ -624,7 +640,7 @@ def add_native_copies(romfs, out_romfs, dicts, table, ai_rows, new_ai, new_gai, 
         members = b.sarc.read(dicts.decompress(b.read(src)))
         made = _add_native_pair(members, age, pvp_clients, client_chains, dicts, out_romfs, table, ai_rows, new_ai,
                                 new_gai, log, (projects or {}).get(age),
-                                attention_members=attention_members)
+                                attention_members=attention_members, own_steps=own_steps)
         if not made:
             continue  # (no Link copy of this age: no character copy either)
         out.extend(made)
@@ -632,19 +648,19 @@ def add_native_copies(romfs, out_romfs, dicts, table, ai_rows, new_ai, new_gai, 
             out.extend(_add_native_pair({**members, **(c.get("params") or {})}, age, pvp_clients, client_chains,
                                         dicts, out_romfs, table, ai_rows, new_ai, new_gai, log, c["project"],
                                         file=c["file"], cloth_path=c.get("cloth_path"), heaps=c.get("heaps"),
-                                        attention_members=attention_members))
+                                        attention_members=attention_members, own_steps=own_steps))
     return out
 
 
 def _add_native_pair(members, age, pvp_clients, client_chains, dicts, out_romfs, table, ai_rows, new_ai, new_gai,
-                     log, project, file=None, cloth_path=None, heaps=None, attention_members=None):
+                     log, project, file=None, cloth_path=None, heaps=None, attention_members=None, own_steps=False):
     """One copy (Link's or a character's, G4) and, in a `--puppet-pvp` pack, its PvP twin: their manifest entries
     ([] when the plain copy is left out; no twin without it)."""
     out = []
     for pvp in (False, True) if pvp_clients is not None else (False,):
         made = _add_native_copy(members, age, pvp, pvp_clients, client_chains or {}, dicts, out_romfs, table,
                                 ai_rows, new_ai, new_gai, log, project, file, cloth_path, heaps,
-                                attention_members=attention_members)
+                                attention_members=attention_members, own_steps=own_steps)
         if made is None:
             break  # (no plain copy: no twin either)
         out.append(made)
@@ -652,7 +668,8 @@ def _add_native_pair(members, age, pvp_clients, client_chains, dicts, out_romfs,
 
 
 def _add_native_copy(members, age, pvp, pvp_clients, client_chains, dicts, out_romfs, table, ai_rows,
-                     new_ai, new_gai, log, project, file=None, cloth_path=None, heaps=None, attention_members=None):
+                     new_ai, new_gai, log, project, file=None, cloth_path=None, heaps=None, attention_members=None,
+                     own_steps=False):
     """One copy of add_native_copies: its pack, rows and size-table entries; its manifest entry, or None (left out)."""
     import os
     from . import build as b
@@ -660,12 +677,14 @@ def _add_native_copy(members, age, pvp, pvp_clients, client_chains, dicts, out_r
     name = native_name(age, file, pvp=pvp)
     try:
         files, doc, changed = build_native_copy(members, age, b.collect_members, b.flatten_actor_param,
-                                                pvp_clients if pvp else None, file=file, cloth_path=cloth_path)
+                                                pvp_clients if pvp else None, file=file, cloth_path=cloth_path,
+                                                footstep=b.puppet_footstep if own_steps else None)
     except NativeCopyError as e:
         stays = "that age's copies stay the puppet" if file is None else "that character stays its puppet"
         log(f"{name}: {e}; left out ({stays}{' under PvP: its _Pvp copy' if pvp else ''})")
         return None
     attention = changed.pop("attention", {}) if pvp else {}
+    own_step = changed.pop("footstep", {})  # row 707 phase 2: {its footstep param: the player's file}
     info_path = None
     if project:
         # Its own ModelInfo sits in the room of the player's (as the colour puppets' do: build.chain_entry of
@@ -693,11 +712,16 @@ def _add_native_copy(members, age, pvp, pvp_clients, client_chains, dicts, out_r
     for path, src in attention.items():  # the PvP twin's sender and clients: EnemyCommon's room (as add_pvp)
         # (with ATTENTION_SOURCE's files: a sender longer than EnemyCommon's had its entry alone, pack-size-guard)
         table.add_new(path, b.chain_entry(table, client_chains.get(src) or [src], files[path], attention_members))
+    footstep = None
+    for path, src in own_step.items():  # the puppet's rule (build.footstep_entry): the player's file's room
+        footstep = {"param": path, "size": b.footstep_entry(table, members, path, files[path], src)}
+        table.add_new(path, footstep["size"])
     navi_path = b.pvp_navi_param(name)[0] if pvp else None
     if navi_path in files:  # row 481 phase 2: the twin's NaviAttentionParam in the room of Skulltula's (build)
         table.add_new(navi_path, b.chain_entry(table, [b.PVP_NAVI_SIZE_FROM], files[navi_path]))
     for path, data in files.items():  # our own params: the room of the game files each was made from
-        if path in (ap_path, info_path, navi_path) or path in attention or not path.split("/")[-1].startswith(name + "_"):
+        if (path in (ap_path, info_path, navi_path) or path in attention or path in own_step
+                or not path.split("/")[-1].startswith(name + "_")):
             continue
         folder, _, own = path.replace(name + "_", "", 1).rpartition("/")
         game = f"{folder}/{pvp_target_game(own)}" if folder else pvp_target_game(own)  # (row 383's Tgt_ files)
@@ -706,4 +730,5 @@ def _add_native_copy(members, age, pvp, pvp_clients, client_chains, dicts, out_r
         f"non-ground bodies on NoHit, the puppet's ground body, life off the save, no damage or death, "
         f"perceived as the puppet" + (f"; the character's model {project}" if file is not None else "")
         + ("; PvP twin: the Tgt sensor and collection, damage rates, LockOn/AutoAim" if pvp else "") + ")")
-    return {"actor": name, "from": player, "pack": dst_rel, "pack_bytes": len(pack), "changed": changed}
+    return {"actor": name, "from": player, "pack": dst_rel, "pack_bytes": len(pack), "changed": changed,
+            **({"footstep": footstep} if footstep else {})}

@@ -3001,6 +3001,9 @@ std::optional<Call> Director::HeardCall(Slot& slot, const Target& t, Guest& gues
     if (slot.sound.step == CoopPuppetSound::State::Step::none &&
         slot.sound.pending == CoopPuppetSound::State::Step::none) {
         const std::uint64_t user = CoopPuppetSound::SoundUser(guest, slot.actor);
+        // Row 707 phase 2: a shown real Player with the pack's own footstep param steps by itself; its player's
+        // relayed steps are not started on it too (one source per step). A puppet or look donor: relayed, as before.
+        if (slot.native && NativeOwnSteps()) CoopLinkSound::DropOwnSteps(slot.link_sound.heard);
         if (auto c = CoopLinkSound::Next(
                 slot.link_sound, sound_budget_, guest, input_.main_base, slot.actor, user,
                 slot.block, now_ms,
@@ -9014,6 +9017,16 @@ void SetNativePvpCopies(bool on) {
 
 bool NativePvpCopies() {
     return g_native_pvp_copies.load(std::memory_order_relaxed);
+}
+
+std::atomic<bool> g_native_own_steps{false};
+
+void SetNativeOwnSteps(bool on) {
+    g_native_own_steps.store(on, std::memory_order_relaxed);
+}
+
+bool NativeOwnSteps() {
+    return g_native_own_steps.load(std::memory_order_relaxed);
 }
 
 std::atomic<std::uint32_t> g_native_allowed{0};

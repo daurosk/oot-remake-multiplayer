@@ -3369,7 +3369,7 @@ TEST_CASE("boss turns: a downed player is skipped and gets the boss again once u
   h.stand(3, 8);
   h.receive(1, ObjectGroup{0, {{placed(7), placed(7), object_group::boss}}}, kChannelOwnership);
   h.receive(1, ObjectSample{0, placed(7), 0, attack_state(11, false)}, kChannelObjectSamples);
-  h.receive(2, DbnoStatus{0, DbnoState::downed, 400, 0, 0}, kChannelSession);  // player 2 is down
+  h.receive(2, DbnoStatus{0, DbnoState::downed, 400, 0, 0, 50}, kChannelSession);  // player 2 is down
   h.clear();
   h.run(20 * kSecond);
   attack_ends(h, 1, 0, 11);
@@ -3423,7 +3423,7 @@ TEST_CASE("boss turns: a boss leaves an owner who died at once, a paused one aft
     h.stand(2, 6);
     h.receive(1, ObjectGroup{0, {{placed(7), placed(7), object_group::boss}}}, kChannelOwnership);
     h.receive(1, ObjectSample{0, placed(7), 0, state_at(0, 11)}, kChannelObjectSamples);
-    h.receive(2, DbnoStatus{0, DbnoState::downed, 400, 0, 0}, kChannelSession);
+    h.receive(2, DbnoStatus{0, DbnoState::downed, 400, 0, 0, 50}, kChannelSession);
     h.clear();
     h.receive(1, PlayerStatus{0, status::dead}, kChannelSession);
     h.run(5 * kSecond);
@@ -5879,8 +5879,9 @@ TEST_CASE("dbno: a state is relayed to everyone else") {
   h.join(1, "Link");
   h.join(2, "Zelda");
   h.clear();
-  h.receive(1, DbnoStatus{0, DbnoState::downed, 400, 0, 0}, kChannelSession);
-  CHECK(only_message_to<DbnoStatus>(h, 2) == DbnoStatus{1, DbnoState::downed, 400, 0, 0});
+  h.receive(1, DbnoStatus{0, DbnoState::downed, 400, 0, 0, 63}, kChannelSession);
+  // (protocol 26: the downed game's hold is relayed as it told it)
+  CHECK(only_message_to<DbnoStatus>(h, 2) == DbnoStatus{1, DbnoState::downed, 400, 0, 0, 63});
   CHECK(h.to(1).empty());
 }
 
@@ -5904,7 +5905,7 @@ TEST_CASE("dbno: a downed owner gives its enemy up, even in a fight, and is not 
   OwnerHarness h;
   h.receive(1, ObjectSample{0, placed(7), 0, state_at(0, 11)}, kChannelObjectSamples);  // a fight
   SUBCASE("downed") {
-    h.receive(1, DbnoStatus{0, DbnoState::downed, 400, 0, 0}, kChannelSession);
+    h.receive(1, DbnoStatus{0, DbnoState::downed, 400, 0, 0, 50}, kChannelSession);
     h.run(250'000);
     CHECK(h.asks() == 1);
   }
@@ -5914,14 +5915,14 @@ TEST_CASE("dbno: a downed owner gives its enemy up, even in a fight, and is not 
     CHECK(h.asks() == 1);
   }
   SUBCASE("up again before: it stays") {
-    h.receive(1, DbnoStatus{0, DbnoState::downed, 400, 0, 0}, kChannelSession);
+    h.receive(1, DbnoStatus{0, DbnoState::downed, 400, 0, 0, 50}, kChannelSession);
     h.receive(1, DbnoStatus{0, DbnoState::up, 0, 0, 0}, kChannelSession);
     h.run(250'000);
     CHECK(h.asks() == 0);
   }
   SUBCASE("everyone else is downed too: it stays") {
-    h.receive(2, DbnoStatus{0, DbnoState::downed, 400, 0, 0}, kChannelSession);
-    h.receive(1, DbnoStatus{0, DbnoState::downed, 400, 0, 0}, kChannelSession);
+    h.receive(2, DbnoStatus{0, DbnoState::downed, 400, 0, 0, 50}, kChannelSession);
+    h.receive(1, DbnoStatus{0, DbnoState::downed, 400, 0, 0, 50}, kChannelSession);
     h.run(kSecond);
     CHECK(h.asks() == 0);
   }
@@ -5931,7 +5932,7 @@ TEST_CASE("dbno: a downed player is not given an enemy by the distance rule") {
   OwnerHarness h;
   h.stand(1, 50);
   h.stand(2, 5);
-  h.receive(2, DbnoStatus{0, DbnoState::downed, 400, 0, 0}, kChannelSession);
+  h.receive(2, DbnoStatus{0, DbnoState::downed, 400, 0, 0, 50}, kChannelSession);
   h.run(5 * kSecond);
   CHECK(h.asks() == 0);
 }
@@ -8146,7 +8147,7 @@ void row361_rolling_boss(bool three) {
     });
   };
   SUBCASE("downed mid-roll: kept to the roll's end, then asked over") {
-    h.receive(1, DbnoStatus{0, DbnoState::downed, 400, 0, 0}, kChannelSession);
+    h.receive(1, DbnoStatus{0, DbnoState::downed, 400, 0, 0, 50}, kChannelSession);
     h.run(3 * kSecond);
     CHECK(h.asks() == 0);
     CHECK(h.session.stats().boss_kept_mid_roll > 0);
@@ -8190,7 +8191,7 @@ void row361_rolling_boss(bool three) {
     CHECK(said() == 0);
   }
   SUBCASE("a roll that never ends is held at most boss_roll_hold_max_us") {
-    h.receive(1, DbnoStatus{0, DbnoState::downed, 400, 0, 0}, kChannelSession);
+    h.receive(1, DbnoStatus{0, DbnoState::downed, 400, 0, 0, 50}, kChannelSession);
     h.run(10 * kSecond);
     CHECK(h.asks() == 0);
     h.run(6 * kSecond);
@@ -8198,7 +8199,7 @@ void row361_rolling_boss(bool three) {
   }
   SUBCASE("no roll: a downed owner gives its boss up at once, as before") {
     h.receive(1, ObjectSample{0, placed(7), 0, boss_state("Walk")}, kChannelObjectSamples);
-    h.receive(1, DbnoStatus{0, DbnoState::downed, 400, 0, 0}, kChannelSession);
+    h.receive(1, DbnoStatus{0, DbnoState::downed, 400, 0, 0, 50}, kChannelSession);
     h.run(kSecond);
     CHECK(h.asks() == 1);
     CHECK(h.session.stats().boss_kept_mid_roll == 0);
@@ -8224,7 +8225,7 @@ TEST_CASE("row 361: boss_roll_hold_max_us 0 hands a rolling boss over from a dow
   h.stand(1, 3);
   h.stand(2, 5);
   h.receive(1, ObjectSample{0, placed(7), 0, boss_state("Rolling_Loop")}, kChannelObjectSamples);
-  h.receive(1, DbnoStatus{0, DbnoState::downed, 400, 0, 0}, kChannelSession);
+  h.receive(1, DbnoStatus{0, DbnoState::downed, 400, 0, 0, 50}, kChannelSession);
   h.clear();
   h.run(kSecond);
   CHECK(h.asks() == 1);
@@ -11308,7 +11309,7 @@ TEST_CASE("difficulty: paused and downed players in the boss room are not counte
     h.receive(id, in, kChannelSession);
   }
   h.receive(2, PlayerStatus{0, status::paused}, kChannelSession);
-  h.receive(3, DbnoStatus{0, DbnoState::downed, 400, 0, 0}, kChannelSession);
+  h.receive(3, DbnoStatus{0, DbnoState::downed, 400, 0, 0, 50}, kChannelSession);
   h.clear();
   h.receive(1, BossDifficulty{}, kChannelSession);
   REQUIRE(messages_to<BossDifficulty>(h, 2).size() == 1);  // told the values, though not counted

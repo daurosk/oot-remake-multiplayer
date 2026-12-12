@@ -229,6 +229,15 @@ class Masking(unittest.TestCase):
                 ("[hos host] coop: net: lost the link, no packets from the server for 3000 ms", False),]:
             self.assertEqual(pr.is_problem(line), not routine, line)
 
+    def test_filter18_lines_0142(self):
+        for line, routine in [
+                ("[hos host] coop: sound count 60 s: ours 22 emits (steps 0), copies' own 105 (steps 102), relayed started 19 / still playing 1 / dropped 0; system-actor pauses kept 0 (a 0, b 0); copy event asks refused 0 ('')", True),
+                ("[hos host] coop: bosses: Gohma: the owner's move was not taken by the game (3: its slot had taken a request this frame)", True),
+                ("[hos host] coop: bosses: Gohma: the owner's move (verb 233) was asked again 3 times, not taken: left until its next change", False),
+                ("[hos host] coop: bosses: Gohma: the owner's move was not taken by the game (2)", False),
+                ("[hos host] coop: bosses: Gohma: its own move made late was not taken by the game (3: its slot had taken a request this frame)", False),]:
+            self.assertEqual(pr.is_problem(line), not routine, line)
+
     def test_lock_line_one_largest_0141(self):
         mask = pr.Mask()
         with tempfile.TemporaryDirectory() as d:

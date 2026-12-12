@@ -3445,11 +3445,28 @@ private:
             } else {
                 quiet_warned_ = false;
             }
+            // design-net-stats-line: one "coop: net:" line every kNetLineMs while joined, and one last line for the part
+            // played when the connection ends. Solo (never connected): nothing is counted or written.
+            {
+                const std::uint64_t now_ms = SteadyMs();
+                const bool joined = room.state == coop::net::State::connected;
+                if (joined && net_line_ms_ == 0) {
+                    net_line_ms_ = now_ms;
+                } else if (net_line_ms_ != 0 && (!joined || now_ms - std::min(now_ms, net_line_ms_) >= kNetLineMs)) {
+                    LogNetLine(now_ms - std::min(now_ms, net_line_ms_));
+                    net_line_ms_ = joined ? now_ms : 0;
+                }
+            }
             {
                 std::lock_guard view(view_mutex_);
                 room_ = std::move(room);
             }
             session_->wait(2);
+        }
+        if (net_line_ms_ != 0) {  // the session stops while joined: the last line
+            const std::uint64_t now_ms = SteadyMs();
+            LogNetLine(now_ms - std::min(now_ms, net_line_ms_));
+            net_line_ms_ = 0;
         }
         session_->with_client([&](coop::net::Client& c) {
             const bool was_connected = c.state() == coop::net::State::connected;
@@ -3464,6 +3481,41 @@ private:
         if (!quiet_) {
             LOG_INFO(Core, "coop: stopped");
         }
+    }
+
+    // design-net-stats-line: the "coop: net:" line for the last `ms` (coop/net/traffic.hpp). Network thread (Run), outside
+    // every lock: the network lock, then the presence lock, one at a time (as the lobby rows do).
+    void LogNetLine(std::uint64_t ms) {
+        struct Net {
+            coop::net::Traffic traffic;
+            coop::net::LinkInfo link;
+            std::optional<std::uint64_t> round_trip_us;
+            std::uint64_t server_now_us;
+            std::vector<coop::net::Player> players;
+        };
+        Net net = session_->with_client([](coop::net::Client& c) {
+            const bool on = c.state() == coop::net::State::connected;
+            return Net{c.traffic(), c.link(), c.round_trip_us(), on ? c.server_now_us() : 0, c.players()};
+        });
+        coop::net::TrafficLineExtras extras;
+        extras.ms = ms;
+        if (net.round_trip_us) extras.round_trip_ms = static_cast<std::uint32_t>(*net.round_trip_us / 1000);
+        extras.waiting_bytes = net.link.waiting_bytes;
+        extras.queued_bytes = net.link.outgoing_bytes;
+        session_->with_presence([&](coop::presence::Presence& p) {
+            for (const auto& player : net.players) {
+                if (player.self) continue;
+                coop::net::TrafficLineExtras::Late late{player.number, std::nullopt};
+                const auto* other = p.player(player.number);
+                if (other != nullptr && !other->samples().empty() && net.server_now_us != 0) {
+                    const auto t = other->samples().back().time.server_time_us;
+                    const auto d = net.server_now_us > t ? net.server_now_us - t : 0;
+                    late.ms = static_cast<std::uint32_t>(std::min<std::uint64_t>(d / 1000, 99999));
+                }
+                extras.late.push_back(late);
+            }
+        });
+        LOG_INFO(Core, "coop: net: {}", coop::net::traffic_line(net.traffic, extras));
     }
 
     // What the session handled, for the log and the panel. Network thread,
@@ -4441,6 +4493,9 @@ private:
     static constexpr std::uint64_t kLateRoundMs = 1000;
     std::uint64_t held_up_ms_ = 0;
     std::uint32_t name_retries_logged_ = 0;  // network thread (Run), issue 108
+    // Network thread (Run), design-net-stats-line: when the net line's time began; 0 while not joined.
+    static constexpr std::uint64_t kNetLineMs = 30000;
+    std::uint64_t net_line_ms_ = 0;
     std::uint32_t name_retries_base_ = 0;    // the total when this window began
     std::thread thread_;
 

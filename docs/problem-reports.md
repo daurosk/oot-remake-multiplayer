@@ -84,6 +84,27 @@ new reads 64 KB a log). A new session is read a line at a time. Logs are opened 
 reading, writing and deleting), so a log another program still has open is read; one that cannot be opened at all is
 skipped, and tried again at the next start, while the others are still read.
 
+## The net line
+
+Every joined game writes one `coop: net:` line every 30 s, and one last line for the part played when its connection
+ends (a solo session has none). It is how a "laggy" report is read: what the game's line carried, and how late the
+others came.
+
+    coop: net: 30 s: out 14.2 KB/s (PLAYER_POSE 11.0, PLAYER_SAMPLE 1.9, NAVI_SAMPLE 0.6, other 0.7), in 27.9 KB/s (...),
+    refused 0, skipped 0, waiting 0 B, queued 0 B, round trip 48 ms, late P2 112 ms P3 240 ms
+
+- **out / in**: KB (1000 bytes) a second over the time named, messages as the protocol writes them (header included,
+  before encryption; docs/protocol.md names the kinds). The three biggest kinds each way by name, the rest as
+  `other`. A kind this build has no name for shows as `type N`. The first line covers the join (save transfer, flags).
+- **refused**: messages that came and were dropped (did not decode or check). **skipped**: our unreliable messages not
+  queued because ENet still held a backlog to the server (`queued` over its limit).
+- **waiting / queued**: what ENet holds for us / to send to the server, in bytes, at the time of the line.
+- **round trip**: ENet's estimate to the server. **late P2 112 ms**: how old player 2's newest sample was at the time of
+  the line (the Lobby tab's number); `-`: none came yet.
+
+A line or more with `queued` and `skipped` growing means our upload does not keep up; a big `late` with a small round
+trip points at the other player's path to the server.
+
 ## Sending
 
 **Only release kits send by themselves.** The after-game and at-start sending (and the queue's retry) happen only when

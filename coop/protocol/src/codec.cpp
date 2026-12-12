@@ -4744,6 +4744,124 @@ MessageType type_of(const Message& message) {
 
 std::uint8_t channel_of(const Message& message) { return channel_of(type_of(message)); }
 
+std::string type_name(std::uint16_t type) {
+  switch (static_cast<MessageType>(type)) {
+    case MessageType::hello: return "HELLO";
+    case MessageType::welcome: return "WELCOME";
+    case MessageType::refused: return "REFUSED";
+    case MessageType::player_joined: return "PLAYER_JOINED";
+    case MessageType::player_left: return "PLAYER_LEFT";
+    case MessageType::ping: return "PING";
+    case MessageType::pong: return "PONG";
+    case MessageType::player_status: return "PLAYER_STATUS";
+    case MessageType::chat: return "CHAT";
+    case MessageType::player_sample: return "PLAYER_SAMPLE";
+    case MessageType::test_payload: return "TEST_PAYLOAD";
+    case MessageType::join_partner: return "JOIN_PARTNER";
+    case MessageType::flag_set: return "FLAG_SET";
+    case MessageType::flag_state: return "FLAG_STATE";
+    case MessageType::flag_snapshot: return "FLAG_SNAPSHOT";
+    case MessageType::host: return "HOST";
+    case MessageType::player_equip: return "PLAYER_EQUIP";
+    case MessageType::object_present: return "OBJECT_PRESENT";
+    case MessageType::object_owner: return "OBJECT_OWNER";
+    case MessageType::handover_ask: return "HANDOVER_ASK";
+    case MessageType::handover_state: return "HANDOVER_STATE";
+    case MessageType::object_spawn: return "OBJECT_SPAWN";
+    case MessageType::object_sample: return "OBJECT_SAMPLE";
+    case MessageType::object_remove: return "OBJECT_REMOVE";
+    case MessageType::damage: return "DAMAGE";
+    case MessageType::player_pose: return "PLAYER_POSE";
+    case MessageType::time_of_day: return "TIME_OF_DAY";
+    case MessageType::grass_cut: return "GRASS_CUT";
+    case MessageType::object_group: return "OBJECT_GROUP";
+    case MessageType::world_break: return "WORLD_BREAK";
+    case MessageType::world_move: return "WORLD_MOVE";
+    case MessageType::world_place: return "WORLD_PLACE";
+    case MessageType::world_hit: return "WORLD_HIT";
+    case MessageType::drop_spawn: return "DROP_SPAWN";
+    case MessageType::drop_take: return "DROP_TAKE";
+    case MessageType::drop_ask: return "DROP_ASK";
+    case MessageType::boss_room: return "BOSS_ROOM";
+    case MessageType::sign_cut: return "SIGN_CUT";
+    case MessageType::flag_reset: return "FLAG_RESET";
+    case MessageType::ocarina_note: return "OCARINA_NOTE";
+    case MessageType::ocarina_sound: return "OCARINA_SOUND";
+    case MessageType::ocarina_bend: return "OCARINA_BEND";
+    case MessageType::flag_origin: return "FLAG_ORIGIN";
+    case MessageType::join_challenge: return "JOIN_CHALLENGE";
+    case MessageType::join_proof: return "JOIN_PROOF";
+    case MessageType::save_ask: return "SAVE_ASK";
+    case MessageType::save_part: return "SAVE_PART";
+    case MessageType::pvp_mode: return "PVP_MODE";
+    case MessageType::pvp_hit: return "PVP_HIT";
+    case MessageType::pvp_hurt: return "PVP_HURT";
+    case MessageType::player_life: return "PLAYER_LIFE";
+    case MessageType::fish_lure: return "FISH_LURE";
+    case MessageType::rejoin_token: return "REJOIN_TOKEN";
+    case MessageType::rejoin_claim: return "REJOIN_CLAIM";
+    case MessageType::switch_state: return "SWITCH_STATE";
+    case MessageType::dungeon_event: return "DUNGEON_EVENT";
+    case MessageType::player_ride: return "PLAYER_RIDE";
+    case MessageType::platform_clock: return "PLATFORM_CLOCK";
+    case MessageType::platform_counter: return "PLATFORM_COUNTER";
+    case MessageType::dbno_mode: return "DBNO_MODE";
+    case MessageType::dbno_state: return "DBNO_STATE";
+    case MessageType::dbno_revive: return "DBNO_REVIVE";
+    case MessageType::dbno_threat: return "DBNO_THREAT";
+    case MessageType::difficulty: return "DIFFICULTY";
+    case MessageType::boss_difficulty: return "BOSS_DIFFICULTY";
+    case MessageType::voice_frame: return "VOICE_FRAME";
+    case MessageType::mod_list: return "MOD_LIST";
+    case MessageType::mod_settings: return "MOD_SETTINGS";
+    case MessageType::mod_data: return "MOD_DATA";
+    case MessageType::lobby_action: return "LOBBY_ACTION";
+    case MessageType::lobby_mutes: return "LOBBY_MUTES";
+    case MessageType::lobby_result: return "LOBBY_RESULT";
+    case MessageType::local_join: return "LOCAL_JOIN";
+    case MessageType::local_joined: return "LOCAL_JOINED";
+    case MessageType::local_leave: return "LOCAL_LEAVE";
+    case MessageType::local_sample: return "LOCAL_SAMPLE";
+    case MessageType::local_message: return "LOCAL_MESSAGE";
+    case MessageType::player_look: return "PLAYER_LOOK";
+    case MessageType::link_sound: return "LINK_SOUND";
+    case MessageType::link_effect: return "LINK_EFFECT";
+    case MessageType::boss_scene: return "BOSS_SCENE";
+    case MessageType::boss_heart: return "BOSS_HEART";
+    case MessageType::boss_alive: return "BOSS_ALIVE";
+    case MessageType::join_knock: return "JOIN_KNOCK";
+    case MessageType::join_allow: return "JOIN_ALLOW";
+    case MessageType::bomb_take: return "BOMB_TAKE";
+    case MessageType::bomb_answer: return "BOMB_ANSWER";
+    case MessageType::bomb_share: return "BOMB_SHARE";
+    case MessageType::lift_ask: return "LIFT_ASK";
+    case MessageType::lift_answer: return "LIFT_ANSWER";
+    case MessageType::lift_place: return "LIFT_PLACE";
+    case MessageType::lift_share: return "LIFT_SHARE";
+    case MessageType::pvp_strike: return "PVP_STRIKE";
+    case MessageType::pvp_result: return "PVP_RESULT";
+    case MessageType::pvp_native: return "PVP_NATIVE";
+    case MessageType::navi_sample: return "NAVI_SAMPLE";
+    case MessageType::navi_state: return "NAVI_STATE";
+    case MessageType::player_input: return "PLAYER_INPUT";
+    case MessageType::party_wait_mode: return "PARTY_WAIT_MODE";
+    case MessageType::player_form: return "PLAYER_FORM";
+    case MessageType::form_moves: return "FORM_MOVES";
+    case MessageType::kill_credit: return "KILL_CREDIT";
+    case MessageType::horse_hit: return "HORSE_HIT";
+    case MessageType::side_pick: return "SIDE_PICK";
+    case MessageType::side_state: return "SIDE_STATE";
+    case MessageType::possess_ask: return "POSSESS_ASK";
+    case MessageType::possess_state: return "POSSESS_STATE";
+    case MessageType::round_state: return "ROUND_STATE";
+    case MessageType::side_set: return "SIDE_SET";
+    case MessageType::hv_score: return "HV_SCORE";
+    case MessageType::emote: return "EMOTE";
+    case MessageType::player_name: return "PLAYER_NAME";
+  }
+  return "type " + std::to_string(type);
+}
+
 std::uint8_t channel_of(MessageType type) {
   switch (type) {
     case MessageType::player_sample:

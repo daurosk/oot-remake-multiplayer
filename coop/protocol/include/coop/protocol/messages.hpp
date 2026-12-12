@@ -3040,6 +3040,9 @@ using Message = std::variant<Hello, Welcome, Refused, PlayerJoined, PlayerLeft,
                              OcarinaBend>;
 
 MessageType type_of(const Message& message);
+// A message type's name as docs/protocol.md writes it (PLAYER_POSE); "type N" for a number this build does not name.
+// The one table of names: the game's 30 s net line (coop/net/traffic.hpp) and the server's rate-limit line use it.
+std::string type_name(std::uint16_t type);
 
 // What an envelope may carry (LOCAL_SAMPLE, LOCAL_MESSAGE).
 bool local_sample_carries(MessageType type);

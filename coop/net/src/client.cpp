@@ -501,6 +501,7 @@ LinkInfo Client::link() const {
 
 void Client::on_receive(const std::uint8_t* data, std::size_t size,
                         std::uint8_t channel) {
+  received_by_type_.add(std::span<const std::uint8_t>(data, size));
   proto::Message message;
   if (proto::decode(std::span<const std::uint8_t>(data, size), message) !=
           proto::Error::none ||
@@ -960,6 +961,7 @@ bool Client::send_packet(std::span<const std::uint8_t> plain, std::uint8_t chann
   if ((flags & ENET_PACKET_FLAG_RELIABLE) == 0 && link_.outgoing_bytes > kSlowPeerBytes) {
     // Row 260: a backlog to the server: an unreliable message (the next one replaces it) is not queued.
     ++link_.unreliable_skipped;
+    ++skipped_untaken_;
     return false;
   }
   ENetPacket* packet = enet_packet_create(bytes.data(), bytes.size(), flags);
@@ -972,7 +974,19 @@ bool Client::send_packet(std::span<const std::uint8_t> plain, std::uint8_t chann
       std::min<std::size_t>(std::size_t{link_.outgoing_bytes} + bytes.size(), 0xffffffffu));
   link_.largest_sent = std::max<std::uint32_t>(link_.largest_sent,
                                                static_cast<std::uint32_t>(bytes.size()));
+  sent_by_type_.add(plain);
   return true;
+}
+
+Traffic Client::traffic() {
+  Traffic out;
+  out.sent = sent_by_type_.take();
+  out.received = received_by_type_.take();
+  out.refused = rejected_ - rejected_taken_;  // rejected_ only grows
+  rejected_taken_ = rejected_;
+  out.skipped = skipped_untaken_;  // (link_.unreliable_skipped starts again at each connection)
+  skipped_untaken_ = 0;
+  return out;
 }
 
 void Client::push(Event event) { events_.push_back(std::move(event)); }

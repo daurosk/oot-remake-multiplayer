@@ -105,6 +105,7 @@
 
 #include "coop/net/clock.hpp"
 #include "coop/net/path_mark.hpp"
+#include "coop/net/traffic.hpp"
 #include "coop/protocol/messages.hpp"
 
 struct _ENetHost;
@@ -495,6 +496,9 @@ class Client {
   // received). While on, no world message is sent or taken in; race_dropped() counts them.
   bool race() const { return race_; }
   std::size_t race_dropped() const { return race_dropped_; }
+  // What was sent and received by message type, and refused and skipped, since the last call; clears it
+  // (design-net-stats-line: the hook layer's 30 s line). Counted in send_packet and on_receive, plain bytes.
+  Traffic traffic();
 
  private:
   void use_small_datagrams();
@@ -581,6 +585,10 @@ class Client {
   std::deque<std::string> names_asked_;  // PLAYER_NAMEs sent and not yet answered
   std::deque<Event> events_;
   std::size_t rejected_ = 0;
+  TrafficTable sent_by_type_;      // traffic(): what send_packet queued
+  TrafficTable received_by_type_;  // traffic(): what reached on_receive
+  std::size_t rejected_taken_ = 0;  // rejected_ at the last traffic()
+  std::uint64_t skipped_untaken_ = 0;  // unreliable messages skipped since the last traffic()
   bool race_ = false;
   std::size_t race_dropped_ = 0;
 

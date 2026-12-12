@@ -2943,3 +2943,129 @@ TEST_CASE("client: the host ended the session (kDisconnectHostEnded): it stops, 
   CHECK(server.connects == 1);
   CHECK(events.count(EventKind::disconnected) == 0);
 }
+
+// design-net-stats-line: what traffic() hands over for the 30 s line.
+namespace {
+const coop::net::KindTraffic* kind_of(const std::vector<coop::net::KindTraffic>& kinds, proto::MessageType type) {
+  for (const auto& k : kinds) {
+    if (k.type == static_cast<std::uint16_t>(type)) return &k;
+  }
+  return nullptr;
+}
+std::uint64_t plain_size(const proto::Message& message) {
+  const auto bytes = proto::encode(message);
+  REQUIRE(bytes.has_value());
+  return bytes->size();
+}
+}  // namespace
+
+TEST_CASE("client: traffic() counts sent and received by message type, plain, and clears") {
+  FakeServer server;
+  Client client(config_for(server));
+  Events events;
+  REQUIRE(client.start());
+  const std::size_t from = server.received.size();
+  welcome_client(client, server);
+  REQUIRE(wait_event(client, server, events, EventKind::welcomed));
+
+  // The join is in the first snapshot: the HELLO (sent by send_packet, not send_raw) and the WELCOME.
+  const coop::net::Traffic join = client.traffic();
+  const auto* hello = kind_of(join.sent, proto::MessageType::hello);
+  REQUIRE(hello != nullptr);
+  CHECK(hello->messages == 1);
+  CHECK(hello->bytes == server.received[*server.find<proto::Hello>(from)].raw.size());
+  REQUIRE(kind_of(join.received, proto::MessageType::welcome) != nullptr);
+  CHECK(kind_of(join.received, proto::MessageType::welcome)->messages == 1);
+  // A snapshot clears: nothing happened since.
+  const coop::net::Traffic none = client.traffic();
+  CHECK(none.sent.empty());
+  CHECK(none.received.empty());
+  CHECK(none.refused == 0);
+
+  // Three kinds out (sealed on the wire; counted plain).
+  proto::PlayerSample sample;
+  sample.time = {client.now_us(), 1};
+  sample.position = proto::Vec3{1.0f, 2.0f, 3.0f};
+  const proto::Chat chat{0, "hello"};
+  const proto::TestPayload payload{7, {1, 2, 3}};
+  REQUIRE(client.send(chat));
+  REQUIRE(client.send(sample));
+  REQUIRE(client.send(sample));
+  REQUIRE(client.send_on(payload, proto::kChannelSession));
+  CHECK_FALSE(client.send(proto::Welcome{}));  // refused before sending: not counted
+  // Three kinds in, and one refused (an unknown type: counted under type 0, and in refused).
+  const proto::Chat chat_in{1, "hey"};
+  server.send(chat_in, proto::kChannelSession);
+  server.send(chat_in, proto::kChannelSession);
+  server.send(proto::Ping{424242}, proto::kChannelSession);
+  server.send(proto::TestPayload{9, {4, 5}}, proto::kChannelSession);
+  server.send_bytes({0xff, 0xff, 0x00, 0x00}, proto::kChannelSession);
+  REQUIRE(pump(client, server, [&] {
+    return server.find<proto::TestPayload>(from).has_value() && server.find<proto::Pong>(from).has_value();
+  }));
+  pump(client, server, [] { return false; }, 100);
+  events.drain(client);
+
+  const coop::net::Traffic t = client.traffic();
+  const auto* chat_out = kind_of(t.sent, proto::MessageType::chat);
+  const auto* sample_out = kind_of(t.sent, proto::MessageType::player_sample);
+  const auto* payload_out = kind_of(t.sent, proto::MessageType::test_payload);
+  REQUIRE(chat_out != nullptr);
+  REQUIRE(sample_out != nullptr);
+  REQUIRE(payload_out != nullptr);
+  CHECK(chat_out->messages == 1);
+  CHECK(chat_out->bytes == plain_size(chat));
+  CHECK(sample_out->messages == 2);
+  CHECK(sample_out->bytes == 2 * plain_size(sample));
+  CHECK(payload_out->bytes == plain_size(payload));
+  CHECK(kind_of(t.sent, proto::MessageType::welcome) == nullptr);
+  REQUIRE(kind_of(t.sent, proto::MessageType::pong) != nullptr);  // the answer to the server's PING
+  const auto* chat_in_count = kind_of(t.received, proto::MessageType::chat);
+  REQUIRE(chat_in_count != nullptr);
+  CHECK(chat_in_count->messages == 2);
+  CHECK(chat_in_count->bytes == 2 * plain_size(chat_in));
+  REQUIRE(kind_of(t.received, proto::MessageType::ping) != nullptr);
+  REQUIRE(kind_of(t.received, proto::MessageType::test_payload) != nullptr);
+  REQUIRE(kind_of(t.received, static_cast<proto::MessageType>(0)) != nullptr);  // 0xffff: past the table
+  CHECK(kind_of(t.received, static_cast<proto::MessageType>(0))->bytes == 4);
+  CHECK(t.refused == 1);
+  // Cleared again.
+  const coop::net::Traffic after = client.traffic();
+  CHECK(kind_of(after.sent, proto::MessageType::chat) == nullptr);
+  CHECK(kind_of(after.received, proto::MessageType::chat) == nullptr);
+  CHECK(after.refused == 0);
+}
+
+TEST_CASE("traffic_line: the 3 biggest kinds each way by name, the rest as other, per second") {
+  coop::net::Traffic t;
+  // 30 s: PLAYER_POSE 330000 B = 11.0 KB/s, PLAYER_SAMPLE 1.9, NAVI_SAMPLE 0.6, CHAT 0.4 + PING 0.3 = other 0.7.
+  t.sent = {{9, 10, 12000},
+            {6, 100, 9000},
+            {10, 600, 57000},
+            {26, 600, 330000},
+            {545, 600, 18000}};
+  t.received = {{631, 1, 3000}};  // a type no name is known for
+  t.refused = 2;
+  t.skipped = 1;
+  coop::net::TrafficLineExtras e;
+  e.ms = 30'000;
+  e.round_trip_ms = 48;
+  e.waiting_bytes = 0;
+  e.queued_bytes = 512;
+  e.late = {{2, 112u}, {3, std::nullopt}};
+  CHECK(coop::net::traffic_line(t, e) ==
+        "30 s: out 14.2 KB/s (PLAYER_POSE 11.0, PLAYER_SAMPLE 1.9, NAVI_SAMPLE 0.6, other 0.7), "
+        "in 0.1 KB/s (type 631 0.1), refused 2, skipped 1, waiting 0 B, queued 512 B, round trip 48 ms, "
+        "late P2 112 ms P3 -");
+  // Nothing at all (a last line right after joining), no round trip yet, nobody else.
+  CHECK(coop::net::traffic_line({}, coop::net::TrafficLineExtras{}) ==
+        "0 s: out 0.0 KB/s, in 0.0 KB/s, refused 0, skipped 0, waiting 0 B, queued 0 B, round trip -, late -");
+}
+
+TEST_CASE("type_name: the docs' names, a number with none is \"type N\"") {
+  CHECK(proto::type_name(static_cast<std::uint16_t>(proto::MessageType::player_pose)) == "PLAYER_POSE");
+  CHECK(proto::type_name(static_cast<std::uint16_t>(proto::MessageType::hello)) == "HELLO");
+  CHECK(proto::type_name(static_cast<std::uint16_t>(proto::MessageType::player_name)) == "PLAYER_NAME");
+  CHECK(proto::type_name(0) == "type 0");
+  CHECK(proto::type_name(65535) == "type 65535");
+}

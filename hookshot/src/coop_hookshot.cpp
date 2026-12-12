@@ -814,7 +814,7 @@ void LogBossNative() {
     said_ms = now;
     said = c;
     LOG_INFO(Core, "coop: bosses: ours sent {} brain + {} action verbs ({} by plug); copies: {} own skipped, {} brain + "
-                   "{} action verbs put in ({} waited for a node; {} answered a busy slot, {} of them asked again next frame), {} own run in our event, a death or a rally ({} late, {} hits by our shots, {} own stuns, {} rallies, {} made ours after our hit; "
+                   "{} action verbs put in ({} waited for a node, {} asked with node 0; {} answered a busy slot, {} of them asked again next frame), {} own run in our event, a death or a rally ({} late, {} hits by our shots, {} own stuns, {} rallies, {} made ours after our hit; "
                    "{} hits that took life left to the owner), "
                    "{} own minions not made; {} own Life steps held at 1, {} let die after the owner's, {} ended in their death; "
                    "plain enemies: {} own other phases told, {} deaths begun; {} boss bodies dead before the outro; "
@@ -826,7 +826,7 @@ void LogBossNative() {
                    "with its own AI in another move; {} owner's repeats not sent, {} left out by a copy, {} early asks "
                    "learnt, {} moves asked again (not taken; {} given up)",
              c.owner_brain, c.owner_action, c.plug_actions, c.copy_skipped, c.brain_applied, c.action_applied,
-             c.action_waiting, c.action_slot_busy, c.action_busy_again, c.copy_own_run, c.copy_own_late, c.copy_shot_hits, c.copy_own_stuns, c.copy_rallies, c.made_ours_late, c.copy_hits_to_owner, c.minions_stopped, c.copy_life_held,
+             c.action_waiting, c.action_no_node, c.action_slot_busy, c.action_busy_again, c.copy_own_run, c.copy_own_late, c.copy_shot_hits, c.copy_own_stuns, c.copy_rallies, c.made_ours_late, c.copy_hits_to_owner, c.minions_stopped, c.copy_life_held,
              c.copy_killed, c.copy_finished, c.plain_wants, c.plain_deaths, c.body_deaths, c.brain_came,
              c.brain_already, c.variant_named, c.variant_plain, c.variant_unknown, c.variant_pool_full,
              c.variant_node_moved, c.variant_node_conflict, c.copy_own_move, c.own_move_renamed, c.owner_move_left, c.owner_variants, g_plug_read.load(),

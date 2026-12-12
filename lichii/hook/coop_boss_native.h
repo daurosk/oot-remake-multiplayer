@@ -182,6 +182,10 @@ inline constexpr std::size_t kMaxVariantPools = 16;
 inline constexpr std::uint32_t kKind = 4;
 inline constexpr std::uint32_t kKind2 = 0x11a;
 inline constexpr std::uint32_t kKind3 = 0x10;
+// design-copy-no-node-ask-0142: the asking node of the game's own node-less ask (main+0xc3290 loops the action slots
+// and calls main+0xc08f0 with node 0 and flags 0; c08f0 only stores the node in the slot, slot+0x58). A copy whose
+// own AI names no node asks the owner's move with it. Same value as CoopEnemyFormsGame::kNoNode (static_assert there).
+inline constexpr std::uint64_t kNoNode = 0;
 } // namespace addr
 
 using Request = std::array<std::uint8_t, addr::kRequestSize>;
@@ -191,7 +195,8 @@ using Request = std::array<std::uint8_t, addr::kRequestSize>;
 // through a plug (those are not sent: the copy then has its own places).
 std::optional<BossAction> ActionFromRequest(const Request& r, bool* plug = nullptr);
 // A request for the game from the owner's action, asked by `node` (the copy's
-// own AI node that asks this move: callers always name one).
+// own AI node that asks this move, or addr::kNoNode when its AI named none: the
+// game's own node-less ask, main+0xc3290, asks with node 0 too).
 Request RequestFromAction(const BossAction& a, std::uint64_t node);
 
 // Row 177 (Phantom Ganon never seen out of his painting on a copy, so never hit there): what the copy's own AI
@@ -466,7 +471,8 @@ struct Counts {
                                       // one queued and then replaced by a resync is not counted
     std::uint64_t brain_already = 0;  // of those, a resync's brain verb the copy was in already (no call made)
     std::uint64_t action_applied = 0; // owner's actions put into a copy
-    std::uint64_t action_waiting = 0; // owner's actions waiting for the copy's own node
+    std::uint64_t action_waiting = 0; // owner's actions waiting for the copy's own node (within kNoNodeGraceSteps)
+    std::uint64_t action_no_node = 0; // owner's actions asked with node 0 (its own AI named none; the game's node-less ask)
     std::uint64_t resyncs = 0;        // a copy started again from the owner's state now
     std::uint64_t drift_fixes = 0;    // a copy's brain verb put back after it differed for long
     std::uint64_t minions_stopped = 0; // a copy boss's own minion not made (the owner's comes)
@@ -582,8 +588,10 @@ public:
     // step, and kMaxEarly is room for a busy scene's askers (review-design-342 01:11).
     static constexpr std::uint64_t kEarlySteps = 30;
     static constexpr std::size_t kMaxEarly = 256;
-    // B3 (3.5): a copy's "the owner's move waits" note, at most once per this many frames.
-    static constexpr std::uint64_t kWaitNoteSteps = 300;
+    // design-copy-no-node-ask-0142: a copy whose own AI has named no node waits this many frames from its entry's
+    // first wait (its AI may be about to ask: every boss start, B3's early asks), then asks the owner's move with
+    // node 0 (addr::kNoNode), as the game's own node-less ask does. Paid once per entry.
+    static constexpr std::uint64_t kNoNodeGraceSteps = 30;
     // Twinrova hand-over: the frames a copy's own start of a move other than the owner's is answered busy, at most.
     static constexpr std::uint64_t kOwnStartHoldSteps = 60;
     // Frames without another ask after which a hold is over (its AI left that start; a later one is a new hold).
@@ -1130,9 +1138,10 @@ private:
         int heal_tries = 0;
         std::uint32_t heal_seq = 0;
         std::uint64_t heal_step = 0;
-        // B3 (3.5): copy: the step its owner's move first waited for a node, and the step of its last wait note.
-        std::uint64_t wait_since = 0;
-        std::uint64_t wait_noted = 0;
+        // design-copy-no-node-ask-0142: copy: the step its owner's move first waited for a node (never reset: the
+        // grace is once per entry), and whether its first node-0 ask was noted.
+        std::optional<std::uint64_t> wait_since;
+        bool no_node_noted = false;
     };
     void EndStartHold(Entry& e, const char* why);  // (says the hold's asks again; clears it)
     void Hold(Entry& e, const Boss& b);   // the owner's stall check (Publish)

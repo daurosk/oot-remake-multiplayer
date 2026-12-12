@@ -97,11 +97,21 @@ def shard(steps, i, n):
     return [steps[k] for k in sorted(part[i - 1])]
 
 
+def xdist_workers(step):
+    """A step's xdist workers, at most COOP_XDIST_MAX when set (tools/dev/gate.ps1 sets it: machine slots, 0143)."""
+    n = int(step["xdist"])
+    try:
+        cap = int(os.environ.get("COOP_XDIST_MAX", "0"))
+    except ValueError:
+        cap = 0
+    return max(1, min(n, cap)) if cap > 0 else n
+
+
 def argv_of(step):
     if step.get("xdist"):
         # a plain unittest file ('python FILE -v') run by pytest with that many xdist workers: same TestCases,
         # proven equal counts (pytools_selftest checks the file has no load_tests)
-        return [sys.executable, "-m", "pytest", step["run"][1], "-q", "-n", str(step["xdist"]), "-p", "no:cacheprovider"]
+        return [sys.executable, "-m", "pytest", step["run"][1], "-q", "-n", str(xdist_workers(step)), "-p", "no:cacheprovider"]
     out = []
     for k, a in enumerate(step["run"]):
         if k == 0 and a == "python":

@@ -103,6 +103,23 @@ class Coverage(unittest.TestCase):
             self.assertNotIn("load_tests", text, s["run"][1])
             self.assertEqual(pytools.argv_of(s)[1:4], ["-m", "pytest", s["run"][1]])
 
+    def test_xdist_cap_from_gate(self):
+        # tools/dev/gate.ps1 sets COOP_XDIST_MAX (machine slots, 0143): a step never runs more xdist workers than that
+        s = {"run": ["python", "tools/x.py", "-v"], "xdist": 8}
+        old = os.environ.pop("COOP_XDIST_MAX", None)
+        try:
+            self.assertEqual(pytools.argv_of(s)[-3], "8")
+            os.environ["COOP_XDIST_MAX"] = "3"
+            self.assertEqual(pytools.argv_of(s)[-3], "3")
+            os.environ["COOP_XDIST_MAX"] = "16"
+            self.assertEqual(pytools.argv_of(s)[-3], "8")
+            os.environ["COOP_XDIST_MAX"] = "junk"
+            self.assertEqual(pytools.argv_of(s)[-3], "8")
+        finally:
+            os.environ.pop("COOP_XDIST_MAX", None)
+            if old is not None:
+                os.environ["COOP_XDIST_MAX"] = old
+
     def test_slow_step_has_its_own_timeout(self):
         # the in-game selftests need more than the default 1200 s when run beside the other steps (gate TIMEOUT 12-10)
         t = [s.get("timeout", 0) for s in self.data["steps"] if "test_ingame_*.py" in " ".join(s["run"])]

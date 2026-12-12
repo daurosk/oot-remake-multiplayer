@@ -21,6 +21,9 @@
 #   tools\dev\gate.ps1 -Ref <sha> -Tier release -LogName integrator  # release tier, one COORD-LOG line at the end
 # Prints one line at the end: GATE <tier> <sha> tree=<hash12> PASS|FAIL <steps> total=<s>s receipt=<file>|-
 # Exit: 0 pass (or a receipt already there), 1 usage/worktree, 2 a step failed, 5 another gate runs on this worktree.
+# Machine slots (tools/dev/gate-slot.ps1): at most COOP_GATE_SLOTS (default 3) gates run their steps at once on this PC;
+# a gate past that waits for a slot (one line when it waits, one when it starts; the wait is outside every step's time).
+# Per gate: pytest-xdist workers and ctest -j = min(8, threads / slots) (8 at 28 threads, 3 slots), build -j = twice that.
 param(
     [string]$Ref = '',
     [ValidateSet('fix', 'release')][string]$Tier = 'fix',
@@ -46,8 +49,15 @@ $wtName = Split-Path -Leaf $Worktree
 if (-not $BuildDir) { $BuildDir = Join-Path $Root ('build-' + ($wtName -replace '^wt-', '')) }
 $BuildDir = [IO.Path]::GetFullPath($BuildDir)
 if (-not $ReceiptDir) { $ReceiptDir = Join-Path $Root 'gate' }
-if ($Jobs -le 0) { $Jobs = [Environment]::ProcessorCount }
-if ($TestJobs -le 0) { $TestJobs = [Math]::Min(8, $Jobs) }
+. (Join-Path $PSScriptRoot 'gate-slot.ps1')
+$slotCount = Get-GateSlotCount
+$slotDir = if ($env:COOP_GATE_SLOT_DIR) { $env:COOP_GATE_SLOT_DIR } else { Join-Path $Root 'gate-slots' }
+$workerCap = Get-GateWorkerCap $slotCount
+if ($Jobs -le 0) { $Jobs = [Math]::Min([Environment]::ProcessorCount, 2 * $workerCap) }
+if ($TestJobs -le 0) { $TestJobs = [Math]::Min($workerCap, $Jobs) }
+# every '-n auto' pytest under this gate (pytools.py and code_tree.py pysteps steps) and every pytools 'xdist' step
+$env:PYTEST_XDIST_AUTO_NUM_WORKERS = [string]$workerCap
+$env:COOP_XDIST_MAX = [string]$workerCap
 # No Windows hard-error boxes (they take focus from the owner's game): ctest and every test exe inherit this process's
 # error mode, so an exe that cannot start (0xc0000142, a missing DLL) or crashes just returns its exit code.
 # 0x8003 = SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX
@@ -115,8 +125,10 @@ function Skip([string]$name, [string]$why) {
     Say ("  skip {0,-10}            {1}" -f $name, $why)
 }
 
+$slot = $null
 try {
     $w = New-Object IO.StreamWriter($lock); $w.Write("pid $PID $sha $Tier $(Get-Date -Format o)"); $w.Flush()
+    $slot = Enter-GateSlot $slotDir $slotCount "$wtName $short $Tier"
     $cpp = if ($known) { @($changed | Where-Object { $_ -match '\.(h|hpp|hh|cpp|cc|cxx|inc|ipp|c)$' }) } else { @() }
     $wf = if ($known) { @($changed | Where-Object { $_ -match '^\.github/workflows/.+\.ya?ml$' -and (Test-Path (Join-Path $Worktree $_)) }) } else { @() }
 
@@ -183,6 +195,7 @@ try {
     [void]$steps.Add([ordered]@{ name = 'gate'; cmd = ''; exit = 98; seconds = 0; last = "$_" })
     Say "gate: $_"
 } finally {
+    Exit-GateSlot $slot
     if ($lock) { $lock.Dispose(); Remove-Item -LiteralPath $lockPath -Force -ErrorAction SilentlyContinue }
 }
 
@@ -196,7 +209,7 @@ $doc = [ordered]@{
     code_tree = $tree; tier = $Tier; result = $(if ($failed.Count -or $NoBuild) { 'fail' } else { 'pass' }); sha = $sha
     base = $info.base; merge_base = $info.merge_base; changed = $(if ($known) { $changed.Count } else { $null })
     worktree = $wtName; build_dir = (Split-Path -Leaf $BuildDir); host = $env:COMPUTERNAME
-    finished = (Get-Date).ToUniversalTime().ToString('o'); seconds = $total; steps = $steps
+    finished = (Get-Date).ToUniversalTime().ToString('o'); seconds = $total; slot_wait = $(if ($slot) { $slot.WaitS } else { 0 }); steps = $steps
 }
 $json = $doc | ConvertTo-Json -Depth 5
 if ($failed.Count -eq 0 -and -not $NoBuild) {

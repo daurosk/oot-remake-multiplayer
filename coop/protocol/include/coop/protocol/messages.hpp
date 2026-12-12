@@ -206,6 +206,7 @@ enum class MessageType : std::uint16_t {
   rejoin_claim = 346,
   switch_state = 356,  // room-objects: a room switch's own state (docs/protocol.md, "Switch states")
   dungeon_event = 355,  // 355 to 359: a room gimmick's event started (docs/protocol.md, "Gimmick events")
+  story_end = 365,  // 365 to 369: shared story cutscenes (docs/protocol.md, "Story cutscene end")
   player_ride = 385,  // 385 to 389: riding Epona (docs/protocol.md, "Riding")
   platform_clock = 400,  // 400 to 404: moving platforms' clocks (docs/protocol.md, "Moving platforms")
   platform_counter = 401,  // looping platforms' pause counters (docs/protocol.md, "Moving platforms")
@@ -2257,6 +2258,23 @@ struct DungeonEvent {
   bool operator==(const DungeonEvent&) const = default;
 };
 
+// STORY_END (365, design-story-skip-together-0142, no protocol bump): a shared
+// story cutscene the sender's game started (and sent as DUNGEON_EVENT) is over
+// in the sender's game, played out or skipped. A game that joined that
+// cutscene from the sender and still runs it skips the rest of its own with
+// the game's own skip (docs/scenes.md, "Skip together"). `name` is
+// flag_hash of the name the start was sent by. Relayed to the others in the
+// sender's scene, never kept. An older game or server skips the type.
+namespace story_end {
+inline constexpr std::uint8_t skipped = 1;  // the sender's game skipped it (not yet set: phase 1 sends 0)
+}  // namespace story_end
+struct StoryEnd {
+  std::uint8_t player_number = kPlayerSelf;  // 0 from a client, 1 to 16 relayed
+  std::uint32_t name = 0;                    // flag_hash of the story name or setting; not 0
+  std::uint8_t bits = 0;                     // story_end::skipped; other bits refused
+  bool operator==(const StoryEnd&) const = default;
+};
+
 // SWITCH_STATE (room-objects; docs/protocol.md, "Switch states"): one of the sender's room switches (a timed step, eye
 // or hit switch whose output a room object reads) turned an output plug on or off by its own player's press. A game in
 // the same scene holds the same plug on its own switch while the sender's is on, so its own timers, gates and movers
@@ -3037,7 +3055,7 @@ using Message = std::variant<Hello, Welcome, Refused, PlayerJoined, PlayerLeft,
                              LiftShare, PvpStrike, PvpResult, PvpNative, BossAlive, Emote, PartyWaitMode, NaviSample, NaviState,
                              PlayerInput, PlayerForm, FormMoves, KillCredit, HorseHit, PlayerName,
                              OcarinaSound, SidePick, SideState, PossessAsk, PossessState, RoundState, SideSet, HvScore,
-                             OcarinaBend>;
+                             OcarinaBend, StoryEnd>;
 
 MessageType type_of(const Message& message);
 

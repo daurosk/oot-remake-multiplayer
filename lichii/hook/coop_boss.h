@@ -419,6 +419,19 @@ bool MoveLink(Core::System& system, std::uint64_t main_base, const Vec& to);
 // - test only (`face X Z`): our Link turned on the spot to face the world point (x, z).
 bool FaceLink(Core::System& system, std::uint64_t main_base, float x, float z);
 
+// The game's own skip of the event that runs now (SeqOneShotEventRequestForceSkip's call, made from the cave on the
+// game's calc thread): the boss intros' skip, shared with the shared story cutscenes (story-skip-together,
+// coop_shared_scenes.h SkipTogether). False when it cannot be asked (LICHII_COOP_BOSS=0: no cave caller; no main).
+bool ForceSkip(std::uint64_t main_base);
+// The last force skip's outcome: `seq` rises once per outcome; `event` the event skipped (0: no event to skip);
+// `x0` what the game's skip returned.
+struct SkipResult {
+    std::uint32_t seq = 0;
+    std::uint64_t event = 0;
+    std::uint64_t x0 = 0;
+};
+SkipResult LastSkip();
+
 // Boss cutscenes for the area (coop_boss_scenes.h), present thread, for the hook:
 // - our game's PlayerStatus.MaxLife this frame (nothing: unread);
 void SetMaxLife(std::optional<std::int32_t> max_life);

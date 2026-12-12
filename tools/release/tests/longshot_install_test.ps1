@@ -1746,6 +1746,19 @@ try {
     Check (-not (Test-Path (Join-Path $def 'longshot-4.1.0')) -and -not (Test-Path (Join-Path $def 'downloads\cs.zip')) -and -not (Test-Path (Join-Path $def 'game-files')) -and (Read-Text (Join-Path $outside 'romfs\a.bin')) -eq 'romfs') 'move: on C: the game, program and downloads go; a dump link goes as a link only'
     Check ((Test-Path (Join-Path $def 'MOVED.txt')) -and $said.Count -eq 2 -and $said[0] -match [regex]::Escape($to)) 'move: MOVED.txt and the two lines'
     Check ($null -eq (Select-SquadalaHomePlace $kitC $baseE (Get-SquadalaHome))) 'move: the next start keeps the moved home'
+    # (review: the pointer gone after a move -> the home on E: is named again, never copied over by the spare copy)
+    Write-File (Join-Path $to 'profile\saves\save\slot_01.bin') 'newer save'
+    Remove-Item -LiteralPath (Get-SquadalaHomePointer) -Force
+    $p = Select-SquadalaHomePlace $kitC $baseE (Get-SquadalaHome)
+    Check ($p -and $p.Home -eq $to -and $p.Adopt) 'pointer gone: the moved home is found again and adopted (not copied over)'
+    Check ((Read-Text (Join-Path $to 'profile\saves\save\slot_01.bin')) -eq 'newer save') 'pointer gone: the newer save on E: is untouched'
+    # (a real home in %LOCALAPPDATA%, no MOVED.txt, and a home on E:: neither is copied over the other)
+    Rename-Item -LiteralPath (Join-Path $def 'MOVED.txt') 'MOVED.bak'
+    $p = Select-SquadalaHomePlace $kitC $baseE (Get-SquadalaHome)
+    Check ($p -and $p.Home -eq (Join-Path $eRoot 'Squadala-data') -and -not $p.Adopt) 'two homes: the busy E: place is skipped (the drive top instead)'
+    Rename-Item -LiteralPath (Join-Path $def 'MOVED.bak') 'MOVED.txt'
+    Remove-Item -LiteralPath (Join-Path $eRoot 'Squadala-data') -Recurse -Force -ErrorAction SilentlyContinue
+    Set-SquadalaHomePointer $to
     . (Join-Path $scripts 'uninstall.ps1') -NoRun
     Remove-Item -LiteralPath $to -Recurse -Force
     $u = @(Complete-SquadalaUninstallPlace $to)

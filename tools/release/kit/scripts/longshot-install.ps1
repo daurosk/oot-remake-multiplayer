@@ -1434,8 +1434,10 @@ function Test-SquadalaHomeFree([string]$Dir) {
     return (-not @(Get-ChildItem -LiteralPath $Dir -Force -ErrorAction SilentlyContinue).Count)
 }
 
-# Where the home should be, when not where it is: @{ Home; Drive; Why } or $null (it stays: SQUADALA_HOME set, moved
-# before, the wanted drive is %LOCALAPPDATA%'s, or no place there has room). $Current: Get-SquadalaHome.
+# Where the home should be, when not where it is: @{ Home; Drive; Why; Adopt } or $null (it stays: SQUADALA_HOME set,
+# moved before, the wanted drive is %LOCALAPPDATA%'s, or no place there has room). $Current: Get-SquadalaHome.
+# Adopt: the place is a Squadala home already (a move before, whose pointer is gone): it is named again, never copied
+# over; such a place is taken only when $Current holds nothing of its own or only the spare copy a move left (MOVED.txt).
 function Select-SquadalaHomePlace([string]$Kit, $Base, [string]$Current) {
     if ($env:SQUADALA_HOME) { return $null }
     $default = Get-SquadalaDefaultHome
@@ -1461,11 +1463,15 @@ function Select-SquadalaHomePlace([string]$Kit, $Base, [string]$Current) {
     }
     $dt = Get-SquadalaDriveTop $anchor
     if ($dt) { $tries += Join-Path $dt 'Squadala-data' }
+    $own = @(Get-ChildItem -LiteralPath $Current -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'MOVED.txt' }).Count
+    $spare = Test-Path -LiteralPath (Join-Path $Current 'MOVED.txt') -PathType Leaf
     foreach ($t in $tries) {
         if (-not (Test-SquadalaHomeFree $t)) { continue }
+        $adopt = Test-Path -LiteralPath (Join-Path $t 'install.json') -PathType Leaf
+        if ($adopt -and $own -and -not $spare) { continue }   # (two homes: neither is copied over the other)
         try {
             New-Item -ItemType Directory -Force -Path $t -ErrorAction Stop | Out-Null
-            return @{ Home = $t; Drive = $want; Why = $why }
+            return @{ Home = $t; Drive = $want; Why = $why; Adopt = $adopt }
         } catch { }
     }
     return $null
@@ -1633,7 +1639,10 @@ function Invoke-SquadalaV4Start([string]$Kit, $Source, [switch]$Repair, [switch]
     # forced onto %LOCALAPPDATA%'s drive; an install there is moved once, Move-SquadalaHome)
     $place = Select-SquadalaHomePlace $Kit $base $sq
     if ($place) {
-        if (@(Get-ChildItem -LiteralPath $sq -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'MOVED.txt' }).Count) {
+        if ($place.Adopt) {
+            try { Set-SquadalaHomePointer $place.Home; Write-Host "Squadala uses its folder $($place.Home) again ($($place.Why)); $sq is left as it is." }
+            catch { $place = $null }
+        } elseif (@(Get-ChildItem -LiteralPath $sq -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'MOVED.txt' }).Count) {
             Write-Host "Moving Squadala's folder to $($place.Home), $($place.Why), so the game is not built on $(Get-SquadalaDriveOf $sq)..."
             try { foreach ($line in @(Move-SquadalaHome $sq $place.Home)) { Write-Host $line } }
             catch { Write-Host $_.Exception.Message -ForegroundColor Yellow; $place = $null }

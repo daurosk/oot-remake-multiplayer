@@ -779,7 +779,9 @@ squadala_install() {
     # never forced into ~/.local/share; an install there is moved once, squadala_move_home)
     if place=$(squadala_home_place "$kit" "$base" "$cache"); then
         to=${place%%$'\t'*}
-        if [[ -d $sq && -n $(ls -A -- "$sq" 2>/dev/null) ]]; then
+        if [[ -f $to/install.json ]]; then
+            squadala_set_home_pointer "$to" && { say "Squadala uses its folder $to again (${place#*$'\t'}); $sq is left as it is."; sq=$to; }
+        elif [[ -d $sq && -n $(ls -A -- "$sq" 2>/dev/null) ]]; then
             say "Moving Squadala's folder to $to, ${place#*$'\t'}, so the game is not built where $sq is..."
             squadala_move_home "$sq" "$to" && sq=$to
         elif squadala_set_home_pointer "$to"; then
@@ -998,7 +1000,7 @@ squadala_cache_for() {
 # squadala_home_place KIT BASE CACHE: "<folder><TAB><why>" when the home should go elsewhere; fails when it stays
 # (SQUADALA_HOME set, moved before, the wanted file system is the default's, no room or no writable place there).
 squadala_home_place() {
-    local kit=$1 base=$2 cache=$3 def top root= anchor why want free t mnt
+    local kit=$1 base=$2 cache=$3 def top root= anchor why want free t mnt own= spare=
     local -a tries=()
     [[ ${SQUADALA_HOME-} == /* ]] && return 1
     def=$(squadala_default_home)
@@ -1017,8 +1019,13 @@ squadala_home_place() {
     done
     mnt=$(squadala_mount "$anchor")
     [[ -n $mnt ]] && tries+=("${mnt%/}/squadala-data")
+    # (a place that is a Squadala home already, from a move whose pointer is gone, is named again and never copied over;
+    # it is taken only when the default holds nothing of its own or only the spare copy a move left, MOVED.txt)
+    [[ -n $(ls -A -- "$def" 2>/dev/null | grep -vx 'MOVED.txt') ]] && own=1
+    [[ -f $def/MOVED.txt ]] && spare=1
     for t in "${tries[@]}"; do
         squadala_home_free "$t" || continue
+        [[ -f $t/install.json && -n $own && -z $spare ]] && continue   # (two homes: neither is copied over the other)
         mkdir -p -- "$t" 2>/dev/null && [[ -w $t ]] && { printf '%s\t%s\n' "$t" "$why"; return 0; }
     done
     return 1

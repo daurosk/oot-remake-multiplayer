@@ -628,6 +628,15 @@ out=$(
     t 'move: on the old place saves, mods, install.json and the .nup stay; the game, program, downloads go; MOVED.txt' '[[ -f $def/profile/saves/save/slot_01 && -f $def/profile/mods/_coop-puppet/p && -f $def/install.json && -f $def/downloads/game.nup && ! -e $def/longshot-4.1.0 && ! -e $def/downloads/cs.zip && ! -e $def/game-files && -f $def/MOVED.txt && $(cat "$hp/C/old/romfs/a") == romfs ]]'
     t 'move: the lines said' '[[ $said == *"moved its folder from $def to $to"* ]]'
     t 'move: the next start keeps it' '! squadala_home_place "$hp/C/kit" "$lsE" "$cacheE" >/dev/null'
+    # (review: the pointer gone after a move -> the home on E is named again, never copied over by the spare copy)
+    echo 'newer save' >"$to/profile/saves/save/slot_01"; rm -f "$(squadala_home_pointer)"
+    p=$(squadala_home_place "$hp/C/kit" "$lsE" "$cacheE")
+    t 'pointer gone: the moved home is found again (adopted, install.json there)' '[[ ${p%%$'"'"'\t'"'"'*} == "$to" && -f $to/install.json ]]'
+    t 'pointer gone: the newer save on E is untouched' '[[ $(cat "$to/profile/saves/save/slot_01") == "newer save" ]]'
+    # (a real home in the default place, no MOVED.txt, and a home on E: neither is copied over the other)
+    rm -f "$def/MOVED.txt"
+    p=$(squadala_home_place "$hp/C/kit" "$lsE" "$cacheE")
+    t 'two homes: the busy E place is skipped (the drive top instead)' '[[ ${p%%$'"'"'\t'"'"'*} == "$hp/E/squadala-data" ]]'
 )
 printf '%s\n' "$out"
 failed=$((failed + $(printf '%s\n' "$out" | grep -c '^FAIL')))

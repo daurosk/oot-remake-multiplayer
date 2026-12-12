@@ -564,6 +564,29 @@ class Kit(unittest.TestCase):
         self.assertEqual(rep[1], 1)
         self.assertNotIn("timed out before it gave an actor", rep[2])
 
+    def test_census_section_0142(self):
+        # design-flag-census-0142: the census lines are never a problem, never counted; beside a problem they are the
+        # report's last section, uncut past 300.
+        census = ("[hos host] coop: flags: census: 12 writes of 2 flags on no list (Bool 2, Int 0, Float 0, Enum 0, "
+                  "String64 0, UInt 0, key64 0; 0 in loads not counted) (new: 0x1a2b3c4d Bool 1 in Field, "
+                  "0x0badf00d Bool 0 in Market)" + " " * 300 + "END")
+        start = "[hos host] coop: flags: census on: the game's writes of flags no list has are logged here (LICHII_COOP_FLAG_CENSUS=0 turns it off)"
+        near = "[hos host] warning: coop: save: player 2 asked for our save again: could not answer"
+        self.assertEqual(pr.line_kind(census), "census")
+        self.assertFalse(pr.is_problem(census))
+        self.assertEqual(pr.line_kind(start), "")
+        def report(n, lines):
+            log = self.log("longshot_log.c%s.txt" % n, chr(ord("a") + n) * 32, lines)
+            return pr.new_report([log], pr.read_report_state(self.root / ("census%s.json" % n)), self.kit.logs, "", USER, PC)
+        self.assertIsNone(report(1, [start, census, census]))         # the census alone: no report
+        rep = report(2, [census, near])
+        self.assertEqual(rep[1], 1)
+        self.assertIn("Flags no list has (the flag census; not problems):", rep[2])
+        tail = rep[2].split("Flags no list has", 1)[1]
+        self.assertIn("0x1a2b3c4d Bool 1 in Field", tail)
+        self.assertIn("END", tail)                                    # uncut
+        self.assertNotIn("could not answer", tail)
+
     def test_older_sessions_not_read_filter10(self):
         old = self.log("longshot_log.8.txt", "8" * 32, ["[hos host] coop: net: CRASH: exception 0xc0000005 at longshot.exe+0xf9f3dae"])
         new = self.log("longshot_log.9.txt", "9" * 32, ["[hos host] coop: flags: could not apply a flag of this kit"])

@@ -499,6 +499,11 @@ void FlagWatcher::set_role(FlagRole role) {
   }
 }
 
+bool FlagWatcher::listed(FlagKey key) const {
+  return shared_.contains(key) || pickups_.contains(key) || local_.contains(key) || one_way_.contains(key) ||
+         containers_.contains(key) || down_only_.contains(key) || up_only_.contains(key);
+}
+
 void FlagWatcher::set_loading(bool loading) {
   link_loading_ = loading;
   if (native_forced_) return;  // a load node's load holds it (frame())

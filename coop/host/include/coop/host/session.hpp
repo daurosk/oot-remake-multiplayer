@@ -46,6 +46,7 @@
 #include <variant>
 #include <vector>
 
+#include "coop/host/flag_census.hpp"
 #include "coop/host/flag_watcher.hpp"
 #include "coop/host/flags.hpp"
 #include "coop/host/game_memory.hpp"
@@ -243,6 +244,28 @@ class Session {
   void flag_wrote_all() {
     if (watcher_) watcher_->game_wrote_all();
   }
+  // The flag census (flag_census.hpp, reports/design-flag-census-0142.md): the game's writes of keys on no list of
+  // ours, logged only. Off until census_on(true); only while flags are shared (a watcher's lists to check against).
+  // flag_census: emulator thread, before frame(), with the write as the ring gave it (its type) and the scene now.
+  void census_on(bool on) {
+    std::lock_guard lock(census_mutex_);
+    if (on && !census_) census_.emplace();
+    if (!on) census_.reset();
+  }
+  void flag_census(const GameFlagWrite& write, std::string_view scene) {
+    if (!watcher_) return;
+    std::lock_guard lock(census_mutex_);
+    if (census_) census_->note(write, watcher_->listed(key_of(write)), watcher_->in_load_window(), scene);
+  }
+  // FlagCensus::take_line / end_line; any thread.
+  std::optional<std::string> take_census_line() {
+    std::lock_guard lock(census_mutex_);
+    return census_ ? census_->take_line() : std::nullopt;
+  }
+  std::optional<std::string> census_end_line() {
+    std::lock_guard lock(census_mutex_);
+    return census_ ? census_->end_line() : std::nullopt;
+  }
   // The flag watcher's counters (all 0 when flags are not shared).
   FlagStats flag_stats() const { return watcher_ ? watcher_->stats() : FlagStats{}; }
   // FlagWatcher::share_pickup_named (a named Bool, the pickup rule).
@@ -388,6 +411,8 @@ class Session {
   std::atomic<bool> held_{false};
   // Emulator thread only.
   std::optional<FlagWatcher> watcher_;
+  std::mutex census_mutex_;              // census_: the emulator thread notes, End() may take the last line
+  std::optional<FlagCensus> census_;     // census_on
   bool reset_sampler_ = false;
   bool scene_readable_ = true;  // set_scene_readable
   bool title_up_ = false;       // set_title_up

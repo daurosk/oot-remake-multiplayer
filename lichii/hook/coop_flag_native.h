@@ -18,6 +18,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <string_view>
 
 #include "coop/host/game_flag_events.hpp"
 #include "coop/host/game_flags.hpp"
@@ -70,9 +71,10 @@ inline bool EventsLive() {
 }
 
 // The hook's frame, before the session's: the game's writes since the last frame to the flag watcher. `Session` is
-// coop::host::Session (flag_events, flag_wrote, flag_wrote_all).
+// coop::host::Session (flag_events, flag_wrote, flag_wrote_all, flag_census). `scene`: the scene now (the census
+// keeps it with a key it counts; reports/design-flag-census-0142.md).
 template <typename Session>
-void Feed(Session& session) {
+void Feed(Session& session, std::string_view scene = {}) {
     const bool live = EventsLive();
     session.flag_events(live);
     coop::host::GameFlagEvents& events = Events();
@@ -85,6 +87,7 @@ void Feed(Session& session) {
     }
     coop::host::GameFlagWrite write;
     while (events.pop(write)) {
+        session.flag_census(write, scene);  // (before key_of drops the type)
         session.flag_wrote(coop::host::key_of(write));
     }
 }

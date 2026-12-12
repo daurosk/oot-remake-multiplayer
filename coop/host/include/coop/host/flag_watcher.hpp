@@ -600,6 +600,11 @@ class FlagWatcher {
   }
   // Events were lost: the next frame reads the whole list.
   void game_wrote_all() { wrote_all_ = true; }
+  // The flag census (flag_census.hpp): a list of ours has this key (shared, pickups, one-way, containers, down-only,
+  // up-only, or kept local: one player's own on purpose). A key on none is what game_wrote ignores.
+  bool listed(FlagKey key) const;
+  // The census counts no write while a load window is open or a join snapshot is held (a load writes thousands).
+  bool in_load_window() const { return window_ || holding_; }
   static constexpr std::size_t kAuditFrames = 240;
   static constexpr std::size_t kMaxWrote = 1u << 16;
 

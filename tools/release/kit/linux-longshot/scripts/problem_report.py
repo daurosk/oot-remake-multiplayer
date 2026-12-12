@@ -67,6 +67,10 @@ PROBLEM_ROUTINE = re.compile(
 PROBLEM_CONTEXT = re.compile(r"warning: coop: the game was not started with Start Squadala")
 PROBLEM_PAIR = re.compile(r"coop: puppet: P\d+: request 0x\w+ in handle slot 0x\w+ timed out before it gave an actor")
 PROBLEM_PAIR_NEEDS = "its create timed out"
+# CENSUS lines (flag census, design-flag-census-0142): the flags the game wrote that no list of ours has. Never a problem
+# and not counted; in a report sent for other lines they are its last section, "Flags no list has", uncut to 1000.
+PROBLEM_CENSUS = "coop: flags: census: "
+PROBLEM_CENSUS_CUT = 1000
 # The multiplayer tab's lock line: not a line of its own, one line with the largest N from 150 ms
 PROBLEM_LOCK = re.compile(r"multiplayer tab: the menu's lock (?:held|waited) (\d+) ms")
 PROBLEM_LOCK_MIN = 150
@@ -242,7 +246,9 @@ def fingerprint(masked):
 
 
 def line_kind(line):
-    """"" (not a problem), "problem", "context" or "pair" (see PROBLEM_CONTEXT)."""
+    """"" (not a problem), "problem", "context", "pair" (see PROBLEM_CONTEXT) or "census" (PROBLEM_CENSUS)."""
+    if PROBLEM_CENSUS in line:
+        return "census"
     if not PROBLEM_LINE.search(line) or PROBLEM_ROUTINE.search(line):
         return ""
     if PROBLEM_CONTEXT.search(line):
@@ -369,7 +375,7 @@ def read_run(path, mask, user, pc, known, names=None):
     if key in known:
         return key, None
     lines = {}
-    kinds = {}   # line -> "context" / "pair" (a plain problem is not in it)
+    kinds = {}   # line -> "context" / "pair" / "census" (a plain problem is not in it)
     seen_kinds = {}
     lock_max, lock_line = 0, ""
     with open(path, encoding="utf-8", errors="replace") as f:
@@ -412,7 +418,8 @@ def read_run(path, mask, user, pc, known, names=None):
         if fp in events:
             events[fp]["count"] += count
         else:
-            events[fp] = {"line": masked[:(2000 if "CRASH:" in masked else 300)], "count": count, "kind": kinds.get(t, "problem")}
+            cut = 2000 if "CRASH:" in masked else PROBLEM_CENSUS_CUT if kinds.get(t) == "census" else 300
+            events[fp] = {"line": masked[:cut], "count": count, "kind": kinds.get(t, "problem")}
     return key, events
 
 
@@ -478,7 +485,7 @@ def new_report(logs, state, out_dir, version="", user="", pc="", names=None, ins
     # (filter-13: a pair line counts only beside its abandon line; context never counts and is never marked sent)
     pairs_ok = any(PROBLEM_PAIR_NEEDS in e["line"] for e in new.values() if e.get("kind", "problem") == "problem")
     shown = {fp: e for fp, e in new.items() if e.get("kind", "problem") != "pair" or pairs_ok}
-    counted = [fp for fp, e in shown.items() if e.get("kind", "problem") != "context"]
+    counted = [fp for fp, e in shown.items() if e.get("kind", "problem") not in ("context", "census")]
     if not counted:
         return None
     new = shown
@@ -487,8 +494,11 @@ def new_report(logs, state, out_dir, version="", user="", pc="", names=None, ins
              "Addresses, names, codes and passwords are masked (as collect-logs masks them). Send with /bugreport.", ""]
     if older:
         lines += [f"{len(older)} older session(s) of an earlier kit not sent.", ""]
-    for e in sorted(new.values(), key=lambda e: -e["count"]):
+    for e in sorted((e for e in new.values() if e.get("kind") != "census"), key=lambda e: -e["count"]):
         lines.append(f"{e['count']}x {e['line']}")
+    census = [e["line"] for e in new.values() if e.get("kind") == "census"]
+    if census:
+        lines += ["", "Flags no list has (the flag census; not problems):"] + census
     text = "\r\n".join(lines) + "\r\n"
     zip_path = Path(out_dir) / f"coop-report-{time.strftime('%Y%m%d-%H%M%S')}.zip"
     write_zip({"problem-report.txt": text}, zip_path)

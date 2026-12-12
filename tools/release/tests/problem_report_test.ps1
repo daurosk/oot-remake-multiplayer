@@ -176,6 +176,13 @@ Check ($null -eq (Get-Report13 '2' @($pair13, $save13))) 'a pair line alone and 
 $r3 = Get-Report13 '3' @($ctx13, $ctx13, $near13)
 Check ($null -ne $r3 -and $r3.Count -eq 1 -and $r3.Text -match '2x .*Start Squadala') 'the context line beside a problem is in the text, not counted'
 $r4 = Get-Report13 '4' @($pair13, $abandon13)
+# design-flag-census-0142: census lines are never a problem, never counted; beside a problem the report's last section
+$census14 = '[hos host] coop: flags: census: 12 writes of 2 flags on no list (Bool 2, Int 0, Float 0, Enum 0, String64 0, UInt 0, key64 0; 0 in loads not counted) (new: 0x1a2b3c4d Bool 1 in Field, 0x0badf00d Bool 0 in Market)' + (' ' * 300) + 'END'
+$start14 = '[hos host] coop: flags: census on: the game''s writes of flags no list has are logged here (LICHII_COOP_FLAG_CENSUS=0 turns it off)'
+Check ((Get-ProblemKind $census14) -eq 'census' -and -not (Test-ProblemLine $census14) -and (Get-ProblemKind $start14) -eq '') 'a census line is census, not a problem'
+Check ($null -eq (Get-Report13 'c1' @($start14, $census14, $census14))) 'the census alone makes no report'
+$rc2 = Get-Report13 'c2' @($census14, $near13)
+Check ($null -ne $rc2 -and $rc2.Count -eq 1 -and $rc2.Text -match '(?s)Flags no list has \(the flag census; not problems\):\r?\n.*0x1a2b3c4d Bool 1 in Field.*END') 'the census beside a problem is the last section, uncut'
 Check ($null -ne $r4 -and $r4.Count -eq 2 -and $r4.Text -match 'timed out before it gave an actor') 'a pair line beside its abandon line is a problem'
 $r5 = Get-Report13 '5' @($pair13, $near13)
 Check ($null -ne $r5 -and $r5.Count -eq 1 -and $r5.Text -notmatch 'timed out before it gave an actor') 'a pair line beside another problem is dropped'

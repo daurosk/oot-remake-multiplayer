@@ -13,9 +13,10 @@
 // Keep: each game frame the real Player is moved a little toward where its player is (the same place their puppet
 // would be drawn), on the ground plane only (its own Player code keeps it on the floor), and only past a dead band
 // (the stick moves it; the band is the small lead the live stick has over the show delay's place). At most
-// kNudgeMaxMps, so a step of it is never seen (a 60 fps frame: 6.7 cm at most). Past the far distance it is still
-// put there at once (a real stray: a lost frame, another floor), as before. No emulator code:
-// tests/lichii/native_keep_test.cpp.
+// kNudgeMaxMps, so a step of it is never seen (a 60 fps frame: 6.7 cm at most). Past the far distance it waits
+// (design-native-keep-patience-0142): the nudge goes on and a timer runs; it is put there only once it has stayed
+// past the far distance for kFarWaitMs (another floor, a body that does not follow), or at once past kFarNowM (a
+// real stray: a warp, a lost second). No emulator code: tests/lichii/native_keep_test.cpp.
 #pragma once
 
 #include <algorithm>
@@ -39,13 +40,24 @@ inline constexpr float kTauMs = 150.0f;
 inline constexpr float kNudgeMaxMps = 4.0f;
 // A frame counts as at most this (a hitch, a load: no big step after it).
 inline constexpr double kMaxStepMs = 50.0;
+// design-native-keep-patience-0142 (row 405, owner rc7: "sometimes the puppet teleported forward"): the put-back
+// at the far distance was instant and had no memory, so a gap the nudge closes in under half a second (2 m at
+// 4 m/s: ~0.45 s) was shown as a teleport. Past the far distance (in space) the nudge goes on and a timer runs;
+// put there only once the gap has stayed past it this long (a height gap: another floor, which no ground nudge
+// closes), or at once past kFarNowM. Our starting values, not the game's: the proof line's waits tune them.
+inline constexpr double kFarWaitMs = 600.0;
+inline constexpr float kFarNowM = 6.0f;
 
 enum class Kind { none, nudge, snap };
+// What this frame did to the far timer (the proof line counts them).
+enum class Wait { none, started, closed, put };
 
 struct Keep {
     Kind kind = Kind::none;
     Vec3 to{};         // where to put it (nudge, snap)
     float gap = 0.0f;  // how far off it was (nudge: on the ground plane; snap: in space)
+    double far_ms = 0.0;  // the far timer after this frame: how long it has been past the far distance (0: not)
+    Wait wait = Wait::none;
 };
 
 inline float Distance(const Vec3& a, const Vec3& b) {
@@ -54,7 +66,9 @@ inline float Distance(const Vec3& a, const Vec3& b) {
 }
 
 // `at`: where the real Player is now; `want`: where its player is (taken to this frame); `dt_ms`: since the last
-// call (0 on the first: no nudge); `far_m`: past this, at once (the Director's kNativeFarM).
+// call (0 on the first: no nudge, and past `far_m` put there at once: no wait from before a swap or a join);
+// `far_m`: past this, the wait (the Director's kNativeFarM); `far_ms`: the far timer the last call returned
+// (Keep::far_ms; 0 after any clear of the caller's).
 // Row 432 (owner rc13: "the puppet is extremely jumpy when looking at another player moving around"): the nudge
 // is the place only, never a move of its own on top. rc9..rc13 added the real Player's own velocity x dt to it
 // (2ddb9cb69, for a setter thought to land after the Player's own move). It lands before it: the Player then moved
@@ -62,7 +76,7 @@ inline float Distance(const Vec3& a, const Vec3& b) {
 // the show delay's place) ran off up to 1.5 m and was put back at once, ~1.6 m, up to 6 times in 5 s (owner rc13 B:
 // "38 of 300 frames nudged (ground gap max 1.49 m), 4 put there at once (max 1.68 m)"; rc8 without it: no put-back,
 // gap max 0.94 m). tests/lichii/native_keep_test.cpp "row 432".
-inline Keep Step(const Vec3& at, const Vec3& want, double dt_ms, float far_m) {
+inline Keep Step(const Vec3& at, const Vec3& want, double dt_ms, float far_m, double far_ms) {
     Keep k;
     for (float v : at) {
         if (!std::isfinite(v)) return k;
@@ -70,16 +84,25 @@ inline Keep Step(const Vec3& at, const Vec3& want, double dt_ms, float far_m) {
     for (float v : want) {
         if (!std::isfinite(v)) return k;
     }
+    const bool waiting = far_ms > 0.0;
     const float d = Distance(at, want);
     if (d > far_m) {
-        k.kind = Kind::snap;
-        k.to = want;
-        k.gap = d;
-        return k;
+        const double waited = waiting && dt_ms > 0.0 ? far_ms + dt_ms : (dt_ms > 0.0 ? dt_ms : 0.0);
+        if (!(dt_ms > 0.0) || d > kFarNowM || waited >= kFarWaitMs) {
+            k.kind = Kind::snap;
+            k.to = want;
+            k.gap = d;
+            k.wait = waiting ? Wait::put : Wait::none;
+            return k;  // (far_ms 0: put there, a new start)
+        }
+        k.far_ms = waited;
+        k.wait = waiting ? Wait::none : Wait::started;
+    } else if (waiting) {
+        k.wait = Wait::closed;  // back under the far distance by itself: no put-back
     }
     const float dx = want[0] - at[0], dz = want[2] - at[2];
     const float h = std::sqrt(dx * dx + dz * dz);
-    if (h <= kDeadM || !(dt_ms > 0.0)) return k;
+    if (h <= kDeadM || !(dt_ms > 0.0)) return k;  // (a wait on a height gap alone: the timer only)
     const double dt = std::min(dt_ms, kMaxStepMs);
     const float excess = h - kDeadM;
     const float close = excess * (1.0f - std::exp(-static_cast<float>(dt) / kTauMs));
@@ -162,14 +185,19 @@ public:
             ++snapped_;
             snap_max_ = std::max(snap_max_, k.gap);
         }
+        if (k.wait == Wait::started) ++waited_;
+        if (k.wait == Wait::closed) ++closed_;
+        if (k.wait == Wait::put) ++wait_put_;
         if (now_ms - start_ms_ < kReportMs) return std::nullopt;
         std::optional<std::string> line;
-        if (nudged_ != 0 || snapped_ != 0 || air_ != 0 || carry_ != 0) {
+        if (nudged_ != 0 || snapped_ != 0 || waited_ != 0 || closed_ != 0 || air_ != 0 || carry_ != 0) {
             char buf[400];
             std::snprintf(buf, sizeof(buf),
                           "real Player kept on their place: %d of %d frames nudged (ground gap max %.2f m), "
-                          "%d put there at once (max %.2f m), %d in the air with its player (height gap max %.2f m)",
-                          nudged_, frames_, nudge_max_, snapped_, snap_max_, air_, air_max_);
+                          "%d waited, %d closed by themselves, %d put there at once (max %.2f m; %d after a wait), "
+                          "%d in the air with its player (height gap max %.2f m)",
+                          nudged_, frames_, nudge_max_, waited_, closed_, snapped_, snap_max_, wait_put_, air_,
+                          air_max_);
             line = buf;
             if (carry_ != 0) {
                 std::snprintf(buf, sizeof(buf),
@@ -192,6 +220,9 @@ private:
     int snapped_ = 0;
     float nudge_max_ = 0.0f;
     float snap_max_ = 0.0f;
+    int waited_ = 0;    // waits started (past the far distance, under kFarNowM)
+    int closed_ = 0;    // waits that ended under the far distance with no put-back
+    int wait_put_ = 0;  // waits that ended in a put-back
     int air_ = 0;
     float air_max_ = 0.0f;
     int carry_ = 0;

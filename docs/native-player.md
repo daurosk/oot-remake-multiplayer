@@ -95,9 +95,12 @@ player sends tens of bytes a frame, which is what 16 players need.
 - **Kept on their place** (row 405, `coop_native_keep.h`): the stick moves a shown real Player, and each frame it is
   also nudged on the ground plane toward their place (taken to the frame by its velocity) once it is more than
   0.3 m off, at most 4 m/s, so a drift never adds up. Before, nothing was done until it was 1.5 m off, then it was
-  put there in one frame (owner rc7: "desynced for a little bit then syncs back ... teleported"). Past 1.5 m it is
-  still put there at once. Proof line every 5 s while anything was done: `real Player kept on their place: N of M
-  frames nudged (ground gap max X m), K put there at once (max Y m)`.
+  put there in one frame (owner rc7: "desynced for a little bit then syncs back ... teleported"). Past 1.5 m (in
+  space) it waits (design-native-keep-patience-0142): the nudge goes on and it is put there only once the gap has
+  stayed past 1.5 m for 0.6 s (another floor, a body that does not follow), or at once past 6 m (a warp, a lost
+  second). 5 put-backs in a row with no frame under 1.5 m between them: it does not follow its player's input.
+  Proof line every 5 s while anything was done: `real Player kept on their place: N of M frames nudged (ground gap
+  max X m), K waited, J closed by themselves, P put there at once (max Y m; W after a wait)`.
 - **Whose body is shown** (row 431, owner rc0130: "puppet poses/animations only sync once I get really close"): the
   real Player shows no bones of its player (it plays the game's own stand and walk from their move stick, facing its
   own way), their look donor takes them all, and the donor stood in only for an action or within 2 m of our Link

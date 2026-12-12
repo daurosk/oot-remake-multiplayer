@@ -18,25 +18,143 @@ constexpr float kFar = 1.5f;  // the Director's kNativeFarM
 }
 
 TEST_CASE("native keep: inside the dead band nothing is done") {
-    const Keep k = Step({0, 0, 0}, {kDeadM * 0.9f, 0, 0}, 16.7, kFar);
+    const Keep k = Step({0, 0, 0}, {kDeadM * 0.9f, 0, 0}, 16.7, kFar, 0.0);
     CHECK(k.kind == Kind::none);
 }
 
 TEST_CASE("native keep: the first frame (no dt) never nudges") {
-    const Keep k = Step({0, 0, 0}, {1.0f, 0, 0}, 0.0, kFar);
+    const Keep k = Step({0, 0, 0}, {1.0f, 0, 0}, 0.0, kFar, 0.0);
     CHECK(k.kind == Kind::none);
 }
 
-TEST_CASE("native keep: past the far distance it is put there at once, as before") {
-    const Keep k = Step({0, 0, 0}, {2.0f, 0.5f, 0}, 16.7, kFar);
+TEST_CASE("native keep: past the far distance on the first frame (no dt) it is put there at once, as before") {
+    const Keep k = Step({0, 0, 0}, {2.0f, 0.5f, 0}, 0.0, kFar, 0.0);
     CHECK(k.kind == Kind::snap);
     CHECK(k.to[0] == doctest::Approx(2.0f));
     CHECK(k.to[1] == doctest::Approx(0.5f));
     CHECK(k.gap == doctest::Approx(std::sqrt(4.25f)));
+    CHECK(k.far_ms == 0.0);
+    CHECK(k.wait == Wait::none);
+}
+
+// design-native-keep-patience-0142 (row 405, owner rc7: "sometimes the puppet teleported forward").
+namespace {
+struct WaitRun {
+    int snaps = 0;
+    int started = 0, closed = 0, put = 0;
+    double first_snap_ms = -1.0;
+    Vec3 body{};
+};
+// `stick`: the body's own move a frame (the game's, from its player's stick); `snap_back`: the game has it back
+// where it was each frame (a body that does not follow).
+WaitRun RunWait(Vec3 body, const Vec3& want, int frames, double dt, bool snap_back = false) {
+    WaitRun r;
+    double far_ms = 0.0;
+    const Vec3 start = body;
+    for (int f = 0; f < frames; ++f) {
+        const Keep k = Step(body, want, dt, kFar, far_ms);  // (on its place the frame before: a dt)
+        far_ms = k.far_ms;
+        if (k.wait == Wait::started) ++r.started;
+        if (k.wait == Wait::closed) ++r.closed;
+        if (k.wait == Wait::put) ++r.put;
+        if (k.kind == Kind::snap) {
+            ++r.snaps;
+            if (r.first_snap_ms < 0.0) r.first_snap_ms = f * dt;
+        }
+        if (k.kind != Kind::none) body = k.to;
+        if (snap_back) body = start;
+    }
+    r.body = body;
+    return r;
+}
+}  // namespace
+
+TEST_CASE("native keep: patience: a 2 m ground gap walks back with no put-back") {
+    // The body is on its place, then its player is seen 2 m on (a lost run of samples): before, a teleport.
+    Vec3 body{0, 0, 0};
+    double far_ms = 0.0;
+    REQUIRE(Step(body, body, 0.0, kFar, far_ms).kind == Kind::none);
+    const Vec3 want{2.0f, 0, 0};
+    const double dt = 1000.0 / 60.0;
+    int snaps = 0, started = 0, closed = 0;
+    float worst_step = 0.0f;
+    for (int f = 0; f < 120; ++f) {
+        const Keep k = Step(body, want, dt, kFar, far_ms);
+        far_ms = k.far_ms;
+        CHECK(far_ms < kFarWaitMs);
+        if (k.kind == Kind::snap) ++snaps;
+        if (k.wait == Wait::started) ++started;
+        if (k.wait == Wait::closed) ++closed;
+        if (k.kind != Kind::none) {
+            worst_step = std::max(worst_step, Distance(body, k.to));
+            body = k.to;
+        }
+    }
+    CHECK(snaps == 0);
+    CHECK(started == 1);
+    CHECK(closed == 1);
+    CHECK(far_ms == 0.0);
+    CHECK(worst_step <= kNudgeMaxMps * static_cast<float>(dt) / 1000.0f + 1e-5f);
+    CHECK(want[0] - body[0] <= kDeadM + 0.01f);  // walked back to the dead band
+}
+
+TEST_CASE("native keep: patience: a 2 m height gap (another floor) is put back at kFarWaitMs") {
+    const double dt = 1000.0 / 60.0;
+    const WaitRun r = RunWait({0, 0, 0}, {0, 2.0f, 0}, 120, dt);
+    CHECK(r.snaps == 1);
+    CHECK(r.started == 1);
+    CHECK(r.put == 1);
+    CHECK(r.closed == 0);
+    CHECK(r.first_snap_ms >= kFarWaitMs - 2 * dt);
+    CHECK(r.body[1] == doctest::Approx(2.0f));
+}
+
+TEST_CASE("native keep: patience: the wait runs kFarWaitMs from the first frame past the far distance") {
+    const double dt = 1000.0 / 60.0;
+    double far_ms = 0.0;
+    Vec3 body{0, 0, 0};
+    const Vec3 want{0, 2.0f, 0};
+    CHECK(Step(body, body, 0.0, kFar, 0.0).kind == Kind::none);  // the first frame, on its place
+    double waited = 0.0;
+    for (int f = 0; f < 100; ++f) {
+        const Keep k = Step(body, want, dt, kFar, far_ms);
+        far_ms = k.far_ms;
+        waited += dt;
+        if (k.kind == Kind::snap) {
+            CHECK(k.wait == Wait::put);
+            CHECK(waited >= kFarWaitMs - 1e-6);
+            CHECK(waited < kFarWaitMs + dt);
+            CHECK(far_ms == 0.0);
+            return;
+        }
+        CHECK(k.kind == Kind::none);  // a height gap: no ground nudge, the timer only
+        CHECK(far_ms > 0.0);
+    }
+    FAIL("never put back");
+}
+
+TEST_CASE("native keep: patience: past kFarNowM it is put there at once, wait or not") {
+    const Keep k = Step({0, 0, 0}, {kFarNowM + 1.0f, 0, 0}, 16.7, kFar, 0.0);
+    CHECK(k.kind == Kind::snap);
+    CHECK(k.wait == Wait::none);
+    CHECK(k.far_ms == 0.0);
+    const Keep w = Step({0, 0, 0}, {kFarNowM + 1.0f, 0, 0}, 16.7, kFar, 200.0);
+    CHECK(w.kind == Kind::snap);
+    CHECK(w.wait == Wait::put);
+    CHECK(w.far_ms == 0.0);
+}
+
+TEST_CASE("native keep: patience: a body that does not follow is put back once every kFarWaitMs") {
+    // 5 put-backs in a row (the Director's kNativeFarPuts) take about 3 s, as the 90 frames at 30 a second did.
+    const double dt = 1000.0 / 30.0;
+    const WaitRun r = RunWait({0, 0, 0}, {5.0f, 0, 0}, 90, dt, true);
+    CHECK(r.snaps >= 4);
+    CHECK(r.snaps <= 5);
+    CHECK(r.closed == 0);
 }
 
 TEST_CASE("native keep: a nudge moves on the ground plane only, toward the place, never past the dead band") {
-    const Keep k = Step({0, 1.0f, 0}, {0.6f, 3.0f /* other floor height: the game's */, 0.8f}, 16.7, 5.0f);
+    const Keep k = Step({0, 1.0f, 0}, {0.6f, 3.0f /* other floor height: the game's */, 0.8f}, 16.7, 5.0f, 0.0);
     REQUIRE(k.kind == Kind::nudge);
     CHECK(k.to[1] == doctest::Approx(1.0f));  // height left to its own Player code
     const float moved = std::hypot(k.to[0], k.to[2]);
@@ -54,12 +172,14 @@ TEST_CASE("native keep: a body that falls behind a run is pulled along in invisi
     Vec3 them{0, 0, 0};
     const double dt = 1000.0 / 60.0;
     float worst_step = 0.0f, worst_gap = 0.0f;
+    double far_ms = 0.0;
     int snaps = 0;
     for (int f = 0; f < 600; ++f) {
         them[0] += 7.0f * static_cast<float>(dt) / 1000.0f;
         const Vec3 before = body;
         body[0] += 0.8f * 7.0f * static_cast<float>(dt) / 1000.0f;  // the game's own move from the stick
-        const Keep k = Step(body, them, dt, kFar);
+        const Keep k = Step(body, them, dt, kFar, far_ms);
+        far_ms = k.far_ms;
         if (k.kind == Kind::snap) ++snaps;
         if (k.kind != Kind::none) body = k.to;
         worst_step = std::max(worst_step, std::fabs(body[0] - before[0]));
@@ -72,14 +192,14 @@ TEST_CASE("native keep: a body that falls behind a run is pulled along in invisi
 }
 
 TEST_CASE("native keep: a hitch counts as at most kMaxStepMs") {
-    const Keep k = Step({0, 0, 0}, {1.4f, 0, 0}, 1000.0, kFar);
+    const Keep k = Step({0, 0, 0}, {1.4f, 0, 0}, 1000.0, kFar, 0.0);
     REQUIRE(k.kind == Kind::nudge);
     CHECK(k.to[0] <= kNudgeMaxMps * static_cast<float>(kMaxStepMs) / 1000.0f + 1e-5f);
 }
 
 TEST_CASE("native keep: a place that is not a number does nothing") {
-    CHECK(Step({0, 0, 0}, {NAN, 0, 0}, 16.7, kFar).kind == Kind::none);
-    CHECK(Step({INFINITY, 0, 0}, {0, 0, 0}, 16.7, kFar).kind == Kind::none);
+    CHECK(Step({0, 0, 0}, {NAN, 0, 0}, 16.7, kFar, 0.0).kind == Kind::none);
+    CHECK(Step({INFINITY, 0, 0}, {0, 0, 0}, 16.7, kFar, 0.0).kind == Kind::none);
 }
 
 TEST_CASE("native keep: the meter's line every 5 s while anything was done, none while quiet") {
@@ -95,7 +215,7 @@ TEST_CASE("native keep: the meter's line every 5 s while anything was done, none
     const auto line = m.Step(Keep{}, 6000);
     REQUIRE(line.has_value());
     CHECK(line->find("1 of 3 frames nudged (ground gap max 0.42 m)") != std::string::npos);
-    CHECK(line->find("1 put there at once (max 1.70 m)") != std::string::npos);
+    CHECK(line->find("1 put there at once (max 1.70 m; 0 after a wait)") != std::string::npos);
     CHECK_FALSE(m.Step(Keep{}, 12000).has_value());  // a quiet 5 s: no line
 }
 
@@ -115,6 +235,7 @@ LoopResult RunLoop(bool own_lead) {
     Vec3 body{0, 0, 0};
     Vec3 want{0, 0, 0};
     std::optional<Vec3> last;
+    double far_ms = 0.0;
     LoopResult r;
     for (int f = 0; f < 3600; ++f) {
         const float now_speed = (f / 240) % 2 == 0 ? 6.0f : 0.0f;
@@ -123,7 +244,8 @@ LoopResult RunLoop(bool own_lead) {
         stick.erase(stick.begin());
         want[0] += shown_speed * static_cast<float>(dt) / 1000.0f;
         const Vec3 at = body;
-        Keep k = Step(at, want, dt, kFar);
+        Keep k = Step(at, want, dt, kFar, far_ms);
+        far_ms = k.far_ms;
         if (own_lead && last && k.kind == Kind::nudge) {
             k.to[0] += (at[0] - (*last)[0]);  // own velocity x dt = its last frame's move
             k.to[2] += (at[2] - (*last)[2]);
@@ -137,6 +259,30 @@ LoopResult RunLoop(bool own_lead) {
     return r;
 }
 }  // namespace
+
+TEST_CASE("native keep: patience: the meter counts waits, closed by themselves and put back after one") {
+    Meter m;
+    Keep started;
+    started.kind = Kind::nudge;
+    started.gap = 2.0f;
+    started.wait = Wait::started;
+    Keep closed;
+    closed.kind = Kind::nudge;
+    closed.gap = 1.4f;
+    closed.wait = Wait::closed;
+    Keep put;
+    put.kind = Kind::snap;
+    put.gap = 2.1f;
+    put.wait = Wait::put;
+    CHECK_FALSE(m.Step(started, 1000).has_value());
+    CHECK_FALSE(m.Step(closed, 1100).has_value());
+    CHECK_FALSE(m.Step(started, 1200).has_value());
+    CHECK_FALSE(m.Step(put, 1800).has_value());
+    const auto line = m.Step(Keep{}, 6000);
+    REQUIRE(line.has_value());
+    CHECK(line->find("2 waited, 1 closed by themselves, 1 put there at once (max 2.10 m; 1 after a wait)") !=
+          std::string::npos);
+}
 
 TEST_CASE("native keep: row 432: a running real Player is never put back (the nudge is no second move)") {
     const LoopResult kept = RunLoop(false);

@@ -2,6 +2,7 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tools\dev\tests\gate_slot_test.ps1
 # 6 fake gates start at the same time with 3 slots while a 7th process holds one slot and is killed: at most 3 run at
 # once, the killed holder's slot is taken over, all 6 finish, each waiter printed its wait and start lines. Exits 1 on a FAIL.
+# Each fake gate writes its own events file (<name>.ev): one shared log made AppendAllText fail by sharing (a lost 'end').
 $ErrorActionPreference = 'Stop'
 $lib = Join-Path (Split-Path -Parent $PSScriptRoot) 'gate-slot.ps1'
 . $lib
@@ -21,16 +22,16 @@ Start-Sleep -Milliseconds $HoldMs
 [IO.File]::AppendAllText($Log, "$Name end $([DateTime]::UtcNow.Ticks) $($s.Slot)`r`n")
 Exit-GateSlot $s
 '@
-$log = Join-Path $root 'events.log'
 function Launch([string]$Name, [int]$HoldMs) {
     $out = Join-Path $root "$Name.out"
-    Start-Process powershell -PassThru -WindowStyle Hidden -RedirectStandardOutput $out -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File "{0}" -Lib "{1}" -Dir "{2}" -Name {3} -Log "{4}" -HoldMs {5}' -f $fake, $lib, $dir, $Name, $log, $HoldMs)
+    Start-Process powershell -PassThru -WindowStyle Hidden -RedirectStandardOutput $out -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File "{0}" -Lib "{1}" -Dir "{2}" -Name {3} -Log "{4}" -HoldMs {5}' -f $fake, $lib, $dir, $Name, (Join-Path $root "$Name.ev"), $HoldMs)
 }
 try {
     # a holder that will be killed while it holds slot (Stop-Process: no finally, no Exit-GateSlot)
     $holder = Launch 'holder' 600000
     $t = [Diagnostics.Stopwatch]::StartNew()
-    while (-not ((Test-Path $log) -and (Get-Content $log | Where-Object { $_ -like 'holder start*' }))) { if ($t.Elapsed.TotalSeconds -gt 60) { throw 'holder never took a slot' }; Start-Sleep -Milliseconds 100 }
+    $hev = Join-Path $root 'holder.ev'
+    while (-not ((Test-Path $hev) -and (Get-Content $hev | Where-Object { $_ -like 'holder start*' }))) { if ($t.Elapsed.TotalSeconds -gt 60) { throw 'holder never took a slot' }; Start-Sleep -Milliseconds 100 }
     $procs = @(1..6 | ForEach-Object { Launch "g$_" 2500 })
     Start-Sleep -Seconds 3
     $held = Get-GateSlotHolders $dir 3
@@ -38,7 +39,7 @@ try {
     Stop-Process -Id $holder.Id -Force
     $killT = [DateTime]::UtcNow.Ticks
     foreach ($p in $procs) { if (-not $p.WaitForExit(120000)) { $p.Kill(); Check $false "$($p.Id) finished" } }
-    $ev = @(Get-Content $log | ForEach-Object { $a = $_ -split ' '; [pscustomobject]@{ n = $a[0]; e = $a[1]; t = [long]$a[2]; slot = [int]$a[3] } })
+    $ev = @(Get-ChildItem -LiteralPath $root -Filter '*.ev' | Get-Content | Where-Object { $_ } | ForEach-Object { $a = $_ -split ' '; [pscustomobject]@{ n = $a[0]; e = $a[1]; t = [long]$a[2]; slot = [int]$a[3] } })
     $ev += [pscustomobject]@{ n = 'holder'; e = 'end'; t = $killT; slot = 0 }
     $cur = 0; $max = 0
     foreach ($e in ($ev | Sort-Object t, @{ e = { if ($_.e -eq 'end') { 0 } else { 1 } } })) { if ($e.e -eq 'start') { $cur++; $max = [Math]::Max($max, $cur) } else { $cur-- } }

@@ -11855,6 +11855,7 @@ TEST_CASE("objects: copy most: a hand-over ends a noted difference without count
     c.Sample(2100, 40);
     CHECK(c.sync.MostDiffers() == 1);
     Own(c.sync, c.id, 1, 2);  // ours now: no owner's most to differ from
+    RTick(c.sync, 3000 * kMs, {Enemy(0x100, 0x11, 2, 0.0f, c.name)});  // (the hand-over is taken in this walk)
     RTick(c.sync, 31000 * kMs, {Enemy(0x100, 0x11, 2, 0.0f, c.name)});
     CHECK(c.Notes("copy most count (30 s): differs 1, level again 0, never level 0") == 1);
 }

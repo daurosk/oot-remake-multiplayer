@@ -2869,6 +2869,30 @@ Error decode_body(Reader& r, DungeonEvent& m) {
   return check_dungeon_event(m);
 }
 
+// STORY_END: u8 player, u32 name hash, u8 bits.
+Error check_story_end(const StoryEnd& m) {
+  if (!valid_player_or_self(m.player_number) || m.name == 0 || (m.bits & ~story_end::skipped) != 0) {
+    return Error::bad_value;
+  }
+  return Error::none;
+}
+
+Error encode_body(const StoryEnd& m, Writer& w) {
+  COOP_TRY(check_story_end(m));
+  w.u8(m.player_number);
+  w.u32(m.name);
+  w.u8(m.bits);
+  return Error::none;
+}
+
+Error decode_body(Reader& r, StoryEnd& m) {
+  m = StoryEnd{};
+  COOP_READ(r.u8(m.player_number));
+  COOP_READ(r.u32(m.name));
+  COOP_READ(r.u8(m.bits));
+  return check_story_end(m);
+}
+
 // SWITCH_STATE: u8 player, scene, name, 3 x f32 place, u32 plug, u8 on.
 Error check_switch_state(const SwitchState& m) {
   if (!valid_player_or_self(m.player_number) || m.scene.empty() || m.name.empty() || m.plug == 0 ||
@@ -4737,6 +4761,7 @@ MessageType type_of(const Message& message) {
       MessageType::possess_state, MessageType::round_state, MessageType::side_set,
       MessageType::hv_score,
       MessageType::ocarina_bend,
+      MessageType::story_end,
   };
   static_assert(std::size(kTypes) == std::variant_size_v<Message>);
   return kTypes[message.index()];
@@ -4831,6 +4856,7 @@ bool allowed_on_channel(MessageType type, std::uint8_t channel) {
     case MessageType::sign_cut:
     case MessageType::switch_state:
     case MessageType::dungeon_event:
+    case MessageType::story_end:
     case MessageType::save_ask:
     case MessageType::save_part:
     case MessageType::pvp_mode:
@@ -5006,6 +5032,7 @@ bool may_send(Sender from, MessageType type) {
     case MessageType::sign_cut:
     case MessageType::switch_state:
     case MessageType::dungeon_event:
+    case MessageType::story_end:
     case MessageType::save_ask:
     case MessageType::save_part:
     case MessageType::pvp_mode:
@@ -5076,7 +5103,7 @@ auto* player_field(M& message) {
                       std::is_same_v<T, SignCut> || std::is_same_v<T, SaveAsk> ||
                       std::is_same_v<T, SavePart> || std::is_same_v<T, PlayerLife> ||
                       std::is_same_v<T, PvpHit> || std::is_same_v<T, PvpHurt> ||
-                      std::is_same_v<T, DungeonEvent> || std::is_same_v<T, SwitchState> ||
+                      std::is_same_v<T, DungeonEvent> || std::is_same_v<T, SwitchState> || std::is_same_v<T, StoryEnd> ||
                       std::is_same_v<T, PlayerRide> || std::is_same_v<T, NaviSample> || std::is_same_v<T, NaviState> ||
                       std::is_same_v<T, PlayerInput> ||
                       std::is_same_v<T, OcarinaNote> || std::is_same_v<T, OcarinaSound> || std::is_same_v<T, OcarinaBend> ||
@@ -5241,6 +5268,7 @@ Error decode(std::span<const std::uint8_t> bytes, Message& out) {
     case MessageType::world_hit: return decode_as<WorldHit>(body, out);
     case MessageType::sign_cut: return decode_as<SignCut>(body, out);
     case MessageType::dungeon_event: return decode_as<DungeonEvent>(body, out);
+    case MessageType::story_end: return decode_as<StoryEnd>(body, out);
     case MessageType::switch_state: return decode_as<SwitchState>(body, out);
     case MessageType::platform_clock: return decode_as<PlatformClock>(body, out);
     case MessageType::platform_counter: return decode_as<PlatformCounter>(body, out);

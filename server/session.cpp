@@ -1025,6 +1025,14 @@ void Session::dispatch_player_message(ConnectionId id, Connection& c, std::uint8
     ++stats_.relayed;
     return;
   }
+  if (std::holds_alternative<StoryEnd>(message)) {
+    // story-skip-together: relayed to the others in the sender's scene now (the start went there), never kept.
+    set_sender(message, c.number);
+    if (c.scene.empty()) return;
+    send_to_scene(c.scene, id, channel, message);
+    ++stats_.relayed;
+    return;
+  }
   if (const auto* name = std::get_if<PlayerName>(&message)) {
     on_player_name(id, c, name->nickname);
     return;

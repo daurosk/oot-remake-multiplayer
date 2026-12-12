@@ -6562,6 +6562,26 @@ TEST_CASE("a gimmick event start goes to the others in the sender's scene only, 
   CHECK(messages_to<DungeonEvent>(h, 3).empty());
 }
 
+TEST_CASE("a story cutscene's end goes to the others in the sender's scene only, never kept (story-skip-together)") {
+  ObjectHarness h;
+  h.receive(1, sample_in("KokiriForest"), kChannelPlayerSamples);
+  h.receive(2, sample_in("KokiriForest"), kChannelPlayerSamples);
+  h.receive(3, sample_in("LostWoods"), kChannelPlayerSamples);
+  h.clear();
+  const StoryEnd e{0, flag_hash("KokiriForest_Meet_DekuTree_MeetDekuTree_01"), 0};  // ours: the server writes the sender
+  h.receive(1, e, kChannelSession);
+  const auto got = messages_to<StoryEnd>(h, 2);
+  REQUIRE(got.size() == 1);
+  CHECK(got.front().player_number == 1);
+  CHECK(got.front().name == e.name);
+  CHECK(messages_to<StoryEnd>(h, 1).empty());
+  CHECK(messages_to<StoryEnd>(h, 3).empty());
+  // Not kept: a player entering later gets nothing.
+  h.clear();
+  h.receive(3, sample_in("KokiriForest"), kChannelPlayerSamples);
+  CHECK(messages_to<StoryEnd>(h, 3).empty());
+}
+
 TEST_CASE("a switch state goes to the others in the sender's scene only, never kept (room-objects)") {
   ObjectHarness h;
   h.receive(1, sample_in("DodongoCavern"), kChannelPlayerSamples);

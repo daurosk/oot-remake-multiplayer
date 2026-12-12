@@ -3031,6 +3031,27 @@ TEST_CASE("dungeon event has its number, the session channel and checked strings
         Error::none);
 }
 
+TEST_CASE("story end: type 365, the session channel, a round trip and checked fields (story-skip-together)") {
+  CHECK(static_cast<int>(MessageType::story_end) == 365);
+  CHECK(channel_of(MessageType::story_end) == kChannelSession);
+  CHECK(allowed_on_channel(MessageType::story_end, kChannelSession));
+  CHECK_FALSE(allowed_on_channel(MessageType::story_end, kChannelPlayerSamples));
+  CHECK(may_send(Sender::client, MessageType::story_end));
+  CHECK(may_send(Sender::server, MessageType::story_end));
+  for (const StoryEnd& m : {StoryEnd{0, flag_hash("KokiriForest_Meet_DekuTree_MeetDekuTree_01"), 0},
+                            StoryEnd{16, 0xffffffffu, story_end::skipped}}) {
+    Bytes b = must_encode(m);
+    CHECK(b.size() == kHeaderSize + 6);
+    Message back;
+    REQUIRE(decode(b, back) == Error::none);
+    CHECK(std::get<StoryEnd>(back) == m);
+  }
+  Bytes out;
+  CHECK(encode(StoryEnd{0, 0, 0}, out) == Error::bad_value);   // no name
+  CHECK(encode(StoryEnd{0, 5, 2}, out) == Error::bad_value);   // an unknown bit
+  CHECK(encode(StoryEnd{17, 5, 0}, out) == Error::bad_value);  // no such player
+}
+
 TEST_CASE("switch state: type 356, the session channel, a round trip and checked fields (room-objects)") {
   CHECK(static_cast<int>(MessageType::switch_state) == 356);
   CHECK(channel_of(MessageType::switch_state) == kChannelSession);

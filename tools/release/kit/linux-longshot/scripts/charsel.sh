@@ -483,7 +483,7 @@ charsel_step() {
         say "  Its NPC characters (Saria, Sheik, Darunia and over a hundred more) are an extra download from Snail's own"
         say '  GitHub page (a 145 MB download, about 1.1 GB on disk, made from your game in a few minutes, once). Without them you play as Link, and the page tells you when a character is not'
         say '  downloaded. The Legend of Zelda: Ocarina of Time and its characters belong to Nintendo.'
-        local q='NPC characters: press y to download them, n to skip' s nokey=skip
+        local q='NPC characters: press y to download them, n to skip' s nokey='skip this start, asked again next start' keep=0
         choice=no
         if kit_tty; then
             if ((wanted)); then
@@ -496,16 +496,22 @@ charsel_step() {
                 a=timeout
             done
             [[ $a == [yY] || ( $a == timeout && $wanted != 0 ) ]] && choice=yes
+            # (fix-snail-mod-not-downloaded-0142, as kit-paths.ps1 Invoke-KitCharacterSelectStep: kept only when answered,
+            # or the no-key yes of a character the last game wanted; no key keeps nothing, asked again at the next start)
+            [[ $a != timeout || $choice == yes ]] && keep=1
             if [[ $a == timeout ]]; then printf 'no key\n'; elif [[ $choice == yes ]]; then printf 'y\n'; else printf 'n\n'; fi
         else
-            say "$q: skipped (no terminal)"
+            say "$q: skipped for this start (no terminal); asked again next start"
         fi
-        printf '%s\n' "$choice" >"$DATA/character-select-answer.txt"
-        # (review-pool-b2: an ask line in coop-options.ini takes the answer too, else it wins over the kept answer and the
-        # question comes back at every start, with no n line)
-        [[ -f $DATA/coop-options.ini ]] && sed -i "s/^[[:space:]]*character_select[[:space:]]*=.*/character_select = $choice/" "$DATA/coop-options.ini"
+        if ((keep)); then
+            printf '%s\n' "$choice" >"$DATA/character-select-answer.txt"
+            # (review-pool-b2: an ask line in coop-options.ini takes the answer too, else it wins over the kept answer and the
+            # question comes back at every start, with no n line)
+            [[ -f $DATA/coop-options.ini ]] && sed -i "s/^[[:space:]]*character_select[[:space:]]*=.*/character_select = $choice/" "$DATA/coop-options.ini"
+        fi
         if [[ $choice == yes ]]; then say '  Downloading them now (once).'; say "$take_out"
-        else say '  Skipped: you play as Link.'; say "$get_later"; fi
+        elif ((keep)); then say '  Skipped: you play as Link.'; say "$get_later"
+        else say '  No answer: you play as Link this start, and the question comes back at the next start.'; fi
     elif kit_tty && ((wanted)); then
         # (owner5b 1: off and wanted, as Read-KitCharacterSelectToggle: the full wait; n starts without them, no key or
         # another key downloads them)

@@ -2284,16 +2284,22 @@ function Clear-KitKeysAhead([scriptblock]$ReadKey = $null) {
     return $n
 }
 
-# The question at a start (owner, 0.11.9: the NPC characters are an opt-in download): Y is yes; Enter, N or no key in
-# $Seconds is no. No console (input redirected: a scripted or unattended start) is no. $ReadKey: tests (a scriptblock
-# giving a key object or $null). The Characters page itself comes with every kit either way.
+# The question at a start (owner, 0.11.9: the NPC characters are an opt-in download): Y is yes; Enter or N is no; no key
+# in $Seconds is no for this start only. No console (input redirected: a scripted or unattended start) is no for this
+# start only. $ReadKey: tests (a scriptblock giving a key object or $null). The Characters page itself comes with every
+# kit either way.
+# fix-snail-mod-not-downloaded-0142 (owner, rc-0141-3): $Answered (a [ref]) is set to $true only for a key the player
+# pressed (Y, N, Enter); no key and no console leave it $false, so the caller keeps no answer and asks again at the next
+# start. Before, a start whose console never had the keys (minimized without focus, or nobody at the PC for 15 s) kept
+# 'no' for good: that game and every later one said the NPC characters were not downloaded and never asked again.
 # The kit's one rule for a timed question (launcher-clarity, 0.12.0): its line says what Y does, what N does and what
 # no key does, with the seconds left; after the answer one line says what happened and how to change it later.
 # owner5b 1 (fix-owner5b-u3): $Wanted > 0 (Get-KitCharacterSelectWanted: the last game picked that character and showed
 # Link, as it was not downloaded) makes no key a yes: the player already chose one of them in the game.
-function Read-KitCharacterSelectAnswer([int]$Seconds = 15, [scriptblock]$ReadKey = $null, [int]$Wanted = 0) {
+function Read-KitCharacterSelectAnswer([int]$Seconds = 15, [scriptblock]$ReadKey = $null, [int]$Wanted = 0, $Answered = $null) {
     $q = 'NPC characters: press Y to download them, N to skip'
-    $noKey = if ($Wanted -gt 0) { 'download' } else { 'skip' }
+    $noKey = if ($Wanted -gt 0) { 'download' } else { 'skip this start, asked again next start' }
+    if ($Answered -is [ref]) { $Answered.Value = $false }
     Write-Host ''
     Write-Host 'The Characters page (in the - menu) comes with the kit: Character Select by Snail (snaildev99).'
     Write-Host '  Its NPC characters (Saria, Sheik, Darunia and over a hundred more) are an extra download from Snail''s own'
@@ -2302,7 +2308,7 @@ function Read-KitCharacterSelectAnswer([int]$Seconds = 15, [scriptblock]$ReadKey
     $redirected = $true
     try { $redirected = [Console]::IsInputRedirected } catch { }
     if ($Wanted -gt 0) { Write-Host "  Your last game picked character $Wanted on the Characters page and showed Link: it needs them, so no key downloads them." -ForegroundColor Yellow }
-    if ($redirected -and -not $ReadKey) { Write-Host "$($q): skipped (no console)"; return $false }
+    if ($redirected -and -not $ReadKey) { Write-Host "$($q): skipped for this start (no console); asked again next start"; return $false }
     if (-not $ReadKey) { [void](Clear-KitKeysAhead) }
     $end = (Get-Date).AddSeconds($Seconds)
     $left = -1
@@ -2311,8 +2317,8 @@ function Read-KitCharacterSelectAnswer([int]$Seconds = 15, [scriptblock]$ReadKey
         if ($now -ne $left) { $left = $now; Write-Host -NoNewline "`r$q (no key in $left s: $noKey)  " }
         $key = if ($ReadKey) { & $ReadKey } elseif ([Console]::KeyAvailable) { [Console]::ReadKey($true) } else { $null }
         if ($key) {
-            if ("$($key.Key)" -eq 'Y') { Write-Host 'Y'; return $true }
-            if ("$($key.Key)" -eq 'N' -or "$($key.Key)" -eq 'Enter') { Write-Host 'N'; return $false }
+            if ("$($key.Key)" -eq 'Y') { Write-Host 'Y'; if ($Answered -is [ref]) { $Answered.Value = $true }; return $true }
+            if ("$($key.Key)" -eq 'N' -or "$($key.Key)" -eq 'Enter') { Write-Host 'N'; if ($Answered -is [ref]) { $Answered.Value = $true }; return $false }
             [void](Save-KitLocalDigit $key)   # (not this question's key: a local co-op digit is kept)
         }
         Start-Sleep -Milliseconds 100
@@ -3647,7 +3653,8 @@ function Resolve-KitCharacterSelectCopies([string]$Kit, [string]$ModsDir) {
 # switches the kit's copy on in profile.json as the start leaves it (Enable-SquadalaMods). Under Longshot's rule
 # (Test-KitModListOff) a copy the list does not name yet is off once the list is recorded, so read before that, the
 # kit's fresh copy looked switched off by the player and a hand copy stayed on beside it (two code patches).
-function Invoke-KitCharacterSelectStep([string]$Kit, [string]$GameDir, [int]$Seconds = 15, [string]$ModsDir = '', [hashtable]$Tools = $null, [scriptblock]$Enable = $null) {
+# -ReadKey: tests (Read-KitCharacterSelectAnswer's), for the question only.
+function Invoke-KitCharacterSelectStep([string]$Kit, [string]$GameDir, [int]$Seconds = 15, [string]$ModsDir = '', [hashtable]$Tools = $null, [scriptblock]$Enable = $null, [scriptblock]$ReadKey = $null) {
     $op = Get-KitCharacterSelectPin $Kit
     if (-not $op) { return $false }
     $mods = if ($ModsDir) { $ModsDir } else { Join-Path $GameDir 'mods' }
@@ -3670,6 +3677,7 @@ function Invoke-KitCharacterSelectStep([string]$Kit, [string]$GameDir, [int]$Sec
     if ($choice -eq 'yes') { Clear-KitCharacterSelectWanted $mods }
     if ($choice -eq 'ask') {
         # (asked by hand, coop-options.ini 'character_select = ask', or by "Reinstall Character Select.bat": asked)
+        $keep = $true
         $askedInIni = @(Get-Content -LiteralPath (Join-Path $Kit 'coop-options.ini') -ErrorAction SilentlyContinue |
                         Where-Object { $_ -match '^\s*character_select\s*=\s*ask\s*([#;].*)?$' }).Count -gt 0
         if (-not $askedInIni -and (Test-KitCharacterSelectHasNpc $mods $op.folder)) {
@@ -3678,14 +3686,22 @@ function Invoke-KitCharacterSelectStep([string]$Kit, [string]$GameDir, [int]$Sec
             Write-Host 'NPC characters (Characters page): found in your game from before, kept.'
             Write-Host $script:KitCharselTakeOut
         } else {
-            $choice = if (Read-KitCharacterSelectAnswer $Seconds $null $wanted) { 'yes' } else { 'no' }
+            $answered = $false
+            $choice = if (Read-KitCharacterSelectAnswer $Seconds $ReadKey $wanted ([ref]$answered)) { 'yes' } else { 'no' }
             if ($choice -eq 'yes') { Write-Host '  Downloading them now (once).'; Write-Host $script:KitCharselTakeOut }
-            else { Write-Host '  Skipped: you play as Link.'; Write-Host $script:KitCharselGetLater }
+            elseif ($answered) { Write-Host '  Skipped: you play as Link.'; Write-Host $script:KitCharselGetLater }
+            else { Write-Host '  No answer: you play as Link this start, and the question comes back at the next start.' }
+            # (fix-snail-mod-not-downloaded-0142: kept only when answered: a yes, an N, or the no-key yes of a character the
+            # last game wanted. No key or no console keeps nothing, so a start the player never saw does not turn the NPC
+            # characters off for good.)
+            $keep = $answered -or $choice -eq 'yes'
         }
-        Set-KitCharacterSelectChoice $Kit $choice
-        # (review-pool-b2: an 'ask' line in coop-options.ini takes the answer too, else it wins over the kept answer and
-        # the question comes back at every start, with no N line)
-        Set-KitOptionsCharacterSelect $Kit $choice
+        if ($keep) {
+            Set-KitCharacterSelectChoice $Kit $choice
+            # (review-pool-b2: an 'ask' line in coop-options.ini takes the answer too, else it wins over the kept answer and
+            # the question comes back at every start, with no N line)
+            Set-KitOptionsCharacterSelect $Kit $choice
+        }
     } elseif (Read-KitCharacterSelectToggle $choice $(if ($wanted -gt 0) { $Seconds } else { 3 }) $null $wanted) {
         # (row 206: on or off from the kit itself, no file to edit; coop-options.ini's line, if any, takes it too)
         $choice = if ($choice -eq 'yes') { 'no' } else { 'yes' }

@@ -405,15 +405,17 @@ cs="$sq/profile/mods/OoT Character Select"
 export FAKE_INSTALLED='[]'
 : >"$ver/calls.txt"; out=$(inst); code=$?
 seq=$(cut -d'|' -f1 "$ver/calls.txt" | grep -E '^(mod |build )' | tr '\n' '#')
-check 'charsel v4: asked at the first start (no terminal: skipped), the Characters page into the profile, the answer kept' bash -c '
+check 'charsel v4: asked at the first start (no terminal: skipped), the Characters page into the profile, no answer kept (asked again next start)' bash -c '
     [[ $1 == 0 && $2 == *"NPC characters: press y to download them, n to skip"* && -f $3/coop-charsel.txt && -f $3/romfs/UI/LayoutArchiveCategory.Product.100.byml.zs ]] &&
-    grep -q "^v1 .* ui " "$3/coop-charsel.txt" && [[ ! -e $3/romfs/Model/Player_Child_C000.Player_Child.bfres.zs ]] && grep -qx no "$4/character-select-answer.txt"' \
+    grep -q "^v1 .* ui " "$3/coop-charsel.txt" && [[ ! -e $3/romfs/Model/Player_Child_C000.Player_Child.bfres.zs ]] && [[ ! -e $4/character-select-answer.txt ]]' \
     _ "$code" "$out" "$cs" "$kit/data"
 ((code == 0)) || printf '%s\n' "$out"
 check 'charsel v4: switched on with Longshot'"'"'s enable before the build' has "$seq" "mod --profile $sq/profile --output json enable local/OoT Character Select #"
 check 'charsel v4: enable said' has "$out" 'OoT Character Select: switched on (it was not in Longshot'"'"'s list yet)'
 check 'charsel v4: the build after the enable' bash -c '[[ $1 == *"enable local/OoT Character Select #"*"build --profile"* ]]' _ "$seq"
 check 'charsel v4: built: nothing kept for an undo' bash -c '[[ ! -e $1/_OoT\ Character\ Select.none && ! -e $1/_OoT\ Character\ Select.prev ]]' _ "$sq/profile/mods"
+# (the player's n, as the question keeps it: fix-snail-mod-not-downloaded-0142, no terminal keeps no answer)
+printf 'no\n' >"$kit/data/character-select-answer.txt"
 # (the next start: there already, not asked; on in the list: no enable)
 printf '{"v":1,"game":"%s","mods":[{"id":"local/OoT Character Select","on":true}]}\n' "$game" >"$sq/profile/profile.json"
 : >"$ver/calls.txt"; out=$(inst)

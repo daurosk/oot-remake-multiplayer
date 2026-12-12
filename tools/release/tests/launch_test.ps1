@@ -1271,6 +1271,13 @@ try {
         Check (-not (Read-KitCharacterSelectAnswer 5 { [pscustomobject]@{ Key = 'N' } })) 'Character Select question: N is no'
         Check (-not (Read-KitCharacterSelectAnswer 5 { [pscustomobject]@{ Key = 'Enter' } })) 'Character Select question: Enter is no (the NPC characters are opt-in)'
         Check (-not (Read-KitCharacterSelectAnswer 1 { $null })) 'Character Select question: no key in time is no'
+        # fix-snail-mod-not-downloaded-0142: only a key pressed is an answer (kept); no key in time is not
+        $csAns = $true; [void](Read-KitCharacterSelectAnswer 1 { $null } 0 ([ref]$csAns))
+        Check (-not $csAns) 'Character Select question: no key in time is no answer (nothing kept, asked again next start)'
+        $csAns = $false; [void](Read-KitCharacterSelectAnswer 5 { [pscustomobject]@{ Key = 'N' } } 0 ([ref]$csAns))
+        Check $csAns 'Character Select question: N is an answer (kept)'
+        $csAns = $false; [void](Read-KitCharacterSelectAnswer 5 { [pscustomobject]@{ Key = 'Y' } } 0 ([ref]$csAns))
+        Check $csAns 'Character Select question: Y is an answer (kept)'
         Check (Read-KitCharacterSelectAnswer 5 { [pscustomobject]@{ Key = 'Y' } }) 'Character Select question: Y is yes'
         Check (Read-KitCharacterSelectToggle 'no' 2 { [pscustomobject]@{ Key = 'N' } }) 'Character Select toggle: N at the start changes it'
         # (launcher-clarity: off, N (the in-game page's "press N at the kit's start") or Y downloads them; on, only N takes them out)
@@ -1278,7 +1285,7 @@ try {
         Check (Read-KitCharacterSelectToggle 'yes' 2 { [pscustomobject]@{ Key = 'N' } }) 'Character Select toggle: on, N takes them out'
         Check (-not (Read-KitCharacterSelectToggle 'yes' 2 { [pscustomobject]@{ Key = 'Y' } })) 'Character Select toggle: on, Y changes nothing (they stay)'
         $csSaid = @(& { [void](Read-KitCharacterSelectAnswer 1 { $null }) } 6>&1 | ForEach-Object { "$_" }) -join ' '
-        Check ($csSaid -like '*press Y to download them, N to skip*' -and $csSaid -like '*no key in 1 s: skip*' -and $csSaid -like '*no key*') "Character Select question: says what Y, N and no key do [$csSaid]"
+        Check ($csSaid -like '*press Y to download them, N to skip*' -and $csSaid -like '*no key in 1 s: skip this start, asked again next start*' -and $csSaid -like '*no key*') "Character Select question: says what Y, N and no key do [$csSaid]"
         $csSaid = @(& { [void](Read-KitCharacterSelectToggle 'no' 1 { $null }) } 6>&1 | ForEach-Object { "$_" }) -join ' '
         Check ($csSaid -like '*not downloaded*press N or Y within 1 s*no key: the game starts without them*') "Character Select toggle: off, says which key downloads them and what no key does [$csSaid]"
         Check (-not (Read-KitCharacterSelectToggle 'yes' 1 { $null })) 'Character Select toggle: no key, no change'
@@ -1367,9 +1374,18 @@ try {
         if ($csZipHad) { Copy-Item -LiteralPath $csZipNow -Destination "$csZipNow.kept" -Force }
         Check ((Set-KitCharacterSelectFiles $ck $cg 'reinstall') -eq '' -and (Get-KitCharacterSelectChoice $ck) -eq 'ask' -and -not (Test-Path -LiteralPath $csDir) -and
                (Test-Path -LiteralPath $csPrev) -and -not (Test-Path -LiteralPath $csZipNow)) 'Reinstall Character Select: the copy set aside, its zip gone (fetched again), asked again'
-        # (review-pool-b2: the answer replaces the ask line, so the next start does not ask again)
+        # fix-snail-mod-not-downloaded-0142 (owner, rc-0141-3: a start minimized without focus never got its key, kept 'no'
+        # for good, and the game said the NPC characters were not downloaded): no key keeps nothing, asked again next start
         $env:OOT_COOP_OFFLINE = '1'
+        $csSaid = @(& { [void](Invoke-KitCharacterSelectStep $ck $cg 1 -ReadKey { $null }) } 6>&1 | ForEach-Object { "$_" }) -join ' '
+        Check ((Get-KitCharacterSelectChoice $ck) -eq 'ask' -and -not (Test-Path -LiteralPath (Join-Path $ck 'hookshot\character-select-answer.txt')) -and
+               @(Get-Content -LiteralPath (Join-Path $ck 'coop-options.ini')) -contains 'character_select = ask' -and
+               $csSaid -like '*No answer: you play as Link this start, and the question comes back at the next start*') "Character Select question: no key keeps nothing (ask stays; asked again next start) [$csSaid]"
+        # (no console: the same, nothing kept)
         [void](Invoke-KitCharacterSelectStep $ck $cg 1)
+        Check ((Get-KitCharacterSelectChoice $ck) -eq 'ask' -and -not (Test-Path -LiteralPath (Join-Path $ck 'hookshot\character-select-answer.txt'))) 'Character Select question: no console keeps nothing (asked again next start)'
+        # (review-pool-b2: the answer replaces the ask line, so the next start does not ask again)
+        [void](Invoke-KitCharacterSelectStep $ck $cg 1 -ReadKey { [pscustomobject]@{ Key = 'N' } })
         $env:OOT_COOP_OFFLINE = '0'
         Check ((Get-KitCharacterSelectChoice $ck) -eq 'no' -and @(Get-Content -LiteralPath (Join-Path $ck 'coop-options.ini')) -contains 'character_select = no') 'Reinstall Character Select: the answer replaces ask in coop-options.ini (the next start does not ask again)'
         Check ((Undo-KitCharacterSelect $ck $cm) -and (Test-Path -LiteralPath $csDir)) 'Reinstall Character Select: a failed build puts the old copy back'

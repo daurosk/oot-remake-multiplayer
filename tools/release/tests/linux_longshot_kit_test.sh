@@ -508,15 +508,18 @@ print(n)' "$1"; }
 # with, one line says so, and the start goes on with the game as it was (not stopped).
 stamp_was=$(cat "$D/game/coop-built-from.txt")
 FAKE_BUILD_FAIL=1 OOT_COOP_OFFLINE=1 bash "$kit/scripts/build.sh" </dev/null >"$tmp/build-cs0.txt" 2>&1; export CODE=$?
-check 'Character Select: a failed game build after the install takes it back out and the start goes on with the game as it was'     bash -c '[ $CODE -eq 0 ] && grep -q "NPC characters: press y to download them, n to skip: skipped (no terminal)" "$1" && grep -q "To get them later: run reinstall-character-select.sh" "$1" && grep -q "taken back out for now" "$1" && [ ! -e "$2" ] && [ ! -e "$3/game/mods/_OoT Character Select.none" ] && [ ! -e "$3/game/mods/_OoT Character Select.prev" ] &&
+check 'Character Select: a failed game build after the install takes it back out and the start goes on with the game as it was'     bash -c '[ $CODE -eq 0 ] && grep -q "NPC characters: press y to download them, n to skip: skipped for this start (no terminal); asked again next start" "$1" && grep -q "No answer: you play as Link this start, and the question comes back at the next start" "$1" && [ ! -e "$3/character-select-answer.txt" ] && grep -q "taken back out for now" "$1" && [ ! -e "$2" ] && [ ! -e "$3/game/mods/_OoT Character Select.none" ] && [ ! -e "$3/game/mods/_OoT Character Select.prev" ] &&
         [ "$(cat "$3/game/coop-built-from.txt")" = "$4" ]' _ "$tmp/build-cs0.txt" "$CS" "$D" "$stamp_was"
 cp "$tmp/cs-rel/CS-v1.zip" "$D/builder/charsel/CS-v1.zip"
 OOT_COOP_OFFLINE=1 bash "$kit/scripts/build.sh" </dev/null >"$tmp/build-cs1.txt" 2>&1; export CODE=$?
-check 'Character Select: no -> the default part alone (the Characters page, Link), characters.json, stamped ui, credited, the answer kept' \
+# (fix-snail-mod-not-downloaded-0142: the start above kept no answer (no terminal), so this one asks again and keeps none)
+check 'Character Select: no answer -> the default part alone (the Characters page, Link), characters.json, stamped ui, credited, asked again, nothing kept' \
     bash -c '[ $CODE -eq 0 ] && [ -f "$2/romfs/UI/LayoutArchiveCategory.Product.100.byml.zs" ] && [ -f "$2/romfs/Model/Player_Child.Player_Child.bfres.zs" ] &&
         [ ! -e "$2/romfs/Model/Player_Child_C000.Player_Child.bfres.zs" ] && [ ! -e "$2/romfs/Tex/Npc_A.bntx.zs" ] && [ -f "$2/romfs/Tex/Mt_Vest_Player_Child_Ac1.bntx.zs" ] && [ -f "$2/exefs/E0F3CCFAF50065AE4EA01EB5AEB13B1A45DA3348.ips" ] &&
         [ -f "$2/characters.json" ] && [ ! -e "$2/INSTALL.txt" ] && grep -q "^v1 .* ui cz4a$" "$2/coop-charsel.txt" && grep -q "belong to Nintendo" "$2/CREDITS-coop.txt" &&
-        grep -qx no "$3/character-select-answer.txt" && [ ! -e "$3/builder/charsel/CS-v1.zip" ] && [ ! -e "$3/game/mods/coop-mods.list" ]' _ "$tmp/build-cs1.txt" "$CS" "$D"
+        grep -q "NPC characters: press y to download them" "$1" && [ ! -e "$3/character-select-answer.txt" ] && [ ! -e "$3/builder/charsel/CS-v1.zip" ] && [ ! -e "$3/game/mods/coop-mods.list" ]' _ "$tmp/build-cs1.txt" "$CS" "$D"
+# (the player's n, as the question keeps it: the starts below are not asked again)
+printf 'no\n' >"$D/character-select-answer.txt"
 export CS_RECS=$(cs_recs "$CS/exefs/E0F3CCFAF50065AE4EA01EB5AEB13B1A45DA3348.ips")
 check 'Character Select strip: the exefs patch keeps only the 2 records outside his customizer, his own whole beside it (outside exefs)' \
     bash -c '[ "$CS_RECS" = 2 ] && cmp -s "$1/coop-charsel-code.ips" "$2" && grep -q "keep v1" "$1/exefs/E0F3CCFAF50065AE4EA01EB5AEB13B1A45DA3348.ips"' _ "$CS" "$tmp/cs-his.ips"
@@ -605,16 +608,18 @@ OOT_COOP_OFFLINE=1 bash "$kit/scripts/build.sh" </dev/null >"$tmp/build-cs5r.txt
 check 'reinstall-character-select.sh: the start sets the copy aside, removes the zip (fetched again), asks again' \
     bash -c '[ $CODE -eq 0 ] && [ ! -e "$2/character-select-reinstall.txt" ] && [ ! -e "$2/builder/charsel/CS-v1.zip" ] && grep -q "press y to download them" "$1" &&
         ! grep -q "found in your game from before" "$1" && grep -q offline "$1"' _ "$tmp/build-cs5r.txt" "$D"
-# (review-pool-b2: the answer replaces the ask line, so the next start does not ask again; an ask line is never "found, kept")
+# (fix-snail-mod-not-downloaded-0142: no terminal is no answer: the ask line stays and the next start asks again; an
+# ask line is never "found, kept". review-pool-b2, an answer replacing the ask line: launch_test.ps1 with a key.)
 OOT_COOP_OFFLINE=1 bash "$kit/scripts/build.sh" </dev/null >"$tmp/build-cs5r2.txt" 2>&1
-check 'reinstall-character-select.sh: the answer replaces ask in coop-options.ini; the next start does not ask again'     bash -c 'grep -qx "character_select = no" "$2/coop-options.ini" && ! grep -q "press y to download them" "$1"' _ "$tmp/build-cs5r2.txt" "$D"
+check 'reinstall-character-select.sh: no answer keeps ask in coop-options.ini; the next start asks again'     bash -c 'grep -qx "character_select = ask" "$2/coop-options.ini" && grep -q "press y to download them" "$1" && ! grep -q "found in your game from before" "$1" && [ ! -e "$2/character-select-answer.txt" ]' _ "$tmp/build-cs5r2.txt" "$D"
 sed -i 's/^character_select = .*/character_select = yes/' "$D/coop-options.ini"
 cp "$tmp/cs-rel/CS-v1.zip" "$D/builder/charsel/CS-v1.zip"
 OOT_COOP_OFFLINE=1 bash "$kit/scripts/build.sh" </dev/null >/dev/null 2>&1
 check 'reinstall-character-select.sh: with his zip, the next start makes it again' grep -q "^v1 .* full cz4a$" "$CS/coop-charsel.txt"
 sed -i 's/^character_select = .*/character_select = ask/' "$D/coop-options.ini"
 OOT_COOP_OFFLINE=1 bash "$kit/scripts/build.sh" </dev/null >"$tmp/build-cs5a.txt" 2>&1
-check 'Character Select: an ask line by hand asks even with the NPC part there (not "found, kept"), then takes the answer'     bash -c 'grep -q "press y to download them" "$1" && ! grep -q "found in your game from before" "$1" && grep -qx "character_select = no" "$2/coop-options.ini"' _ "$tmp/build-cs5a.txt" "$D"
+# (fix-snail-mod-not-downloaded-0142: no terminal is no answer, so the ask line stays for the next start)
+check 'Character Select: an ask line by hand asks even with the NPC part there (not "found, kept"); no answer keeps the ask line'     bash -c 'grep -q "press y to download them" "$1" && ! grep -q "found in your game from before" "$1" && grep -qx "character_select = ask" "$2/coop-options.ini"' _ "$tmp/build-cs5a.txt" "$D"
 sed -i 's/^character_select = .*/character_select = yes/' "$D/coop-options.ini"
 cp "$tmp/cs-rel/CS-v1.zip" "$D/builder/charsel/CS-v1.zip"
 OOT_COOP_OFFLINE=1 bash "$kit/scripts/build.sh" </dev/null >/dev/null 2>&1
@@ -644,6 +649,12 @@ sed -i 's/^character_select = .*/character_select = ask/' "$D/coop-options.ini";
 printf 'n' | OOT_COOP_OFFLINE=1 bash "$kit/scripts/build.sh" >"$tmp/build-w4.txt" 2>&1
 check 'owner5b 1: the question, wanted: n is still no' \
     bash -c '[ ! -e "$2" ] && grep -qx "character_select = no" "$3/coop-options.ini"' _ "$tmp/build-w4.txt" "$note" "$D"
+# fix-snail-mod-not-downloaded-0142 (owner, rc-0141-3: a start whose window never got the keys kept 'no' for good): the
+# question with a terminal, nothing wanted, no key in time: no answer kept, the ask line stays, asked again next start.
+sed -i 's/^character_select = .*/character_select = ask/' "$D/coop-options.ini"; cp "$tmp/cs-rel/CS-v1.zip" "$D/builder/charsel/CS-v1.zip"; rm -f "$note" "$D/character-select-answer.txt"
+OOT_COOP_OFFLINE=1 bash "$kit/scripts/build.sh" </dev/null >"$tmp/build-w4n.txt" 2>&1
+check 'question, no key in time: nothing kept (ask stays), said, asked again next start' \
+    bash -c 'grep -q "s: skip this start, asked again next start)" "$1" && grep -q "No answer: you play as Link this start" "$1" && grep -qx "character_select = ask" "$2/coop-options.ini" && [ ! -e "$2/character-select-answer.txt" ]' _ "$tmp/build-w4n.txt" "$D"
 cs_no; printf 'something else\npick 2\n' >"$note"
 OOT_COOP_OFFLINE=1 bash "$kit/scripts/build.sh" </dev/null >"$tmp/build-w5.txt" 2>&1
 check 'owner5b 1: a note with another head is not one' \

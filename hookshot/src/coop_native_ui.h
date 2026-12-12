@@ -337,6 +337,19 @@ std::uint64_t ScreenByVtable(Game& game, std::uint64_t vtable_offset, std::uint6
 // has none). Read from the 1.1.1 layouts (reports/chat-box-340.md). Every banner path goes through BannerScreen.
 std::uint64_t BannerScreen(Game& game);
 std::uint64_t TalkScreen(Game& game);   // 0: none (a pack without it: chat stays on the banner)
+// design-chat-global-private-0143 P1: the pack's CoopChat_00 (tools/puppet_pack/coop_chat.py) is one more screen of
+// the banner's class on the talk window's layout, so its layout has T_Message_00 too. It is told apart by a pane only
+// it has, kChatLogMark, whose name the module writes into guest memory (the game's strings have no name of ours) and
+// gives here once (SetChatLogMark, the texts' block, flag on or off). TalkScreen skips a screen whose layout has it;
+// ChatLogScreen is that screen (0: none, or no mark given yet). Each screen's answer is kept while its layout stays.
+inline constexpr const char* kChatLogMark = "Pa_CoopChatText_0";
+void SetChatLogMark(std::uint64_t guest_name);
+std::uint64_t ChatLogScreen(Game& game);
+// A screen's open (vtable slot 5 with `mode`), close (slot 6, -1) and its state and request (+0x1a6, +0x1a5; -1, 0
+// when unreadable), as the banner and the chat window use them: for CoopChatLog.
+bool OpenScreen(Game& game, std::uint64_t screen, std::uint64_t mode);
+void ShutScreen(Game& game, std::uint64_t screen);
+std::pair<int, int> ScreenLook(Game& game, std::uint64_t screen);
 // The layout of a live `screen` (screen+kScreenLayout) to call into; 0 when none or not live. Every call into a
 // screen's layout in coop_native_ui / coop_party_hud reads it through this.
 std::uint64_t ScreenLayout(Game& game, std::uint64_t screen);

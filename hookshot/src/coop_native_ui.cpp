@@ -621,6 +621,64 @@ std::uint64_t ScreenByVtable(Game& game, std::uint64_t vtable_offset) {
     return 0;
 }
 
+namespace {
+std::atomic<std::uint64_t> g_chat_mark{0};   // guest address of kChatLogMark (SetChatLogMark)
+
+// Whether a layout has the pane named at guest address `name`. Kept per (screen, layout) for the few screens asked
+// about (the game's thread asks every frame; a Resident screen keeps its layout).
+bool LayoutHas(Game& game, std::uint64_t screen, std::uint64_t layout, std::uint64_t name) {
+    struct Seen {
+        std::uint64_t screen = 0, layout = 0, name = 0;
+        bool has = false;
+    };
+    thread_local std::array<Seen, 8> seen{};
+    thread_local std::size_t next = 0;
+    for (const Seen& s : seen) {
+        if (s.screen == screen && s.layout == layout && s.name == name && screen != 0) return s.has;
+    }
+    const auto pane = game.Call(game.At(addr::kPaneByName), {layout, name, 0, 0, 0});
+    if (!pane) return false;   // (no answer: not kept)
+    seen[next] = {screen, layout, name, *pane != 0};
+    next = (next + 1) % seen.size();
+    return *pane != 0;
+}
+
+// The live screen of the class whose layout has the pane named at guest address `must` and not the one at
+// `must_not` (0: not asked).
+std::uint64_t FindScreen(Game& game, std::uint64_t vtable_offset, std::uint64_t must, std::uint64_t must_not) {
+    if (PlayUiDown()) return 0;
+    const std::uint64_t vtable = game.At(vtable_offset);
+    std::uint64_t got = 0, manager = 0, screens = 0;
+    std::uint32_t count = 0;
+    if (!ReadValue(game, game.At(addr::kUiManagerGot), got) || got == 0 || !ReadValue(game, got, manager) ||
+        manager == 0 || !ReadValue(game, manager + addr::kUiCount, count) ||
+        !ReadValue(game, manager + addr::kUiScreens, screens) || screens == 0 || count > 512) {
+        return 0;
+    }
+    for (std::uint32_t i = 0; i < count; ++i) {
+        std::uint64_t screen = 0, vt = 0;
+        if (!ReadValue(game, screens + i * 8ull, screen) || screen == 0 || !ReadValue(game, screen, vt) ||
+            vt != vtable || !ScreenLive(screen)) {
+            continue;
+        }
+        const std::uint64_t layout = ScreenLayout(game, screen);
+        if (layout == 0) continue;
+        const auto pane = game.Call(game.At(addr::kPaneByName), {layout, must, 0, 0, 0});
+        if (!pane || *pane == 0) continue;
+        if (must_not != 0 && LayoutHas(game, screen, layout, must_not)) continue;
+        return screen;
+    }
+    return 0;
+}
+}  // namespace
+
+void SetChatLogMark(std::uint64_t guest_name) { g_chat_mark.store(guest_name); }
+
+std::uint64_t ChatLogScreen(Game& game) {
+    const std::uint64_t mark = g_chat_mark.load();
+    return mark == 0 ? 0 : FindScreen(game, addr::kInfoVtable, mark, 0);
+}
+
 std::uint64_t ScreenByVtable(Game& game, std::uint64_t vtable_offset, std::uint64_t pane_name) {
     if (PlayUiDown()) return 0;
     const std::uint64_t vtable = game.At(vtable_offset);
@@ -646,7 +704,9 @@ std::uint64_t ScreenByVtable(Game& game, std::uint64_t vtable_offset, std::uint6
 }
 
 std::uint64_t BannerScreen(Game& game) { return ScreenByVtable(game, addr::kInfoVtable, addr::kNameT_Text_00); }
-std::uint64_t TalkScreen(Game& game) { return ScreenByVtable(game, addr::kInfoVtable, addr::kNameT_Message_00); }
+std::uint64_t TalkScreen(Game& game) {
+    return FindScreen(game, addr::kInfoVtable, game.At(addr::kNameT_Message_00), g_chat_mark.load());
+}
 
 bool TextTint::Colours(Game& game, const TextRing& ring, const float (&rgba)[8]) {
     const std::uint64_t scratch = ring.Scratch();
@@ -1158,5 +1218,11 @@ bool TalkWindow::Step(Game& game, TextRing& ring, std::uint64_t now_ms) {
     }
     return true;
 }
+
+bool OpenScreen(Game& game, std::uint64_t screen, std::uint64_t mode) { return Open(game, screen, mode); }
+
+void ShutScreen(Game& game, std::uint64_t screen) { CloseScreen(game, screen); }
+
+std::pair<int, int> ScreenLook(Game& game, std::uint64_t screen) { return Look(game, screen); }
 
 }  // namespace CoopNativeUi

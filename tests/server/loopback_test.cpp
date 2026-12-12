@@ -1169,9 +1169,10 @@ TEST_CASE("loopback: with test jitter every reliable line still arrives in order
   b.send(hello_from("Zelda"), kChannelSession);
   REQUIRE(pump_until(server, {&a, &b}, [&] { return b.find<Welcome>() != nullptr; }, &clock));
 
+  // TEST_PAYLOAD on the session channel: a reliable line with no rule of its own (CHAT has the chat rate, kChatLines).
   constexpr int kLines = 8;
   for (int i = 0; i < kLines; ++i) {
-    a.send(Chat{0, "line " + std::to_string(i)}, kChannelSession);
+    a.send(TestPayload{static_cast<std::uint32_t>(i), {}}, kChannelSession);
     for (int s = 0; s < 3; ++s) {  // a few ms apart, inside the jitter
       clock.step();
       clock.enet();
@@ -1184,15 +1185,15 @@ TEST_CASE("loopback: with test jitter every reliable line still arrives in order
     }
   }
   auto lines = [&] {
-    std::vector<std::string> out;
+    std::vector<std::uint32_t> out;
     for (const Received& r : b.inbox) {
-      if (const auto* c = std::get_if<Chat>(&r.message)) out.push_back(c->text);
+      if (const auto* p = std::get_if<TestPayload>(&r.message)) out.push_back(p->sequence);
     }
     return out;
   };
   REQUIRE(pump_until(server, {&a, &b}, [&] { return lines().size() == kLines; }, &clock));
-  const std::vector<std::string> got = lines();
-  for (int i = 0; i < kLines; ++i) CHECK(got[static_cast<std::size_t>(i)] == "line " + std::to_string(i));
+  const std::vector<std::uint32_t> got = lines();
+  for (int i = 0; i < kLines; ++i) CHECK(got[static_cast<std::size_t>(i)] == static_cast<std::uint32_t>(i));
 }
 
 TEST_CASE("loopback: with host approval a joiner waits, sealed, until the host lets it in or says no") {
@@ -1294,17 +1295,18 @@ TEST_CASE("loopback: what waits for a player that stops reading is counted, and 
   CHECK(server.queues().peers == 2);
 
   // b stops reading (its game hangs): what the server relays to it reliably waits, unacknowledged.
-  for (int i = 0; i < 20; ++i) a.send(Chat{0, "line " + std::to_string(i)}, kChannelSession);
+  // (TEST_PAYLOAD: a reliable line with no rule of its own; CHAT has the chat rate, kChatLines.)
+  for (int i = 0; i < 20; ++i) a.send(TestPayload{static_cast<std::uint32_t>(i), std::vector<std::uint8_t>(8, 'x')}, kChannelSession);
   REQUIRE(pump_until(server, {&a}, [&] { return server.queues().largest_outgoing > 200; }));
   const std::size_t held = server.queues().largest_outgoing;
   CHECK(server.queues().backlog_drops == 0);   // far under kMaxOutgoingBytes: b stays in
 
-  // b reads again: the chat comes through and the backlog goes.
+  // b reads again: the lines come through and the backlog goes.
   REQUIRE(pump_until(server, {&a, &b}, [&] {
-    const auto chats = std::count_if(b.inbox.begin(), b.inbox.end(), [](const Received& r) {
-      return std::holds_alternative<Chat>(r.message);
+    const auto lines = std::count_if(b.inbox.begin(), b.inbox.end(), [](const Received& r) {
+      return std::holds_alternative<TestPayload>(r.message);
     });
-    return chats == 20 && server.queues().largest_outgoing < held;
+    return lines == 20 && server.queues().largest_outgoing < held;
   }));
   CHECK(server.queues().backlog_drops == 0);
   CHECK(server.session().player_count() == 2);

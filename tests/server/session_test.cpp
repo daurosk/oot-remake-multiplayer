@@ -796,8 +796,9 @@ TEST_CASE("a player flooding reliable messages is held to the rate, after a burs
   h.join(2, "Zelda");
   h.clear();
   // 60 a second with bursts of 120: 200 at once lets 120 through; the other 80 wait (reliable: never dropped
-  // under reliable_queue_max, row 164 follow-up).
-  for (int i = 0; i < 200; ++i) h.receive(1, Chat{0, "spam"}, kChannelSession);
+  // under reliable_queue_max, row 164 follow-up). TEST_PAYLOAD on the session channel: a reliable message with no
+  // rule of its own (CHAT has its own chat rate since protocol 26, kChatLines).
+  for (int i = 0; i < 200; ++i) h.receive(1, TestPayload{static_cast<std::uint32_t>(i), {}}, kChannelSession);
   CHECK(h.to(2).size() == 120);
   CHECK(h.session.stats().rate_limited == 0);
   CHECK(h.session.stats().rate_deferred == 80);
@@ -805,10 +806,10 @@ TEST_CASE("a player flooding reliable messages is held to the rate, after a burs
   h.clear();
   h.now += 500'000;
   h.session.tick(h.now);
-  for (int i = 0; i < 100; ++i) h.receive(1, Chat{0, "spam"}, kChannelSession);
-  std::size_t chats = 0;  // (the tick's own PING to player 2 is no chat)
-  for (const Sent& sent : h.to(2)) chats += std::holds_alternative<Chat>(sent.message) ? 1 : 0;
-  CHECK(chats == 30);
+  for (int i = 0; i < 100; ++i) h.receive(1, TestPayload{static_cast<std::uint32_t>(i), {}}, kChannelSession);
+  std::size_t relayed = 0;  // (the tick's own PING to player 2 is not one)
+  for (const Sent& sent : h.to(2)) relayed += std::holds_alternative<TestPayload>(sent.message) ? 1 : 0;
+  CHECK(relayed == 30);
   // PINGs share the budget, so a flood of them gets no flood of PONGs.
   h.clear();
   h.receive(1, Ping{1}, kChannelSession);
@@ -827,8 +828,9 @@ TEST_CASE("row 164 follow-up: reliable messages over the rate wait in order and 
   h.join(1, "Link");
   h.join(2, "Zelda");
   h.clear();
-  // A burst of 120 goes at once, 50 wait, the rest past the queue are dropped and counted.
-  for (int i = 0; i < 200; ++i) h.receive(1, Chat{0, std::to_string(i)}, kChannelSession);
+  // A burst of 120 goes at once, 50 wait, the rest past the queue are dropped and counted (TEST_PAYLOAD: a reliable
+  // message with no rule of its own; CHAT has the chat rate).
+  for (int i = 0; i < 200; ++i) h.receive(1, TestPayload{static_cast<std::uint32_t>(i), {}}, kChannelSession);
   CHECK(h.to(2).size() == 120);
   CHECK(h.session.stats().rate_deferred == 50);
   CHECK(h.session.stats().rate_limited == 30);
@@ -839,12 +841,12 @@ TEST_CASE("row 164 follow-up: reliable messages over the rate wait in order and 
     h.session.tick(h.now);
   }
   h.collect();
-  std::vector<std::string> texts;
+  std::vector<std::uint32_t> order;
   for (const auto& sent : h.to(2)) {
-    if (const auto* chat = std::get_if<Chat>(&sent.message)) texts.push_back(chat->text);
+    if (const auto* p = std::get_if<TestPayload>(&sent.message)) order.push_back(p->sequence);
   }
-  REQUIRE(texts.size() == 50);
-  for (int i = 0; i < 50; ++i) CHECK(texts[static_cast<std::size_t>(i)] == std::to_string(120 + i));
+  REQUIRE(order.size() == 50);
+  for (int i = 0; i < 50; ++i) CHECK(order[static_cast<std::size_t>(i)] == static_cast<std::uint32_t>(120 + i));
 }
 
 TEST_CASE("row 164 follow-up: the reliable messages that wait are bounded in bytes too (reliable_queue_bytes_max)") {
@@ -4959,14 +4961,16 @@ TEST_CASE("security: the protocol's own traffic stays under the byte rate") {
   sample.position = Vec3{1, 2, 3};
   sample.scene = std::string(kMaxSceneChars, 'x');
   sample.animation = Animation{std::string(kMaxAnimationChars, 'a'), 1.0f, 0.0f};
-  // 60 full samples and 10 chats of 200 characters a second for 10 seconds.
+  // 60 full samples and 10 reliable messages of a longest chat line's size a second for 10 seconds (TEST_PAYLOAD:
+  // CHAT itself is held to kChatLines in kChatWindowUs since protocol 26, far under this).
   int sent = 0;
   for (int i = 0; i < 600; ++i) {
     h.now += 16'667;
     h.receive(1, sample, kChannelPlayerSamples);
     ++sent;
     if (i % 6 == 0) {
-      h.receive(1, Chat{0, std::string(kMaxChatChars, 'c')}, kChannelSession);
+      h.receive(1, TestPayload{static_cast<std::uint32_t>(i), std::vector<std::uint8_t>(kMaxChatChars + 3, 'c')},
+                kChannelSession);
       ++sent;
     }
   }

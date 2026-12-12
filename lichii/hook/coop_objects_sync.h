@@ -991,6 +991,11 @@ public:
     static constexpr std::uint64_t kPresentEveryUs = 2'000'000;
     static constexpr std::uint64_t kSampleEveryUs = 50'000;     // 20 a second
     static constexpr std::uint64_t kStillEveryUs = 1'000'000;
+    // design-boss-zero-life-lasting-0142: a boss (or boss part) copy takes its owner's life 0 as the owner's death only
+    // once the owner's samples said 0 for this long by their own stamps (a phase change or a refill reads 0 a moment).
+    // Two 0 samples further apart than kZeroGapUs (a pause, a lost run) restart the wait at the newer one.
+    static constexpr std::uint64_t kZeroLastUs = 500'000;
+    static constexpr std::uint64_t kZeroGapUs = kStillEveryUs + 250'000;
     static constexpr std::uint64_t kDamageSumUs = 100'000;
     // No healing back after our hit: the DAMAGE leaves 100 ms later, the
     // owner's game may take 400 ms over it, then its sample comes back.
@@ -1939,7 +1944,12 @@ private:
         // review-dc-0118: the player whose game said it died (its owner then; the remove's sender if no owner was
         // named to us). The dead ObjectRemove forgets the owner, and a room event's kept last kill still needs it.
         std::uint8_t death_owner = 0;
-        bool owner_life_zero = false;  // its owner's samples said life 0 (OwnerSaysDead)
+        bool owner_life_zero = false;  // its owner's samples said life 0 (OwnerSaysDead); a boss's: for kZeroLastUs
+        // design-boss-zero-life-lasting-0142: a boss copy's wait for a lasting 0: the stamp of the first 0 sample of
+        // this run and of the newest one (0: no 0 sample since the owner's life was last above 0).
+        std::uint64_t owner_zero_since_us = 0;
+        std::uint64_t owner_zero_last_us = 0;
+        bool owner_zero_waiting = false;
         std::int32_t boss_stand_in_life = 0;   // a boss copy: the owner's life its stand-in hit was replayed for (once each)
         std::optional<std::int32_t> owner_life;  // its owner's last life, from the owner's samples (KeepBossLives)
         bool owner_life_rose = false;  // a boss copy: its owner's life went back up (a refill) and ours has not followed yet

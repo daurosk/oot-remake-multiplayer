@@ -5207,7 +5207,27 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
                 continue;
             }
             const std::int32_t life = sample->state.life->life;
-            o->owner_life_zero = life <= 0;
+            if (!IsBossOrPart(o->name)) {
+                o->owner_life_zero = life <= 0;  // a plain enemy: one sample at 0 is its death
+            } else if (life > 0) {
+                o->owner_life_zero = false;  // (a 0 that passed: a phase change, a refill)
+                o->owner_zero_waiting = false;
+            } else if (!o->owner_life_zero) {
+                // design-boss-zero-life-lasting-0142: a boss's life 0 is its owner's death only once it lasted
+                // kZeroLastUs by the samples' own stamps; a gap over kZeroGapUs (a pause, a lost run) or a clock set
+                // back restarts the wait. dead_at (the owner's death message) still ends it at once (OwnerSaysDead).
+                if (!o->owner_zero_waiting || sent < o->owner_zero_last_us ||
+                    sent - o->owner_zero_last_us > kZeroGapUs) {
+                    o->owner_zero_since_us = sent;
+                    o->owner_zero_waiting = true;
+                }
+                o->owner_zero_last_us = sent;
+                o->owner_life_zero = sent - o->owner_zero_since_us >= kZeroLastUs;
+                if (o->owner_life_zero) {
+                    notes_.emplace_back("boss: the owner's " + o->name + " stayed at life 0 for " +
+                                        std::to_string((sent - o->owner_zero_since_us) / 1000) + " ms: its death");
+                }
+            }
             if (o->owner_life && life > *o->owner_life) {
                 // The owner's life went back up (a boss's refill for its next phase, Ganondorf's or Twinrova's; a
                 // new owner's higher count): the drops from here are new hits, each shown by its stand-in again.

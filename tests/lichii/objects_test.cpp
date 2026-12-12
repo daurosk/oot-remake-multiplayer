@@ -10406,7 +10406,12 @@ TEST_CASE("objects: a boss part's killing hit while its owner's lives is held, t
             if (by_remove) {
                 copy.Receive(proto::ObjectRemove{2, id, 1, proto::RemoveReason::dead, {}});
             } else {
-                copy.Receive(LifeSample(id, 0, 12));
+                // (design-boss-zero-life-lasting-0142: a part's 0 is its owner's death once it lasted kZeroLastUs)
+                auto zero = LifeSample(id, 0, 12);
+                zero.state.time.server_time_us = at;
+                copy.Receive(zero);
+                zero.state.time.server_time_us = at + Sync::kZeroLastUs;
+                copy.Receive(zero);
             }
             CHECK_FALSE(copy.OwnerSaysDead(0x200));  // (received: taken in the next Tick)
             step = Tick(copy, at, {Enemy(0x200, 0x12, 1, 0.0f, part)});
@@ -11756,5 +11761,92 @@ TEST_CASE("objects: design-150: a mirror boss copy stunned here sends no DAMAGE 
                 return n.starts_with("dark link mirror: a stun of ours stays in our game (no DAMAGE 0)");
             }));
         }
+    }
+}
+
+TEST_CASE("objects: a boss copy takes its owner's life 0 as a death only once it lasted 500 ms (boss-zero-life-lasting)") {
+    // design-boss-zero-life-lasting-0142: one owner sample at life 0 (a phase change, a refill) released the copy's
+    // held life, so its next loss killed it while the owner's boss lived on. Now a boss's 0 must last kZeroLastUs by
+    // the samples' own stamps; dead_at (the death message) is still at once; a plain enemy keeps the one-sample rule.
+    const std::string kBoss = "Enemy_DungeonBoss_Twinrova";
+    REQUIRE(CoopObjects::IsBossOrPart(kBoss));
+    struct Copy {
+        Sync sync;
+        proto::ObjectId id;
+        std::string name;
+        void Send(std::int32_t life, std::uint64_t stamp) {
+            auto s = LifeSample(id, life, 21);
+            s.state.time.server_time_us = stamp;
+            sync.Receive(s);
+            Tick(sync, stamp + 10 * kMs, {Enemy(0x100, 0x11, 21, 0.0f, name)});
+        }
+        bool Dead() const { return sync.OwnerSaysDead(0x100); }
+    };
+    const auto make = [](const std::string&amp; name) {
+        auto c = std::make_unique&lt;Copy&gt;();
+        c->name = name;
+        c->sync.SetHurt(true);
+        Tick(c->sync, 0, {Enemy(0x100, 0x11, 21, 0.0f, name)});
+        c->id = *c->sync.IdOf(0x100);
+        Own(c->sync, c->id, 2, 1);
+        return c;
+    };
+    {  // A passing 0 (0 at t, 0 at t + 200 ms, then 7): never dead.
+        auto c = make(kBoss);
+        c->Send(9, 1000 * kMs);
+        c->Send(0, 2000 * kMs);
+        CHECK_FALSE(c->Dead());
+        c->Send(0, 2200 * kMs);
+        CHECK_FALSE(c->Dead());
+        c->Send(7, 2300 * kMs);
+        CHECK_FALSE(c->Dead());
+        // A new 0 after the rise waits afresh from its own first sample (2400, not 2000).
+        c->Send(0, 2400 * kMs);
+        c->Send(0, 2800 * kMs);
+        CHECK_FALSE(c->Dead());
+        c->Send(0, 2900 * kMs);
+        CHECK(c->Dead());
+        c->Send(0, 3000 * kMs);  // and stays dead while the owner's reads 0
+        CHECK(c->Dead());
+    }
+    {  // A lasting 0 (0 at t, 0 at t + 500 ms): dead, also for a boss part.
+        for (const std::string name : {kBoss, std::string("Enemy_DungeonBoss_Koume")}) {
+            CAPTURE(name);
+            auto c = make(name);
+            c->Send(0, 1000 * kMs);
+            CHECK_FALSE(c->Dead());
+            c->Send(0, 1000 * kMs + Sync::kZeroLastUs);
+            CHECK(c->Dead());
+        }
+    }
+    {  // A gap (a pause): 0 at t, 0 at t + 2 s restarts the wait there; dead 500 ms after it.
+        auto c = make(kBoss);
+        c->Send(0, 1000 * kMs);
+        c->Send(0, 3000 * kMs);
+        CHECK_FALSE(c->Dead());
+        c->Send(0, 3400 * kMs);
+        CHECK_FALSE(c->Dead());
+        c->Send(0, 3500 * kMs);
+        CHECK(c->Dead());
+    }
+    {  // A boss lying still at 0 sends once a second: dead on its 2nd such sample.
+        auto c = make(kBoss);
+        c->Send(0, 1000 * kMs);
+        CHECK_FALSE(c->Dead());
+        c->Send(0, 1000 * kMs + Sync::kStillEveryUs);
+        CHECK(c->Dead());
+    }
+    {  // The owner's death message: dead at once, no wait.
+        auto c = make(kBoss);
+        c->Send(0, 1000 * kMs);
+        CHECK_FALSE(c->Dead());
+        c->sync.Receive(proto::ObjectRemove{2, c->id, 1, proto::RemoveReason::dead, {}});
+        Tick(c->sync, 1050 * kMs, {Enemy(0x100, 0x11, 21, 0.0f, kBoss)});
+        CHECK(c->Dead());
+    }
+    {  // A plain enemy: one sample at 0 is its death, as before.
+        auto c = make("Enemy_Stalchild");
+        c->Send(0, 1000 * kMs);
+        CHECK(c->Dead());
     }
 }

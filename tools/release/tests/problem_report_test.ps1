@@ -383,6 +383,18 @@ $hostile = New-Log 'mod_host_log.txt' 'ffff0000ffff0000ffff0000ffff0000' @('[hos
 $hRun = Read-ProblemRun $hostile (New-MaskState) 'Testuser' 'TESTPC-01'
 Check ($hRun.Module -eq 'v0.14.0-3-gabc123 (protocol 25)') 'only a clean version/protocol start line is taken'
 
+# 0142: install time = the later of VERSION.txt and the newest previous\<version>\ (an older updater kept the zip's time)
+$ik = Join-Path $tmp 'instkit'
+New-Item -ItemType Directory -Force -Path (Join-Path $ik 'previous\v0.14.0'), (Join-Path $ik 'previous\v0.14.1.part') | Out-Null
+Set-Content -LiteralPath (Join-Path $ik 'VERSION.txt') -Value 'kit: x'
+$packed = [datetime]::UtcNow.AddHours(-9); $updated = [datetime]::UtcNow.AddHours(-2)
+(Get-Item -LiteralPath (Join-Path $ik 'VERSION.txt')).LastWriteTimeUtc = $packed
+(Get-Item -LiteralPath (Join-Path $ik 'previous\v0.14.0')).LastWriteTimeUtc = $updated
+Check ([Math]::Abs(((Get-ProblemInstalled $ik) - $updated).TotalSeconds) -lt 2) 'install time: the previous\ folder stamped by the update; a .part folder does not count'
+Remove-Item -LiteralPath (Join-Path $ik 'previous') -Recurse -Force
+Check ([Math]::Abs(((Get-ProblemInstalled $ik) - $packed).TotalSeconds) -lt 2) 'install time: VERSION.txt with no previous\ folder'
+Check ($null -eq (Get-ProblemInstalled (Join-Path $tmp 'nokit'))) 'install time unknown with no VERSION.txt'
+
 # 0142: a CRASH line keeps up to 2000 chars, any other line is cut at 300
 $lgLong = New-Log 'longshot_log.long.txt' '66666666666666666666666666666666' @(('[hos host] CRASH: host backtrace: ' + ((1..60 | ForEach-Object { 'longshot-game+0x{0:x}' -f (4096 + $_ * 16) }) -join ' ').Substring(0, 900)), ('[hos host] warning: coop: puppet: refused ' + ('x' * 900)), '[hos host] CRASH: access violation at 0x1234')
 $lgLines = @((Read-ProblemRun $lgLong (New-MaskState) 'Testuser' 'TESTPC-01').Events.Values | ForEach-Object { $_.Line })

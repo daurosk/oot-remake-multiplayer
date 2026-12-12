@@ -442,11 +442,20 @@ def write_zip(files, out):
 
 
 def installed_time(kit_dir):
-    """When the kit was installed (VERSION.txt's mtime, epoch seconds), or None when unknown."""
+    """When the kit was installed (epoch seconds), or None when unknown: the later of VERSION.txt's mtime and the newest
+    previous/<version>/ folder's. update.sh keeps the release's pack time on VERSION.txt (cp -p) and touches the kept
+    old version's folder at the update."""
     try:
-        return (Path(kit_dir) / "VERSION.txt").stat().st_mtime
+        at = (Path(kit_dir) / "VERSION.txt").stat().st_mtime
     except OSError:
         return None
+    try:
+        for d in (Path(kit_dir) / "previous").iterdir():
+            if d.is_dir() and not d.name.endswith(".part"):
+                at = max(at, d.stat().st_mtime)
+    except OSError:
+        pass
+    return at
 
 
 def new_report(logs, state, out_dir, version="", user="", pc="", names=None, installed=None):

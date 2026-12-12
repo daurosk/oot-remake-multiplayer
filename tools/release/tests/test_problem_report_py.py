@@ -605,6 +605,20 @@ class Kit(unittest.TestCase):
         self.assertIsNone(pr.new_report([old], s2, self.kit.logs, "", USER, PC, None, now - 86400))
         self.assertIn("8" * 32, s2["runs"])
 
+    def test_install_time_0142(self):
+        kit = self.root / "instkit"
+        old, part = kit / "previous" / "v0.14.0", kit / "previous" / "v0.14.1.part"
+        old.mkdir(parents=True)
+        part.mkdir()
+        (kit / "VERSION.txt").write_text("kit: x", encoding="utf-8")
+        now = time.time()
+        os.utime(kit / "VERSION.txt", (now - 9 * 3600, now - 9 * 3600))
+        os.utime(old, (now - 2 * 3600, now - 2 * 3600))
+        self.assertAlmostEqual(pr.installed_time(kit), now - 2 * 3600, delta=2)   # (.part does not count)
+        old.rmdir()
+        self.assertAlmostEqual(pr.installed_time(kit), now - 9 * 3600, delta=2)
+        self.assertIsNone(pr.installed_time(self.root / "nokit"))
+
     def test_name_before_join(self):
         log = self.log("longshot_log.4.txt", "4" * 32, [
             "[hos host] coop: net: Nabooru timed out",

@@ -320,10 +320,17 @@ function New-ProblemReport([string[]]$Logs, [hashtable]$State, [string]$OutDir, 
     @{ Zip = $zip; Count = $counted.Count }
 }
 
-# When this kit was installed (VERSION.txt's last write, UTC), or $null when unknown: problem-send.ps1 judges its crash
+# When this kit was installed (UTC), or $null when unknown: the later of VERSION.txt's last write and the newest
+# previous\<version>\ folder's. An updater before 0.14.3 leaves VERSION.txt with the release's pack time, hours before the
+# update, but every updater stamps the kept old version's folder with the update's own time (Complete-KitPrevious), so the
+# first update to this report is judged right too. problem-send.ps1 judges its crash
 # records by it too (Test-ProblemCrashCurrent), New-ProblemReport its session logs.
 function Get-ProblemInstalled([string]$Kit) {
-    try { (Get-Item -LiteralPath (Join-Path $Kit 'VERSION.txt') -ErrorAction Stop).LastWriteTimeUtc } catch { $null }
+    try { $at = (Get-Item -LiteralPath (Join-Path $Kit 'VERSION.txt') -ErrorAction Stop).LastWriteTimeUtc } catch { return $null }
+    foreach ($d in @(Get-ChildItem -LiteralPath (Join-Path $Kit 'previous') -Directory -Force -ErrorAction SilentlyContinue)) {
+        if ($d.Name -notlike '*.part' -and $d.LastWriteTimeUtc -gt $at) { $at = $d.LastWriteTimeUtc }
+    }
+    $at
 }
 
 # The game's finished sessions' logs, where collect-logs looks (Get-KitLogGameExes, Get-KitHookshotLogDirs; on v4 each

@@ -62,6 +62,8 @@ function Get-TreeState([string]$Dir) {
 }
 
 $root = Join-Path ([System.IO.Path]::GetTempPath()) ("squadala-l4-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+# (the free space the start checks comes from this table, not this PC's drives: fix-disk-path-follows-longshot-0142)
+$script:SquadalaTestFree = @{ (Get-SquadalaDriveOf $root) = 1TB }
 $had = @{ L = $env:SQUADALA_LOCALAPPDATA; H = $env:SQUADALA_HOME; D = $env:OOT_COOP_DESKTOP; C = $env:LONGSHOT_CACHE; V = $env:OOT_COOP_HS_CACHE }
 try {
     # --- 1. Launcher install, no launcher-instance.json: default cache, data\profiles, newest last_played ---
@@ -1650,6 +1652,112 @@ try {
     Check ((Get-SquadalaFreedWords 0 0) -eq '' -and (Get-SquadalaFreedWords (35GB) 0) -match '35\.0 GB' -and (Get-SquadalaFreedWords 0 (2GB)) -match 'older Longshot') 'disk: the start''s line'
 } finally {
     Remove-Item -LiteralPath $dsRoot -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+# --- 17. Squadala's home follows the Longshot / kit drive (fix-disk-path-follows-longshot-0142) ---
+# (two fake drives: paths under $hp\E\ are drive E:, the rest C:, %LOCALAPPDATA% on C:)
+$hp = Join-Path ([System.IO.Path]::GetTempPath()) ("sq-place-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+$realDrive = (Get-Item function:Get-SquadalaDriveOf).ScriptBlock; $realTop = $null
+$hadLad = $env:LOCALAPPDATA; $hadHome = $env:SQUADALA_HOME; $hadSqLad = $env:SQUADALA_LOCALAPPDATA
+try {
+    $eRoot = Join-Path $hp 'E'
+    function Get-SquadalaDriveOf([string]$Path) {
+        if (-not $Path) { return '' }
+        $f = [System.IO.Path]::GetFullPath($Path)
+        if ($f.StartsWith($eRoot, [StringComparison]::OrdinalIgnoreCase)) { return 'E:' }
+        return 'C:'
+    }
+    $realTop = (Get-Item function:Get-SquadalaDriveTop).ScriptBlock
+    function Get-SquadalaDriveTop([string]$Path) { if ((Get-SquadalaDriveOf $Path) -eq 'E:') { return $eRoot } return (Join-Path $hp 'C') }
+    $env:LOCALAPPDATA = Join-Path $hp 'C\lad'
+    $env:SQUADALA_LOCALAPPDATA = $env:LOCALAPPDATA
+    New-Item -ItemType Directory -Force -Path $env:LOCALAPPDATA | Out-Null
+    Remove-Item Env:\SQUADALA_HOME -ErrorAction SilentlyContinue
+    $script:SquadalaTestFree = @{ 'C:' = 1GB; 'E:' = 900GB }
+    $def = Join-Path $env:LOCALAPPDATA 'Squadala'
+    Check ((Get-SquadalaHome) -eq $def) 'place: no pointer: %LOCALAPPDATA%\Squadala'
+    $kitC = Join-Path $hp 'C\Downloads\Squadala\Squadala files'
+    $kitE = Join-Path $eRoot 'Games\Squadala\Squadala files'
+    $lsE = Join-Path $eRoot 'Games\Longshot\data\versions\4.1.0'
+    $cacheE = Join-Path $eRoot 'Games\Longshot\cache\longshot-builder'
+    Write-File (Join-Path $cacheE 'work\x') 'warm'
+    $baseE = [pscustomobject]@{ Version = $lsE; Cache = $cacheE }
+    $p = Select-SquadalaHomePlace $kitC $baseE $def
+    Check ($p -and $p.Home -eq (Join-Path $eRoot 'Games\Squadala-data') -and $p.Drive -eq 'E:' -and $p.Why -match 'cache') 'place: Longshot (cache) on E:, kit on C: -> E:\..\Squadala-data beside the Longshot folder'
+    $p = Select-SquadalaHomePlace $kitE $null $def
+    Check ($p -and $p.Home -eq (Join-Path $eRoot 'Games\Squadala-data') -and $p.Why -match 'Squadala folder') 'place: no Longshot, kit on E: -> beside the kit'
+    Check ($null -eq (Select-SquadalaHomePlace $kitC $null $def)) 'place: no Longshot, kit on C: -> stays in %LOCALAPPDATA%'
+    $env:SQUADALA_HOME = Join-Path $hp 'C\mine'
+    Check ($null -eq (Select-SquadalaHomePlace $kitE $baseE $env:SQUADALA_HOME)) 'place: SQUADALA_HOME set -> the player''s choice stays'
+    Remove-Item Env:\SQUADALA_HOME
+    $script:SquadalaTestFree = @{ 'C:' = 1GB; 'E:' = 1GB }
+    Check ($null -eq (Select-SquadalaHomePlace $kitE $baseE $def)) 'place: no room on E: either -> not moved (the room check says so)'
+    $script:SquadalaTestFree = @{ 'C:' = 1GB; 'E:' = 900GB }
+    # (a busy folder of the player's own there is never taken: the next place)
+    Write-File (Join-Path $eRoot 'Games\Squadala-data\theirs.txt') 'theirs'
+    $p = Select-SquadalaHomePlace $kitC $baseE $def
+    Check ($p -and $p.Home -eq (Join-Path $eRoot 'Squadala-data')) 'place: a folder of the player''s own named Squadala-data -> the drive''s top'
+    Remove-Item -LiteralPath (Join-Path $eRoot 'Games\Squadala-data') -Recurse -Force
+    Remove-Item -LiteralPath (Join-Path $eRoot 'Squadala-data') -Recurse -Force -ErrorAction SilentlyContinue
+    # (the cache and the room)
+    Check ((Get-SquadalaCacheFor $null (Join-Path $eRoot 'sq')) -eq (Join-Path $eRoot 'sq\longshot-cache')) 'cache: no Longshot, home on E: -> <home>\longshot-cache (not C:)'
+    Check ((Get-SquadalaCacheFor $null $def) -eq (Join-Path $env:LOCALAPPDATA 'Longshot\cache\longshot-builder')) 'cache: no Longshot, home on C: -> the per-user default (as 0.14.0)'
+    Check ((Get-SquadalaCacheFor $baseE $def) -eq $cacheE) 'cache: their Longshot''s cache'
+    $w = Test-SquadalaRoom $def $cacheE
+    Check ($w -match 'about 30 GB free on C:' -and $w -match 'SQUADALA_HOME') 'room: home on C:, cache on E: -> 30 GB on C: (the copy), said with the way out'
+    Check ((Test-SquadalaRoom (Join-Path $eRoot 'sq') $cacheE) -eq '') 'room: home and warm cache on E: -> room'
+    Check ((Test-SquadalaRoom $def $cacheE $true) -match 'about 4 GB free on C:') 'room: built already -> only 4 GB'
+    $script:SquadalaTestFree = @{ 'C:' = 900GB; 'E:' = 10GB }
+    Check ((Test-SquadalaRoom (Join-Path $eRoot 'sq') (Join-Path $eRoot 'cold')) -match 'about 30 GB free on E:') 'room: a cold cache beside the home -> 30 GB there'
+    $script:SquadalaTestFree = @{ 'C:' = 1GB; 'E:' = 900GB }
+
+    # (an existing 0.14.0 install on C: moved to E:)
+    $outside = Join-Path $hp 'C\old-kit\game-files-real'
+    Write-File (Join-Path $outside 'romfs\a.bin') 'romfs'
+    Write-File (Join-Path $def 'install.json') ('{"v":1,"version_dir":"' + ((Join-Path $def 'longshot-4.1.0') -replace '\\', '\\') + '","cache":"x"}')
+    Write-File (Join-Path $def 'longshot-4.1.0\Longshot.exe') 'prog'
+    Write-File (Join-Path $def 'longshot-4.1.0\squadala\coop.ini') 'ini'
+    Write-File (Join-Path $def 'longshot-4.1.0\builds\default\data\image.bin') ('g' * 1000)
+    Write-File (Join-Path $def 'profile\profile.json') ('{"v":1,"game":"' + ((Join-Path $def 'game-files') -replace '\\', '\\') + '"}')
+    Write-File (Join-Path $def 'profile\saves\save\slot_01.bin') 'my save'
+    Write-File (Join-Path $def 'profile\settings\settings.toml') 'res=4k'
+    Write-File (Join-Path $def 'profile\mods\_coop-puppet\p.bin') 'pack'
+    Write-File (Join-Path $def 'downloads\game.nup') $fakeNup
+    Write-File (Join-Path $def 'downloads\cs.zip') 'cs'
+    New-Item -ItemType Directory -Force -Path (Join-Path $def 'game-files') | Out-Null
+    New-Item -ItemType Junction -Path (Join-Path $def 'game-files\romfs') -Value (Join-Path $outside 'romfs') | Out-Null
+    New-Item -ItemType Directory -Force -Path (Join-Path $def 'profileB') | Out-Null
+    New-Item -ItemType Junction -Path (Join-Path $def 'profileB\mods') -Value (Join-Path $def 'profile\mods') | Out-Null
+    $to = Join-Path $eRoot 'Games\Squadala-data'
+    New-Item -ItemType Directory -Force -Path $to | Out-Null
+    # (a copy that fails: nothing on C: removed, no pointer, E: emptied)
+    $lock = [System.IO.File]::Open((Join-Path $def 'profile\saves\save\slot_01.bin'), 'Open', 'Read', 'None')
+    $threw = ''
+    try { [void](Move-SquadalaHome $def $to) } catch { $threw = $_.Exception.Message } finally { $lock.Dispose() }
+    Check ($threw -match 'Nothing was removed' -and -not (Test-Path (Get-SquadalaHomePointer)) -and (Test-Path (Join-Path $def 'longshot-4.1.0\builds\default\data\image.bin')) -and -not @(Get-ChildItem -LiteralPath $to -Force).Count) 'move: a failed copy removes nothing, writes no pointer, empties the new place'
+    $said = @(Move-SquadalaHome $def $to)
+    Check ((Get-SquadalaHome) -eq $to -and (Get-KitV4Home) -eq $to) 'move: the pointer names the new home (both readers)'
+    Check ((Read-Text (Join-Path $to 'profile\saves\save\slot_01.bin')) -eq 'my save' -and (Read-Text (Join-Path $to 'profile\settings\settings.toml')) -eq 'res=4k' -and (Test-Path (Join-Path $to 'profile\mods\_coop-puppet\p.bin')) -and (Test-Path (Join-Path $to 'longshot-4.1.0\Longshot.exe'))) 'move: saves, settings, mods and the program copied'
+    Check (-not (Test-Path (Join-Path $to 'longshot-4.1.0\builds')) -and -not (Test-Path (Join-Path $to 'game-files'))) 'move: the game folder and the dump links are not copied (built again on E:)'
+    Check ((Read-SquadalaInstallJson $to).version_dir -eq (Join-Path $to 'longshot-4.1.0') -and (Read-LongshotJson (Join-Path $to 'profile\profile.json')).game -eq (Join-Path $to 'game-files')) 'move: install.json and profile.json name the new home'
+    $jt = "$(@((Get-Item -LiteralPath (Join-Path $to 'profileB\mods') -Force).Target)[0])" -replace '^\\\\\?\\', ''
+    Check ($jt -eq (Join-Path $to 'profile\mods')) 'move: a junction into the home names the new home'
+    Check ((Read-Text (Join-Path $def 'profile\saves\save\slot_01.bin')) -eq 'my save' -and (Test-Path (Join-Path $def 'profile\mods\_coop-puppet\p.bin')) -and (Test-Path (Join-Path $def 'install.json')) -and (Test-Path (Join-Path $def 'downloads\game.nup'))) 'move: on C: saves, settings, mods, install.json and the .nup stay'
+    Check (-not (Test-Path (Join-Path $def 'longshot-4.1.0')) -and -not (Test-Path (Join-Path $def 'downloads\cs.zip')) -and -not (Test-Path (Join-Path $def 'game-files')) -and (Read-Text (Join-Path $outside 'romfs\a.bin')) -eq 'romfs') 'move: on C: the game, program and downloads go; a dump link goes as a link only'
+    Check ((Test-Path (Join-Path $def 'MOVED.txt')) -and $said.Count -eq 2 -and $said[0] -match [regex]::Escape($to)) 'move: MOVED.txt and the two lines'
+    Check ($null -eq (Select-SquadalaHomePlace $kitC $baseE (Get-SquadalaHome))) 'move: the next start keeps the moved home'
+    . (Join-Path $scripts 'uninstall.ps1') -NoRun
+    Remove-Item -LiteralPath $to -Recurse -Force
+    $u = @(Complete-SquadalaUninstallPlace $to)
+    Check (-not (Test-Path (Get-SquadalaHomePointer)) -and ($u -join ' ') -match 'spare copy') 'uninstall: the pointer goes with the home; the spare copy on C: is named, kept'
+} finally {
+    Set-Item -Path function:Get-SquadalaDriveOf -Value $realDrive
+    if ($realTop) { Set-Item -Path function:Get-SquadalaDriveTop -Value $realTop }
+    $env:LOCALAPPDATA = $hadLad
+    if ($hadHome) { $env:SQUADALA_HOME = $hadHome } else { Remove-Item Env:\SQUADALA_HOME -ErrorAction SilentlyContinue }
+    if ($hadSqLad) { $env:SQUADALA_LOCALAPPDATA = $hadSqLad } else { Remove-Item Env:\SQUADALA_LOCALAPPDATA -ErrorAction SilentlyContinue }
+    $script:SquadalaTestFree = $null
+    Remove-Item -LiteralPath $hp -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 if ($failed) { Write-Host "$failed failed"; exit 1 }

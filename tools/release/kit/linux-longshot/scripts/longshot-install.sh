@@ -727,7 +727,7 @@ squadala_is_nup() {
 squadala_install() {
     local kit=$1 repair=0 choose=0 game_arg= sq list bases was_from= none= asked= found line how base= facts= theirs tag version_dir
     local base_exe= base_sha= base_tag= base_profile= base_upscalers= base_game= cache= profile game= stored= v3= built=0 code=0
-    local kit_release module_sha was_release was_module was_sha info build_dir record free was_retry= retry_key= f
+    local kit_release module_sha was_release was_module was_sha info build_dir record free was_retry= retry_key= f place to prebuilt
     shift
     while (($#)); do
         case $1 in
@@ -775,14 +775,26 @@ squadala_install() {
         say 'No Longshot found: Squadala brings what it needs.'
     fi
     squadala_stray_builders_say "$kit"
-    mkdir -p "$sq" || { say "Cannot make $sq."; return 1; }
-    free=$(df -Pk "$sq" 2>/dev/null | awk 'NR == 2 { print $4 }')
-    if [[ $free =~ ^[0-9]+$ ]] && ((free < ${OOT_COOP_TEST_FREE_KB:-$SQUADALA_FREE_KB})); then
-        say "Squadala needs about 4 GB free in $sq (it has $((free / 1048576)) GB). Free some space, then start Squadala again."
-        return 1
+    # (fix-disk-path-follows-longshot-0142: the home goes on the file system of the build cache / the Longshot / the kit,
+    # never forced into ~/.local/share; an install there is moved once, squadala_move_home)
+    if place=$(squadala_home_place "$kit" "$base" "$cache"); then
+        to=${place%%$'\t'*}
+        if [[ -d $sq && -n $(ls -A -- "$sq" 2>/dev/null) ]]; then
+            say "Moving Squadala's folder to $to, ${place#*$'\t'}, so the game is not built where $sq is..."
+            squadala_move_home "$sq" "$to" && sq=$to
+        elif squadala_set_home_pointer "$to"; then
+            say "Squadala puts its game in $to, ${place#*$'\t'}."
+            sq=$to
+        fi
     fi
-
     version_dir=$sq/longshot-$tag
+    [[ -n $cache ]] || cache=$(squadala_cache_for '' "$sq" "$(squadala_install_get cache || true)" "$(longshot_cache "$version_dir")")
+    # (room before anything is written: 4 GB beside Squadala, plus the game's unpacked files where the build puts them)
+    prebuilt=0
+    [[ -n $(ls -A -- "$version_dir/builds" 2>/dev/null) ]] && prebuilt=1
+    squadala_room "$sq" "$cache" "$prebuilt" || return 1
+    mkdir -p "$sq" || { say "Cannot make $sq (is its drive there?)."; return 1; }
+
     kit_release=$(KIT=$kit kit_version) || kit_release=
     module_sha=$(sha256_of "$kit/data/longshot/hookshot_coop.so" 2>/dev/null) || module_sha=
     was_release=$(squadala_install_get kit_version) || was_release=
@@ -957,6 +969,132 @@ squadala_install() {
 }
 
 # --- Co-op not in the game (fix-deck-no-mp-menu, player report "No Multiplayer menu after building", 0.14.0 Steam Deck) ---
+# --- Where Squadala's home goes (fix-disk-path-follows-longshot-0142; the Windows twin is longshot-install.ps1
+# Select-SquadalaHomePlace / Move-SquadalaHome / Test-SquadalaRoom). The builder hard-links the game's unpacked files
+# from its cache into <home>/longshot-<tag>/builds/ only on one file system; across file systems it copies them (about
+# 26 GB). So the home goes on the file system of the build cache (the player's Longshot's), else of their Longshot,
+# else of the kit (an SD card on a Steam Deck); ~/.local/share/squadala only when that is the same one or SQUADALA_HOME
+# names a place. A home put elsewhere is named in <data home>/squadala-home.txt (lib.sh squadala_home).
+SQUADALA_FIRST_BUILD_KB=$((26 * 1024 * 1024))   # (the game's unpacked files: into a cold cache, or copied across file systems)
+
+squadala_near() { local p=$1; while [[ -n $p && ! -e $p ]]; do p=${p%/*}; done; printf '%s\n' "${p:-/}"; }   # PATH or its nearest parent that is there
+squadala_fs() { stat -c %d -- "$(squadala_near "$1")" 2>/dev/null; }   # PATH: its file system (device number)
+squadala_free_kb() { df -Pk -- "$(squadala_near "$1")" 2>/dev/null | awk 'NR == 2 { print $4 }'; }
+squadala_mount() { df -P -- "$(squadala_near "$1")" 2>/dev/null | awk 'NR == 2 { print $6 }'; }
+squadala_cache_warm() { [[ -d $1 && -n $(ls -A -- "$1" 2>/dev/null) ]]; }
+squadala_home_free() { [[ ! -e $1 ]] || [[ -d $1 && ( -f $1/install.json || -z $(ls -A -- "$1" 2>/dev/null) ) ]]; }
+
+# squadala_cache_for BASE_CACHE HOME WAS_CACHE DEFAULT: the builder cache for a home: their Longshot's; else the one
+# install.json kept on the home's file system; else DEFAULT (longshot_cache's) when on the home's; else <home>/longshot-cache.
+squadala_cache_for() {
+    local base=$1 sq=$2 was=$3 def=$4 fs
+    [[ -n $base ]] && { printf '%s\n' "$base"; return 0; }
+    fs=$(squadala_fs "$sq")
+    if [[ -n $was && $(squadala_fs "$was") == "$fs" ]]; then printf '%s\n' "$was"
+    elif [[ -n $def && $(squadala_fs "$def") == "$fs" ]]; then printf '%s\n' "$def"
+    else printf '%s\n' "$sq/longshot-cache"; fi
+}
+
+# squadala_home_place KIT BASE CACHE: "<folder><TAB><why>" when the home should go elsewhere; fails when it stays
+# (SQUADALA_HOME set, moved before, the wanted file system is the default's, no room or no writable place there).
+squadala_home_place() {
+    local kit=$1 base=$2 cache=$3 def top root= anchor why want free t mnt
+    local -a tries=()
+    [[ ${SQUADALA_HOME-} == /* ]] && return 1
+    def=$(squadala_default_home)
+    [[ $(squadala_home) == "$def" ]] || return 1
+    top=${KIT_TOP:-$kit}
+    if [[ -n $base ]]; then root=${base%/}; [[ $root == */data/versions/* ]] && root=${root%/data/versions/*}; fi
+    if [[ -n $base && -n $cache ]] && squadala_cache_warm "$cache"; then anchor=$cache why="next to your Longshot's build cache"
+    elif [[ -n $root ]]; then anchor=$root why='next to your Longshot'
+    else anchor=$top why='next to the Squadala folder'; fi
+    want=$(squadala_fs "$anchor") || return 1
+    [[ -n $want && $want != "$(squadala_fs "$def")" ]] || return 1
+    free=$(squadala_free_kb "$anchor")
+    [[ $free =~ ^[0-9]+$ ]] && ((free < SQUADALA_FREE_KB)) && return 1
+    for t in "$top" "$root"; do
+        [[ -n $t && -n ${t%/*} && $(squadala_fs "$t") == "$want" ]] && tries+=("${t%/*}/squadala-data")
+    done
+    mnt=$(squadala_mount "$anchor")
+    [[ -n $mnt ]] && tries+=("${mnt%/}/squadala-data")
+    for t in "${tries[@]}"; do
+        squadala_home_free "$t" || continue
+        mkdir -p -- "$t" 2>/dev/null && [[ -w $t ]] && { printf '%s\t%s\n' "$t" "$why"; return 0; }
+    done
+    return 1
+}
+
+squadala_set_home_pointer() {   # DIR: named in <data home>/squadala-home.txt (written beside, then moved over)
+    local p
+    p=$(squadala_home_pointer)
+    mkdir -p -- "${p%/*}" && printf '%s\n' "${1%/}" >"$p.new" && mv -f -- "$p.new" "$p"
+}
+
+squadala_tree_list() {   # DIR: every file under DIR but longshot-*/builds and game-files, "<size> <path>" sorted
+    (cd -- "$1" && find . \( -path './longshot-*/builds' -o -path ./game-files \) -prune -o -type f -printf '%s %p\n' | LC_ALL=C sort)
+}
+
+# squadala_move_home FROM TO: copies the home but the game folders (longshot-*/builds, built again from the cache on
+# the new file system) and game-files (links, made again), checks every file's size, rewrites FROM's paths in
+# install.json and the profiles' profile.json (and links into the home), names TO in the pointer; then on FROM only what
+# the start makes again goes (longshot-*, downloads, tools, pack, game-files; never a .nup): the profiles (saves,
+# settings, mods) and install.json stay as a spare copy, MOVED.txt says so. Fails (said) with nothing removed and TO
+# emptied when the copy failed.
+squadala_move_home() {
+    local from=${1%/} to=${2%/} f t l n before after kb
+    if ! (cd -- "$from" && tar -cf - --exclude='./longshot-*/builds' --exclude=./game-files .) | (cd -- "$to" && tar -xf -) ||
+        [[ $(squadala_tree_list "$from") != "$(squadala_tree_list "$to")" ]]; then
+        find "$to" -mindepth 1 -delete 2>/dev/null
+        say "Squadala could not be moved to $to (a copy did not finish). Nothing was removed from $from."
+        return 1
+    fi
+    while IFS= read -r -d '' l; do
+        t=$(readlink -- "$l")
+        [[ $t == "$from" || $t == "$from"/* ]] && ln -sfn -- "$to${t#"$from"}" "$l"
+    done < <(find "$to" -type l -print0)
+    for f in "$to/install.json" "$to"/profile*/profile.json; do
+        [[ -f $f ]] || continue
+        before=$(cat -- "$f"); after=${before//"$from"/"$to"}
+        [[ $after == "$before" ]] || printf '%s\n' "$after" >"$f"
+    done
+    squadala_set_home_pointer "$to" || { find "$to" -mindepth 1 -delete 2>/dev/null; say "Squadala could not write $(squadala_home_pointer). Nothing was removed from $from."; return 1; }
+    kb=$(du -sk -- "$from" 2>/dev/null | awk '{ print $1 }')
+    for n in "$from"/longshot-* "$from/downloads" "$from/tools" "$from/pack" "$from/game-files"; do
+        [[ -d $n ]] || continue
+        find "$n" \( -type f -o -type l \) ! -name '*.nup' -delete 2>/dev/null
+        find "$n" -depth -type d -empty -delete 2>/dev/null
+    done
+    kb=$(( ${kb:-0} - $(du -sk -- "$from" 2>/dev/null | awk '{ print $1 }') ))
+    printf 'Squadala now lives in %s (moved there on %s, the file system of your Longshot or of the Squadala folder).\nThis folder keeps only your saves, settings and mods from before the move, as a spare copy. Squadala no longer uses it:\nonce the game runs from %s, you can delete it.\n' "$to" "$(date +%F)" "$to" >"$from/MOVED.txt" 2>/dev/null
+    say "Squadala moved its folder from $from to $to (your saves, settings and mods with it)."
+    say "$((kb / 1048576)) GB of old game files there were removed; the game is built again in $to (a few minutes). $from keeps a spare copy of your saves, settings and mods: delete it once the game runs (MOVED.txt there says so)."
+}
+
+# squadala_room HOME CACHE BUILT: room before the build writes: 4 GB on the home's file system, plus the game's unpacked
+# files on the cache's when it is cold and on the home's when the cache is on another (copied). Fails with the words said.
+squadala_room() {
+    local sq=$1 cache=$2 built=${3:-0} base_kb extra hf cf nh nc=0 free
+    base_kb=${OOT_COOP_TEST_FREE_KB:-$SQUADALA_FREE_KB}
+    extra=${OOT_COOP_TEST_FIRST_BUILD_KB:-${OOT_COOP_TEST_FREE_KB:+0}}; extra=${extra:-$SQUADALA_FIRST_BUILD_KB}
+    hf=$(squadala_fs "$sq"); cf=$(squadala_fs "$cache"); nh=$base_kb
+    if ((!built)); then
+        squadala_cache_warm "$cache" || nc=$extra
+        [[ -n $cf && $cf != "$hf" ]] && nh=$((nh + extra))
+    fi
+    if [[ $cf == "$hf" ]]; then nh=$((nh + nc)); nc=0; fi
+    free=$(squadala_free_kb "$sq")
+    if [[ $free =~ ^[0-9]+$ ]] && ((free < nh)); then
+        say "Squadala needs about $(( (nh + 1048575) / 1048576 )) GB free in $sq (it has $((free / 1048576)) GB). Nothing was written. Free some space there, or put Squadala elsewhere: set SQUADALA_HOME to a folder on another drive (docs/setup-linux.md), then start Squadala again."
+        return 1
+    fi
+    free=$(squadala_free_kb "$cache")
+    if ((nc)) && [[ $free =~ ^[0-9]+$ ]] && ((free < nc)); then
+        say "Longshot's build cache ($cache) needs about $(( (nc + 1048575) / 1048576 )) GB free for the first build (it has $((free / 1048576)) GB). Nothing was written. Free some space there, then start Squadala again."
+        return 1
+    fi
+    return 0
+}
+
 # On Longshot 4 co-op is only in OUR program playing from <Squadala home>/longshot-<tag>/builds/<name>/: the co-op module
 # is loaded from longshot-<tag>/squadala/ (patches-v4 0027 hos_coop_home.h), and a game anywhere else says nothing about
 # co-op at all. The release page lists the kit's own downloads (squadala-builder-<version>-linux-x64): started by hand,

@@ -60,6 +60,19 @@ function Invoke-SquadalaUninstall([string]$SqHome, [string]$Saves, [string]$Desk
     return $say
 }
 
+# After the uninstall of a home the start put off %LOCALAPPDATA% (fix-disk-path-follows-longshot-0142): the pointer
+# %LOCALAPPDATA%\Squadala-home.txt goes with the home (it stays while kept saves are there, so a later Squadala uses
+# them), and the spare copy a move left in %LOCALAPPDATA%\Squadala (MOVED.txt) is named, never removed: the player's.
+function Complete-SquadalaUninstallPlace([string]$SqHome) {
+    $say = @()
+    $default = Get-SquadalaDefaultHome
+    if ([System.IO.Path]::GetFullPath($SqHome).TrimEnd('\') -ieq [System.IO.Path]::GetFullPath($default).TrimEnd('\')) { return $say }
+    $ptr = Get-SquadalaHomePointer
+    if (-not (Test-Path -LiteralPath $SqHome) -and (Test-Path -LiteralPath $ptr -PathType Leaf)) { Remove-Item -LiteralPath $ptr -Force -ErrorAction SilentlyContinue }
+    if (Test-Path -LiteralPath (Join-Path $default 'MOVED.txt')) { $say += "$default holds a spare copy of your saves, settings and mods from before Squadala moved; delete it yourself if you do not need it." }
+    return $say
+}
+
 if (-not $NoRun) {
     try {
         $sq = Get-SquadalaHome
@@ -73,6 +86,7 @@ if (-not $NoRun) {
         }
         $desk = if ($env:OOT_COOP_DESKTOP) { $env:OOT_COOP_DESKTOP } else { [Environment]::GetFolderPath('Desktop') }
         foreach ($l in Invoke-SquadalaUninstall $sq $Saves $desk) { Write-Host $l }
+        foreach ($l in Complete-SquadalaUninstallPlace $sq) { Write-Host $l }
         exit 0
     } catch {
         Write-Host $_.Exception.Message -ForegroundColor Yellow

@@ -265,7 +265,8 @@ std::string MergeSaidOf(std::string_view text, std::string_view head, std::strin
     // fix-start-merge-essentials-0142: the merge's why lines too (a size-table step that ended it, the game files
     // not read or not in place, a downloaded mod that wins a table), so the refusal line names why the list is missing.
     const auto why = [](std::string_view l) {
-        return l.substr(0, 23) == "Size tables: not merged" || l.substr(0, 11) == "Game files:" ||
+        return l.substr(0, 23) == "Size tables: not merged" || l.substr(0, 20) == "Game files: not read" ||
+               l.substr(0, 25) == "Game files: another start" ||
                l.find("wins it") != std::string_view::npos;
     };
     std::string out;

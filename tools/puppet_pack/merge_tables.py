@@ -2360,7 +2360,11 @@ def park_menus(root, say=print):
     return moved
 
 
-LOCK_WAIT = 120.0   # seconds a start waits for another start's merge of the same mods folder (the game's limit: 180)
+START_MERGE_CUT = 600.0   # the game's limit for the whole start merge (hookshot/src/hos_coop_mods.h
+                          # HOS_COOP_MODS_START_MERGE_MS; 180 before fix-rc-menu-tabs-0141): then it is ended, the game starts
+LOCK_WAIT = START_MERGE_CUT - 120   # seconds a start waits for another start's merge of the same mods folder: a start
+                                    # that gave up before it ended went on with no one-time list (fix-start-merge-
+                                    # essentials-0142, was 120 s); its own pass after the other's is short (all merged)
 
 
 def merge_lock(root, wait=None):
@@ -3220,7 +3224,7 @@ def gold_twins(actors, game_rows, served_rows, game_bools, served_bools):
     return sorted(twins), sorted(flags), unmatched
 
 
-def one_time_keys(root, romfs, say=print):
+def one_time_keys(root, romfs, say=print, keep=False):
     """Row 219 (#84): the 64-bit keys of every placement the game, as it is served, gives once, written to
     `<mods>/coop-one-time-keys.txt` for the co-op module, which shares them from the session's start (the host's
     snapshot carries them to a player who joins or loads later, and a copy still loaded in another game goes):
@@ -3244,6 +3248,11 @@ def one_time_keys(root, romfs, say=print):
     lists = sorted(f for f in os.listdir(gd) if f.startswith("GameDataList") and f.endswith(GAMEDATA_TAIL)) \
         if gd and os.path.isdir(gd) else []
     if len(lists) != 1 or not os.path.isdir(os.path.join(romfs, BANC)):
+        if keep and not romfs and os.path.isfile(out_path):
+            # (fix-start-merge-essentials-0142: the game's files could not be read this start, said by game_romfs; the
+            # list an earlier start made of the same profile's game stays: the module checks its served line)
+            say("One-time pickups: kept from an earlier start (the game's own files were not read this start).")
+            return 0
         if os.path.isfile(out_path):
             os.remove(out_path)   # (no game files: an old list must not stay)
         say("One-time pickups: not listed without the game's own GameData and Banc (--romfs): each is shared once "
@@ -3430,8 +3439,8 @@ def nup_game_files(n):
 
 
 GAME_FILES_LOCK = "coop-game-files.lock"
-GAME_FILES_WAIT = 150.0   # seconds a start waits for another start of this home taking the game files out (the game's
-                          # limit for the whole merge: 180)
+GAME_FILES_WAIT = START_MERGE_CUT * 0.4   # seconds a start waits for another start of this home taking the game files
+                                          # out; then it takes out its own copy (the rest of the cut is for that and the merge)
 
 
 def _pid_alive(pid):
@@ -3481,7 +3490,9 @@ def game_romfs(game, home, say=print, wait=None):
     fix-start-merge-essentials-0142 (rows 715/718, local co-op on a slow PC): one start of the home takes them out at a
     time (`home`/coop-game-files.lock, beside the folder); the others wait and use the copy it put in place, so N games do not each take out
     their own at once. They go into <key>.part one file at a time (each written whole, then renamed), so a start killed
-    on the way (the game's 180 s cut, the game closed) leaves what it took and the next start goes on from there."""
+    on the way (the game's START_MERGE_CUT, the game closed) leaves what it took and the next start goes on from there.
+    A start that waited GAME_FILES_WAIT for the holder takes out its own copy beside (<key>.part<pid>, as v0.14.0 did)
+    rather than merge without them (review round 1: '' deleted the one-time list and left Player_Child unmerged)."""
     if not game:
         return ""
     if os.path.isdir(game):
@@ -3499,13 +3510,38 @@ def game_romfs(game, home, say=print, wait=None):
         if stamp(out) == key_line and not _game_files_left(base, key):
             return os.path.join(out, "romfs")   # (every later start: no lock, nothing read)
         os.makedirs(base, exist_ok=True)
+
+        def put_in_place(part):
+            """part (whole, stamped) becomes out, unless another start put the same in place meanwhile."""
+            if stamp(out) != key_line:
+                shutil.rmtree(out, ignore_errors=True)
+                try:
+                    os.replace(part, out)
+                    return True
+                except OSError:
+                    if stamp(out) != key_line:   # (not another start's copy that came in between)
+                        raise
+            shutil.rmtree(part, ignore_errors=True)
+            return False
+
         lock = hold_lock(open(os.path.join(home, GAME_FILES_LOCK), "a+b"),
                          0 if stamp(out) == key_line else GAME_FILES_WAIT if wait is None else wait)
         if lock is None and stamp(out) != key_line:
+            # (the holder is slow or stuck: this start's own copy beside, never a resume of the holder's <key>.part)
+            part = f"{out}.part{os.getpid()}"
+            shutil.rmtree(part, ignore_errors=True)
+            with nup.Nup(game) as n:
+                rels = nup_game_files(n)
+                for rel in rels:
+                    nup.write_under(os.path.join(part, "romfs"), rel, n.read(rel))
+            with open(os.path.join(part, GAME_FILES_STAMP), "w", encoding="utf-8", newline="\n") as f:
+                f.write(f"{key_line}\n{len(rels)} files\n")
+            own = put_in_place(part)
             say(f"Game files: another start of the game was still taking them out of {os.path.basename(game)} after "
-                f"{GAME_FILES_WAIT if wait is None else wait:.0f} s: merged without the game's own files (the next "
-                "start uses them).")
-            return ""
+                f"{GAME_FILES_WAIT if wait is None else wait:.0f} s: "
+                + (f"this start took out its own ({len(rels)} files, kept in {out})." if own
+                   else "it put them in place meanwhile."))
+            return os.path.join(out, "romfs")
         try:
             if stamp(out) != key_line:   # (else another game of this home put it in place while this one waited)
                 part = f"{out}.part"
@@ -3523,15 +3559,20 @@ def game_romfs(game, home, say=print, wait=None):
                 shutil.rmtree(os.path.join(part, "taking"), ignore_errors=True)
                 with open(os.path.join(part, GAME_FILES_STAMP), "w", encoding="utf-8", newline="\n") as f:
                     f.write(f"{key_line}\n{len(rels)} files\n")
-                shutil.rmtree(out, ignore_errors=True)
-                os.replace(part, out)
+                put_in_place(part)   # (a start that gave up waiting may have put its own in place meanwhile)
                 kept = len(rels) - taken
                 say(f"Game files: {len(rels)} of the game's files taken out of {os.path.basename(game)} for the merge "
                     f"(once, kept in {out})" + (f"; {kept} of them by a start that was stopped." if kept else "."))
             if lock:   # (only the holder clears: no other start of this home is taking files out now)
                 for old in _game_files_left(base, key):
                     p = os.path.join(base, old)
-                    shutil.rmtree(p, ignore_errors=True) if os.path.isdir(p) else os.remove(p)
+                    if os.path.isdir(p):
+                        shutil.rmtree(p, ignore_errors=True)
+                    else:
+                        try:
+                            os.remove(p)
+                        except OSError:   # (in use: left for a later start; the copy in place is still used)
+                            pass
         finally:
             if lock:
                 lock.close()
@@ -3608,7 +3649,8 @@ def _main(a):
             rows_failed, fit = step("Size tables: not merged", lambda: merge_rows(a.mods, a.romfs), (1, {}))
             for k, n in step("Size tables: not merged", lambda: merge_gamedata(a.mods, a.romfs), {}).items():
                 fit[k] = max(fit.get(k, 0), n)
-        once_failed = step("One-time pickups: not listed", lambda: one_time_keys(a.mods, a.romfs), 1)
+        once_failed = step("One-time pickups: not listed",
+                           lambda: one_time_keys(a.mods, a.romfs, keep=bool(game) and not a.romfs), 1)
         failed = 0
         if any(line.split(": ", 1)[0].endswith(TAIL) for line in won):
             # (a merged archive is larger than the winner's: with a store mod's size table nothing can make room for it,

@@ -810,7 +810,16 @@ function Get-KitUnpackedRoot([string]$Dir) {
 # whole update (launch_test's update checks, on a PC's first run). A file held for longer (a running emulator) still fails.
 function Copy-KitFile([string]$From, [string]$To) {
     for ($try = 1; ; $try++) {
-        try { Copy-Item -LiteralPath $From -Destination $To -Force -ErrorAction Stop; return }
+        try {
+            Copy-Item -LiteralPath $From -Destination $To -Force -ErrorAction Stop
+            # (VERSION.txt's write time is the kit's install time: problem-report.ps1 filter-10 reads no session last written
+            # before it. Copy-Item keeps the unpacked file's own time, the pack time of the release, hours before the
+            # install: a game of the old kit played in between was read as the new kit's. Stamped now. problem-report 0.14.2)
+            if ((Split-Path -Leaf $To) -imatch '^VERSION\.txt(\.new)?$') {
+                try { (Get-Item -LiteralPath $To -Force -ErrorAction Stop).LastWriteTimeUtc = [datetime]::UtcNow } catch { }
+            }
+            return
+        }
         catch { if ($try -ge 12) { throw } }
         Start-Sleep -Milliseconds 250
     }

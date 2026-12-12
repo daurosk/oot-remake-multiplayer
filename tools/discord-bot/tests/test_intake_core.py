@@ -128,6 +128,14 @@ class Zip(unittest.TestCase):
         self.assertEqual(intake.report_version(REPORT), "v0.11.9")
         self.assertEqual(intake.report_version("Kit: kit: oot-coop-20261121"), "oot-coop-20261121")
         self.assertIsNone(intake.report_version("no kit line"))
+        # 0.14.2: the module's release wins over the kit's version at send; 'Kit at send:' is read too
+        new = ("Squadala! problem report: 1\r\nKit at send: kit: Squadala-v0.14.1 (release v0.14.1)\r\n\r\n"
+               "Session 1: module v0.14.0 (protocol 21)\r\nSession 2: module version not in the log\r\n"
+               "Session 3: module v0.14.0 (protocol 21)\r\n\r\n1x coop: lost\r\n")
+        self.assertEqual(intake.report_version(new), "v0.14.0")
+        self.assertEqual(intake.module_versions(new), ["v0.14.0"])
+        self.assertEqual(intake.report_version(new.replace("module v0.14.0 (protocol 21)\r\nSession 2", "module v0.13.6 (protocol 20)\r\nSession 2", 1)), "v0.13.6+v0.14.0")
+        self.assertEqual(intake.report_version("Squadala! problem report: 1\r\nKit at send: kit: Squadala-v0.14.1 (release v0.14.1)\r\n\r\nSession 1: module version not in the log\r\n"), "v0.14.1")
         lines, count = intake.problem_lines(REPORT)
         self.assertEqual(count, 2)
         self.assertTrue(lines[0].startswith("3x "))

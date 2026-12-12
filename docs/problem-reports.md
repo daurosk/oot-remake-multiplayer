@@ -32,8 +32,13 @@ side: a few lines a session, and only problems not reported before.
 
 ## What is in the zip
 
-`problem-report.txt`: the kit's version, then one line per new problem with how many times it came
-(`2x [hos Presentation Thread] coop: boss: could not move into the boss room ... giving up`).
+`problem-report.txt`: `Kit at send:` (the kit's version when the report was made, which is not the version that played the
+game), then one `Session N: module vX (protocol P)` line for each session read (the module's own start line, `coop: build vX,
+protocol P`; `module version not in the log` when a log has none), then one line per new problem with how many times it came
+(`2x [hos Presentation Thread] coop: boss: could not move into the boss room ... giving up`). The bot's Version column shows
+the modules' releases when the report names them, else the kit's. `VERSION.txt`'s write time (the filter-10 install time)
+is the update's own (`update.ps1` Copy-KitFile stamps it now; before 0.14.2 it kept the release zip's pack time, hours
+before the install, so games of the old kit played in between were read as the new kit's).
 
 The problems are the module's own warnings and errors, lines saying something failed, could not be done, was refused,
 gave up, timed out or was lost, faults the guard caught, and crashes. The words are matched as whole words and as the

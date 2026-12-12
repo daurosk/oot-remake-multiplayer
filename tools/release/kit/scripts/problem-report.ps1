@@ -33,6 +33,7 @@ $script:ProblemPairNeeds = 'its create timed out'
 # The multiplayer tab's lock line (held or waited N ms): not a line of its own, one line with the largest N from 150 ms
 $script:ProblemLock = 'multiplayer tab: the menu''s lock (?:held|waited) (\d+) ms'
 $script:ProblemLockMin = 150
+$script:ProblemSessionsListed = 20
 # Where the module writes a player's name: player 2 joined: Mido, player 2 left: Mido (...) (the server), player 2 'Mido'
 # joined (a game), Mods: player 2 (Mido), name 'Mido' (our own)
 $script:ProblemNameAt = 'player \d+ (?:joined|left): (?<n>[^(]+?)(?= \(|$)|player \d+ ''(?<n>[^'']+)''|' +
@@ -74,6 +75,9 @@ function Write-ProblemState([string]$Path, [hashtable]$State) {
 $script:ProblemLineRx = New-Object regex $script:ProblemLine, 'Compiled'
 $script:ProblemRoutineRx = New-Object regex $script:ProblemRoutine, 'Compiled, IgnoreCase'
 $script:ProblemLockRx = New-Object regex $script:ProblemLock, 'Compiled'
+# The module's own start line ("coop: build v0.14.1, protocol 25"): which module made a session. The text is the player's
+# (untrusted): only version characters and digits are taken.
+$script:ProblemModuleRx = New-Object regex 'coop: build ([A-Za-z0-9._+-]{1,40}), protocol (\d{1,4})\b'
 $script:ProblemContextRx = New-Object regex $script:ProblemContext, 'Compiled'
 $script:ProblemPairRx = New-Object regex $script:ProblemPair, 'Compiled'
 
@@ -193,11 +197,16 @@ function Read-ProblemRun([string]$Path, [hashtable]$Mask, [string]$UserName = $e
         $isRoutine = $script:ProblemRoutineRx
         $lockRx = $script:ProblemLockRx
         $lockMax = 0; $lockLine = ''
+        $module = ''   # 'v0.14.1 (protocol 25)' from the module's start line, '' when the log has none (an older module)
         $seenKinds = @{}   # (report-seen-tally: 'coop: seen:' lines, the first of each kind with its count, 40 kinds at most)
         try {
             while ($null -ne ($line = $reader.ReadLine())) {
                 # (Test-ProblemLine, inline: a call a line is most of the time on a large log)
                 if ($line.Contains('player ') -or $line.Contains("name '")) { [void](Protect-ProblemNames $line $Names) }
+                if ($module -eq '' -and $line.Contains('coop: build ')) {
+                    $mm = $script:ProblemModuleRx.Match($line)
+                    if ($mm.Success) { $module = "$($mm.Groups[1].Value) (protocol $($mm.Groups[2].Value))" }
+                }
                 if ($line.Contains("menu's lock")) {
                     $lm = $lockRx.Match($line)
                     if ($lm.Success) {
@@ -229,7 +238,7 @@ function Read-ProblemRun([string]$Path, [hashtable]$Mask, [string]$UserName = $e
             if ($events.Contains($fp)) { $events[$fp].Count += $lines[$t] }
             else { $events[$fp] = @{ Line = $masked.Substring(0, [Math]::Min($(if ($masked.Contains('CRASH:')) { 2000 } else { 300 }), $masked.Length)); Count = $lines[$t]; Kind = $(if ($kinds.ContainsKey($t)) { $kinds[$t] } else { 'problem' }) } }
         }
-        @{ Key = $key; Events = $events }
+        @{ Key = $key; Events = $events; Module = $module }
     } finally { $stream.Dispose() }
 }
 
@@ -244,6 +253,7 @@ function New-ProblemReport([string[]]$Logs, [hashtable]$State, [string]$OutDir, 
     $mask = New-MaskState
     $new = [ordered]@{}
     $read = @()
+    $mods = @()   # the module of each session read, in step with $read
     $older = @()
     foreach ($log in $Logs) {
         if (-not (Test-Path -LiteralPath $log)) { continue }
@@ -266,6 +276,7 @@ function New-ProblemReport([string[]]$Logs, [hashtable]$State, [string]$OutDir, 
         catch { continue }
         if ($null -eq $run.Events) { continue }
         $read += $run.Key
+        $mods += $run.Module
         foreach ($fp in $run.Events.Keys) {
             if ($State.sent.Contains($fp)) { continue }
             if ($new.Contains($fp)) { $new[$fp].Count += $run.Events[$fp].Count }
@@ -285,9 +296,15 @@ function New-ProblemReport([string[]]$Logs, [hashtable]$State, [string]$OutDir, 
     New-Item -ItemType Directory -Path $stage -Force | Out-Null
     try {
         $lines = @("Squadala! problem report: $($counted.Count) new problem(s) from $($read.Count) session(s)",
-            "Kit: $(Protect-LogText $Version $mask $UserName $PcName)",
+            "Kit at send: $(Protect-LogText $Version $mask $UserName $PcName)",
             'Addresses, names, codes and passwords are masked (as collect-logs masks them). Send with /bugreport.', '')
         if ($older.Count) { $lines += "$($older.Count) older session(s) of an earlier kit not sent."; $lines += '' }
+        # (the module that made each session: the kit's own version above is only the one at send time)
+        for ($i = 0; $i -lt [Math]::Min($mods.Count, $script:ProblemSessionsListed); $i++) {
+            $lines += $(if ($mods[$i]) { "Session $($i + 1): module $($mods[$i])" } else { "Session $($i + 1): module version not in the log" })
+        }
+        if ($mods.Count -gt $script:ProblemSessionsListed) { $lines += "... and $($mods.Count - $script:ProblemSessionsListed) more session(s)" }
+        if ($mods.Count) { $lines += '' }
         foreach ($e in @($new.Values | Sort-Object { -$_.Count })) { $lines += ('{0}x {1}' -f $e.Count, $e.Line) }
         [System.IO.File]::WriteAllText((Join-Path $stage 'problem-report.txt'), ($lines -join "`r`n") + "`r`n",
             (New-Object System.Text.UTF8Encoding $false))

@@ -183,9 +183,25 @@ def check_zip(data):
     return {"problem-report.txt": first, **dict(sorted(files.items()))}
 
 
+def module_versions(text):
+    """The module releases the report's 'Session N: module <version> (protocol P)' lines name, each once, in order
+    (0.14.2 kits; none for an older report or for sessions of modules that logged no version)."""
+    out = []
+    for m in re.finditer(r"^Session \d+: module ([A-Za-z0-9._+-]{1,40}) \(protocol \d+\)", text, re.M):
+        v = core.clean_version(m.group(1))
+        if v and v not in out:
+            out.append(v)
+    return out
+
+
 def report_version(text):
-    """The kit version from problem-report.txt's 'Kit: ' line, cleaned (report_core.clean_version), or None."""
-    m = re.search(r"^Kit: *([^\r\n]*)", text, re.M)
+    """The version of a report for the tracker's Version column: the module release of its sessions when the report
+    names them (that made the lines; the kit's own version is only the one at send time), else the kit version from the
+    'Kit at send: ' ('Kit: ' in older reports) line, cleaned (report_core.clean_version), or None."""
+    mods = module_versions(text)
+    if mods:
+        return core.clean_version("+".join(mods))
+    m = re.search(r"^Kit(?: at send)?: *([^\r\n]*)", text, re.M)
     if not m:
         return None
     line = m.group(1)   # VERSION.txt's first line: "kit: Squadala-v0.11.9-windows (release v0.11.9)"

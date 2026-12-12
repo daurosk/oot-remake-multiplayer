@@ -195,7 +195,7 @@ class ReportBot(discord.Client):
             body = f"{core.UNTRUSTED_LABEL}:\n```text\n{core.no_backticks(note)}\n```"
             embed = discord.Embed(title=title, description=body, timestamp=when, colour=discord.Colour.dark_orange())
             embed.add_field(name="Install", value=f"`auto-{intake.install_tag(install)}` (a random id)")
-            embed.add_field(name="Kit version", value=intake.report_version(files["problem-report.txt"]) or "?")
+            embed.add_field(name="Version", value=intake.report_version(files["problem-report.txt"]) or "?")
             embed.add_field(name="Saved", value=f"`{rel}`", inline=False)
             await channel.send(embed=embed)
         except discord.HTTPException as e:
@@ -209,7 +209,7 @@ class ReportBot(discord.Client):
             embed = discord.Embed(title=f"Auto problem report #{number}", description=body, timestamp=when,
                                   colour=discord.Colour.dark_orange())
             embed.add_field(name="Install", value=f"`auto-{intake.install_tag(install)}` (a random id)")
-            embed.add_field(name="Kit version", value=intake.report_version(files["problem-report.txt"]) or "?")
+            embed.add_field(name="Version", value=intake.report_version(files["problem-report.txt"]) or "?")
             embed.add_field(name="Saved", value=f"`{rel}`", inline=False)
             await channel.send(embed=embed, files=[discord.File(io.BytesIO(data), filename=f"report-{number}-auto.zip")])
         except discord.HTTPException as e:

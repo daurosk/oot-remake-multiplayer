@@ -363,6 +363,26 @@ $onlyState = @{ choice = 'on'; runs = @(); sent = [ordered]@{} }
 Check ($null -eq (New-ProblemReport @($oldLog) $onlyState (Join-Path $tmp 'older3') '' 'Testuser' 'TESTPC-01' $null $inst) -and -not (Test-Path (Join-Path $tmp 'older3'))) 'only older sessions: no report is made'
 Check ($onlyState.runs -contains 'aaaa0000aaaa0000aaaa0000aaaa0000') 'the only-older session is known from now on'
 
+# 0142 (session-version): each session names its module (the 'coop: build <v>, protocol <n>' start line); the header says
+# 'Kit at send'; a log with no such line says so; a session last written before the install time is not read, counted older
+$mA = New-Log 'mod_a_log.txt' 'cccc0000cccc0000cccc0000cccc0000' @('[hos host] coop: build v0.14.0, protocol 21', '[hos host] coop: flags: could not apply a flag of mod A')
+$mB = New-Log 'mod_b_log.txt' 'dddd0000dddd0000dddd0000dddd0000' @('[hos host] coop: flags: could not apply a flag of mod B')
+$mOld = New-Log 'mod_old_log.txt' 'eeee0000eeee0000eeee0000eeee0000' @('[hos host] coop: build v0.13.6, protocol 20', '[hos host] coop: flags: could not apply a flag of mod OLD')
+(Get-Item -LiteralPath $mOld).LastWriteTimeUtc = [datetime]::UtcNow.AddDays(-3)
+$mState = @{ choice = 'on'; runs = @(); sent = [ordered]@{} }
+$mRep = New-ProblemReport @($mOld, $mA, $mB) $mState (Join-Path $tmp 'modver') 'kit: Squadala-v0.14.1' 'Testuser' 'TESTPC-01' $null $inst
+$mz = [System.IO.Compression.ZipFile]::OpenRead($mRep.Zip)
+try { $me = New-Object System.IO.StreamReader($mz.GetEntry('problem-report.txt').Open()); try { $mText = $me.ReadToEnd() } finally { $me.Dispose() } } finally { $mz.Dispose() }
+Check ($mText -match '(?m)^Kit at send: kit: Squadala-v0\.14\.1\r?$' -and $mText -notmatch '(?m)^Kit: ') 'header: Kit at send'
+Check ($mText -match '(?m)^Session 1: module v0\.14\.0 \(protocol 21\)\r?$') 'session with the version line names its module'
+Check ($mText -match '(?m)^Session 2: module version not in the log\r?$') 'session without the line says so'
+Check ($mText -match '1 older session\(s\) of an earlier kit not sent' -and $mText -notmatch 'v0\.13\.6|mod OLD' -and $mText -notmatch 'Session 3') 'the pre-install session is not read, only counted'
+$mMid = $mText.IndexOf('Session 1:'); $mFirst = $mText.IndexOf('1x ')
+Check ($mMid -gt 0 -and $mFirst -gt $mMid) 'the session lines are above the problem lines'
+$hostile = New-Log 'mod_host_log.txt' 'ffff0000ffff0000ffff0000ffff0000' @('[hos host] coop: build v1.0 <b>evil</b>, protocol 9', '[hos host] coop: build v0.14.0-3-gabc123, protocol 25', '[hos host] coop: flags: could not apply a flag of mod H')
+$hRun = Read-ProblemRun $hostile (New-MaskState) 'Testuser' 'TESTPC-01'
+Check ($hRun.Module -eq 'v0.14.0-3-gabc123 (protocol 25)') 'only a clean version/protocol start line is taken'
+
 # 0142: a CRASH line keeps up to 2000 chars, any other line is cut at 300
 $lgLong = New-Log 'longshot_log.long.txt' '66666666666666666666666666666666' @(('[hos host] CRASH: host backtrace: ' + ((1..60 | ForEach-Object { 'longshot-game+0x{0:x}' -f (4096 + $_ * 16) }) -join ' ').Substring(0, 900)), ('[hos host] warning: coop: puppet: refused ' + ('x' * 900)), '[hos host] CRASH: access violation at 0x1234')
 $lgLines = @((Read-ProblemRun $lgLong (New-MaskState) 'Testuser' 'TESTPC-01').Events.Values | ForEach-Object { $_.Line })

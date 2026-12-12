@@ -35,7 +35,7 @@ $script:KitLocalKeys = @('LICHII_COOP_PAD', 'LICHII_COOP_KEYBOARD', 'LICHII_COOP
 # Every variable a game of the session starts with (Set-KitLocalEnvironment), put back after the starts.
 $script:KitLocalRunKeys = $script:KitLocalKeys + @('OOT_COOP_LOCAL_HOST', 'HOS_WINDOW_NOACTIVATE', 'HOS_FULLSCREEN', 'HOS_FPS_MAX',
     'HOS_ASPECT', 'HOS_OUTPUT_RES', 'HOS_WINDOW_SIZE', 'HOS_FOV_DEFAULT', 'LONGSHOT_SET', 'HOS_COOP_WINDOW_RECT',
-    'LICHII_COOP_VOICE')
+    'HOS_COOP_WINDOW_STATE', 'LICHII_COOP_VOICE')
 # LICHII_COOP_VOICE as this script found it (design-voice-linux P2): game 1 (and a split-screen game) keeps it, games
 # 2..N start with off (voice only in game 1: this PC's one microphone, a remote voice heard once).
 $script:KitLocalVoiceAtLoad = $env:LICHII_COOP_VOICE
@@ -1076,7 +1076,7 @@ function Get-KitLocalFrame([int]$Dpi) {
 # $Work: one work area instead of the monitors, tiled as before (the in-game test's display: tools/autotest/ingame/
 # split_layout.ps1). $Kit: its coop-options.ini's layout keys (none: as before), and the plan said and logged.
 # $Monitors: a monitor list instead of Windows' (tests).
-function Get-KitLocalLayout([int]$Count, [int[]]$Work = $null, [string]$Kit = '', [object[]]$Monitors = $null) {
+function Get-KitLocalLayout([int]$Count, [int[]]$Work = $null, [string]$Kit = '', [object[]]$Monitors = $null, [string[]]$Profiles = $null, [switch]$Forget) {
     if ($Work) {
         $dpi = 96
         try { Initialize-KitLocalWin32; $dpi = [KitLocalWin32]::DpiAt($Work[0], $Work[1]) } catch { }
@@ -1095,8 +1095,173 @@ function Get-KitLocalLayout([int]$Count, [int[]]$Work = $null, [string]$Kit = ''
         $clients += , $c
     }
     $layout = @{ Rects = $rects; Dpi = $dpis[0]; Frame = $frames[0]; Clients = $clients; Dpis = $dpis; Frames = $frames; Full = $full; Plan = $plan; Kit = $Kit; Monitors = $Monitors }
+    # (window memory: each slot's key, and the remembered place of a seat of $Profiles, Set-KitLocalOwnPlaces; $Forget:
+    # Place the windows, the setup's places again)
+    if (-not $Work) { Set-KitLocalOwnPlaces $layout $Profiles -Forget:$Forget }
     if ($Kit) { Write-KitLocalPlan $Kit $layout }
     return $layout
+}
+
+# ---- Window memory (design-local-coop-remember-0143 phase 1, patch-v4 0049) ----
+# A local co-op game (HOS_COOP_WINDOW_STATE, Set-KitLocalEnvironment -ProfileDir: launcher starts only) writes its window's
+# own state to <profile>\squadala\window-now.txt (rect, full, monitor_id, monitor_rect, dpi) when the player ends a move
+# or resize, at each full-screen change and at its close. At the next layout of that seat (a start, Start missing games,
+# Place the windows) the launcher folds it into the seat's window-places.txt under the plan slot it was started in
+# (run-shape.txt slot=), then the slot the plan gives the player now takes the remembered place when it is there and
+# usable (Set-KitLocalOwnPlaces, the one insertion point in Get-KitLocalLayout). A window left at its slot's own place
+# (WM_CLOSE always writes) forgets the slot's entry instead. The player's Place the windows forgets it too.
+# Phase 1 knows a monitor by its rect (monitor_rect); monitor ids come in phase 2.
+$script:KitLocalPlaceNowFile = 'window-now.txt'
+$script:KitLocalPlacesFile = 'window-places.txt'
+$script:KitLocalPlacesMax = 8          # (entries a seat keeps, newest first: one per slot)
+$script:KitLocalPlaceSlack = 8         # (px: a window the launcher placed that came out a few pixels off is at its slot's place)
+$script:KitLocalPlaceOnScreen = 100    # (px: at least this much of a place, each way, on its monitor's work area to be used)
+
+function Get-KitLocalPlaceFile([string]$Profile, [string]$Name) { return (Join-Path (Join-Path $Profile 'squadala') $Name) }
+
+# "x,y,w,h" -> four ints (w and h 64..32767, as the patch's hos_coop_window_rect), else $null. Pure.
+function ConvertFrom-KitLocalRectText([string]$Text) {
+    if ("$Text" -notmatch '^\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*$') { return $null }
+    $r = @([int]$Matches[1], [int]$Matches[2], [int]$Matches[3], [int]$Matches[4])
+    if ($r[2] -lt 64 -or $r[3] -lt 64 -or $r[2] -gt 32767 -or $r[3] -gt 32767) { return $null }
+    return , $r
+}
+
+# window-now.txt's text -> @{ Rect; Full; MonitorId; MonitorRect ([x, y, w, h] or $null); Dpi }, $null when it has no
+# valid rect= and full= (hos_coop_state_parse's rule). Pure.
+function ConvertFrom-KitLocalWindowNow([string]$Text) {
+    $v = @{}
+    foreach ($l in @("$Text" -split "\r?\n")) { if ($l -match '^([a-z_]+)=(.*)$') { $v[$Matches[1]] = $Matches[2] } }
+    $rect = ConvertFrom-KitLocalRectText $v['rect']
+    if (-not $rect -or "$($v['full'])" -notin @('0', '1')) { return $null }
+    $dpi = 0
+    if ("$($v['dpi'])" -match '^\d+$') { $dpi = [int]$v['dpi'] }
+    return @{ Rect = $rect; Full = ($v['full'] -eq '1'); MonitorId = "$($v['monitor_id'])"; MonitorRect = (ConvertFrom-KitLocalRectText $v['monitor_rect']); Dpi = $dpi }
+}
+
+# The key of plan slot $Slot of a $Players-game plan with layout $Layout on monitor $Monitor (Get-KitLocalMonitors's):
+# players|layout|monitor name|slot rect from the monitor's corner|full. Another setup, monitor or share is another key. Pure.
+function Get-KitLocalSlotKey([int]$Players, [string]$Layout, $Slot, $Monitor) {
+    $rel = ''
+    if ($Slot.Rect -and $Monitor) { $rel = "$($Slot.Rect[0] - $Monitor.Rect[0]),$($Slot.Rect[1] - $Monitor.Rect[1]),$($Slot.Rect[2]),$($Slot.Rect[3])" }
+    return "$Players|$Layout|$($Monitor.Name)|$rel|$(if ($Slot.Full) { '1' } else { '0' })"
+}
+
+# Whether two rects ([x, y, w, h]) are the same place within $Slack pixels each. Pure.
+function Test-KitLocalPlaceNear([int[]]$A, [int[]]$B, [int]$Slack = $script:KitLocalPlaceSlack) {
+    if (-not $A -or -not $B -or $A.Count -ne 4 -or $B.Count -ne 4) { return $false }
+    for ($i = 0; $i -lt 4; $i++) { if ([math]::Abs($A[$i] - $B[$i]) -gt $Slack) { return $false } }
+    return $true
+}
+
+# A seat's window-places.txt: @( @{ Key; Rect; Full; MonitorRect; Dpi; MonitorId } ), newest first. Lines:
+# key <tab> x,y,w,h <tab> full <tab> monitor x,y,w,h <tab> dpi <tab> monitor id. A line not read is left out.
+function Read-KitLocalPlaces([string]$Profile) {
+    $out = @()
+    if (-not $Profile) { return , $out }
+    $text = ''
+    try { $text = [System.IO.File]::ReadAllText((Get-KitLocalPlaceFile $Profile $script:KitLocalPlacesFile)) } catch { return , $out }
+    foreach ($l in @($text -split "\r?\n")) {
+        $f = $l -split "\t"
+        if ($f.Count -lt 6 -or -not $f[0]) { continue }
+        $r = ConvertFrom-KitLocalRectText $f[1]
+        if (-not $r -or $f[2] -notin @('0', '1')) { continue }
+        $out += , @{ Key = $f[0]; Rect = $r; Full = ($f[2] -eq '1'); MonitorRect = (ConvertFrom-KitLocalRectText $f[3]); Dpi = $(if ($f[4] -match '^\d+$') { [int]$f[4] } else { 0 }); MonitorId = $f[5] }
+    }
+    return , $out
+}
+
+function Save-KitLocalPlaces([string]$Profile, [object[]]$Places) {
+    $lines = @(@($Places) | Where-Object { $_ } | Select-Object -First $script:KitLocalPlacesMax | ForEach-Object {
+        "$($_.Key)`t$($_.Rect -join ',')`t$(if ($_.Full) { '1' } else { '0' })`t$(if ($_.MonitorRect) { $_.MonitorRect -join ',' })`t$($_.Dpi)`t$("$($_.MonitorId)" -replace '[\t\r\n]', ' ')"
+    })
+    $f = Get-KitLocalPlaceFile $Profile $script:KitLocalPlacesFile
+    try {
+        if (-not $lines.Count) { if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force }; return }
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $f) | Out-Null
+        [System.IO.File]::WriteAllText($f, (($lines -join "`r`n") + "`r`n"))
+    } catch { }
+}
+
+# What a seat's window-now.txt ($Now, ConvertFrom-KitLocalWindowNow's) does to its places ($Places) for the slot it was
+# started in ($Seat: run-shape.txt's slot=, slot_rect=, slot_full=): its slot's entry replaced by the window's state, or
+# taken out when the window is at the slot's own place (same full; for a window, within $script:KitLocalPlaceSlack).
+# Returns the new list (newest first). No slot recorded or no state: the list as it is. Pure.
+function Merge-KitLocalPlace([object[]]$Places, $Now, $Seat) {
+    $Places = @(@($Places) | Where-Object { $_ })
+    $key = if ($Seat) { "$($Seat['slot'])" } else { '' }
+    if (-not $Now -or -not $key) { return , $Places }
+    $slotFull = "$($Seat['slot_full'])" -eq '1'
+    $slotRect = ConvertFrom-KitLocalRectText "$($Seat['slot_rect'])"
+    $same = ($Now.Full -eq $slotFull) -and ($slotFull -or (Test-KitLocalPlaceNear $Now.Rect $slotRect))
+    $rest = @($Places | Where-Object { $_.Key -ne $key })
+    if ($same) { return , $rest }
+    return , @(@(@{ Key = $key; Rect = $Now.Rect; Full = $Now.Full; MonitorRect = $Now.MonitorRect; Dpi = $Now.Dpi; MonitorId = $Now.MonitorId }) + $rest)
+}
+
+# A seat's window-now.txt folded into its window-places.txt (Merge-KitLocalPlace) and removed: the next game of the seat
+# starts where the launcher says (patch-v4 0049 reads a file that is there over HOS_COOP_WINDOW_RECT). $Forget (the
+# player's Place the windows): the file is removed unread.
+function Update-KitLocalPlaces([string]$Profile, [switch]$Forget) {
+    if (-not $Profile) { return }
+    $f = Get-KitLocalPlaceFile $Profile $script:KitLocalPlaceNowFile
+    $text = $null
+    try { if (-not $Forget) { $text = [System.IO.File]::ReadAllText($f) } } catch { }
+    try { if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force } } catch { }
+    if ($null -eq $text) { return }
+    $now = ConvertFrom-KitLocalWindowNow $text
+    $seat = Read-KitLocalSeatFile $Profile
+    if (-not $now -or -not $seat -or -not $seat['slot']) { return }
+    Save-KitLocalPlaces $Profile (Merge-KitLocalPlace (Read-KitLocalPlaces $Profile) $now $seat)
+}
+
+# Where a remembered place ($Entry, Read-KitLocalPlaces's) goes on $Monitors now: @{ Monitor; Rect; Why = '' } or
+# @{ Why = <why it is not used> }. Its monitor is the one whose rect is its monitor_rect (phase 1; ids in phase 2), and at
+# least $script:KitLocalPlaceOnScreen pixels of it each way are on that monitor's work area. Pure.
+function Resolve-KitLocalOwnPlace($Entry, [object[]]$Monitors) {
+    $mr = $Entry.MonitorRect
+    $m = $null
+    if ($mr) { $m = @(@($Monitors) | Where-Object { $_.Rect[0] -eq $mr[0] -and $_.Rect[1] -eq $mr[1] -and ($_.Rect[2] - $_.Rect[0]) -eq $mr[2] -and ($_.Rect[3] - $_.Rect[1]) -eq $mr[3] })[0] }
+    if (-not $m) { return @{ Why = 'its monitor is not connected (or changed size or place)' } }
+    $r = $Entry.Rect; $w = $m.Work
+    $iw = [math]::Min($r[0] + $r[2], $w[2]) - [math]::Max($r[0], $w[0])
+    $ih = [math]::Min($r[1] + $r[3], $w[3]) - [math]::Max($r[1], $w[1])
+    if ($iw -lt $script:KitLocalPlaceOnScreen -or $ih -lt $script:KitLocalPlaceOnScreen) { return @{ Why = 'it is not on the screen' } }
+    return @{ Monitor = $m; Rect = $r; Why = '' }
+}
+
+# The one insertion point (Get-KitLocalLayout): each slot of $Layout gets its key (Key; SlotRect and SlotFull: the plan's
+# own, for run-shape.txt), and the seat of $Profiles (player i = $Profiles[i - 1]; '' none) its remembered place for that
+# key: its rect, full screen, monitor, DPI, frame and picture size replace the slot's (Own = $true). $Forget: each seat's
+# window-now.txt is removed unread and the entry of its slot now taken out (Place the windows: the setup's places).
+# Lines for the plan go in $Layout.OwnNotes (a place not used, and why).
+function Set-KitLocalOwnPlaces([hashtable]$Layout, [string[]]$Profiles, [switch]$Forget) {
+    $plan = $Layout.Plan
+    $slots = @($plan.Slots)
+    $Layout.OwnNotes = @()
+    for ($i = 0; $i -lt $slots.Count; $i++) {
+        $s = $slots[$i]
+        if (-not $s) { continue }
+        $m = @(@($Layout.Monitors) | Where-Object { $_.Index -eq $s.Monitor })[0]
+        $s.Key = Get-KitLocalSlotKey $slots.Count $plan.Layout $s $m
+        $s.SlotRect = $s.Rect; $s.SlotFull = [bool]$s.Full
+        $prof = if ($Profiles -and $Profiles.Count -gt $i) { "$($Profiles[$i])" } else { '' }
+        if (-not $prof) { continue }
+        Update-KitLocalPlaces $prof -Forget:$Forget
+        $places = Read-KitLocalPlaces $prof
+        $e = @($places | Where-Object { $_.Key -eq $s.Key })[0]
+        if (-not $e) { continue }
+        if ($Forget) { Save-KitLocalPlaces $prof @($places | Where-Object { $_.Key -ne $s.Key }); continue }
+        $use = Resolve-KitLocalOwnPlace $e $Layout.Monitors
+        if ($use.Why) { $Layout.OwnNotes += "player $($i + 1)'s own window place is not used: $($use.Why)."; continue }
+        $um = $use.Monitor
+        $dpi = $um.Dpi; $frame = Get-KitLocalFrame $dpi
+        $scr = @($um.Rect[0], $um.Rect[1], ($um.Rect[2] - $um.Rect[0]), ($um.Rect[3] - $um.Rect[1]))
+        $Layout.Rects[$i] = $use.Rect; $Layout.Dpis[$i] = $dpi; $Layout.Frames[$i] = $frame; $Layout.Full[$i] = [bool]$e.Full
+        $Layout.Clients[$i] = if ($plan.Fit -eq '16:9') { @(0, 0) } elseif ($e.Full) { @($scr[2], $scr[3]) } else { Get-KitLocalClient $use.Rect $frame }
+        if ($i -eq 0) { $Layout.Dpi = $dpi; $Layout.Frame = $frame }
+        $s.Rect = $use.Rect; $s.Full = [bool]$e.Full; $s.Screen = $scr; $s.Monitor = $um.Index; $s.Name = $um.Name; $s.Dpi = $dpi; $s.Own = $true
+    }
 }
 
 # Says the plan (console: when a layout key is set or there is a Note or Problem) and logs it (logs\local-coop.log, always).
@@ -1106,11 +1271,14 @@ function Write-KitLocalPlan([string]$Kit, [hashtable]$Layout) {
     foreach ($s in $plan.Slots) {
         $m = @($Layout.Monitors | Where-Object { $_.Index -eq $s.Monitor })[0]
         $where = if (-not $s.Rect) { 'free (where the game opens it)' } elseif ($s.Full) { 'full screen' } else { "at $($s.Rect[0]),$($s.Rect[1]) $($s.Rect[2])x$($s.Rect[3])" }
+        if ($s.Own) { $where = "your own place, $where" }
         $lines += "  player $($s.Player): $(Get-KitLocalMonitorLabel $m), $where"
     }
     foreach ($n in $plan.Notes) { $lines += "  Note: $n" }
     foreach ($p in $plan.Problems) { $lines += "  Problem: $p" }
-    if ($plan.Layout -ne 'tile' -or $plan.Notes -or $plan.Problems) {
+    foreach ($n in @($Layout.OwnNotes)) { if ($n) { $lines += "  Note: $n" } }
+    $own = @(@($plan.Slots) | Where-Object { $_ -and $_.Own }).Count -gt 0
+    if ($plan.Layout -ne 'tile' -or $plan.Notes -or $plan.Problems -or $own -or @($Layout.OwnNotes).Count) {
         foreach ($l in $lines) { Write-Host $l -ForegroundColor $(if ($l -like '  Problem:*') { 'Yellow' } else { 'Gray' }) }
     }
     Write-KitLocalLog $Kit $lines
@@ -1394,9 +1562,15 @@ function Write-KitLocalLog([string]$Kit, [string[]]$Lines) {
 # The variables a game of this session starts with, set in this process for the next Start-Process ($Player 1: the
 # host's; N: a joiner's, whose controller and colour come from its coop-player.ini, not the kit's for player 1).
 # $Shape: Get-KitLocalShapeEnv's switches for the game's window (its picture of the window's own shape), @{} for none.
-function Set-KitLocalEnvironment([int]$Player, [int]$Port, [string]$Password, [int]$Fps, [hashtable]$Shape = @{}) {
+function Set-KitLocalEnvironment([int]$Player, [int]$Port, [string]$Password, [int]$Fps, [hashtable]$Shape = @{}, [string]$ProfileDir = '') {
     foreach ($k in $script:KitLocalRunKeys) {
         Remove-Item -Path "env:$k" -ErrorAction SilentlyContinue
+    }
+    # (v4 local co-op only, patch-v4 0049: the game writes its window's own state there; window memory, Update-KitLocalPlaces)
+    if ($ProfileDir) {
+        $now = Get-KitLocalPlaceFile $ProfileDir $script:KitLocalPlaceNowFile
+        try { New-Item -ItemType Directory -Force -Path (Split-Path -Parent $now) | Out-Null } catch { }
+        $env:HOS_COOP_WINDOW_STATE = $now
     }
     foreach ($k in $Shape.Keys) {   # (OutputSet is no variable: LONGSHOT_SET's entry, below)
         if ($k -ne 'OutputSet') { [Environment]::SetEnvironmentVariable($k, "$($Shape[$k])") }
@@ -1863,18 +2037,18 @@ function Start-KitLocalCoopV4([string]$Kit, $Install, [int]$Players, [int]$Place
     Write-Host "Local co-op: $(Get-KitLocalGpuText) for $Players games."   # (row 508 B2: in start-log.txt)
     $saved = @{}
     foreach ($k in $script:KitLocalRunKeys) { $saved[$k] = [Environment]::GetEnvironmentVariable($k) }
-    $place = Get-KitLocalLayout $Players -Kit $Kit
+    $place = Get-KitLocalLayout $Players -Kit $Kit -Profiles @($layouts | ForEach-Object { $_.Profile })
     $builders = @()
     $g1 = $null; $hostLost = $false
     $began = Get-Date
     try {
         for ($p = 1; $p -le $Players; $p++) {
             $shape = Get-KitLocalPlayerShape $place $p $layouts[$p - 1].GameDir
-            Set-KitLocalEnvironment $p $port $password $fps $shape
+            Set-KitLocalEnvironment $p $port $password $fps $shape -ProfileDir $layouts[$p - 1].Profile
             $b = $null
             try { $b = Start-KitV4Play $layouts[$p - 1] (Get-KitV4LocalSet $p $fps -Full:($place.Full[$p - 1])) } catch { Write-Host "Local co-op: game $p did not start: $($_.Exception.Message)" -ForegroundColor Red }
             # (R2: what this seat's builder was started with, for Place the windows' refit: Add-KitLocalCoopV4)
-            if ($b) { [void](Save-KitLocalSeatShape $layouts[$p - 1].Profile $b $shape (Get-KitLocalSlotFull $place $p) $script:KitV4LastKeepBase) }
+            if ($b) { [void](Save-KitLocalSeatShape $layouts[$p - 1].Profile $b $shape (Get-KitLocalSlotFull $place $p) $script:KitV4LastKeepBase (Get-KitLocalPlanSlot $place $p)) }
             $builders += , $b
             if ($p -gt 1) { continue }
             # (row 508: game 1 first: it hosts. The others start once its window shows and it still runs (Wait-KitV4LocalHost),
@@ -2107,14 +2281,14 @@ function Read-KitLocalSeatFile([string]$Profile) {
 # ($Builder: Id, StartTime), the shape it was started with ($Shape: Get-KitLocalPlayerShape's switches; $Full), placed= its
 # rect (Set-KitLocalWindows puts it there) and the LONGSHOT_KEEP_BASE that start set ($KeepBase, Start-KitV4Play's).
 # $true when written. No builder (its start failed): nothing.
-function Save-KitLocalSeatShape([string]$Profile, $Builder, [hashtable]$Shape, [bool]$Full, [string]$KeepBase) {
+function Save-KitLocalSeatShape([string]$Profile, $Builder, [hashtable]$Shape, [bool]$Full, [string]$KeepBase, $Slot = $null) {
     $id = 0; $start = 0
     try { $id = [int]$Builder.Id } catch { }
     try { if ($Builder.StartTime) { $start = ([datetime]$Builder.StartTime).ToUniversalTime().Ticks } } catch { }
     if (-not $Profile -or $id -le 0) { return $false }
     $s = ConvertTo-KitLocalSeatShape $Shape $Full
     $lines = @("builder=$id", "builder_start=$start", "aspect=$($s.aspect)", "output_res=$($s.output_res)", "window_size=$($s.window_size)",
-        "full=$($s.full)", "rect=$($s.rect)", "placed=$($s.rect)", "keep_base=$KeepBase")
+        "full=$($s.full)", "rect=$($s.rect)", "placed=$($s.rect)", "keep_base=$KeepBase") + @(ConvertTo-KitLocalSeatSlot $Slot)
     try {
         $f = Get-KitLocalSeatPath $Profile
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $f) | Out-Null
@@ -2123,14 +2297,31 @@ function Save-KitLocalSeatShape([string]$Profile, $Builder, [hashtable]$Shape, [
     } catch { return $false }
 }
 
-# placed= rewritten after a move (the rest of the file as it is); nothing when the seat has no file.
-function Set-KitLocalSeatPlaced([string]$Profile, $Rect) {
+# Window memory: the plan slot a seat runs in ($Slot, a Get-KitLocalLayout plan slot with Key, SlotRect, SlotFull), as
+# run-shape.txt's slot=, slot_rect=, slot_full= lines (none without a key): what its window-now.txt is folded under.
+function ConvertTo-KitLocalSeatSlot($Slot) {
+    if (-not $Slot -or -not $Slot.Key) { return @() }
+    $r = if ($Slot.SlotRect -and @($Slot.SlotRect).Count -eq 4) { (@($Slot.SlotRect) | ForEach-Object { [int]$_ }) -join ',' } else { '' }
+    return @("slot=$($Slot.Key)", "slot_rect=$r", "slot_full=$(if ($Slot.SlotFull) { '1' } else { '0' })")
+}
+
+# Plan slot $Player of $Place (Get-KitLocalLayout's), $null when there is none.
+function Get-KitLocalPlanSlot($Place, [int]$Player) {
+    if (-not $Place -or -not $Place.Plan -or $Player -lt 1 -or @($Place.Plan.Slots).Count -lt $Player) { return $null }
+    return @($Place.Plan.Slots)[$Player - 1]
+}
+
+# placed= rewritten after a move (the rest of the file as it is), and the slot it now runs in ($Slot: window memory's
+# slot lines, ConvertTo-KitLocalSeatSlot); nothing when the seat has no file.
+function Set-KitLocalSeatPlaced([string]$Profile, $Rect, $Slot = $null) {
     $f = Read-KitLocalSeatFile $Profile
     if (-not $f) { return }
     $r = if ($Rect -and @($Rect).Count -eq 4) { (@($Rect) | ForEach-Object { [int]$_ }) -join ',' } else { '' }
+    $slotLines = @(ConvertTo-KitLocalSeatSlot $Slot)
     try {
         $p = Get-KitLocalSeatPath $Profile
         $lines = @([System.IO.File]::ReadAllText($p) -split "\r?\n" | Where-Object { $_ } | ForEach-Object { if ($_ -like 'placed=*') { "placed=$r" } else { $_ } })
+        if ($slotLines.Count) { $lines = @($lines | Where-Object { $_ -notmatch '^slot(_rect|_full)?=' }) + $slotLines }
         [System.IO.File]::WriteAllText($p, (($lines -join "`r`n") + "`r`n"))
     } catch { }
 }
@@ -2207,12 +2398,12 @@ function Move-KitLocalRunningSeats($Install, [int]$HostPid, [int[]]$Running, [ha
         Initialize-KitLocalWin32
         if ($HostPid -gt 0 -and $Skip -notcontains 1) {
             Set-KitLocalRunningWindow $HostPid 1 $Place
-            Set-KitLocalSeatPlaced (Get-KitV4ProfileDir $Install 1) @($Place.Rects)[0]
+            Set-KitLocalSeatPlaced (Get-KitV4ProfileDir $Install 1) @($Place.Rects)[0] (Get-KitLocalPlanSlot $Place 1)
         }
         foreach ($p in @($Running)) {
             if (-not $Ids[$p] -or $Skip -contains $p) { continue }
             try { Set-KitLocalRunningWindow $Ids[$p] $p $Place } catch { continue }   # (a game closing as it is moved)
-            if (@($Place.Rects).Count -ge $p) { Set-KitLocalSeatPlaced (Get-KitV4ProfileDir $Install $p) @($Place.Rects)[$p - 1] }
+            if (@($Place.Rects).Count -ge $p) { Set-KitLocalSeatPlaced (Get-KitV4ProfileDir $Install $p) @($Place.Rects)[$p - 1] (Get-KitLocalPlanSlot $Place $p) }
         }
     } catch { }
 }
@@ -2274,13 +2465,16 @@ function Restart-KitLocalSeatV4($Layout, [int]$Player, [int]$GamePid, [int]$Port
         if ($Player -eq 1) { Remove-Item -Path 'env:HOS_RESTART_OF' -ErrorAction SilentlyContinue }   # (game 1 may itself have been a restart of Longshot's)
         $shape = Get-KitLocalPlayerShape $Place $Player $Layout.GameDir
         $full = Get-KitLocalSlotFull $Place $Player
-        Set-KitLocalEnvironment $Player $Port $Password $Fps $shape
+        # (window memory: the old game's close wrote window-now.txt; folded under its old slot and removed, so the new
+        # game opens in $Place's part, not over it: patch-v4 0049 reads a file that is there at the window's creation)
+        Update-KitLocalPlaces $Layout.Profile
+        Set-KitLocalEnvironment $Player $Port $Password $Fps $shape -ProfileDir $Layout.Profile
         $since = Get-Date
         for ($try = 1; $try -le 2 -and -not $g; $try++) {   # (one more try: the profile's lock may still be let go)
             try {
                 $g = if ($Launch) { & $Launch $Player } else {
                     $bp = Start-KitV4Play $Layout (Get-KitV4LocalSet $Player $Fps -Full:$full)
-                    if ($bp) { [void](Save-KitLocalSeatShape $Layout.Profile $bp $shape $full $script:KitV4LastKeepBase); Get-KitV4GameProcess $bp 120 } else { $null }
+                    if ($bp) { [void](Save-KitLocalSeatShape $Layout.Profile $bp $shape $full $script:KitV4LastKeepBase (Get-KitLocalPlanSlot $Place $Player)); Get-KitV4GameProcess $bp 120 } else { $null }
                 }
             } catch { $why = $_.Exception.Message }
             if (-not $g -and $try -lt 2) { Start-Sleep -Seconds 2 }
@@ -2316,7 +2510,11 @@ function Add-KitLocalCoopV4([string]$Kit, $Install, [int]$Players, [int]$Port, [
     $running = @(Get-KitV4LocalRunning $Install $Players)
     # (a part of the screen for every running game too, also one past $Players)
     $parts = [math]::Min(4, (@($running) + $Players | Measure-Object -Maximum).Maximum)
-    $place = Get-KitLocalLayout $parts -Kit $Kit
+    # (window memory: each running seat's window-now.txt folded first, so a window the player moved is moved to where it
+    # is. The player's Place the windows (every game 2..$Players runs, not the module's move-only order) forgets the
+    # remembered places of the slots now: the setup's places again, and they hold at the next start)
+    $placePress = -not $PlaceOnly -and -not @(2..$Players | Where-Object { $running -notcontains $_ }).Count
+    $place = Get-KitLocalLayout $parts -Kit $Kit -Profiles @(1..$parts | ForEach-Object { Get-KitV4ProfileDir $Install $_ }) -Forget:$placePress
     $ids = @{}
     try { $ids = Get-KitV4LocalRunningIds $Install $running } catch { }
     if ($PlaceOnly) {
@@ -2346,7 +2544,11 @@ function Add-KitLocalCoopV4([string]$Kit, $Install, [int]$Players, [int]$Port, [
     $judge = {
         param([int]$P, [int]$GamePid, [string]$GameDir)
         $new = ConvertTo-KitLocalSeatShape (Get-KitLocalPlayerShape $place $P $GameDir) (Get-KitLocalSlotFull $place $P)
-        Test-KitLocalReshape (Get-KitLocalSeatShape (Get-KitV4ProfileDir $Install $P) $GamePid) $new
+        $v = Test-KitLocalReshape (Get-KitLocalSeatShape (Get-KitV4ProfileDir $Install $P) $GamePid) $new
+        # (window memory: a seat at its player's own place, moved, resized or full-screened by hand, is never restarted
+        # for it: moved to where it is)
+        if ($v -eq 'restart' -and (Get-KitLocalPlanSlot $place $P).Own) { $v = 'move' }
+        $v
     }
     if ($HostPid -gt 0) { $verdicts[1] = & $judge 1 $HostPid $l1.GameDir }
     foreach ($p in $running) { if ($ids[$p]) { $verdicts[$p] = & $judge $p ([int]$ids[$p]) $l1.GameDir } }
@@ -2418,7 +2620,7 @@ function Add-KitLocalCoopV4([string]$Kit, $Install, [int]$Players, [int]$Port, [
                 Set-KitLocalEnvironment $p $Port $Password $fps $shape -ProfileDir $lp.Profile
                 Write-KitLocalWorking $Result "Starting game $p..."
                 $b = Start-KitV4Play $lp (Get-KitV4LocalSet $p $fps -Full:$full)
-                if ($b) { [void](Save-KitLocalSeatShape $lp.Profile $b $shape $full $script:KitV4LastKeepBase); $g = Get-KitV4GameProcess $b 120 }
+                if ($b) { [void](Save-KitLocalSeatShape $lp.Profile $b $shape $full $script:KitV4LastKeepBase (Get-KitLocalPlanSlot $place $p)); $g = Get-KitV4GameProcess $b 120 }
             } catch { if (-not $problem) { $problem = "Player $p's game did not start: $($_.Exception.Message)" } }
             if ($g) { $started += $p; $games += $g } else { $failed += $p }
         }

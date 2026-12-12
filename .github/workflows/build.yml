@@ -388,6 +388,8 @@ jobs:
         run: python tools/hookshot/tests/test_split_shapes_v4.py -v
       - name: Window place over Longshot's own restart (patches-v4 0032) tests
         run: python tools/hookshot/tests/test_coop_window_rect_v4.py -v
+      - name: Local co-op window memory's window state (patches-v4 0049) tests
+        run: python tools/hookshot/tests/test_coop_window_state_v4.py -v
       - name: Hook site signature check tool (fix-title-step-sig) tests
         run: python tools/hookshot/tests/test_check_site_signatures.py -v
       - name: Native copies' contact guard (Longshot patch 0053) tests

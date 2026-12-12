@@ -56,7 +56,15 @@ changes: the main monitor, side by side for 2 players, quarters for 3-4.
 - Longshot 4: a game restarted from its own settings (Output resolution, then Restart now) comes back in
   the same session, in its place (full screen or a window on its own monitor, or its part of the shared screen), with
   the launcher's run values (they are never saved); a setting you changed in that game is yours. A window
-  you dragged or resized by hand comes back in its launcher place.
+  you dragged or resized by hand comes back where you left it.
+- Longshot 4, window memory: each game remembers its own window. Drag or resize a game's window, or put it
+  full screen with F11 (or take it out of full screen), and at the next local co-op start (also Start missing
+  games) that game opens there again, on that monitor. It is remembered for that player's part of the setup:
+  another layout, player count or monitor uses the setup's place, and the remembered one comes back when that
+  setup does. A place whose monitor is gone, or with less than 100 pixels on the screen, is not used (the
+  start says why). The start says "your own place" for such a window. **Place the windows** puts every game
+  back in the setup's places and forgets the remembered ones, so they stay there at the next start. A game
+  started alone is never affected.
 - The start says the plan (and writes it to `logs\local-coop.log`): Notes (the start goes on), Problems
   (a monitor in `local_monitors` that is gone, fewer monitors than players for `monitors`). The start
   still goes on with a Problem: the shared or other monitor it says.

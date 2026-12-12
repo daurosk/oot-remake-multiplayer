@@ -1471,6 +1471,70 @@ try {
     Check ($outV3.Count -eq 0 -and -not (Test-Path -LiteralPath $resV3)) 'R2: v3 -PlaceOnly: nothing, no result file'
     $lcs = Read-File (Join-Path $scripts 'local-coop-start.ps1')
     Check ($lcs -match '\[string\]\$Reshape' -and $lcs -match '\[switch\]\$KeepHost' -and $lcs -match '\[switch\]\$PlaceOnly' -and $lcs -match '-Reshape \$Reshape -KeepHost:\$KeepHost -PlaceOnly:\$PlaceOnly' -and $lcs -match 'if \(\$Result -and -not \$PlaceOnly\)') 'R2: local-coop-start.ps1 takes -Reshape, -KeepHost, -PlaceOnly and passes them on'
+    # --- Window memory (design-local-coop-remember-0143 phase 1, patch-v4 0049): window-now.txt folded per plan slot ---
+    $wn = ConvertFrom-KitLocalWindowNow "rect=-1900,10,960,1040`r`nfull=1`r`nmonitor_id=\\?\DISPLAY#X#1`r`nmonitor_rect=-1920,0,1920,1080`r`ndpi=144`r`n"
+    Check ($wn -and ($wn.Rect -join ',') -eq '-1900,10,960,1040' -and $wn.Full -and ($wn.MonitorRect -join ',') -eq '-1920,0,1920,1080' -and $wn.Dpi -eq 144 -and $wn.MonitorId -eq '\\?\DISPLAY#X#1') 'memory: window-now.txt read'
+    Check (-not (ConvertFrom-KitLocalWindowNow "rect=0,0,63,400`nfull=0") -and -not (ConvertFrom-KitLocalWindowNow "rect=0,0,640,400") -and -not (ConvertFrom-KitLocalWindowNow "rect=0,0,640,400`nfull=2") -and -not (ConvertFrom-KitLocalWindowNow '')) 'memory: a window-now.txt with no valid rect= and full= is none (the patch''s rule)'
+    $memMon = @((New-FakeMonitor 1 0 0 1920 1080 96 $true 40), (New-FakeMonitor 2 1920 0 2560 1440 144))
+    $lay = Get-KitLocalLayout 2 -Monitors $memMon
+    $k2 = $lay.Plan.Slots[1].Key
+    Check ($k2 -eq '2|tile|\\.\DISPLAY1|960,0,960,1040|0' -and $lay.Plan.Slots[0].Key -eq '2|tile|\\.\DISPLAY1|0,0,960,1040|0' -and ($lay.Plan.Slots[1].SlotRect -join ',') -eq '960,0,960,1040') "memory: each plan slot has its key (players|layout|monitor|slot from the monitor's corner|full) [$k2]"
+    $moved = @((New-FakeMonitor 1 100 0 1920 1080 96 $true 40), (New-FakeMonitor 2 2020 0 2560 1440 144))
+    Check ((Get-KitLocalLayout 2 -Monitors $moved).Plan.Slots[1].Key -eq $k2 -and (Get-KitLocalLayout 3 -Monitors $memMon).Plan.Slots[1].Key -ne $k2) 'memory: the same slot on a moved monitor keeps its key; another player count is another slot'
+    $seat = @{ slot = $k2; slot_rect = '960,0,960,1040'; slot_full = '0' }
+    $nowAt = { param($r, $f) @{ Rect = $r; Full = $f; MonitorRect = @(0, 0, 1920, 1080); Dpi = 96; MonitorId = 'id1' } }
+    $old = @(@{ Key = 'other'; Rect = @(1, 2, 640, 480); Full = $false; MonitorRect = @(0, 0, 1920, 1080); Dpi = 96; MonitorId = '' })
+    $mg = Merge-KitLocalPlace $old (& $nowAt @(200, 100, 800, 600) $false) $seat
+    Check ($mg.Count -eq 2 -and $mg[0].Key -eq $k2 -and ($mg[0].Rect -join ',') -eq '200,100,800,600' -and $mg[1].Key -eq 'other') 'memory: a moved window: its slot''s entry, newest first, the others kept'
+    $mg2 = Merge-KitLocalPlace $mg (& $nowAt @(963, 4, 958, 1040) $false) $seat
+    Check ($mg2.Count -eq 1 -and $mg2[0].Key -eq 'other') 'memory [note 2]: a window at its slot''s place (WM_CLOSE writes always; a few px off) forgets the slot''s entry'
+    Check ((Merge-KitLocalPlace @() (& $nowAt @(960, 0, 960, 1040) $true) $seat).Count -eq 1) 'memory: full screen by hand on a window slot is remembered'
+    Check ((Merge-KitLocalPlace @() (& $nowAt @(0, 0, 1920, 1040) $true) @{ slot = 'f'; slot_rect = '0,0,1920,1040'; slot_full = '1' }).Count -eq 0) 'memory: a full-screen slot still full screen: nothing to remember'
+    Check ((Merge-KitLocalPlace $old (& $nowAt @(200, 100, 800, 600) $false) @{ rect = '1,1,640,480' }).Count -eq 1) 'memory: no slot= in run-shape.txt (an older start): nothing folded'
+    $many = @(1..9 | ForEach-Object { @{ Key = "k$_"; Rect = @(0, 0, 640, 480); Full = $false; MonitorRect = $null; Dpi = 0; MonitorId = '' } })
+    $profM = Join-Path $root 'memseat\profileB'
+    Save-KitLocalPlaces $profM $many
+    $rd = Read-KitLocalPlaces $profM
+    Check ($rd.Count -eq 8 -and $rd[0].Key -eq 'k1') "memory: window-places.txt keeps the newest 8 [$($rd.Count)]"
+    Save-KitLocalPlaces $profM @()
+    # (end to end: a start records the slot, the game writes window-now.txt, the next layout folds it and takes the place)
+    $bM = [pscustomobject]@{ Id = 99; StartTime = [datetime]'2026-12-12T10:00:00' }
+    Check (Save-KitLocalSeatShape $profM $bM @{ HOS_COOP_WINDOW_RECT = '960,0,960,1040' } $false '' $lay.Plan.Slots[1]) 'memory: run-shape.txt written with its slot'
+    $rsM = Read-File (Join-Path $profM 'squadala\run-shape.txt')
+    Check ($rsM.Contains("slot=$k2") -and $rsM -match '(?m)^slot_rect=960,0,960,1040\r?$' -and $rsM -match '(?m)^slot_full=0\r?$') 'memory: run-shape.txt slot=, slot_rect=, slot_full='
+    $nowF = Join-Path $profM 'squadala\window-now.txt'
+    Write-File $nowF "rect=2100,200,1280,760`nfull=0`nmonitor_id=id2`nmonitor_rect=1920,0,2560,1440`ndpi=144`n"
+    $lay = Get-KitLocalLayout 2 -Monitors $memMon -Profiles @('', $profM)
+    $s2 = $lay.Plan.Slots[1]
+    Check ($s2.Own -and ($lay.Rects[1] -join ',') -eq '2100,200,1280,760' -and $s2.Monitor -eq 2 -and $lay.Dpis[1] -eq 144 -and -not $lay.Full[1] -and -not (Test-Path -LiteralPath $nowF)) "memory: game 2 moved to monitor 2 by hand comes back there (folded, window-now.txt removed) [$($lay.Rects[1] -join ',')]"
+    Check (-not $lay.Plan.Slots[0].Own -and ($lay.Rects[0] -join ',') -eq '0,0,960,1040') 'memory: game 1 with no profile given keeps the plan''s place'
+    $shM = Get-KitLocalPlayerShape $lay 2 $root
+    Check ($shM['HOS_COOP_WINDOW_RECT'] -eq '2100,200,1280,760' -and ($lay.Clients[1] -join ',') -eq ((Get-KitLocalClient @(2100, 200, 1280, 760) (Get-KitLocalFrame 144)) -join ',')) "memory: the own place is the start's rect and picture size [$($shM['HOS_COOP_WINDOW_RECT'])]"
+    $lay2 = Get-KitLocalLayout 2 -Monitors $memMon -Profiles @('', $profM)
+    Check ($lay2.Plan.Slots[1].Own -and ($lay2.Rects[1] -join ',') -eq '2100,200,1280,760') 'memory: still there at the start after (no window-now.txt: the remembered entry)'
+    Check (-not (Get-KitLocalLayout 3 -Monitors $memMon -Profiles @('', $profM)).Plan.Slots[1].Own) 'memory: another setup (3 players): the plan''s place; the entry is kept for its slot'
+    $lay3 = Get-KitLocalLayout 2 -Monitors @($memMon[0]) -Profiles @('', $profM)
+    Check (-not $lay3.Plan.Slots[1].Own -and $lay3.OwnNotes.Count -eq 1 -and $lay3.OwnNotes[0] -match 'not connected' -and (Read-KitLocalPlaces $profM).Count -eq 1) "memory: its monitor unplugged: the plan's place, said why, the entry kept [$($lay3.OwnNotes -join ' | ')]"
+    Save-KitLocalPlaces $profM @(@{ Key = $k2; Rect = @(1880, 200, 640, 480); Full = $false; MonitorRect = @(0, 0, 1920, 1080); Dpi = 96; MonitorId = '' })
+    $lay4 = Get-KitLocalLayout 2 -Monitors $memMon -Profiles @('', $profM)
+    Check (-not $lay4.Plan.Slots[1].Own -and $lay4.OwnNotes[0] -match 'not on the screen') 'memory: a place with less than 100 px on its monitor is not used'
+    Save-KitLocalPlaces $profM @(@{ Key = $k2; Rect = @(980, 20, 900, 1000); Full = $true; MonitorRect = @(0, 0, 1920, 1080); Dpi = 96; MonitorId = '' })
+    $lay5 = Get-KitLocalLayout 2 -Monitors $memMon -Profiles @('', $profM)
+    Check ($lay5.Plan.Slots[1].Own -and $lay5.Full[1] -and (Get-KitLocalSlotFull $lay5 2) -and ($lay5.Plan.Slots[1].Screen -join ',') -eq '0,0,1920,1080' -and ($lay5.Clients[1] -join ',') -eq '1920,1080') 'memory: full screen remembered: a full slot on its monitor (started windowed at its place first)'
+    Write-File $nowF "rect=5,5,700,500`nfull=0`nmonitor_rect=0,0,1920,1080`n"
+    $lay6 = Get-KitLocalLayout 2 -Monitors $memMon -Profiles @('', $profM) -Forget
+    Check (-not $lay6.Plan.Slots[1].Own -and ($lay6.Rects[1] -join ',') -eq '960,0,960,1040' -and -not (Test-Path -LiteralPath $nowF) -and (Read-KitLocalPlaces $profM).Count -eq 0) 'memory: Place the windows (-Forget): the setup''s place, window-now.txt removed unread, the slot''s entry gone'
+    Set-KitLocalSeatPlaced $profM @(0, 0, 960, 1040) (Get-KitLocalLayout 3 -Monitors $memMon).Plan.Slots[0]
+    $rsM = Read-File (Join-Path $profM 'squadala\run-shape.txt')
+    Check ($rsM -match '(?m)^slot=3\|tile\|' -and ([regex]::Matches($rsM, '(?m)^slot=')).Count -eq 1 -and $rsM -match '(?m)^placed=0,0,960,1040\r?$') 'memory: a seat the mover put in another slot is folded under that slot'
+    Set-KitLocalEnvironment 2 27561 'pw' 0 @{} -ProfileDir $profM
+    Check ($env:HOS_COOP_WINDOW_STATE -eq (Join-Path $profM 'squadala\window-now.txt')) 'memory: a v4 local co-op game gets HOS_COOP_WINDOW_STATE'
+    Set-KitLocalEnvironment 2 27561 'pw' 0
+    Check (-not $env:HOS_COOP_WINDOW_STATE -and $script:KitLocalRunKeys -contains 'HOS_COOP_WINDOW_STATE') 'memory: no profile (v3, split screen): none; a run key, so no game started alone inherits it'
+    $lcMem = [System.IO.File]::ReadAllText((Join-Path $scripts 'local-coop.ps1'))
+    $addBody = [regex]::Match($lcMem, 'function Add-KitLocalCoopV4[\s\S]*?\n}').Value
+    Check ($addBody -match '\$placePress = -not \$PlaceOnly' -and $addBody -match '-Forget:\$placePress' -and $addBody.Contains('.Own) { $v = ''move'' }')) 'memory [note 1]: Start missing games folds the running seats first; Place the windows forgets; an own place is never a restart'
+    Check (([regex]::Matches($lcMem, '-ProfileDir \$')).Count -eq 3) 'memory: every v4 local co-op start sets the state file (start, start missing, restart)'
 } finally {
     if (Test-Path -LiteralPath $root) {
         # (the junctions first: removing a junction leaves what it names)

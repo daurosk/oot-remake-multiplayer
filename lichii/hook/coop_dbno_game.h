@@ -56,6 +56,9 @@ std::uint64_t OurLifeComponent();
 // is Player_Adult (no crawl animations: Body::DownVerb), and our Link itself
 // (the adult's lying pose, Body::kLyingPose; 0: none). Any thread.
 void SetOurComponents(std::uint64_t bsa, std::uint64_t emitter, bool adult, std::uint64_t actor = 0);
+// Our Link's BSA as the objects walk last set it (0: none seen). Any thread. Unlike Body::OurBsa it needs no
+// connection (the crawl's copy is set only by the DBNO frame).
+std::uint64_t OurBsaNow();
 
 // The Life step hook (any game thread): the sum to take off `component`,
 // whose life is `life`, when the frame's own sum is `sum`. Our Link's goes

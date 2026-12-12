@@ -832,8 +832,8 @@ private:
             Close();
             return;
         }
-        if (!CoopHook::SendChat(text.toStdString())) {
-            SetFailed(true);  // not connected, or text the protocol refuses
+        if (!CoopHook::SendTypedChat(text.toStdString())) {
+            SetFailed(true);  // not connected, or text the protocol refuses: the chat's notice says which
             return;
         }
         Close();

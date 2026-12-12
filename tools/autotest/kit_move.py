@@ -60,7 +60,7 @@ AIM_STILL = 0.001         # the target's move on the screen in a frame below thi
 
 ITEMS = {                 # the name a tester types -> (the `assign` name, the ammo item or None)
     "slingshot": ("SlingShot", "Item_DekuSeed"),
-    "bow": ("Bow", "Item_Arrow"),
+    "bow": ("Bow", ("Item_Arrow_Normal", "Item_Arrow")),  # (the save's pouch names Item_Arrow_Normal)
     "boomerang": ("Boomerang", None),
     "hookshot": ("Hookshot", None),
     "longshot": ("Longshot", None),
@@ -125,15 +125,21 @@ def _out(out, result, reason, st):
 
 # --- shoot ------------------------------------------------------------------------------------------------------------
 
+def _names(ammo_item):
+    return (ammo_item,) if isinstance(ammo_item, str) else tuple(ammo_item or ())
+
+
 def ammo_of(st, ammo_item):
-    """The count of `ammo_item` (`Item_DekuSeed`) in the state's inventory, or None when the state has none."""
+    """The count of `ammo_item` (`Item_DekuSeed`, or a tuple of names the game may use, first found wins) in the
+    state's inventory, or None when the state has none."""
     inv = st.get("inventory")
     if not ammo_item or not isinstance(inv, dict):
         return None
-    for key in ("PouchData.%s.StockNum" % ammo_item, ammo_item):
-        v = inv.get(key)
-        if isinstance(v, (int, float)):
-            return v
+    for name in _names(ammo_item):
+        for key in ("PouchData.%s.StockNum" % name, name):
+            v = inv.get(key)
+            if isinstance(v, (int, float)):
+                return v
     return 0 if inv else None
 
 
@@ -389,7 +395,7 @@ def shoot(client, item, ident=None, name=None, at=None, assist=False, tilt_frame
     ammo_before = ammo_of(st, ammo_item)
     out["ammo_before"] = ammo_before
     if ammo_item and ammo_before == 0:
-        return _out(out, "not fired", "no ammo (%s is 0)" % ammo_item, st)
+        return _out(out, "not fired", "no ammo (%s is 0)" % "/".join(_names(ammo_item)), st)
 
     client.act("assign %s" % assign_name)
     client.step(2)
@@ -469,7 +475,7 @@ def shoot(client, item, ident=None, name=None, at=None, assist=False, tilt_frame
         return _out(out, "fired", ended + " after the shot (not judged)", st)
     if ammo_item and ammo_before is not None and ammo_after is not None and not spent:
         return _out(out, "not fired", "the ammo did not go down (%s %s): the item did not leave Link" %
-                    (ammo_item, ammo_after), st)
+                    ("/".join(_names(ammo_item)), ammo_after), st)
     if actor is None or not ammo_item:
         return _out(out, "fired", "nothing to judge" if actor is None else
                     "the item has no ammo count; the target did not change", st)

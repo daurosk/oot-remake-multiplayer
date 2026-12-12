@@ -14,6 +14,7 @@
 #include "coop_map_icons.h"
 #include "coop_playtest.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -29,7 +30,11 @@
 
 #include "common/logging.h"
 #include "coop/host/game_items.hpp"
+#include "coop_boss_native.h"  // ActionVerbAt (state: our Link's verb)
 #include "coop_camera.h"
+#include "coop_dbno_body.h"    // TheCrawl().OurBsa
+#include "coop_dbno_game.h"    // OurBsaNow
+#include "coop_objects.h"      // SoloLinkBsa, SoloLinkRiding
 #include "coop_exit_thread.h"
 #include "coop_cheat_give.h"
 #include "coop_cheats.h"
@@ -44,6 +49,10 @@
 #include "coop_pause_world.h"
 #include "coop_navi_probe.h"
 #include "coop_playtest_core.h"
+#include "coop_mod_screens.h"
+#include "coop_ride.h"    // WeRide
+#include "coop_runtime.h"
+#include "coop_screen_watch.h"
 #include "coop_puppet.h"  // row 499: equip_slot_ours (CoopPuppet::TheDirector().EquipSlotOurs)
 #include "coop_talk_text.h"
 #include "coop_teleport_game.h"
@@ -79,6 +88,7 @@ constexpr SocketHandle kNoSocket = -1;
 
 namespace CoopPlaytest {
 namespace {
+static_assert(kVerbSwim == CoopDbno::Body::verb::kSwim && kVerbWaterDive == CoopDbno::Body::verb::kWaterDive);
 
 using namespace std::chrono_literals;
 using CoopModJson::Value;
@@ -344,6 +354,27 @@ std::optional<Value> LinkStatus() {
     return status;
 }
 
+// The `screen` member (coop_screen_watch.h): the game's screens up now and the focused button. The pause menu's page:
+// co-op's own tab of the - menu when one shows (CoopMenuState's minus), else the menu manager's current category.
+std::string ScreenJson() {
+    const auto up = CoopScreenWatch::TheWatch().Up(SteadyMs(), g_gate ? g_gate->Frame() : 0, g_gate && g_gate->Held());
+    std::string page;
+    const CoopMenuState::Minus minus = CoopPauseTab::MinusNow();
+    if (minus.open && !minus.tab.empty()) {
+        page = minus.tab;
+    } else if (const std::uint64_t base = CoopRuntime::MainBase(); base != 0) {
+        std::uint64_t manager = 0;
+        std::int32_t minus_on = 0, category = -1;
+        if (CoopRuntime::Read(base + CoopPauseTab::kMenuManager, &manager, sizeof manager) && manager != 0 &&
+            CoopRuntime::Read(manager + 0x53c, &minus_on, sizeof minus_on) &&
+            CoopRuntime::Read(manager + ((minus_on & 0xff) == 1 ? 0x52c : CoopPauseTab::kManagerPage), &category,
+                              sizeof category)) {
+            page = CoopScreenWatch::CategoryWord(category);
+        }
+    }
+    return CoopScreenWatch::Json(up, page);
+}
+
 // The state's members (no braces): Longshot's Link snapshot, then the module's equips, inventory and co-op. `status`: a
 // status reply already read (input asks it before its last frame); none: LinkStatus() reads one.
 std::string StateMembers(bool full_world = false, std::optional<Value> status = std::nullopt) {
@@ -368,6 +399,36 @@ std::string StateMembers(bool full_world = false, std::optional<Value> status = 
         out += BodyMember(store.Enabled() ? store.Get() : std::nullopt, WorldListNow());
     }
     {
+        // mcp-swim: our Link's main action verb (swimming) and the ride module's read (riding).
+        std::optional<std::int32_t> verb;
+        // The crawl's copy is set only by the DBNO frame (connected); the objects walk's own copy always.
+        std::uint64_t bsa = CoopDbno::Body::TheCrawl().OurBsa();
+        if (bsa == 0) bsa = CoopDbno::OurBsaNow();
+        if (bsa == 0) bsa = CoopObjects::SoloLinkBsa();  // solo: the objects walk does not run (needs a session)
+        std::string probe_why;
+        int probe_riding = -1;
+        if (bsa == 0 || !CoopRide::WeRide()) {
+            std::uint64_t probed = 0;
+            CoopObjects::ProbeLink(*g_system, CoopRuntime::MainBase(), &probed, &probe_riding, &probe_why);
+            if (bsa == 0) bsa = probed;
+        }
+        std::int32_t v = 0;
+        const bool read = bsa != 0 && CoopRuntime::Read(CoopBossNative::addr::ActionVerbAt(bsa, 0), &v, sizeof v);
+        if (read) verb = v;
+        auto riding = CoopRide::WeRide();
+        if (!riding) {
+            if (const int solo = CoopObjects::SoloLinkRiding(); solo >= 0) riding = solo == 1;
+            else if (probe_riding >= 0) riding = probe_riding == 1;
+        }
+        static int logged = 0;
+        if ((!read || !riding) && logged < 3) {
+            ++logged;
+            LOG_INFO(Core, "coop: playtest: motion read: verb {} (bsa {:#x}), riding {}; probe: {}", read ? "ok" : "none", bsa,
+                     riding ? "ok" : "none (no own animation reading)", probe_why.empty() ? "found" : probe_why);
+        }
+        out += MotionMembers(verb, riding);
+    }
+    {
         const auto camera = CoopCamera::Latest();
         out += ViewMember(camera ? std::optional<std::array<float, 16>>(camera->clip_from_world) : std::nullopt,
                           camera && camera->y_down);
@@ -383,6 +444,13 @@ std::string StateMembers(bool full_world = false, std::optional<Value> status = 
         // ("head":null) and the fake games answer: GameFlags::get_string64 reads an empty String64 as "", and a
         // test waiting for null never saw the mask come off (B #148 gate-look 309d7180c hair_under_mask).
         out += std::string(first ? "" : ",") + "\"" + slot + "\":" + (v && !v->empty() ? Quote(*v) : "null");
+        first = false;
+    }
+    out += "},\"assigned\":{";   // the item on the button (ZR, the remake's one assignable button) per age; read only
+    first = true;
+    for (const char* age : {"child", "adult"}) {
+        const auto v = CoopTestInput::AssignedItem(sys, age[0] == 'c' ? "Child" : "Adult");
+        out += std::string(first ? "" : ",") + "\"" + age + "\":" + (v ? Quote(*v) : "null");
         first = false;
     }
     out += "},\"inventory\":{";
@@ -405,6 +473,7 @@ std::string StateMembers(bool full_world = false, std::optional<Value> status = 
         first = false;
     }
     out += "]}";
+    out += ",\"screen\":" + ScreenJson();
     out += ",\"coop_menu\":" + Quote(CoopPause::MenuState());
     out += ",\"menu\":" + CoopMenuState::Json(CoopPause::MenuTab(), CoopPauseTab::CustomizeScreen(), CoopPauseTab::MinusNow(),
                                              CoopPauseTab::MapPageNow());
@@ -933,6 +1002,35 @@ bool PadMove(std::int32_t stick[4]) {
 }
 
 bool On() { return g_enabled.load(std::memory_order_acquire); }
+
+void NoteScreen(std::uint64_t screen) {
+    if (!On() || screen == 0) return;
+    const std::uint64_t base = CoopRuntime::MainBase();
+    std::uint64_t vtable = 0;
+    if (base == 0 || !CoopRuntime::Read(screen, &vtable, sizeof vtable) || vtable < base) return;
+    const char* name = CoopScreenWatch::NameOf(vtable - base);
+    if (name == nullptr) return;   // (a screen the state does not name: no more reads)
+    CoopScreenWatch::Seen s;
+    s.name = name;
+    std::uint8_t state = 0;
+    CoopRuntime::Read(screen + CoopPauseTab::kScreenState, &state, sizeof state);
+    s.state = state;
+    if (CoopScreenWatch::TakesInput(name)) {
+        const CoopModScreens::Reader read = [](std::uint64_t a, void* out, std::size_t n) {
+            return CoopRuntime::Read(a, out, n);
+        };
+        if (const std::uint64_t focused = CoopModScreens::FocusedButton(read, screen); focused != 0) {
+            s.focused = CoopModScreens::ButtonName(read, focused);
+            s.ready = CoopModScreens::Choosable(read, focused);
+            const auto buttons = CoopModScreens::Buttons(read, screen);
+            const auto at = std::find(buttons.begin(), buttons.end(), focused);
+            s.focused_index = at == buttons.end() ? -1 : static_cast<int>(at - buttons.begin());
+        }
+    }
+    s.ms = SteadyMs();
+    s.frame = g_gate ? g_gate->Frame() : 0;
+    CoopScreenWatch::TheWatch().Note(s);
+}
 
 std::uint64_t Frame() { return On() ? BridgeFrame() : 0; }
 

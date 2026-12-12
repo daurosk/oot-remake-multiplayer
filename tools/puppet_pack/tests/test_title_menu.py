@@ -312,6 +312,82 @@ class BuildTest(unittest.TestCase):
         self.assertEqual(sizes, before)
 
 
+class KeysTest(unittest.TestCase):
+    """native-tabs P6: the pages' footer keys, the game's guide-key part copied into the Title archive."""
+
+    def romfs(self, root, common=True):
+        files = {tm.TITLE_ARCHIVE: sarc.write([(tm.TITLE_LAYOUT, make_layout())] * 2, data_align=16)}
+        if common:
+            files[tm.COMMON_ARCHIVE] = sarc.write([(tm.KEY_LAYOUT + ".buil", make_layout())], data_align=16)
+        guide = make_msbt(["Pa_Guide_00-T_Guide_00", "Pa_Guide_02-T_Guide_00"], ["Auswahl", "Zur\u00fcck"])
+        for lang in ("EUde", "CNzh"):
+            files["Mals/%s.Product.110.sarc.zs" % lang] = sarc.write({tm.MSG_FILE: make_msbt(["0000"], ["a"]),
+                                                                     tm.GUIDE_MSG: guide})
+        for rel, data in files.items():
+            path = os.path.join(root, *rel.split("/"))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as f:
+                f.write(data)
+
+    def run_build(self, common=True):
+        with tempfile.TemporaryDirectory() as root:
+            self.romfs(root, common)
+            table = _Table({tm.TITLE_ARCHIVE[:-3]: 1000, "Mals/EUde.Product.110.sarc": 2000,
+                            "Mals/CNzh.Product.110.sarc": 2000})
+            written = {}
+            tm.build(root, "out", _Plain(), table, lambda o, rel, d: written.__setitem__(rel, d),
+                     lambda d, raw, data: data, log=lambda s: None)
+            return written
+
+    def test_keys_in_the_title_with_their_layout_in_its_archive(self):
+        written = self.run_build()
+        entries = sarc.read_entries(written[tm.TITLE_ARCHIVE])
+        self.assertEqual([n for n, _ in entries].count(tm.KEY_LAYOUT + ".buil"), tm.COPIES)
+        tm.ui_pack.check_own_parts(sarc.read_entries(sarc.write([(tm.TITLE_LAYOUT, make_layout())], data_align=16)),
+                                   entries, tm.TITLE_ARCHIVE)
+        layouts = [d for n, d in entries if n == tm.TITLE_LAYOUT]
+        self.assertEqual(len(layouts), 2)
+        for d in layouts:
+            self.assertTrue(tm.has_keys(d))
+            panes, _ = tm.read_layout(d)
+            names = [p.name for p in panes]
+            parts = dict(tm.ui_pack.part_layouts(d))
+            for name, x, _, _ in tm.KEYS:
+                self.assertEqual(names.count(name), 1)
+                p = panes[names.index(name)]
+                self.assertEqual(parts[name], tm.KEY_LAYOUT)
+                self.assertEqual(struct.unpack_from("<I", d, p.record + 0x28)[0], 0)   # (under RootPane)
+                self.assertEqual(struct.unpack_from("<I", d, p.record + 0x38)[0] & 1, 0)   # (stored hidden)
+                self.assertEqual(struct.unpack_from("<ff", d, p.record + 0x1c), (x, tm.KEY_Y))
+            with self.assertRaises(tm.TitleMenuError):
+                tm.add_keys(d)   # (twice: refused)
+
+    def test_key_words_per_language(self):
+        written = self.run_build()
+        for lang, back, refresh in (("EUde", "Zur\u00fcck", "Refresh"), ("CNzh", "Zur\u00fcck", "\u5237\u65b0")):
+            msg = sarc.read(written["Mals/%s.Product.110.sarc.zs" % lang])[tm.MSG_FILE]
+            _, _, labels, texts = tm.read_msbt(msg)
+            text = lambda l: texts[labels[l]].decode("utf-8").rstrip("\0")
+            self.assertEqual(text("Pa_CoopKeyB_00-T_Guide_00"), back)   # (the game's own word of that file)
+            self.assertEqual(text("Pa_CoopKeyA_00-T_Guide_00"), "Auswahl")
+            self.assertEqual(text("Pa_CoopKeyY_00-T_Guide_00"), refresh)
+            self.assertEqual(text("Pa_CoopKeyA_00-T_Icon_00"), "\ue040")
+            self.assertEqual(text("Pa_CoopKeyZL_00-T_Guide_00"), " ")
+
+    def test_tagged_or_missing_game_words_fall_back_to_english(self):
+        rows = dict(tm.key_rows("Mals/JPja.Product.110.sarc.zs",
+                                make_msbt(["Pa_Guide_00-T_Guide_00"], ["\x0eruby"])))
+        self.assertEqual(rows["Pa_CoopKeyA_00-T_Guide_00"], "Select")
+        self.assertEqual(rows["Pa_CoopKeyB_00-T_Guide_00"], "Back")
+        self.assertEqual(dict(tm.key_rows("Mals/TWzh.Product.110.sarc.zs"))["Pa_CoopKeyZR_00-T_Guide_00"], "\u9801")
+
+    def test_no_common_archive_no_keys(self):
+        written = self.run_build(common=False)
+        entries = sarc.read_entries(written[tm.TITLE_ARCHIVE])
+        self.assertNotIn(tm.KEY_LAYOUT + ".buil", [n for n, _ in entries])
+        self.assertFalse(any(tm.has_keys(d) for n, d in entries if n == tm.TITLE_LAYOUT))
+
+
 class LanguageTest(unittest.TestCase):
     def test_chinese_rows_and_the_live_placeholders(self):
         # (#307's rows per language, with #308's live texts in every language's file)

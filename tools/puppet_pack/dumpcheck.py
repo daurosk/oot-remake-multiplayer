@@ -110,6 +110,28 @@ REDUMP = ("Delete the folder {romfs} and dump again: Join.bat, right-click the g
           "Dump RomFS, Full. Keep the progress window open until it says it is done.")
 
 
+NUP_WORDS = ("Your game file is the .nup your dumper wrote when you dumped the game: one big file "
+             "(about 25 GB) whose name ends in .nup.")
+
+
+def not_nup(path):
+    """The problem with a file given as the game that is no .nup (longshot.exe: report Sammy-Sama 12-10, 0.14.0,
+    where it went to check_romfs as a folder: 'No folder ...longshot.exe', 'Delete the folder ...longshot.exe')."""
+    name = os.path.basename(path).lower()
+    if name in ("longshot.exe", "longshotlauncher.exe") or "longshotlauncher-data" in path.lower():
+        what = "that is Longshot's own program, not your game"
+    elif name.endswith((".exe", ".dll", ".bat", ".cmd", ".lnk", ".ps1")):
+        what = "that is a program, not your game"
+    elif name.endswith((".nsp", ".xci")):
+        what = "that is the Switch game itself, which this tool cannot read"
+    elif name.endswith(".nup"):
+        what = "it does not start like a .nup (damaged, or a download or copy that did not finish)"
+    else:
+        what = "it is not a .nup game file"
+    return Problem("not-nup", f"{path} is not your game file: {what}.",
+                   NUP_WORDS + " Give that file, or the romfs folder of a RomFS dump.")
+
+
 class Problem:
     def __init__(self, code, message, fix):
         self.code, self.message, self.fix = code, message, fix
@@ -167,9 +189,13 @@ def _files(romfs):
 
 def check_romfs(romfs, any_version=False):
     """Problems with a romfs folder; empty when the pack tool can use it."""
-    redump = REDUMP.format(romfs=romfs)
+    if os.path.isfile(romfs):
+        return [not_nup(romfs)]
     if not os.path.isdir(romfs):
-        return [Problem("missing", f"No folder {romfs}.", redump)]
+        return [Problem("missing", f"Nothing is at {romfs}.",
+                        "Check the path. " + NUP_WORDS + " Give that file, or the romfs folder of a full RomFS dump "
+                        "(Join.bat, right-click the game, Dump RomFS, Full).")]
+    redump = REDUMP.format(romfs=romfs)
     first = next(_files(romfs), None)
     if first is None:
         return [Problem("skeleton", f"{romfs} has folders but no files: that is a Skeleton dump.",
@@ -370,9 +396,7 @@ def main(argv=None):
     if a.romfs:
         path = a.romfs
         if os.path.isfile(path):
-            problems = (check_nup(path, a.any_version) if nup.is_nup(path) else
-                        [Problem("not-nup", f"{path} is not a .nup file.",
-                                 "Give the game's .nup file, or the romfs folder of a RomFS dump.")])
+            problems = check_nup(path, a.any_version) if nup.is_nup(path) else [not_nup(path)]
         else:
             path = resolve(path)
             problems = check_romfs(path, a.any_version)

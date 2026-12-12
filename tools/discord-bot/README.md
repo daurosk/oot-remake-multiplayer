@@ -89,7 +89,20 @@ per install, 10 an hour per sending address, 60 an hour in all, only the kit's f
 a cap, text only), saved to `player-logs/auto-<install>-<UTC time>/`, added to the tracker as a `NEW (auto)` row and
 posted to the dev channel, all of it under the same untrusted label as `/bugreport`. A report id seen before
 (`player-logs/auto-intake.json`) is answered "already received" and not filed again. No access log is kept; a sending
-address is used for the rate limit in memory only. The kit holds no secret (no webhook, no token): what keeps
+address is used for the rate limit in memory only.
+
+**Player notes (0.14.1).** After a crash or stuck-load report the kit may ask the player "What happened?"; a typed
+note comes as a second upload (only `problem-report.txt`, first line `Squadala! problem report: player note for report
+<report id>`, the text on `Note: ` lines, masked by the kit). The bot adds it to that report's row
+(``Player note (untrusted): `...` `` at the end of the Report cell, 300 characters shown) and to its
+`description.txt` (all of it, 500 at most), and posts "Player note for auto report #N" to the dev channel. Only one note
+per report; a note joined to its row gives its rate-limit slot back. A note for a report the bot does not have (another
+install, an id older than `auto-intake.json` keeps, or a row a person moved) gets its own `NEW (auto)` row instead.
+`auto-intake.json` now also keeps each id's row (`rows`) and the ids that got a note (`noted`); an older file still
+loads. Kits send notes only from 0.14.1, so redeploy the bot (pull + restart `run-bot.ps1` or the logon task) before
+that release: an older bot files a note as its own 0-problem row.
+
+The kit holds no secret (no webhook, no token): what keeps
 strangers' uploads small and few is these checks.
 
 It is off until the config has an `intake` object:
@@ -119,4 +132,5 @@ reports and try again later.
 ## Tests
 
 `python tools/discord-bot/tests/test_report_core.py -v` and `python tools/discord-bot/tests/test_intake_core.py -v`
-(no network, no discord.py needed; CI runs them).
+(no network, no discord.py needed; CI runs them). With aiohttp + discord.py installed, test_intake_core also runs the
+upload handler on a 127.0.0.1 port (report, then its note).

@@ -109,11 +109,18 @@ void TileOfPayload(const Payload& p, std::uint8_t& n, std::uint8_t& fold, TileMa
 enum class Role : std::uint8_t { owner, copy };
 
 // A boss part the walk saw this round (coop_objects.cpp, with the native boss list).
+// S4 (design-boss-part-targets): the deciding game is the part's ROOT's owner's. `role` and `owner` are the
+// decider's (the root's owner when the walk found its root, OrdersRoot; else the part's own), `part_role` the part's
+// own. Today every part's owner is its root's, so the two roles agree; an own_owner part (phase 4) can be ours while
+// its root is a copy: its own manager's orders are then skipped once the root owner's have come (ReceiveRoot).
 struct Member {
     std::uint64_t actor = 0;
     Role role = Role::owner;
-    std::uint8_t owner = 0;  // the owning player's number (a new one: the copy starts again)
+    std::uint8_t owner = 0;  // the deciding player's number (a new one: the copy starts again)
     std::string name;
+    Role part_role = Role::owner;               // the part's own role (the probe line's "part ours|copy")
+    std::uint64_t root = 0;                     // its root's actor in the walk (0: none found)
+    std::optional<std::uint8_t> part_index{};   // its place in the root's part-name list (OrdersPartIndex)
 };
 
 struct Counts {
@@ -150,8 +157,15 @@ public:
     bool OnReceive(std::uint64_t node, std::uint64_t actor, std::uint32_t type, const Payload& payload,
                    bool own_call);
 
-    // Ours: the orders our manager gave this part, for its samples (nothing: none, or not ours).
+    // Ours: the orders our manager gave this part, for its samples (nothing: none, or not ours). Component 23: sent
+    // while the part is ours too (a part's samples are its owner's), so an older reader loses nothing.
     std::optional<BossOrders> OwnerOrders(std::uint64_t actor) const;
+    // S4: a root of ours: the orders our game gave each of its parts (those with a part_index, never a tiles entry),
+    // for the root's samples (component 32). Nothing: no such part has an order.
+    std::optional<coop::protocol::BossPartOrders> RootOrders(std::uint64_t root) const;
+    // S4: a root's copy: its owner's orders to its parts (component 32), each to the part of that root with that
+    // part_index, as Receive (the same seqs as component 23: taking both is taking one).
+    void ReceiveRoot(std::uint64_t root, const coop::protocol::BossPartOrders& orders);
 
     // The tile wrap (phase 0, patch 0081 wrap 11) of a floor tile's handler: `node` x0, `actor` the tile's actor,
     // `hash` its placement hash (read for a mark only). A mark always runs and feeds this game's sweep. A fall: ours
@@ -199,6 +213,7 @@ private:
         bool noted_tile_type = false;     // "a type other than the fall" said
         bool noted_differs = false;       // (per gen)
         bool noted_lost = false;          // (per gen)
+        std::uint8_t noted_verbs = 0;     // S4: the Verbs whose probe line was said (cleared when a role changes)
     };
     // This game's sweep of the floor tiles (the marks of one enter of Ganondorf), owning the masks' lifetime.
     struct Tile {
@@ -217,6 +232,10 @@ private:
         bool noted_fault = false;
     };
     void Note(std::string text);
+    // S4's probe line, `orders: <part> root <ours|copy> part <ours|copy>: <what>`, once per entry, verb and roles.
+    enum Verb : std::uint8_t { kKept = 1, kSkipped = 2, kPutIn = 4 };
+    void NoteVerb(Entry& e, Verb verb);
+    void ReceiveEntry(Entry& e, const BossOrders& orders);  // (mutex_ held)
     void Forget(Entry& e);
     void DropGame();  // (mutex_ held)
     static bool NodeIsOf(CoopPuppet::Guest& guest, std::uint64_t node, std::uint64_t actor);

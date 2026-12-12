@@ -98,7 +98,7 @@ TEST_CASE("quests: the table is sorted by hash, once, each from NotReady to Comp
         std::set<std::uint32_t> seen;
         for (const char* s : q.steps) CHECK_MESSAGE(seen.insert(host::flag_hash(s)).second, q.name);
     }
-    CHECK(CoopQuests::Quests().size() == 13);
+    CHECK(CoopQuests::Quests().size() == 16);
     CHECK(CoopQuests::Find(0x12345678u) == nullptr);
 }
 
@@ -729,4 +729,169 @@ TEST_CASE("quests: row 294: Get_Epona's shared end comes only with the horse") {
                                                    static_cast<std::uint32_t>(RankOf(kEpona, "ReadyForGambleRace"))}));
     CHECK(early.registrations == 0);
     CHECK(early.at(kEpona, "AfterTalkMalon"));
+}
+
+// fix-quests-sage-sync: SageOfShadow, SageOfSpirit and SageOfWater are shared.
+namespace {
+constexpr std::uint32_t kShadow = 0x7a91dbd5u;  // Step_SageOfShadow's Enum
+constexpr std::uint32_t kSpirit = 0x19189e9du;
+constexpr std::uint32_t kWater = 0x560a64afu;
+}  // namespace
+
+TEST_CASE("quests: sages: each hash is flag_hash of its Enum's name, in the table") {
+    CHECK(host::flag_hash("Step_SageOfShadow") == kShadow);
+    CHECK(host::flag_hash("Step_SageOfSpirit") == kSpirit);
+    CHECK(host::flag_hash("Step_SageOfWater") == kWater);
+    CHECK(std::string(Q(kShadow).name) == "SageOfShadow");
+    CHECK(std::string(Q(kSpirit).name) == "SageOfSpirit");
+    CHECK(std::string(Q(kWater).name) == "SageOfWater");
+    for (std::uint32_t h : {kShadow, kSpirit, kWater}) {
+        for (const char* s : Q(h).own) CHECK_MESSAGE(CoopQuests::Rank(Q(h), host::flag_hash(s)).has_value(), s);
+    }
+}
+
+TEST_CASE("quests: sages: every step the flows reach in sequence has a rising rank") {
+    const std::vector<std::pair<std::uint32_t, std::vector<const char*>>> paths{
+        // Shadow, both branches of the Nocturne scene (Lens in the pouch or not).
+        {kShadow, {"Ready", "GoToDungeon", "GetGlassTruth", "MeetBoss", "BattleOnShip", "BeforeBossRoom",
+                   "DefeatBoss", "GoToWarpPoint", "Complete"}},
+        {kShadow, {"Ready", "GotGlassTruth", "MeetBoss"}},
+        {kShadow, {"GotGlassTruth", "GetGlassTruth"}},  // max of the two names: neither skips work
+        {kSpirit, {"Ready", "Step01", "Step02", "Step03", "Step04", "Step05", "Step05_01", "Step05_02",
+                   "Step05_03", "Step06", "Step07", "Step07_00", "Step08", "Step08_01", "Step09", "Step09_01",
+                   "Step10", "Complete"}},
+        {kSpirit, {"Step07", "Step07_pre00", "Step07_00"}},
+        {kWater, {"Ready", "Step00", "Step01", "Step03", "Step04", "Step05", "Step06", "Step07", "Step07_00",
+                  "Step07_1", "Step07_1_Safety", "Step07_2", "Step08", "Complete"}},
+    };
+    for (const auto& [quest, steps] : paths) {
+        for (std::size_t i = 1; i < steps.size(); ++i) {
+            CHECK_MESSAGE(RankOf(quest, steps[i - 1]) < RankOf(quest, steps[i]), steps[i]);
+        }
+    }
+}
+
+TEST_CASE("quests: sages: a fight step reads as the step below it and is never written to another game") {
+    Game g;
+    g.step(kWater, "Step07_00");  // Dark Link's room
+    auto e = g.store.read(Key(kWater));
+    REQUIRE(e.has_value());
+    CHECK(static_cast<std::int32_t>(e->value) == RankOf(kWater, "Step07"));
+    g.step(kShadow, "DefeatBoss");
+    e = g.store.read(Key(kShadow));
+    REQUIRE(e.has_value());
+    CHECK(static_cast<std::int32_t>(e->value) == RankOf(kShadow, "MeetBoss"));
+
+    Game other;
+    other.step(kShadow, "MeetBoss");
+    const auto entry = [](std::uint32_t q, const char* s) {
+        return proto::FlagEntry{Key(q), proto::FlagKind::int32, static_cast<std::uint32_t>(RankOf(q, s))};
+    };
+    CHECK_FALSE(other.store.write(entry(kShadow, "BattleOnShip")));
+    CHECK(other.at(kShadow, "MeetBoss"));
+    CHECK(other.enum_writes == 0);
+}
+
+TEST_CASE("quests: sages: the step a boss's death sets is shared: a host save past the kill never reads as before it") {
+    // CoopBossBeaten's "step after the boss" (Morpha Step08, Bongo Bongo GoToWarpPoint, Twinrova Step10): read as
+    // itself, so the host's FLAG_RESET never puts a guest before the boss (HostReset would bring it back there).
+    const std::vector<std::pair<std::uint32_t, const char*>> kills{
+        {kWater, "Step08"}, {kShadow, "GoToWarpPoint"}, {kSpirit, "Step10"}};
+    for (const auto& [quest, step] : kills) {
+        CAPTURE(step);
+        CHECK_FALSE(CoopQuests::OwnStep(Q(quest), RankOf(quest, step)));
+        Game host;
+        host.step(quest, step);
+        const auto e = host.store.read(Key(quest));
+        REQUIRE(e.has_value());
+        CHECK(static_cast<std::int32_t>(e->value) == RankOf(quest, step));
+        Game guest;  // beaten in the guest's game too, now at the sage's scene: the host's save load sets it exactly
+        guest.step(quest, "Complete");
+        CHECK(guest.store.write_exact(*e));
+        CHECK(guest.at(quest, step));
+        Game behind;  // a game before the boss takes the kill's step (as for Phantom Ganon and Volvagia)
+        behind.step(quest, "Ready");
+        CHECK(behind.store.write(*e));
+        CHECK(behind.at(quest, step));
+    }
+}
+
+TEST_CASE("quests: sages: a game in its own fight is held, then raised once it moves on") {
+    Game g;
+    g.step(kSpirit, "Step09_01");  // Twinrova
+    const proto::FlagEntry complete{Key(kSpirit), proto::FlagKind::int32,
+                                    static_cast<std::uint32_t>(RankOf(kSpirit, "Complete"))};
+    CHECK_FALSE(g.store.write(complete));
+    CHECK(g.store.busy(Key(kSpirit)));
+    CHECK(g.at(kSpirit, "Step09_01"));
+    g.step(kSpirit, "Step08_01");  // e.g. left the fight (save load)
+    CHECK_FALSE(g.store.busy(Key(kSpirit)));
+    CHECK(g.store.write(complete));
+    CHECK(g.at(kSpirit, "Complete"));
+}
+
+TEST_CASE("quests: sages: re-entry steps never lower or jump a peer") {
+    std::optional<host::SharedFlags> list;
+    CoopQuests::Merge(list, true);
+    Game a;
+    Game b;
+    for (Game* g : {&a, &b}) {
+        for (const auto& q : CoopQuests::Quests()) g->step(q.hash, "NotReady");
+    }
+    a.step(kWater, "Step07_1");
+    b.step(kWater, "Step07_1");
+    a.step(kSpirit, "Step08_01");
+    b.step(kSpirit, "Step08_01");
+    host::FlagWatcher wa(*list, host::FlagRole::player);
+    host::FlagWatcher wb(*list, host::FlagRole::player);
+    wa.frame(a.store);
+    wb.frame(b.store);
+
+    // A walks into the Water Temple again: its door sets Step06. A lower value
+    // written to B is kept higher; nothing is sent past Step07_1.
+    a.step(kWater, "Step06");
+    for (const auto& out : wa.frame(a.store)) {
+        proto::Message m;
+        REQUIRE(proto::decode(out.bytes, m) == proto::Error::none);
+        if (const auto* set = std::get_if<proto::FlagSet>(&m)) {
+            wb.receive(proto::Message{proto::FlagState{1, set->flags}});
+        }
+    }
+    wb.frame(b.store);
+    CHECK(b.at(kWater, "Step07_1"));
+    // The group's higher step comes back to A (the host's max).
+    proto::FlagSnapshot snap;
+    snap.flags = {{Key(kWater), proto::FlagKind::int32, static_cast<std::uint32_t>(RankOf(kWater, "Step07_1"))}};
+    wa.receive(proto::Message{snap});
+    wa.frame(a.store);
+    CHECK(a.at(kWater, "Step07_1"));
+
+    // Spirit Step07_00 (adult arrival) written to a game at Step08_01 keeps it.
+    const proto::FlagEntry low{Key(kSpirit), proto::FlagKind::int32,
+                               static_cast<std::uint32_t>(RankOf(kSpirit, "Step07_00"))};
+    CHECK(b.store.write(low));
+    CHECK(b.at(kSpirit, "Step08_01"));
+}
+
+TEST_CASE("quests: sages: a player who joins late takes the group step") {
+    std::optional<host::SharedFlags> list;
+    CoopQuests::Merge(list, true);
+    Game guest;
+    for (const auto& q : CoopQuests::Quests()) guest.step(q.hash, "NotReady");
+    guest.step(kShadow, "Ready");
+    host::FlagWatcher wg(*list, host::FlagRole::player);
+    wg.frame(guest.store);
+    proto::FlagSnapshot snap;
+    snap.flags = {{Key(kShadow), proto::FlagKind::int32, static_cast<std::uint32_t>(RankOf(kShadow, "MeetBoss"))},
+                  {Key(kSpirit), proto::FlagKind::int32, static_cast<std::uint32_t>(RankOf(kSpirit, "Step05_02"))}};
+    wg.receive(proto::Message{snap});
+    wg.frame(guest.store);
+    CHECK(guest.at(kShadow, "MeetBoss"));
+    CHECK(guest.at(kSpirit, "Step05_02"));  // floor 0: a game not started takes the step too
+}
+
+TEST_CASE("quests: sages: off (LICHII_COOP_QUESTS=0) shares none of them") {
+    std::optional<host::SharedFlags> list;
+    CHECK(CoopQuests::Merge(list, false) == 0);
+    CHECK_FALSE(list.has_value());
 }

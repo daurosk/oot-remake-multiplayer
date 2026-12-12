@@ -4,6 +4,7 @@
 // in coop-mods.list as patch 0011's host/mods.c reads them, the settings, the
 // hashes, and the Mods tab's Loader in a temporary mods folder.
 #include <doctest/doctest.h>
+#include "coop_test_paths.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -968,31 +969,29 @@ TEST_CASE("mods: an applied file from another game that runs now is this run's (
 TEST_CASE("mods: coop-mods.applied is read again while another game's host writes it") {
     TempMods t("coop-mods-applied-retry-test");
     const fs::path file = t.root / HOS_COOP_MODS_APPLIED_FILE;
+    // The waits between reads are counted, not timed (a stopwatch here measures the test machine, not the retries).
+    std::vector<std::chrono::milliseconds> waits;
+    const auto count = [&](std::chrono::milliseconds ms) { waits.push_back(ms); };
     SUBCASE("no file: no wait") {
-        const auto start = std::chrono::steady_clock::now();
-        CHECK_FALSE(LoadApplied(t.root).valid);
-        CHECK(std::chrono::steady_clock::now() - start < std::chrono::milliseconds(40));
+        CHECK_FALSE(LoadApplied(t.root, count).valid);
+        CHECK(waits.empty());
     }
     SUBCASE("empty at first (the instant of CREATE_ALWAYS), whole a moment later") {
         Put(file, "");
-        std::thread writer([&] {
-            std::this_thread::sleep_for(std::chrono::milliseconds(120));
-            char line[100];
+        const Applied a = LoadApplied(t.root, [&](std::chrono::milliseconds ms) {
+            count(ms);
+            char line[100];   // (the other host's write ends during the first wait)
             hos_coop_mods_applied_head(line, sizeof line, 31337);
             Put(file, line);
         });
-        const Applied a = LoadApplied(t.root);
-        writer.join();
         CHECK(a.valid);
         CHECK(a.pid == 31337);
+        CHECK(waits == std::vector<std::chrono::milliseconds>{std::chrono::milliseconds(50)});
     }
     SUBCASE("never valid: gives up after the retries, not valid") {
         Put(file, "not an applied file\n");
-        const auto start = std::chrono::steady_clock::now();
-        CHECK_FALSE(LoadApplied(t.root).valid);
-        const auto took = std::chrono::steady_clock::now() - start;
-        CHECK(took >= std::chrono::milliseconds(450));
-        CHECK(took < std::chrono::seconds(5));
+        CHECK_FALSE(LoadApplied(t.root, count).valid);
+        CHECK(waits == std::vector<std::chrono::milliseconds>(10, std::chrono::milliseconds(50)));   // (10 retries, 50 ms apart)
     }
 }
 

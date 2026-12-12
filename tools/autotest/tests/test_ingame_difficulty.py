@@ -67,7 +67,7 @@ class DifficultyBridgeTests(unittest.TestCase):
         self.assertEqual(self.kept_files(out), [])
 
     def test_fails_when_the_lobby_difficulty_is_lost(self):
-        """The bug the old row looked for: the server made Hard, the games say Automatic."""
+        """The bug the old row looked for: the server made Hard, the games say Normal."""
         p, s, _ = self.run_it("auto", "auto")
         self.assertEqual(results(s)[LOBBY], "FAIL", p.stdout[-2000:])
         self.assertIn("coop: difficulty: Hard", p.stdout)

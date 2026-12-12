@@ -44,7 +44,8 @@
 # the new emulator starts with an empty cache (an old one can crash it). Same emulator: kept.
 #
 # Never touched: emulator\user\ (keys, firmware, saves, settings, coop.ini with your name and
-# server, the puppet pack), logs\, backup-*\ and every file that is not part of the kit.
+# server, the puppet pack), logs\ and every file that is not part of the kit. backup-*\: only the newest 2 stay
+# (Limit-KitBackups), as in previous\.
 # coop-options.ini keeps your values; every key the new kit's coop-options.ini has and yours
 # does not is appended with its comment, as the new kit has it (on or behind '#'). The merge
 # is the NEW kit's own code (its scripts\update.ps1), so a key this updater does not know
@@ -1166,6 +1167,27 @@ function Limit-KitPrevious([string]$KitDir, [string]$Root) {
         ForEach-Object { try { Remove-KitPreviousDir $KitDir $_.FullName } catch { } }
 }
 
+# fix-update-disk-size-0141: every update made a backup-<version>\ and none went, so a kit updated for months held every
+# version it had (and an emulator kit each old shader cache). The same rule as previous\ now: only the newest
+# $KeepPrevious backup-*\ stay, at the top and in home ($Current, this update's, always stays). Only folders named backup-*
+# directly in the kit or its home.
+function Limit-KitBackups([string]$KitDir, [string]$Current = '') {
+    $cur = if ($Current) { [System.IO.Path]::GetFullPath($Current).TrimEnd('\') } else { '' }
+    foreach ($root in @($KitDir, (Join-Path $KitDir $KitHomeName))) {
+        if (-not (Test-Path -LiteralPath $root -PathType Container)) { continue }
+        $dirs = @(Get-ChildItem -LiteralPath $root -Directory -Filter 'backup-*' -Force -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending)
+        $hasCur = [bool]($cur -and @($dirs | Where-Object { $_.FullName.TrimEnd('\') -ieq $cur }).Count)
+        $limit = if ($hasCur) { $KeepPrevious - 1 } else { $KeepPrevious }
+        $n = 0
+        foreach ($d in $dirs) {
+            if ($cur -and $d.FullName.TrimEnd('\') -ieq $cur) { continue }
+            $n++
+            if ($n -le $limit) { continue }
+            try { Remove-Item -LiteralPath $d.FullName -Recurse -Force -ErrorAction Stop } catch { }
+        }
+    }
+}
+
 # The versions this kit can go back to without a download: previous\<version>\ (newest first), then the backup-*\
 # folders updates left (an update copies every file it replaces or removes there, so one holds that whole version;
 # older updaters made only those). Each: @{ Version; Dir }; only complete kits (Test-KitNewKit).
@@ -1397,6 +1419,7 @@ function Invoke-KitSwitch([string]$Dir, [string]$Source, [string]$To, [string]$M
     $notes += @($script:LayoutText)
     $kept = ''
     try { $kept = Complete-KitPrevious $Dir $part } catch { }
+    try { Limit-KitBackups $Dir $backup } catch { }
     if ($crossing) {
         $prev = Join-Path (Join-Path $Dir $KitHomeName) $Previous
         try { Limit-KitPrevious $Dir $prev } catch { }

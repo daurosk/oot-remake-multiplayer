@@ -30,6 +30,10 @@
 # download addresses in it may then be local files (OOT_COOP_FETCH_LOCAL is set for them).
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+# The kit's layout (kit-layout.sh, shipped beside this file since 0.14.1 and kept with it when going back): TOP is the
+# kit folder, KIT the parent of scripts/ (the same folder in an old kit, TOP/"Squadala files" in a clean one).
+. "$(dirname "${BASH_SOURCE[0]}")/kit-layout.sh"
+TOP=$KIT_TOP
 action=update yes=0 want_tag=''
 while (($#)); do
     case $1 in
@@ -51,9 +55,10 @@ done
 API=${OOT_COOP_UPDATE_API:-https://api.github.com/repos/$REPO/releases?per_page=30}
 [[ -n ${OOT_COOP_UPDATE_API-} ]] && export OOT_COOP_FETCH_LOCAL=1
 MARKER=update-in-progress.txt
+MARKERF=$TOP/$MARKER   # (at the top in both layouts: an update across the layouts moves everything else)
 STAY=stay-on-version.txt PREV=previous KEEP_PREV=2
 # Never replaced when going back: the newer updater knows stay-on-version.txt (the old one would update straight back).
-UPDATER_FILES='scripts/update.sh revert.sh'
+UPDATER_FILES='scripts/update.sh scripts/kit-layout.sh revert.sh Tools/revert.sh'
 
 # Outside tests, only this repository's own release downloads are fetched.
 url_ok() {
@@ -76,7 +81,9 @@ newest_release() {
         [[ ${BASH_REMATCH[1]} == Squadala ]] && new_name=1 || new_name=0
         [[ -z ${WANT_TAG-} || ${tag,,} == "${WANT_TAG,,}" ]] || continue
         [[ $(kit_version_compare "$tag" 0.0.0-a) == 1 ]] || continue   # a version, not a draft name
-        sha=$(grep -F -- "/$name.sha256" "$list.urls" | head -n1)
+        # (Squadala-<tag>-linux.zip.sha256 up to 0.14.0; Squadala-<tag>-linux.sha256 from the first clean-layout zip on,
+        # which the updaters up to 0.14.0 do not see: they take the last old-layout zip, whose updater is this one)
+        sha=$(grep -F -e "/$name.sha256" -e "/${name%.zip}.sha256" "$list.urls" | head -n1)
         [[ -n $sha ]] || continue
         url_ok "$url" && url_ok "$sha" || continue
         # (the same release under both names: the Squadala- one)
@@ -93,44 +100,55 @@ newest_release() {
 # hand-edited VERSION.txt ("(release ..)", "(release ../..)") must never become a path.
 ver_ok() { [[ $1 =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ && $1 != *..* ]]; }
 current=$(kit_version)
+# How the player types this updater and revert.sh in a terminal open in the kit folder (the layout of this kit now).
+update_cmd() { if [[ -f $TOP/$KIT_HOME_NAME/scripts/update.sh ]]; then printf 'bash "%s/scripts/update.sh"\n' "$KIT_HOME_NAME"; else echo 'bash scripts/update.sh'; fi; }
+revert_cmd() { if [[ -f $TOP/$KIT_TOOLS_NAME/revert.sh ]]; then printf 'bash %s/revert.sh\n' "$KIT_TOOLS_NAME"; else echo 'bash revert.sh'; fi; }
+UPDATE_CMD=$(update_cmd) REVERT_CMD=$(revert_cmd)
 ver_ok "$current" || current=''   # (then this kit counts as no release: the update goes on, nothing is kept)
 
-# A path the updater never writes or removes.
+# A path the updater never writes or removes (TOP-relative, in either layout).
 player_path() {
-    case $1 in
+    case ${1#"$KIT_HOME_NAME/"} in
         data/game | data/game/* | data/work | data/work/* | data/builder | data/builder/* | data/logs | data/logs/* | \
-            data/game-files.txt | data/.start.lock | backup-* | coop-logs-* | "$MARKER" | "$PREV" | "$PREV"/* | "$STAY") return 0 ;;
+            data/game-files.txt | data/.start.lock | backup-* | coop-logs-* | "$MARKER" | "$PREV" | "$PREV"/* | "$STAY" | \
+            "$KIT_LAYOUT_JOURNAL" | "$KIT_LAYOUT_LEFTOVERS" | "$KIT_LAYOUT_LEFTOVERS"/*) return 0 ;;
     esac
     return 1
 }
 plain_path() { [[ -n $1 && $1 != /* && ! $1 =~ (^|/)\.\.?(/|$) ]]; }
-dir_version() {   # the release of a kit folder's VERSION.txt
-    local first
-    [[ -f $1/VERSION.txt ]] || return 0
-    IFS= read -r first <"$1/VERSION.txt" || true
+dir_version() {   # the release of a kit folder's VERSION.txt (at its top or in its "Squadala files")
+    local first r
+    r=$(kit_root_of "$1")
+    [[ -f $r/VERSION.txt ]] || return 0
+    IFS= read -r first <"$r/VERSION.txt" || true
     [[ $first =~ \(release\ ([^\)]+)\) ]] || return 0
     local v=${BASH_REMATCH[1]}   # (ver_ok matches again, which changes BASH_REMATCH)
     if ver_ok "$v"; then printf '%s\n' "$v"; fi
 }
-# Removes a folder, only one directly inside previous/ (never the kit, never above it).
+# Removes a folder, only one directly inside a previous/ of this kit (never the kit, never above it).
 prev_rm() {
-    local name=${1#"$KIT/$PREV/"}
+    local base name p
+    for p in "$KIT/$PREV" "$TOP/$PREV" "$TOP/$KIT_HOME_NAME/$PREV"; do
+        [[ $1 == "$p/"* ]] && { base=$p; break; }
+    done
+    name=${1#"${base:-/nowhere}/"}
     name=${name%/}
-    [[ $1 == "$KIT/$PREV/"* && -n $name && $name != */* && $name != . && $name != .. ]] || { warn "not removed (outside $PREV/): $1"; return 1; }
-    rm -rf -- "$KIT/$PREV/$name"
+    [[ -n ${base:-} && -n $name && $name != */* && $name != . && $name != .. ]] || { warn "not removed (outside $PREV/): $1"; return 1; }
+    rm -rf -- "${base:?}/$name"
 }
 # A kept kit folder that holds its whole version: every file its own MANIFEST.txt names (a backup-*/ of an update
 # that failed while copying holds only some).
 kit_complete() {
-    local rel
-    [[ -f $1/MANIFEST.txt && ( -f $1/start-squadala.sh || -f $1/start-oot-coop.sh ) ]] || return 1
+    local rel r
+    r=$(kit_root_of "$1")
+    [[ -f $r/MANIFEST.txt && ( -f $1/start-squadala.sh || -f $1/start-oot-coop.sh ) ]] || return 1
     while IFS= read -r rel; do
         rel=${rel%$'\r'}
         # MANIFEST.txt.tmp: v0.11.2 to v0.11.4 kits list their build's temp file, which never shipped.
-        [[ -z $rel || $rel == '#'* || $rel == data/coop-options.ini || $rel == MANIFEST.txt.tmp ]] && continue
+        [[ -z $rel || $rel == '#'* || ${rel#"$KIT_HOME_NAME/"} == data/coop-options.ini || $rel == MANIFEST.txt.tmp ]] && continue
         plain_path "$rel" && ! player_path "$rel" || continue
         [[ -f $1/$rel ]] || return 1
-    done <"$1/MANIFEST.txt"
+    done <"$r/MANIFEST.txt"
 }
 # The version left, when the player went back to this one on purpose (stay-on-version.txt about this version).
 stay_left() {
@@ -148,16 +166,17 @@ wanted() {
 }
 same_version_text() {
     say "Every player in a session needs the same version: $1 does not talk to other versions (the co-op protocol differs)."
-    say "Tell your friends to go back too (revert.sh, or bash scripts/update.sh --version $1), or you cannot play together."
+    say "Tell your friends to go back too ($REVERT_CMD, or $UPDATE_CMD --version $1), or you cannot play together."
 }
 # How the game changes from kit $1 to kit $2: same, patches (the next start updates it: minutes) or pin (built again).
 game_change() {
-    local a b
-    a=$(cat "$1/data/longshot/PIN" "$1/data/longshot/LINUX.txt" 2>/dev/null | tr -d '\r' | grep -E '^(release|commit|tag)=' || true)
-    b=$(cat "$2/data/longshot/PIN" "$2/data/longshot/LINUX.txt" 2>/dev/null | tr -d '\r' | grep -E '^(release|commit|tag)=' || true)
+    local a b x y
+    x=$(kit_root_of "$1")/data y=$(kit_root_of "$2")/data
+    a=$(cat "$x/longshot/PIN" "$x/longshot/LINUX.txt" 2>/dev/null | tr -d '\r' | grep -E '^(release|commit|tag)=' || true)
+    b=$(cat "$y/longshot/PIN" "$y/longshot/LINUX.txt" 2>/dev/null | tr -d '\r' | grep -E '^(release|commit|tag)=' || true)
     if [[ $a != "$b" ]]; then echo pin; return; fi
-    a=$(cat "$1"/data/longshot/patches/*.patch 2>/dev/null | sha256sum | cut -d" " -f1)
-    b=$(cat "$2"/data/longshot/patches/*.patch 2>/dev/null | sha256sum | cut -d" " -f1)
+    a=$(cat "$x"/longshot/patches/*.patch 2>/dev/null | sha256sum | cut -d" " -f1)
+    b=$(cat "$y"/longshot/patches/*.patch 2>/dev/null | sha256sum | cut -d" " -f1)
     if [[ $a != "$b" ]]; then echo patches; else echo same; fi
 }
 game_change_text() {
@@ -174,7 +193,7 @@ game_change_text() {
 # Runs on every start (start.sh: update.sh --tidy, before the game starts) and after an update: an older kit's
 # updater does not know it.
 native_on_once() {
-    local f=$KIT/data/coop-options.ini
+    local f=${1:-$KIT/data/coop-options.ini}
     local marker='^[[:space:]]*options_native_on[[:space:]]*=[[:space:]]*0132[[:space:]]*$'
     [[ -f $f ]] || return 0
     grep -qE "$marker" "$f" && return 0
@@ -189,14 +208,40 @@ native_on_once() {
 # start-oot-coop.sh goes when MANIFEST.txt no longer has it. Runs on every start (start.sh: update.sh --tidy) and after
 # every update or going back. OOT_COOP_SHORTCUT_DIRS (':'-separated) and OOT_COOP_STEAM_DIR replace the places (tests);
 # with OOT_COOP_SHORTCUT_DIRS alone no Steam list is touched.
+# A menu or desktop entry that starts revert.sh or a Character Select file of this kit where it was before the layout
+# changed now starts it where it is (Tools/ in a clean kit, the top in an old one); update.ps1's "moved, same name" rule.
+tidy_tools_links() {
+    local dirs=() d f c n name a b
+    if [[ -n ${OOT_COOP_SHORTCUT_DIRS-} ]]; then IFS=: read -r -a dirs <<<"$OOT_COOP_SHORTCUT_DIRS"
+    else dirs=("${XDG_DATA_HOME:-$HOME/.local/share}/applications" "$(xdg-user-dir DESKTOP 2>/dev/null || echo "$HOME/Desktop")"); fi
+    for name in revert.sh uninstall-character-select.sh reinstall-character-select.sh; do
+        if [[ -f $TOP/$KIT_TOOLS_NAME/$name && ! -f $TOP/$name ]]; then a=$TOP/$name b=$TOP/$KIT_TOOLS_NAME/$name
+        elif [[ -f $TOP/$name && ! -f $TOP/$KIT_TOOLS_NAME/$name ]]; then a=$TOP/$KIT_TOOLS_NAME/$name b=$TOP/$name
+        else continue; fi
+        for d in "${dirs[@]}"; do
+            [[ -n $d && -d $d ]] || continue
+            for f in "$d"/*.desktop; do
+                [[ -f $f && -w $f ]] && grep -qF -- "$a" "$f" || continue
+                c=$(cat -- "$f"; printf x) || continue
+                c=${c%x}
+                n=${c//"$a\""/"$b\""}; n=${n//"$a "/"$b "}; n=${n//"$a"$'\n'/"$b"$'\n'}
+                [[ $n == "$c" ]] && continue
+                printf '%s' "$n" >"$f.squadala-new" && mv -f -- "$f.squadala-new" "$f" && echo "The menu entry ${f##*/} now starts ${b#"$TOP"/}."
+            done
+        done
+    done
+    return 0
+}
+
 tidy_start_links() {
+    tidy_tools_links
     local to from retire=0 dirs=() lists=() d f c n s q qt e et steam
-    if [[ -f $KIT/start-squadala.sh ]]; then to=start-squadala.sh from=start-oot-coop.sh
-    elif [[ -f $KIT/start-oot-coop.sh ]]; then to=start-oot-coop.sh from=start-squadala.sh
+    if [[ -f $TOP/start-squadala.sh ]]; then to=start-squadala.sh from=start-oot-coop.sh
+    elif [[ -f $TOP/start-oot-coop.sh ]]; then to=start-oot-coop.sh from=start-squadala.sh
     else return 0; fi
-    if [[ $to == start-squadala.sh && -f $KIT/$from && -f $KIT/MANIFEST.txt ]] &&
-        ! tr -d '\r' <"$KIT/MANIFEST.txt" | grep -qxF -- "$from"; then retire=1; fi
-    [[ -f $KIT/$from ]] && ((!retire)) && return 0
+    if [[ $to == start-squadala.sh && -f $TOP/$from && -f $TOP/MANIFEST.txt ]] &&
+        ! tr -d '\r' <"$TOP/MANIFEST.txt" | grep -qxF -- "$from"; then retire=1; fi
+    [[ -f $TOP/$from ]] && ((!retire)) && return 0
     if [[ -n ${OOT_COOP_SHORTCUT_DIRS-} ]]; then
         IFS=: read -r -a dirs <<<"$OOT_COOP_SHORTCUT_DIRS"
     else
@@ -214,7 +259,7 @@ tidy_start_links() {
         done
     fi
     # The path as written in a .desktop Exec= line ("...": \ " ` $ escaped, as start.sh writes it) and as plain text.
-    q=${KIT//\\/\\\\}; q=${q//\"/\\\"}; q=${q//\`/\\\`}; q=${q//\$/\\\$}
+    q=${TOP//\\/\\\\}; q=${q//\"/\\\"}; q=${q//\`/\\\`}; q=${q//\$/\\\$}
     for d in "${dirs[@]}"; do
         [[ -n $d && -d $d ]] || continue
         for f in "$d"/*.desktop; do
@@ -222,34 +267,34 @@ tidy_start_links() {
             c=$(cat -- "$f"; printf x) || continue
             c=${c%x}
             n=${c//"$q/$from"/"$q/$to"}
-            [[ $q == "$KIT" ]] || n=${n//"$KIT/$from"/"$KIT/$to"}
+            [[ $q == "$TOP" ]] || n=${n//"$TOP/$from"/"$TOP/$to"}
             [[ $n == "$c" ]] && continue
             printf '%s' "$n" >"$f.squadala-new" && mv -f -- "$f.squadala-new" "$f" &&
                 echo "The menu entry ${f##*/} now starts $to."
         done
     done
     # Steam keeps each path as plain text between its binary fields (no lengths), so the path is swapped in place.
-    e=$(printf '%s' "$KIT/$from" | sed 's#[]\/$*.^[]#\\&#g')
-    et=$(printf '%s' "$KIT/$to" | sed 's/[\/&]/\\&/g')
+    e=$(printf '%s' "$TOP/$from" | sed 's#[]\/$*.^[]#\\&#g')
+    et=$(printf '%s' "$TOP/$to" | sed 's/[\/&]/\\&/g')
     for f in "${lists[@]-}"; do
-        [[ -n $f && -f $f ]] && LC_ALL=C grep -qaF -- "$KIT/$from" "$f" || continue
+        [[ -n $f && -f $f ]] && LC_ALL=C grep -qaF -- "$TOP/$from" "$f" || continue
         cp -p -- "$f" "$f.before-squadala" &&
             LC_ALL=C sed "s/$e/$et/g" "$f" >"$f.squadala-new" && mv -f -- "$f.squadala-new" "$f" || continue
         s='.'
         pgrep -x steam >/dev/null 2>&1 && s=' (after Steam restarts; until then start it from the kit folder).'
         echo "Your Steam entry for this kit now starts $to$s"
     done
-    ((retire)) && rm -f -- "$KIT/$from"
+    ((retire)) && rm -f -- "$TOP/$from"
     return 0
 }
 
 if [[ $action == tidy ]]; then
-    [[ -f $KIT/$MARKER ]] || { native_on_once || true; tidy_start_links; }
+    [[ -f $MARKERF ]] || { native_on_once || true; tidy_start_links; }
     exit 0
 fi
 
 if [[ $action == status ]]; then
-    [[ -f $KIT/$MARKER ]] && { echo unfinished; exit 0; }
+    [[ -f $MARKERF ]] && { echo unfinished; exit 0; }
     found=$(newest_release)
     (($? == 2)) && { echo 'failed GitHub did not answer (no network, or GitHub turned the check away)'; exit 0; }
     read -r tag _ <<<"$found"
@@ -259,7 +304,7 @@ fi
 
 back=0
 if [[ $action == revert ]]; then
-    [[ -f $KIT/$MARKER ]] && { echo 'An update of this kit did not finish: run bash scripts/update.sh to finish it first, then revert.sh.'; exit 1; }
+    [[ -f $MARKERF ]] && { echo "An update of this kit did not finish: run $UPDATE_CMD to finish it first, then $REVERT_CMD."; exit 1; }
     tag='' new=''
     for d in "$KIT/$PREV"/*/ "$KIT"/backup-*/; do
         d=${d%/}
@@ -271,13 +316,13 @@ if [[ $action == revert ]]; then
     done
     if [[ -z $tag ]]; then
         echo 'This kit keeps no older version (an update keeps the one it replaces, from 0.11 on). To install an older'
-        echo "release: bash scripts/update.sh --version <tag>, such as --version v0.11.0 (https://github.com/$REPO/releases)."
+        echo "release: $UPDATE_CMD --version <tag>, such as --version v0.11.0 (https://github.com/$REPO/releases)."
         exit 1
     fi
     echo "This kit: ${current:-?}. Going back to $tag (kept in ${new#"$KIT"/}/)."
     same_version_text "$tag"
     game_change_text "$(game_change "$KIT" "$new")" "$tag"
-    echo "Your saves, settings and coop-options.ini are kept, and so is ${current:-this version}: bash scripts/update.sh goes forward again."
+    echo "Your saves, settings and coop-options.ini are kept, and so is ${current:-this version}: $UPDATE_CMD goes forward again."
     if ((!yes)); then
         read -r -p "Go back to $tag? [Y/n] " a || a=y
         [[ $a =~ ^[nN] ]] && { echo 'Nothing changed.'; exit 1; }
@@ -295,11 +340,11 @@ else
         read -r tag zip_url sha_url <<<"$found"
         [[ -n ${tag-} ]] || { echo "No release $want_tag with a Linux kit was found (https://github.com/$REPO/releases)."; exit 1; }
         cmp=$(kit_version_compare "$tag" "${current:-0.0.0-a}")
-        if [[ ! -f $KIT/$MARKER && $cmp == 0 ]]; then echo "This kit is $current already."; exit 0; fi
+        if [[ ! -f $MARKERF && $cmp == 0 ]]; then echo "This kit is $current already."; exit 0; fi
         [[ $cmp == -1 ]] && back=1
     else
         read -r tag zip_url sha_url < <(newest_release) || { echo 'Could not read the release list (no network, or GitHub is down).'; exit 1; }
-        if [[ ! -f $KIT/$MARKER ]] && [[ -n $current && $(kit_version_compare "$tag" "$current") != 1 ]]; then
+        if [[ ! -f $MARKERF ]] && [[ -n $current && $(kit_version_compare "$tag" "$current") != 1 ]]; then
             echo "This kit is ${current:-not a release}; the newest release is $tag. Nothing to do."
             exit 0
         fi
@@ -308,7 +353,7 @@ else
         if wanted "$tag" || [[ -n $want_tag ]]; then
             echo "Co-op $tag is out (this kit: ${current:-not a release}). Start start-squadala.sh to update."
         else
-            echo "You stay on $current (you went back from $left); $tag is out. bash scripts/update.sh goes forward again."
+            echo "You stay on $current (you went back from $left); $tag is out. $UPDATE_CMD goes forward again."
         fi
         exit 0
     fi
@@ -316,11 +361,11 @@ else
         # (auto_update = ask: start.sh asked already)
         a=n
         kit_tty && { read -r -t 20 -p "You went back to $current on purpose. Co-op $tag is out, newer than $left. Update now? [y/N] (type Y or N, then Enter; no answer in 20 s: no) " a || a=n; }
-        [[ $a =~ ^[yY] ]] || { echo "Staying on $current. bash scripts/update.sh updates when you want."; exit 0; }
+        [[ $a =~ ^[yY] ]] || { echo "Staying on $current. $UPDATE_CMD updates when you want."; exit 0; }
     fi
     if ((back)); then
         same_version_text "$tag"
-        echo "This version (${current:-?}) is kept in $PREV/: bash scripts/update.sh goes forward again."
+        echo "This version (${current:-?}) is kept in $PREV/: $UPDATE_CMD goes forward again."
     fi
     if ((!yes)); then
         if ((back)); then q="Go back from ${current:-?} to $tag?"; else q="Update this kit from ${current:-?} to $tag?"; fi
@@ -359,86 +404,133 @@ else
     fi
     unzip_to "$work/kit.zip" "$work/new" >/dev/null || { echo 'The download is damaged (it does not unpack); nothing was changed.'; exit 1; }
     new=$(find "$work/new" -mindepth 1 -maxdepth 1 -type d | head -n1)
-    # (start-oot-coop.sh: the start file's name up to v0.11.2, when going back)
-    [[ -n $new && -f $new/MANIFEST.txt && -f $new/VERSION.txt && ( -f $new/start-squadala.sh || -f $new/start-oot-coop.sh ) ]] ||
+    # (start-oot-coop.sh: the start file's name up to v0.11.2, when going back; MANIFEST.txt and VERSION.txt at the
+    # top of an old kit, in "Squadala files" of a clean one)
+    [[ -n $new ]] && nr=$(kit_root_of "$new")
+    [[ -n $new && -f $nr/MANIFEST.txt && -f $nr/VERSION.txt && ( -f $new/start-squadala.sh || -f $new/start-oot-coop.sh ) ]] ||
         { echo 'The download is not a Linux co-op kit; nothing was changed.'; exit 1; }
 fi
 change=$(game_change "$KIT" "$new")
-# Left as they are: the newer updater, when going back.
-leave() { ((back)) && [[ " $UPDATER_FILES " == *" $1 "* ]]; }
-
+newroot=$(kit_root_of "$new")
+# Every MANIFEST line names a file TOP-relative, in both layouts: an old kit's MANIFEST.txt is at its top, a clean
+# kit's in "Squadala files/" with lines such as "Squadala files/scripts/start.sh" (kit-layout.sh).
+tr -d '\r' <"$newroot/MANIFEST.txt" >"$work/new-manifest"
+if [[ -f $KIT/MANIFEST.txt ]]; then tr -d '\r' <"$KIT/MANIFEST.txt" >"$work/old-manifest"; else : >"$work/old-manifest"; fi
+# The layouts: this kit's (CUR_PFX) and the new one's (NEW_PFX): '' old, "Squadala files/" clean. NEWH: the new home.
+CUR_PFX='' NEW_PFX=''
+[[ $KIT != "$TOP" ]] && CUR_PFX="$KIT_HOME_NAME/"
+grep -qF -- "$KIT_HOME_NAME/" "$work/new-manifest" && NEW_PFX="$KIT_HOME_NAME/"
+NEWH=$TOP${NEW_PFX:+/$KIT_HOME_NAME}
+cross=0
+[[ $CUR_PFX != "$NEW_PFX" ]] && cross=1
+# Left as they are: the newer updater, when going back (across the layouts it is written at the old kit's places).
+# (leave REL write: across the layouts the new kit's copy is not written, this one is, below; its old place is emptied)
+leave() {
+    ((back)) || return 1
+    local r=${1#"$KIT_HOME_NAME/"}
+    [[ " $UPDATER_FILES " == *" $r "* ]] || return 1
+    ((!cross)) || [[ ${2-} == write && $r == scripts/* ]]
+}
 # This version's own files to previous/<version>.part/ (renamed once the update went through), not from a
-# half-done kit, and never the player's coop-options.ini.
+# half-done kit, and never the player's coop-options.ini. Kept TOP-relative, as the kit had them.
 part=''
-if [[ -n $current && ! -f $KIT/$MARKER ]]; then
-    part=$KIT/$PREV/$current.part
+if [[ -n $current && ! -f $MARKERF ]]; then
+    part=$NEWH/$PREV/$current.part
     { [[ ! -e $part ]] || prev_rm "$part"; } && mkdir -p "$part" &&
-    { [[ -f $KIT/MANIFEST.txt ]] && tr -d '\r' <"$KIT/MANIFEST.txt"; tr -d '\r' <"$new/MANIFEST.txt"; printf '%s\n' MANIFEST.txt VERSION.txt; } |
+    { cat "$work/old-manifest" "$work/new-manifest"; printf '%s\n' "${CUR_PFX}MANIFEST.txt" "${CUR_PFX}VERSION.txt"; } |
         sort -u | while IFS= read -r rel; do
-            [[ $rel != '#'* && $rel != data/coop-options.ini ]] && plain_path "$rel" && ! player_path "$rel" && [[ -f $KIT/$rel ]] || continue
-            mkdir -p "$part/$(dirname "$rel")" && cp -p -- "$KIT/$rel" "$part/$rel" || exit 1
+            [[ $rel != '#'* ]] && plain_path "$rel" && ! player_path "$rel" && [[ ${rel#"$KIT_HOME_NAME/"} != data/coop-options.ini && -f $TOP/$rel ]] || continue
+            mkdir -p "$part/$(dirname "$rel")" && cp -p -- "$TOP/$rel" "$part/$rel" || exit 1
         done || { warn "could not keep $current in $PREV/; going on without it."; prev_rm "$part"; part=''; }
 fi
 
-backup=$KIT/backup-${current:-unknown}
+backup=$NEWH/backup-${current:-unknown}
 mkdir -p "$backup"
-echo "Updating this kit from ${current:-?} to $tag (old files go to ${backup##*/}/)." | tee "$KIT/$MARKER"
+echo "Updating this kit from ${current:-?} to $tag (old files go to ${backup#"$TOP"/}/)." | tee "$MARKERF"
 restore() {
     echo 'The update failed; putting the old files back.'
+    ((cross)) && kit_layout_undo "$TOP"
     (cd "$backup" && find . -type f) | while IFS= read -r f; do
         f=${f#./}
-        mkdir -p "$KIT/$(dirname "$f")" && cp -p -- "$backup/$f" "$KIT/$f"
+        mkdir -p "$TOP/$(dirname "$f")" && cp -p -- "$backup/$f" "$TOP/$f"
     done
-    rm -f "$KIT/$MARKER"
+    rm -f "$MARKERF"
     [[ -n $part ]] && prev_rm "$part"
     exit 1
 }
-keep_old() {   # keep_old REL: this kit's file to the backup before it changes
-    [[ -f $KIT/$1 && ! -f $backup/$1 ]] || return 0
-    mkdir -p "$backup/$(dirname "$1")" && cp -p -- "$KIT/$1" "$backup/$1"
+keep_old() {   # keep_old REL: this kit's file (TOP-relative) to the backup before it changes
+    [[ -f $TOP/$1 && ! -f $backup/$1 ]] || return 0
+    mkdir -p "$backup/$(dirname "$1")" && cp -p -- "$TOP/$1" "$backup/$1"
+}
+put() {   # put REL FROM: FROM written at REL beside, then renamed over (bash keeps reading a running script's old file)
+    keep_old "$1" || return 1
+    mkdir -p "$TOP/$(dirname "$1")" && cp -p -- "$2" "$TOP/$1.update-new" && mv -f -- "$TOP/$1.update-new" "$TOP/$1"
 }
 
-# Files that left the kit: moved to the backup.
-if [[ -f $KIT/MANIFEST.txt ]]; then
-    while IFS= read -r rel; do
-        rel=${rel%$'\r'}
-        plain_path "$rel" && ! player_path "$rel" && ! leave "$rel" || continue
-        grep -qxF -- "$rel" <(tr -d '\r' <"$new/MANIFEST.txt") && continue
-        if [[ -f $KIT/$rel ]]; then keep_old "$rel" && rm -f -- "$KIT/$rel" || restore; fi
-    done <"$KIT/MANIFEST.txt"
-fi
-# The new kit's files; MANIFEST.txt and VERSION.txt last.
-mapfile -t files < <(tr -d '\r' <"$new/MANIFEST.txt" | grep -vxE 'MANIFEST.txt|VERSION.txt'; printf '%s\n' MANIFEST.txt VERSION.txt)
+# Stop-safe order (design R2 item 2): 1 the new kit's files, home first, then Tools/, then the top's start files (the
+# start file exists at every step and finds whichever scripts/start.sh is there); 2 across the layouts, the player's
+# items moved (journal); 3 coop-options.ini; 4 the old files that left the kit, the top ones last; 5 MANIFEST.txt and
+# VERSION.txt. A stop at any step: update-in-progress.txt (top) and the next start or update finishes it.
+mapfile -t files < <(grep -v '^#' "$work/new-manifest" | grep -vxF -e "${NEW_PFX}MANIFEST.txt" -e "${NEW_PFX}VERSION.txt" |
+    awk -v h="$KIT_HOME_NAME/" -v t="$KIT_TOOLS_NAME/" '{ k = (index($0, h) == 1 || (h != "" && index($0, "/") && index($0, t) != 1)) ? 0 : (index($0, t) == 1 ? 1 : 2); print k "\t" $0 }' |
+    LC_ALL=C sort -s -k1,1 | cut -f2-)
 for rel in "${files[@]}"; do
-    plain_path "$rel" && ! player_path "$rel" && ! leave "$rel" || continue
+    plain_path "$rel" && ! player_path "$rel" && ! leave "$rel" write || continue
+    [[ ${rel#"$KIT_HOME_NAME/"} == data/coop-options.ini ]] && continue   # (step 3)
     [[ -f $new/$rel ]] || continue
-    if [[ $rel == data/coop-options.ini && -f $KIT/$rel ]]; then
-        # Going back: the player's file stays as it is (an older kit ignores a newer switch).
-        ((back)) && continue
-        # The player's values stay; a switch the new kit names and this file does not is appended
-        # behind '#', with the comment above it in the new file.
-        keep_old "$rel" || restore
-        awk 'NR == FNR { if (match($0, /LICHII_COOP_[A-Z0-9_]+|auto_update/)) seen[substr($0, RSTART, RLENGTH)] = 1; next }
-             /^[[:space:]]*#/ && !match($0, /LICHII_COOP_[A-Z0-9_]+[[:space:]]*=/) { note = note $0 "\n"; next }
-             match($0, /LICHII_COOP_[A-Z0-9_]+|auto_update/) {
-                 n = substr($0, RSTART, RLENGTH)
-                 if (!(n in seen)) { line = $0; sub(/^[[:space:]]*#?[[:space:]]*/, "", line); add = add note "# " line "\n"; seen[n] = 1 }
-             }
-             { note = "" }
-             END { if (add != "") printf "\n%s", add }' "$KIT/$rel" "$new/$rel" >"$work/options.add" || restore
-        cat "$work/options.add" >>"$KIT/$rel" || restore
-        # The native player on again once (0.13.2): native_on_once, also run at every start.
-        native_on_once || restore
-        continue
-    fi
-    keep_old "$rel" || restore
-    # (beside, then renamed over: start.sh, which runs this, is read by bash as it goes and keeps
-    # reading its old file; writing into that file would change the script under its feet)
-    mkdir -p "$KIT/$(dirname "$rel")" && cp -p -- "$new/$rel" "$KIT/$rel.update-new" &&
-        mv -f -- "$KIT/$rel.update-new" "$KIT/$rel" || restore
+    put "$rel" "$new/$rel" || restore
 done
-chmod +x "$KIT"/start-*.sh "$KIT"/scripts/*.sh "$KIT/revert.sh" 2>/dev/null || true
-rm -f "$KIT/$MARKER"
+if ((back && cross)); then
+    # Going back across the layouts: this newer updater at the old kit's places (scripts/), so it goes forward again.
+    for r in $UPDATER_FILES; do
+        [[ $r == scripts/* && -f $KIT/$r ]] || continue
+        put "${NEW_PFX}$r" "$KIT/$r" || restore
+    done
+fi
+if ((cross)); then
+    if [[ -n $NEW_PFX ]]; then kit_layout_move "$TOP" update || restore
+    else kit_layout_unmove "$TOP" "$work/old-manifest" || restore; fi
+elif [[ -n $NEW_PFX ]]; then
+    kit_layout_move "$TOP" update || restore   # (a clean kit whose top still has old items)
+fi
+# Going back, the version put back is in this kit's previous/: the move above took it along (home <-> top).
+if [[ ! -d $new ]]; then
+    case $new in
+        "$TOP/$KIT_HOME_NAME/"*) moved=$TOP/${new#"$TOP/$KIT_HOME_NAME/"} ;;
+        "$TOP/"*) moved=$TOP/$KIT_HOME_NAME/${new#"$TOP/"} ;;
+        *) moved= ;;
+    esac
+    [[ -n $moved && -d $moved ]] || { echo "The version to put back is not in $PREV/ any more; nothing more was changed."; restore; }
+    new=$moved newroot=$(kit_root_of "$moved")
+fi
+opt=$NEWH/data/coop-options.ini
+if [[ -f $newroot/data/coop-options.ini ]]; then
+    if [[ ! -f $opt ]]; then
+        mkdir -p "$NEWH/data" && cp -p -- "$newroot/data/coop-options.ini" "$opt" || restore
+    elif ((!back)); then
+        # The player's values stay; a switch the new kit names and this file does not is appended behind '#'.
+        # Going back: the player's file stays as it is (an older kit ignores a newer switch).
+        keep_old "${NEW_PFX}data/coop-options.ini" || restore
+        kit_options_add "$opt" "$newroot/data/coop-options.ini" || restore
+        # The native player on again once (0.13.2): native_on_once, also run at every start.
+        native_on_once "$opt" || restore
+    fi
+fi
+# Files that left the kit: moved to the backup (the top's own files last).
+while IFS= read -r rel; do
+    plain_path "$rel" && ! player_path "$rel" && ! leave "$rel" || continue
+    grep -qxF -- "$rel" "$work/new-manifest" && continue
+    if [[ -f $TOP/$rel ]]; then keep_old "$rel" && rm -f -- "$TOP/$rel" || restore; fi
+done < <(grep -v '^#' "$work/old-manifest" | awk '{ print (index($0, "/") ? 0 : 1) "\t" $0 }' | LC_ALL=C sort -s -k1,1 | cut -f2-)
+if ((cross)); then
+    if [[ -n $NEW_PFX ]]; then kit_layout_prune "$TOP/scripts"; kit_layout_prune "$TOP/data"
+    else kit_layout_unmove_done "$TOP"; fi
+fi
+for rel in "${NEW_PFX}MANIFEST.txt" "${NEW_PFX}VERSION.txt"; do
+    [[ -f $new/$rel ]] && { put "$rel" "$new/$rel" || restore; }
+done
+chmod +x "$TOP"/start-*.sh "$TOP"/collect-logs.sh "$TOP/$KIT_TOOLS_NAME"/*.sh "$TOP"/*-character-select.sh "$TOP/revert.sh" "$NEWH"/scripts/*.sh 2>/dev/null || true
+rm -f "$MARKERF"
 # previous/<version>/, the last $KEEP_PREV of them.
 if [[ -n $part && -d $part ]]; then
     { [[ ! -e ${part%.part} ]] || prev_rm "${part%.part}"; } && mv -- "$part" "${part%.part}" && touch -- "${part%.part}"
@@ -446,24 +538,27 @@ if [[ -n $part && -d $part ]]; then
     while IFS= read -r d; do
         i=$((i + 1))
         ((i > KEEP_PREV)) && prev_rm "$d"
-    done < <(ls -1dt -- "$KIT/$PREV"/*/ 2>/dev/null)
+    done < <(ls -1dt -- "$NEWH/$PREV"/*/ 2>/dev/null)
 fi
+UPDATE_CMD=$(update_cmd) REVERT_CMD=$(revert_cmd)
 if ((back)); then
     l=$left
     [[ -n $l && $(kit_version_compare "$l" "${current:-0.0.0-a}") == 1 ]] || l=${current:-$tag}
-    printf '# You went back to %s on purpose (revert.sh or update.sh --version). Starting the kit does not update to\n# %s or older again; a newer release is asked about first. bash scripts/update.sh goes forward and removes this file.\nstay=%s\nleft=%s\n' \
-        "$tag" "$l" "$tag" "$l" >"$KIT/$STAY"
-    echo "Done: this kit is co-op $tag again. The replaced files are in ${backup##*/}/."
+    printf '# You went back to %s on purpose (revert.sh or update.sh --version). Starting the kit does not update to\n# %s or older again; a newer release is asked about first. %s goes forward and removes this file.\nstay=%s\nleft=%s\n' \
+        "$tag" "$l" "$UPDATE_CMD" "$tag" "$l" >"$NEWH/$STAY"
+    echo "Done: this kit is co-op $tag again. The replaced files are in ${backup#"$TOP"/}/."
     game_change_text "$change" "$tag"
-    echo "Starting the kit stays on $tag now; it asks only when a release newer than $l comes out. bash scripts/update.sh goes forward."
+    echo "Starting the kit stays on $tag now; it asks only when a release newer than $l comes out. $UPDATE_CMD goes forward."
     echo 'Tell the others in your session to go back too: everyone needs the same version.'
     tidy_start_links
     exit 0
 fi
-rm -f -- "$KIT/$STAY"
-echo "Done: this kit is co-op $tag. Your old files are in ${backup##*/}/."
+rm -f -- "$NEWH/$STAY"
+echo "Done: this kit is co-op $tag. Your old files are in ${backup#"$TOP"/}/."
+((cross)) && [[ -n $NEW_PFX ]] && echo "This folder is tidy now: the tools are in $KIT_TOOLS_NAME, everything else in $KIT_HOME_NAME. Your saves, settings and game are where they were."
+((${#KIT_LAYOUT_NOTES[@]})) && echo "Not Squadala's, left as they are: $(printf '%s, ' "${KIT_LAYOUT_NOTES[@]}" | sed 's/, $//')"
 game_change_text "$change" "$tag"
-[[ -n $part && -n $current ]] && echo "Changed your mind? bash revert.sh goes back to $current (kept in $PREV/$current/)."
+[[ -n $part && -n $current ]] && echo "Changed your mind? $REVERT_CMD goes back to $current (kept in $NEW_PFX$PREV/$current/)."
 tidy_start_links
 [[ $action == launch ]] && exit 3
 exit 0

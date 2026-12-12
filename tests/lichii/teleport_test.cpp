@@ -1236,3 +1236,29 @@ TEST_CASE("teleport: a scene load the game reserved but has not begun (row 329: 
         CHECK_FALSE(trip.Tick(other, t).start_event);
     }
 }
+
+// fix-hv-barrier (lane NEXT2-110): down but not out runs after the teleport each frame and took every move's result, so
+// a Heroes vs Villains spirit's hop was never told done and its height (X, B) stayed off after the first hop.
+TEST_CASE("teleport: a move's result goes only to the one who asked it") {
+    using CoopTeleport::Asker;
+    CoopTeleport::MoveResult r;
+    r.Ask(Asker::hv_spirit);
+    r.Done(true);
+    CHECK_FALSE(r.Take(Asker::dbno).has_value());  // (down but not out takes first each frame: not its move)
+    const auto mine = r.Take(Asker::hv_spirit);
+    REQUIRE(mine.has_value());
+    CHECK(*mine);
+    CHECK_FALSE(r.Take(Asker::hv_spirit).has_value());  // taken once
+
+    r.Ask(Asker::dbno);
+    r.Done(false);
+    CHECK_FALSE(r.Take(Asker::hv_spirit).has_value());
+    const auto theirs = r.Take(Asker::dbno);
+    REQUIRE(theirs.has_value());
+    CHECK_FALSE(*theirs);
+
+    r.Ask(Asker::hv_spirit);  // a new ask drops a result nobody took
+    r.Done(true);
+    r.Ask(Asker::dbno);
+    CHECK_FALSE(r.Take(Asker::dbno).has_value());
+}

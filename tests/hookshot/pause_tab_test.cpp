@@ -67,9 +67,29 @@ void OnSystem(Page& p, std::uint64_t now, int tabs = 5) {
     p.OnScreen(Strip(0x9000, tabs, kSystemPage), now);
 }
 
-// A on one of System's buttons of ours (which: 0 the Multiplayer button, 1 Longshot Settings'), as the module tells
-// the page while A is held: the buttons the game gets.
-std::uint64_t Open(Page& p, std::uint64_t now, int which = 0) {
+// A page that can open Longshot's own menu from System's Longshot Settings button (player report 261).
+Page LongshotPage() {
+    Page p = UsablePage();
+    p.SetSettingsUsable(true);
+    p.SetLongshotMenu(true);
+    return p;
+}
+
+// The - menu's first tab of ours open (R on Map), its page's views and its list on the right (the module's rows and
+// lines set as MinusWords would).
+Page MinusPageOn(std::uint64_t now) {
+    Page p = UsablePage();
+    p.SetMinusTabsUsable(true);
+    p.OnScreen(Strip(0x9000, 8, kMapCategory, kMinusMode), now);
+    p.OnPad(kPadR, now + 2), p.OnPad(0, now + 4);
+    p.TakeStripSound();
+    p.MinusTabChanged();
+    return p;
+}
+
+// A on System's Longshot Settings button (which: 1; -1 another of System's buttons), as the module tells the page
+// while A is held: the buttons the game gets.
+std::uint64_t Open(Page& p, std::uint64_t now, int which = 1) {
     p.SetSystemButton(which);
     const std::uint64_t got = p.OnPad(kPadA, now);
     p.SetSystemButton(-1);
@@ -106,314 +126,85 @@ TEST_CASE("pause tab: the screens are known by their class's vtable") {
 }
 
 TEST_CASE("pause tab: the presses the module takes have the game's own sounds") {
-    Page p = UsablePage();
+    Page p = LongshotPage();
     OnSystem(p, 1000);
     CHECK(p.TakePagesSound() == nullptr);
     p.OnPad(kPadR, 1000);   // (R on System: the game's own, no sound of ours)
     CHECK(p.TakePagesSound() == nullptr);
     p.OnPad(0, 1016);
-    Open(p, 1032);   // (A on the Multiplayer button: taken from the game, so its sound is ours)
+    Open(p, 1032);   // (A on the Longshot Settings button: taken from the game, so its sound is ours)
     CHECK(std::string(p.TakePagesSound()) == "button_decide");
     CHECK(p.TakePagesSound() == nullptr);   // (once)
     p.OnPad(0, 1048);
-    p.OnPad(kPadA, 1064);   // (A on a row)
-    CHECK(std::string(p.TakePagesSound()) == "button_decide");
-    p.OnPad(0, 1080);
-    p.OnPad(kPadL, 1096);   // (L on our page: the game's own, no sound of ours)
-    CHECK_FALSE(p.Shown());
+    p.OnPad(kPadA, 1064);   // (A on one of System's own buttons: the game's, no sound of ours)
     CHECK(p.TakePagesSound() == nullptr);
 }
 
-TEST_CASE("pause tab: the menu closed on our page opens on it again, not after L") {
-    Page p = UsablePage();
-    std::uint64_t now = 1000;
-    OnSystem(p, now);
-    CHECK(Open(p, now) == 0);
-    CHECK(p.Shown());
-    p.OnPad(0, now + 16);
-    // The menu closes (+): our page goes with it.
-    p.OnScreen(Pages(0xa000, kSystemPage, kSystemPage, 3), now + 32);
-    CHECK_FALSE(p.Shown());
-    p.OnScreen(Strip(0x9000, 5, kSystemPage, kPlusMode, 3), now + 32);
-    p.OnScreen(Pages(0xa000, kSystemPage, kSystemPage, 0), now + 300);
-    p.OnScreen(Strip(0x9000, 5, kSystemPage, kPlusMode, 0), now + 300);
-    CHECK_FALSE(p.Shown());
-    // The next opening, on System as the game keeps it: our page from its first opening update (the strip's).
-    auto d = p.OnScreen(Strip(0x9000, 5, kSystemPage, kPlusMode, 1), now + 5000);
-    CHECK(p.Shown());
-    CHECK(d.set_page);
-    CHECK(d.page_shown);
-    p.OnScreen(Pages(0xa000, kSystemPage, kSystemPage, 1), now + 5000);   // (a new opening of the pages: set again, the same)
-    // (as a run had it: the pages open while the strip still opens; the page stays, the pad's update too)
-    p.OnScreen(Pages(0xa000, kSystemPage, kSystemPage, 2), now + 5100);
-    p.OnPad(0, now + 5100);
-    p.OnScreen(Strip(0x9000, 5, kSystemPage, kPlusMode, 1), now + 5100);
-    CHECK(p.Shown());
-    // L, then the menu closed and opened again: System's.
-    p.OnScreen(Pages(0xa000, kSystemPage, kSystemPage, 2), now + 5300);
-    p.OnScreen(Strip(0x9000, 5, kSystemPage, kPlusMode, 2), now + 5300);
-    CHECK(p.OnPad(kPadL, now + 5400) == kPadL);   // (System back, and the L is the game's)
-    CHECK_FALSE(p.Shown());
-    p.OnPad(0, now + 5416);
-    p.OnScreen(Pages(0xa000, kSystemPage, kSystemPage, 3), now + 5500);
-    p.OnScreen(Pages(0xa000, kSystemPage, kSystemPage, 0), now + 5800);
-    p.OnScreen(Strip(0x9000, 5, kSystemPage, kPlusMode, 1), now + 9000);
-    p.OnScreen(Pages(0xa000, kSystemPage, kSystemPage, 1), now + 9000);
-    CHECK_FALSE(p.Shown());
-}
-
-TEST_CASE("pause tab: back at the menu's first frame, the pages still at 0 while the strip opens") {
-    Page p = UsablePage();
-    OnSystem(p, 1000);
-    Open(p, 1000);
-    p.OnPad(0, 1016);
-    p.OnScreen(Strip(0x9000, 5, kSystemPage, kPlusMode, 3), 1032);
-    p.OnScreen(Pages(0xa000, kSystemPage, kSystemPage, 3), 1032);
-    p.OnScreen(Strip(0x9000, 5, kSystemPage, kPlusMode, 0), 1300);
-    p.OnScreen(Pages(0xa000, kSystemPage, kSystemPage, 0), 1300);
-    CHECK_FALSE(p.Shown());   // (closed: nothing)
-    // As a run had it: the strip's first update of the opening comes first, the pages' last update still the closed
-    // one (old). The page is back there, set through the strip's update, at once.
-    const auto d = p.OnScreen(Strip(0x9000, 5, kSystemPage, kPlusMode, 1), 4000);
-    CHECK(p.Shown());
-    CHECK(d.set_page);
-    CHECK(d.page_shown);
-    CHECK(d.page_to == 1);
-    CHECK(d.slide == 0);
-    CHECK(p.OnPad(0, 4008) == 0);   // (the pad between them: it stays)
-    CHECK(p.Shown());
-    CHECK_FALSE(p.OnScreen(Pages(0xa000, kSystemPage, kSystemPage, 0), 4018).set_page);   // (set already)
-    p.OnScreen(Pages(0xa000, kSystemPage, kSystemPage, 2), 4016);
-    p.OnPad(0, 4016);
-    CHECK(p.Shown());
-}
-
-TEST_CASE("pause tab: a menu that opens on another page forgets ours") {
-    Page p = UsablePage();
-    OnSystem(p, 1000);
-    Open(p, 1000);
-    p.OnPad(0, 1016);
-    p.OnScreen(Pages(0xa000, kSystemPage, kSystemPage, 3), 1032);
-    CHECK_FALSE(p.Shown());
-    p.OnScreen(Pages(0xa000, 1, 1, 2), 3000);   // (open on another page)
-    p.OnScreen(Strip(0x9000, 5, 1, kPlusMode, 2), 3000);
-    p.OnScreen(Pages(0xa000, kSystemPage, kSystemPage, 2), 3100);   // (then stepped to System)
-    p.OnScreen(Strip(0x9000, 5, kSystemPage, kPlusMode, 2), 3100);
-    CHECK_FALSE(p.Shown());
-}
-
-TEST_CASE("pause tab: A on the Multiplayer button shows the page at once, L or R gives System back at once and is the game's") {
-    Page p = UsablePage();
-    std::uint64_t now = 1000;
-    // First updates: our page hidden (System shown); the strip's ask nothing (the game's own tabs, System's lit).
-    auto d = p.OnScreen(Pages(0xa000, kSystemPage, kSystemPage), now);
-    CHECK(d.set_page);
-    CHECK_FALSE(d.page_shown);
-    CHECK(d.set_texts);
-    CHECK_FALSE(p.OnScreen(Strip(0x9000, 5, kSystemPage), now).any());
-    CHECK_FALSE(p.OnScreen(Pages(0xa000, kSystemPage, kSystemPage), now).any());   // (nothing again)
-    CHECK_FALSE(p.OnScreen(Strip(0x9000, 5, kSystemPage), now).any());
-    // R on System alone is the game's: nothing of ours.
-    CHECK(p.OnPad(kPadR, now) == kPadR);
-    CHECK_FALSE(p.Shown());
-    CHECK(p.OnPad(0, now + 4) == 0);
-    // A on another of System's buttons is the game's.
-    CHECK(p.OnPad(kPadA, now + 8) == kPadA);
-    CHECK_FALSE(p.Shown());
-    CHECK_FALSE(p.TakeOpened());
-    CHECK(p.OnPad(0, now + 12) == 0);
-    // A on the Multiplayer button: taken, the page shows at once at the next update (no slide).
-    CHECK(Open(p, now + 16) == 0);
-    CHECK(p.Shown());
-    CHECK(p.Which() == 0);
-    CHECK(p.TakeOpened());
-    CHECK_FALSE(p.TakeOpened());   // (once)
-    d = p.OnScreen(Pages(0xa000, kSystemPage, kSystemPage), now + 20);
-    CHECK(d.set_page);
-    CHECK(d.page_shown);
-    CHECK(d.page_from == 0);
-    CHECK(d.page_to == 1);
-    CHECK(d.slide == 0);
-    CHECK_FALSE(p.OnScreen(Strip(0x9000, 5, kSystemPage), now + 24).any());   // (no tab of ours to light)
-    // A held: still the module's (no fresh A for the game, and no row's A).
-    CHECK(p.OnPad(kPadA, now + 32) == 0);
-    CHECK_FALSE(p.TakeDecide());
-    CHECK(p.OnPad(0, now + 48) == 0);
-    // L: System back at once, and the L is the game's (on to Items).
-    CHECK(p.OnPad(kPadL, now + 64) == kPadL);
-    CHECK_FALSE(p.Shown());
-    CHECK(p.TakeWhy() == "L or R on the Multiplayer page");
-    CHECK_FALSE(p.TakeLeft());   // (only B leaves for the button)
-    d = p.OnScreen(Pages(0xa000, kSystemPage, kSystemPage), now + 72);
-    CHECK(d.set_page);
-    CHECK_FALSE(d.page_shown);
-    CHECK(d.page_from == 1);
-    CHECK(d.page_to == 0);
-    CHECK(d.slide == 0);
-    CHECK(p.OnPad(kPadL, now + 80) == kPadL);   // (held: still the game's)
-    CHECK(p.OnPad(0, now + 96) == 0);
-    // R the same.
-    CHECK(Open(p, now + 112) == 0);
-    CHECK(p.Shown());
-    CHECK(p.OnPad(0, now + 120) == 0);
-    CHECK(p.OnPad(kPadR, now + 130) == kPadR);
-    CHECK_FALSE(p.Shown());
-    // ZL and ZR do the same.
-    p.OnPad(0, now + 135);
-    CHECK(Open(p, now + 140) == 0);
-    p.OnPad(0, now + 145);
-    CHECK(p.OnPad(kPadZL, now + 150) == kPadZL);
-    CHECK_FALSE(p.Shown());
-    p.OnPad(0, now + 155);
-    CHECK(Open(p, now + 160) == 0);
-    p.OnPad(0, now + 165);
-    CHECK(p.OnPad(kPadZR, now + 170) == kPadZR);
-    CHECK_FALSE(p.Shown());
-}
-
-TEST_CASE("pause tab: under the page the game gets only + and -, and up and down for its cursor, A is ours, B leaves") {
-    Page p = UsablePage();
-    std::uint64_t now = 1000;
-    OnSystem(p, now);
-    REQUIRE(Open(p, now) == 0);
-    p.OnPad(0, now + 1);
-    const std::uint64_t x = 1ull << 2, y = 1ull << 3, left = 1ull << 12, right = 1ull << 14, stick_right = 1ull << 18;
-    CHECK(p.OnPad(kPadA, now + 2) == 0);   // A: ours, not the System page's
-    CHECK(p.TakeDecide());
-    CHECK_FALSE(p.TakeDecide());
-    // (ZL: back to System and the game's; the rest kept from it until let go)
-    CHECK(p.OnPad(x | y | left | right | stick_right | kPadZL, now + 3) == kPadZL);
-    CHECK_FALSE(p.Shown());
-    p.OnPad(0, now + 4);
-    REQUIRE(Open(p, now + 5) == 0);
-    p.OnPad(0, now + 6);
-    // Up and down reach the game: the System page's focus moves, and the game's cursor frame with it over our rows.
-    CHECK(p.OnPad(kPadDown, now + 7) == kPadDown);
-    CHECK(p.OnPad(kPadUp | kPadStickUp, now + 8) == (kPadUp | kPadStickUp));
-    CHECK(p.OnPad(kPadDown | kPadA, now + 9) == kPadDown);
-    CHECK(p.TakeDecide());
-    p.OnPad(0, now + 10);
-    CHECK(p.OnPad(kPadPlus, now + 11) == kPadPlus);
-    CHECK(p.OnPad(kPadMinus, now + 12) == kPadMinus);
-    CHECK(p.Shown());   // (the game acts on + and -; the screens' updates then give System back)
-    // B on the page's own rows: ours, System back (the game's B would close the menu).
-    CHECK(p.OnPad(kPadB, now + 13) == 0);
-    CHECK_FALSE(p.Shown());
-    CHECK(p.TakeLeft());
-}
-
-TEST_CASE("pause tab: the page does not show off System, mid-step, in the Minus menu, on a strip of under four tabs or under a window") {
+TEST_CASE("pause tab: Longshot Settings does not open off System, mid-step, in the Minus menu, on a strip of under four tabs or under a window") {
     std::uint64_t now = 1000;
     SUBCASE("on Items") {
-        Page p = UsablePage();
+        Page p = LongshotPage();
         p.OnScreen(Pages(0xa000, 4, 4), now);
         p.OnScreen(Strip(0x9000, 5, 4), now);
         CHECK(p.OnPad(kPadR, now) == kPadR);   // (the game's: Items to System)
-        CHECK_FALSE(p.Shown());
+        CHECK_FALSE(p.TakeOpenLongshotMenu());
         p.OnPad(0, now + 1);
-        CHECK(Open(p, now + 2) == 0);   // (on our button, the page not shown: kept from the game)
-        CHECK_FALSE(p.Shown());
+        CHECK(Open(p, now + 2) == 0);   // (on our button, the menu not opened: kept from the game)
+        CHECK_FALSE(p.TakeOpenLongshotMenu());
     }
     SUBCASE("mid-step to System") {
-        Page p = UsablePage();
+        Page p = LongshotPage();
         p.OnScreen(Pages(0xa000, 4, kSystemPage), now);
         p.OnScreen(Strip(0x9000, 5, kSystemPage), now);
         CHECK(Open(p, now) == 0);
-        CHECK_FALSE(p.Shown());
+        CHECK_FALSE(p.TakeOpenLongshotMenu());
     }
     SUBCASE("the Minus menu") {
-        Page p = UsablePage();
+        Page p = LongshotPage();
         p.OnScreen(Pages(0xa000, kSystemPage, kSystemPage), now);
         p.OnScreen(Strip(0x9000, 5, 2, 0), now);
         CHECK(Open(p, now) == 0);
-        CHECK_FALSE(p.Shown());
+        CHECK_FALSE(p.TakeOpenLongshotMenu());
     }
     SUBCASE("three tabs: fewer than the game's four") {
-        Page p = UsablePage();
+        Page p = LongshotPage();
         OnSystem(p, now, 3);
         CHECK(Open(p, now) == 0);
-        CHECK_FALSE(p.Shown());
+        CHECK_FALSE(p.TakeOpenLongshotMenu());
         // (the game's own four are enough: no tab of ours is needed)
         p.OnPad(0, now + 1);
         OnSystem(p, now + 2, 4);
         CHECK(Open(p, now + 2) == 0);
-        CHECK(p.Shown());
+        CHECK(p.TakeOpenLongshotMenu());
     }
     SUBCASE("the menu still opening") {
-        Page p = UsablePage();
+        Page p = LongshotPage();
         p.OnScreen(Pages(0xa000, kSystemPage, kSystemPage, 1), now);
         p.OnScreen(Strip(0x9000, 5, kSystemPage, kPlusMode, 1), now);
         CHECK(Open(p, now) == 0);
-        CHECK_FALSE(p.Shown());
+        CHECK_FALSE(p.TakeOpenLongshotMenu());
     }
     SUBCASE("a window over the System page (Save, Options, a question)") {
-        Page p = UsablePage();
+        Page p = LongshotPage();
         OnSystem(p, now);
         p.OnScreen(Blocker(2), now);
         CHECK(Open(p, now + 10) == kPadA);
-        CHECK_FALSE(p.Shown());
+        CHECK_FALSE(p.TakeOpenLongshotMenu());
         // Gone (state 0) for a while: the button's A is ours again.
         p.OnScreen(Blocker(0), now + 20);
         p.OnPad(0, now + 299);
         OnSystem(p, now + 300);
         CHECK(Open(p, now + 300) == 0);
-        CHECK(p.Shown());
+        CHECK(p.TakeOpenLongshotMenu());
     }
     SUBCASE("the screens' updates stopped") {
-        Page p = UsablePage();
+        Page p = LongshotPage();
         OnSystem(p, now);
         // (the pad is polled every frame while the game runs; with no call at all it would be a stall of the whole
         // game, which keeps the screens fresh: AfterStall)
         for (std::uint64_t t = now + 16; t < now + 1000; t += 16) p.OnPad(0, t);
         CHECK(Open(p, now + 1000) == 0);
-        CHECK_FALSE(p.Shown());
-    }
-}
-
-TEST_CASE("pause tab: closing, the Minus menu, a window or Game Over give System back at once") {
-    std::uint64_t now = 1000;
-    const auto shown = [&](Page& p) {
-        OnSystem(p, now);
-        REQUIRE(Open(p, now) == 0);
-        p.OnPad(0, now + 1);
-        p.OnScreen(Pages(0xa000, kSystemPage, kSystemPage), now + 2);
-        REQUIRE(p.Shown());
-    };
-    SUBCASE("+ closes the menu") {
-        Page p = UsablePage();
-        shown(p);
-        CHECK(p.OnPad(kPadPlus, now + 3) == kPadPlus);
-        const auto d = p.OnScreen(Pages(0xa000, kSystemPage, kSystemPage, 3), now + 20);
-        CHECK_FALSE(p.Shown());
-        CHECK(d.set_page);
-        CHECK_FALSE(d.page_shown);
-        CHECK(p.TakeWhy() == "the menu is closing");
-    }
-    SUBCASE("the Minus menu") {
-        Page p = UsablePage();
-        shown(p);
-        p.OnScreen(Strip(0x9000, 5, 2, 0), now + 20);
-        CHECK_FALSE(p.Shown());
-        CHECK(p.TakeWhy() == "the Minus menu");
-    }
-    SUBCASE("Game Over or a window") {
-        Page p = UsablePage();
-        shown(p);
-        p.OnPad(kPadA, now + 3);   // (A held as the page goes)
-        p.OnScreen(Blocker(1), now + 20);
-        CHECK_FALSE(p.Shown());
-        CHECK(p.TakeWhy() == "a window opened over it");
-        CHECK(p.OnPad(kPadA, now + 21) == 0);         // still held: not a fresh A for System
-        CHECK(p.OnPad(0, now + 22) == 0);
-        CHECK(p.OnPad(kPadA, now + 23) == kPadA);     // a new press is the game's
-    }
-    SUBCASE("a new pages screen object (a load) starts over: our page hidden") {
-        Page p = UsablePage();
-        shown(p);
-        const auto d = p.OnScreen(Pages(0xa100, kSystemPage, kSystemPage, 0), now + 20);
-        CHECK_FALSE(p.Shown());
-        CHECK(d.set_page);
-        CHECK_FALSE(d.page_shown);
+        CHECK_FALSE(p.TakeOpenLongshotMenu());
     }
 }
 
@@ -488,36 +279,32 @@ TEST_CASE("pause tab (0.11.9): the five entries' words, in at most a row's width
     }
 }
 
-TEST_CASE("pause tab: a page whose panes or game calls are missing never shows, and the mouse is told so") {
-    // (an old or mismatched pack, a module without the scratch API: the page would be undrawn, so System's A and
-    // its focused button must stay System's; Act would otherwise run row 0 Host or row 4 Leave on System's buttons)
+TEST_CASE("pause tab: without System's panes or the game's calls Longshot Settings never opens, and the mouse is told so") {
+    // (an old or mismatched pack, a module without the scratch API: System's A and its focused button stay System's)
     std::uint64_t now = 1000;
     Page p;   // (not usable until the module says so)
+    p.SetSettingsUsable(true);
+    p.SetLongshotMenu(true);
     CHECK(p.MousePage() == -2);
     OnSystem(p, now);
     CHECK(Open(p, now) == 0);   // (kept from the game: it does not know our button)
-    CHECK_FALSE(p.Shown());
-    CHECK_FALSE(p.TakeOpened());
+    CHECK_FALSE(p.TakeOpenLongshotMenu());
     p.OnPad(0, now + 1);
     CHECK(p.OnPad(kPadA, now + 2) == kPadA);   // (System's A)
-    CHECK_FALSE(p.TakeDecide());
     p.OnPad(0, now + 3);
-    // Usable: the mouse's tabs are the game's four (-1, shown or not: our page is in System's place), and A on the
-    // Multiplayer button shows the page.
+    // Usable: the mouse's tabs are the game's four (-1), and A on the button opens Longshot's menu.
     p.SetUsable(true);
     CHECK(p.MousePage() == -1);
     OnSystem(p, now + 4);
     CHECK(Open(p, now + 4) == 0);
-    CHECK(p.Shown());
+    CHECK(p.TakeOpenLongshotMenu());
     CHECK(p.MousePage() == -1);
-    // Its panes lost while it shows (a new screen whose look-up failed): System back at once, A not ours.
+    // Its panes lost (a new screen whose look-up failed): the mouse is told, System's own A is the game's.
     p.OnPad(0, now + 5);
     p.SetUsable(false);
-    CHECK_FALSE(p.Shown());
-    CHECK(p.TakeWhy() == "its panes or the game's calls are not there");
     CHECK(p.MousePage() == -2);
     CHECK(p.OnPad(kPadA, now + 6) == kPadA);
-    CHECK_FALSE(p.TakeDecide());
+    CHECK_FALSE(p.TakeOpenLongshotMenu());
 }
 
 TEST_CASE("pause tab: a screen reopened at the same address, or with a new layout, is a new screen") {
@@ -527,22 +314,17 @@ TEST_CASE("pause tab: a screen reopened at the same address, or with a new layou
     CHECK(g1 != 0);
     CHECK(p.Track(Pages(0xa000, kSystemPage, kSystemPage, 1)) == g1);   // (still opening)
     CHECK(p.Track(Pages(0xa000, kSystemPage, kSystemPage, 2)) == g1);   // (open)
-    auto d = p.OnScreen(Pages(0xa000, kSystemPage, kSystemPage), now);
-    CHECK(d.set_texts);   // (once per opening: its first open update)
-    CHECK_FALSE(p.OnScreen(Pages(0xa000, kSystemPage, kSystemPage), now + 1).set_texts);
-    // Closed and opened again at the same address: its texts and the page's state are set again.
+    CHECK_FALSE(p.OnScreen(Pages(0xa000, kSystemPage, kSystemPage), now).any());   // (nothing of ours set in the pages)
+    // Closed and opened again at the same address: a new screen.
     p.OnScreen(Pages(0xa000, kSystemPage, kSystemPage, 3), now + 10);
     p.OnScreen(Pages(0xa000, kSystemPage, kSystemPage, 0), now + 20);
     const std::uint64_t g2 = p.Track(Pages(0xa000, kSystemPage, kSystemPage, 1));
     CHECK(g2 != g1);
-    d = p.OnScreen(Pages(0xa000, kSystemPage, kSystemPage, 2), now + 30);
-    CHECK(d.set_texts);
-    CHECK(d.set_page);
+    p.OnScreen(Pages(0xa000, kSystemPage, kSystemPage, 2), now + 30);
     // A new layout at the same address: a new screen too.
     Facts f = Pages(0xa000, kSystemPage, kSystemPage, 2);
     f.layout = 0x7000;
     CHECK(p.Track(f) != g2);
-    CHECK(p.OnScreen(f, now + 40).set_texts);
     // The strip the same way (nothing of ours is set in it, but a look-up there goes stale with it).
     const std::uint64_t s1 = p.Track(Strip(0x9000, 5, kSystemPage, kPlusMode, 1));
     CHECK(s1 != 0);
@@ -569,45 +351,6 @@ TEST_CASE("pause tab: co-op that came with the game's start, and a failed Host, 
     SessionView fv;
     fv.s = failed;
     CHECK(RowTexts(fv)[kRowHost] == "Co-op failed: why");
-}
-
-TEST_CASE("pause tab: in a view, B goes back to the five rows instead of leaving the page") {
-    std::uint64_t now = 1000;
-    Page p = UsablePage();
-    OnSystem(p, now);
-    REQUIRE(Open(p, now) == 0);
-    p.OnPad(0, now + 1);
-    p.SetSubView(true);
-    CHECK(p.OnPad(kPadB, now + 2) == 0);   // (a view: ours)
-    CHECK(p.TakeBack());
-    CHECK_FALSE(p.TakeBack());
-    CHECK(p.Shown());   // (the page stays, on its five rows)
-    CHECK_FALSE(p.TakeLeft());
-    CHECK(p.OnPad(kPadB, now + 3) == 0);   // (held: still ours)
-    p.SetSubView(false);
-    CHECK(p.OnPad(kPadB, now + 4) == 0);   // (still held from the view: not a fresh B for the rows)
-    CHECK(p.Shown());
-    p.OnPad(0, now + 5);
-    // The five rows: B is ours too, System back (the game's B would close the menu), kept from the game until let go.
-    CHECK(p.OnPad(kPadB, now + 6) == 0);
-    CHECK_FALSE(p.Shown());
-    CHECK(p.TakeLeft());
-    CHECK_FALSE(p.TakeBack());
-    CHECK(p.OnPad(kPadB, now + 7) == 0);
-    p.OnPad(0, now + 8);
-    CHECK(p.OnPad(kPadB, now + 9) == kPadB);   // (a new B on System: the game's)
-    // The page going ends the view.
-    p.OnPad(0, now + 10);
-    REQUIRE(Open(p, now + 11) == 0);
-    p.OnPad(0, now + 12);
-    p.SetSubView(true);
-    CHECK(p.OnPad(kPadL, now + 13) == kPadL);
-    CHECK_FALSE(p.Shown());
-    p.OnPad(0, now + 14);
-    CHECK(p.OnPad(kPadB, now + 15) == kPadB);
-    CHECK_FALSE(p.TakeBack());
-    p.SetSubView(true);   // (not shown: no view)
-    CHECK(p.OnPad(kPadB, now + 16) == kPadB);
 }
 
 TEST_CASE("pause tab: a screen update nested on the same thread is told so, other threads are not") {
@@ -758,6 +501,24 @@ TEST_CASE("pause tab: the details list: who can reach a host, the router in word
         CHECK(l.name.size() <= kListNameChars);
         CHECK(l.value.size() <= kListValueChars);
     }
+    // UPnP error 718: the router forwards the port to another device already: shut, and said so (not "forward it").
+    hv.problem = HOS_COOP_PROBLEM_UPNP_PORT_TAKEN;
+    hv.why = "the router did not open the port: it already forwards it to another device (or to an old address of "
+             "this PC)";
+    d = DetailLines(hv);
+    CHECK(d[4].value == "27510 shut");
+    CHECK(d[4].act == RowAction::kChangePort);        // (another port is one fix)
+    CHECK(d[5].name == "UDP 27510 forwarded elsewhere");
+    CHECK(d[6].name == "Release");
+    hv.port = 65535;
+    for (const ListLine& l : DetailLines(hv)) {
+        CHECK(l.name.size() <= kListNameChars);
+        CHECK(l.value.size() <= kListValueChars);
+    }
+    hv.port = 0;
+    CHECK(DetailLines(hv)[5].name == "Port forwarded elsewhere");
+    hv.port = 27510;
+    hv.problem = HOS_COOP_PROBLEM_UPNP_REFUSED;
     // No invite code and no room: this network only.
     SessionView lan;
     lan.s.hosting = lan.s.in_one = true;
@@ -788,64 +549,6 @@ TEST_CASE("pause tab: the details list: who can reach a host, the router in word
     CHECK(d[3].act == RowAction::kAutoRejoin);
     CHECK(d[0].act == RowAction::kNone);
     CHECK(d[4].act == RowAction::kNone);
-}
-
-TEST_CASE("pause tab: the game's cursor on a hidden button goes on the way it came, past the rows back up") {
-    using In = RowSkip::In;
-    const auto at = [](std::uint64_t t, int focused, bool hidden) {
-        In i;
-        i.now_ms = t, i.focused = focused, i.hidden = hidden;
-        return i;
-    };
-    // The Players view with one player: row 0 and Back (4) shown, 1 to 3 hidden. Down from row 0 lands on 1: on down.
-    RowSkip s;
-    std::uint64_t t = 1000;
-    In i = at(t, 0, false);
-    i.down = true;
-    CHECK(s.Step(i) == 0);              // (the player's own step; shown row: nothing)
-    CHECK(s.Step(at(t += 16, 1, true)) == kPadDown);
-    CHECK(s.Skipping());
-    CHECK(s.Step(at(t += 16, 1, true)) == 0);          // (let go)
-    CHECK(s.Step(at(t += 16, 1, true)) == 0);          // (not moved yet: wait)
-    CHECK(s.Step(at(t += 16, 2, true)) == kPadDown);
-    CHECK(s.Step(at(t += 16, 2, true)) == 0);
-    CHECK(s.Step(at(t += 16, -1, false)) == 0);        // (no button focused a read: as it was)
-    CHECK(s.Step(at(t += 16, 3, true)) == kPadDown);
-    CHECK(s.Step(at(t += 16, 3, true)) == 0);
-    CHECK(s.Step(at(t += 16, 4, false)) == 0);         // (Back: there)
-    CHECK(!s.Skipping());
-    // Up from Back: on up to row 0.
-    i = at(t += 16, 4, false);
-    i.up = true;
-    CHECK(s.Step(i) == 0);
-    CHECK(s.Step(at(t += 16, 3, true)) == kPadUp);
-    CHECK(s.Step(at(t += 16, 3, true)) == 0);
-    CHECK(s.Step(at(t += 16, 2, true)) == kPadUp);
-    // Past our rows (System's own Pa_Button_05 under Back): back up, whichever way it came.
-    RowSkip past;
-    i = at(t += 16, 4, false);
-    i.down = true;
-    CHECK(past.Step(i) == 0);
-    CHECK(past.Step(at(t += 16, 5, true)) == kPadUp);
-    CHECK(past.Step(at(t += 16, 5, true)) == 0);
-    CHECK(past.Step(at(t += 16, 4, false)) == 0);
-    // At an end of the rows (the cursor did not move): the other way.
-    RowSkip end;
-    i = at(t += 16, 0, false);
-    i.up = true;
-    CHECK(end.Step(i) == 0);
-    CHECK(end.Step(at(t += 16, 1, true)) == kPadUp);   // (a row just hidden under the cursor: up, as it last went)
-    CHECK(end.Step(at(t += 16, 1, true)) == 0);
-    CHECK(end.Step(at(t += 200, 1, true)) == kPadDown);   // (still there: the other way)
-    // The mouse's step counts as the way it went; the player's own press this read is left to the game.
-    RowSkip mouse;
-    i = at(t += 16, 2, true);
-    i.mouse_down = true;
-    CHECK(mouse.Step(i) == kPadDown);
-    i = at(t += 16, 3, true);
-    i.up = true;
-    CHECK(mouse.Step(i) == 0);
-    CHECK(mouse.Step(at(t += 16, 3, true)) == kPadUp);
 }
 
 TEST_CASE("pause tab: a room name typed with a pad: Up and Down cycle a letter, Left and Right move, Y deletes") {
@@ -920,11 +623,10 @@ TEST_CASE("pause tab: a password shows as stars but for the letter typed into, a
 }
 
 TEST_CASE("pause tab: typing with the pad: letter rows, A types, Y deletes, X capitals, + OK, B Cancel (design-menu-ux G4)") {
-    Page p = UsablePage();
-    OnSystem(p, 1000);
-    Open(p, 1000);
+    Page p = MinusPageOn(990);   // (a field of the - page's view)
+    const auto MinusUp = [](Page& q, std::uint64_t at) { q.OnScreen(Strip(0x9000, 8, kMapCategory, kMinusMode), at); };
     p.OnPad(0, 1016);
-    REQUIRE(p.Shown());
+    REQUIRE(p.MinusTab() == 0);
     p.StartTyping(0);
     CHECK(p.Typing() == 0);
     CHECK(p.TypingKey() == 1);                  // (the first letter row, the q row under the number row: QWERTY)
@@ -960,14 +662,14 @@ TEST_CASE("pause tab: typing with the pad: letter rows, A types, Y deletes, X ca
     CHECK(p.TypingLetter() == '9');
     // Held: again and again after a moment (the screens updating meanwhile, as in a game).
     p.OnPad(0, 1499);
-    OnSystem(p, 1500);
+    MinusUp(p, 1500);
     p.OnPad(kPadDown, 1500);
     CHECK(p.TypingKey() == 1);
-    OnSystem(p, 1650);
+    MinusUp(p, 1650);
     p.OnPad(kPadDown, 1650);
-    OnSystem(p, 1800);
+    MinusUp(p, 1800);
     p.OnPad(kPadDown, 1800);
-    OnSystem(p, 1950);
+    MinusUp(p, 1950);
     p.OnPad(kPadDown, 1950);   // (held over 400 ms: a step)
     CHECK(p.TypingKey() == 2);
     CHECK(p.OnPad(0, 2060) == 0);
@@ -991,8 +693,7 @@ TEST_CASE("pause tab: typing with the pad: letter rows, A types, Y deletes, X ca
     CHECK(p.Typing() == -1);
     CHECK(p.TakeTyped() == 0);
     CHECK(p.TakeTyped() == -1);                  // (once)
-    CHECK(p.Shown());
-    CHECK_FALSE(p.TakeBack());
+    CHECK(p.MinusTab() == 0);
     CHECK(p.TypingRows().rows.empty());
     p.OnPad(0, 2100);
     // B is Cancel: the field as it was.
@@ -1152,93 +853,51 @@ TEST_CASE("pause tab: the kit's release shows on the page's details, solo and in
     for (const ListLine& l : DetailLines(dev)) CHECK(l.name != "Release");
 }
 
-TEST_CASE("pause tab: the list's line under the mouse (CellAt)") {
-    std::array<RowBox, kCells> boxes{};
-    boxes[0] = RowBox{true, -400, 180, 1480, 320};
-    boxes[1] = RowBox{true, -400, 8, 1480, 148};
-    CHECK(CellAt(boxes, 0, 250) == 0);
-    CHECK(CellAt(boxes, 900, 80) == 1);
-    CHECK(CellAt(boxes, 900, 165) == -1);          // (between them)
-    boxes[1].shown = false;
-    CHECK(CellAt(boxes, 900, 80) == -1);
-}
-
-TEST_CASE("pause tab: a stall of the whole game keeps the page, screens that stop while the pad goes on do not") {
-    Page p = UsablePage();
+TEST_CASE("pause tab: a stall of the whole game keeps System's button usable, screens that stop while the pad goes on do not") {
+    Page p = LongshotPage();
     std::uint64_t now = 1000;
     OnSystem(p, now);
     p.OnPad(0, now);
-    CHECK(Open(p, now + 16) == 0);
-    CHECK(p.Shown());
-    OnSystem(p, now + 32);
-    p.OnPad(0, now + 32);
-    // 40 s with no pad call and no screen update (a run froze the game that long): still ours.
-    now += 32 + 40000;
+    // 40 s with no pad call and no screen update (a run froze the game that long): the button still opens Longshot's menu.
+    now += 40000;
     p.OnPad(0, now);
-    CHECK(p.Shown());
-    OnSystem(p, now + 16);
-    p.OnPad(0, now + 16);
-    CHECK(p.Shown());
-    // The screens stop while the pad's calls go on: System back once they are stale.
-    std::uint64_t t = now + 32;
-    for (; t < now + 32 + 400; t += 16) p.OnPad(0, t);
-    CHECK_FALSE(p.Shown());
+    CHECK(Open(p, now + 16) == 0);
+    CHECK(p.TakeOpenLongshotMenu());
+    p.OnPad(0, now + 32);
+    // The screens stop while the pad's calls go on: stale, the A kept from the game, nothing opened.
+    std::uint64_t t = now + 48;
+    for (; t < now + 48 + 400; t += 16) p.OnPad(0, t);
+    CHECK(Open(p, t) == 0);
+    CHECK_FALSE(p.TakeOpenLongshotMenu());
 }
 
 TEST_CASE("pause tab: after a stall, the first call may be a screen's update: the strip's or the pages' first") {
     for (int first = 0; first < 2; ++first) {
         INFO("first after the stall: " << (first == 0 ? "the strip" : "the pages"));
-        Page p = UsablePage();
+        Page p = LongshotPage();
         std::uint64_t now = 1000;
         OnSystem(p, now);
         p.OnPad(0, now);
-        CHECK(Open(p, now + 16) == 0);
-        CHECK(p.Shown());
-        OnSystem(p, now + 32);
-        p.OnPad(0, now + 32);
-        now += 32 + 40000;   // (40 s with no call at all)
+        now += 40000;   // (40 s with no call at all)
+        // (the other screen's last update is as old as the stall: still fresh, the button opens Longshot's menu)
         if (first == 0) {
             p.OnScreen(Strip(0x9000, 5, kSystemPage), now);
-            CHECK(p.Shown());
-            p.OnScreen(Pages(0xa000, kSystemPage, kSystemPage), now);
         } else {
             p.OnScreen(Pages(0xa000, kSystemPage, kSystemPage), now);
-            CHECK(p.Shown());
-            p.OnScreen(Strip(0x9000, 5, kSystemPage), now);
         }
-        CHECK(p.Shown());
+        CHECK(Open(p, now) == 0);
+        CHECK(p.TakeOpenLongshotMenu());
         p.OnPad(0, now + 1);
-        CHECK(p.Shown());
+        OnSystem(p, now + 2);
         // (and screens that stop while the other calls go on are still stale)
         std::uint64_t t = now + 16;
         for (; t < now + 16 + 400; t += 16) p.OnPad(0, t);   // (the pad's calls go on: the game runs)
-        CHECK_FALSE(p.Shown());
+        CHECK(Open(p, t) == 0);
+        CHECK_FALSE(p.TakeOpenLongshotMenu());
     }
 }
 
-namespace {
-
-// The System page's five buttons as a run's page puts them (left column, about 300 units tall, gaps between; the
-// divider's wider gap between rows 1 and 2).
-RowBoxes FiveRows() {
-    RowBoxes b{};
-    const float tops[kRows] = {700, 350, -100, -450, -800};
-    for (int i = 0; i < kRows; ++i) {
-        b[static_cast<std::size_t>(i)] = RowBox{true, -1500, tops[i] - 260, -800, tops[i]};
-    }
-    return b;
-}
-
-MouseRows::In At(std::uint64_t now, float x, float y, int focused, bool left = false) {
-    MouseRows::In in;
-    in.now_ms = now, in.inside = true, in.x = x, in.y = y, in.focused = focused, in.left = left;
-    in.boxes = FiveRows();
-    return in;
-}
-
-}  // namespace
-
-TEST_CASE("pause tab: the mouse: a client pixel in the layout's units, and the row under it, gaps shared") {
+TEST_CASE("pause tab: the mouse: a client pixel in the layout's units") {
     auto [x, y] = LayoutPoint(800, 450, 1600, 900);   // (the centre)
     CHECK(x == doctest::Approx(0));
     CHECK(y == doctest::Approx(0));
@@ -1247,223 +906,9 @@ TEST_CASE("pause tab: the mouse: a client pixel in the layout's units, and the r
     std::tie(x, y) = LayoutPoint(0, 0, 1920, 1200);   // (a taller window: bars above and below, the width fits)
     CHECK(x == doctest::Approx(-1920));
     CHECK(y == doctest::Approx(1200));
-    const RowBoxes b = FiveRows();
-    CHECK(RowAt(b, -1100, 600) == 0);
-    CHECK(RowAt(b, -1100, -900) == kRows - 1);   // (Back)
-    CHECK(RowAt(b, -1100, 420) == 0);            // (in the gap between 0 and 1, nearer 0's)
-    CHECK(RowAt(b, -1100, 390) == 1);
-    CHECK(RowAt(b, 0, 600) == -1);               // (off the column)
-    RowBoxes hidden = b;
-    hidden[4].shown = false;
-    CHECK(RowAt(hidden, -1100, -900) == -1);
 }
 
-TEST_CASE("pause tab: the mouse moved onto a row steps the game's cursor there with the pad, a read held, a read let go") {
-    MouseRows m;
-    std::uint64_t t = 1000;
-    CHECK(m.Step(At(t, -1100, 600, 3)) == kPadUp);   // (onto row 0 from row 3: up)
-    CHECK(m.Step(At(t += 16, -1100, 600, 3)) == 0);  // (let go)
-    CHECK(m.Step(At(t += 16, -1100, 600, 3)) == 0);  // (the cursor has not moved yet: wait)
-    CHECK(m.Step(At(t += 16, -1100, 600, 2)) == kPadUp);
-    CHECK(m.Step(At(t += 16, -1100, 600, 2)) == 0);
-    CHECK(m.Step(At(t += 16, -1100, 600, 1)) == kPadUp);
-    CHECK(m.Step(At(t += 16, -1100, 600, 1)) == 0);
-    CHECK(m.Step(At(t += 16, -1100, 600, 0)) == 0);  // (there)
-    CHECK(m.Step(At(t += 16, -1100, 600, 0)) == 0);
-    // A still mouse leaves the pad's cursor be: the player stepped down with the pad.
-    CHECK(m.Step(At(t += 16, -1100, 600, 1)) == 0);
-    CHECK(m.Step(At(t += 16, -1100, 600, 2)) == 0);
-    // Moved onto Back: down.
-    CHECK(m.Step(At(t += 16, -1100, -900, 2)) == kPadDown);
-}
-
-TEST_CASE("pause tab: a click on a row is that row's A from its press, though the game's cursor is still on another") {
-    MouseRows m;
-    std::uint64_t t = 1000;
-    // The cursor on row 3, the mouse already over Back (moved there earlier, the steps not taken yet).
-    m.Step(At(t, -1100, -900, 3));
-    m.Step(At(t += 16, -1100, -900, 3, true));   // (pressed: Longshot's A comes 50 ms on, the button still down)
-    CHECK(m.Clicked(t + 50) == kRows - 1);
-    CHECK(m.TakeClicked(t + 50) == kRows - 1);
-    CHECK(m.Clicked(t + 60) == -1);   // (one A a click)
-    m.Step(At(t += 100, -1100, -900, 3, true));
-    m.Step(At(t += 16, -1100, -900, 3, false));   // (let go: no second click)
-    CHECK(m.Clicked(t) == -1);
-    // Pressed on one row and let go on another: the row it was pressed on (where Longshot's A was for).
-    m.Step(At(t += 500, -1100, 600, 0, true));
-    m.Step(At(t += 100, -1100, -900, 0, false));
-    CHECK(m.Clicked(t) == 0);
-    m.TakeClicked(t);
-    // A click long ago is not the next A's.
-    m.Step(At(t += 500, -1100, 600, 0, true));
-    m.Step(At(t += 100, -1100, 600, 0, false));
-    CHECK(m.Clicked(t + MouseRows::kClickMs + 1) == -1);
-}
-
-TEST_CASE("pause tab: a press on the page off our rows: its A chooses no row, and with no boxes read the old A stays") {
-    MouseRows m;
-    std::uint64_t t = 1000;
-    m.Step(At(t, 0, 600, 2));
-    m.Step(At(t += 16, 0, 600, 2, true));   // (off the column)
-    CHECK(m.TakeClicked(t + 50) == MouseRows::kOffRows);
-    m.Step(At(t += 16, 0, 600, 2, false));
-    // No row's box could be read (the page sliding): a press is nothing of ours, so the A is the focused row's.
-    MouseRows::In none = At(t += 500, -1100, 600, 2, false);
-    none.boxes = RowBoxes{};
-    m.Step(none);
-    none.now_ms = t += 16, none.left = true;
-    m.Step(none);
-    CHECK(m.Clicked(t + 50) == -1);
-    // Pressed outside the window: nothing.
-    MouseRows::In out;
-    out.now_ms = t += 500, out.focused = 2, out.boxes = FiveRows();
-    m.Step(out);
-    out.now_ms = t += 16, out.left = true;
-    m.Step(out);
-    CHECK(m.Clicked(t + 50) == -1);
-}
-
-TEST_CASE("pause tab: the mouse's steps stop for the player's own, the cursor out of the window, and after 2 s") {
-    MouseRows m;
-    std::uint64_t t = 1000;
-    CHECK(m.Step(At(t, -1100, 600, 3)) == kPadUp);
-    MouseRows::In pad = At(t += 16, -1100, 600, 3);
-    pad.pad = true;
-    m.Step(pad);
-    CHECK(m.Step(At(t += 16, -1100, 600, 3)) == 0);
-    CHECK(m.Step(At(t += 16, -1100, 600, 3)) == 0);
-    MouseRows::In out;
-    out.now_ms = t += 16, out.focused = 3;
-    out.boxes = FiveRows();
-    CHECK(m.Step(out) == 0);
-    // Moved onto row 0, and the cursor never gets there: given up.
-    CHECK(m.Step(At(t += 16, -1100, 650, 3)) == kPadUp);
-    for (int i = 0; i < 200; ++i) m.Step(At(t += 16, -1100, 650, 3));
-    CHECK(m.Step(At(t += 16, -1100, 650, 3)) == 0);
-}
-
-namespace {
-
-// Player report 296's page: an option up on the left (row 0), a gap (rows 1 to 3 with nothing on them, hidden), and
-// one below it (row 4).
-RowBoxes GapRows() {
-    RowBoxes b = FiveRows();
-    for (int i = 1; i <= 3; ++i) b[static_cast<std::size_t>(i)].shown = false;
-    return b;
-}
-
-// Longshot's mouse, as the game's cursor sees it: at each move, the cursor goes onto the game's button under the mouse,
-// hidden ones too (FiveRows' slots, whether shown or not).
-int LongshotFocus(float y, int was) {
-    const RowBoxes all = FiveRows();
-    for (int i = 0; i < kRows; ++i) {
-        const RowBox& r = all[static_cast<std::size_t>(i)];
-        if (y >= r.y0 && y <= r.y1) return i;
-    }
-    return was;
-}
-
-}  // namespace
-
-TEST_CASE("pause tab (report 296): the mouse over a gap of the column, between an option up on the left and one below") {
-    const RowBoxes b = GapRows();
-    CHECK(MouseOverRowsGap(b, -1100, -100));    // (row 2's slot, hidden: the gap)
-    CHECK(MouseOverRowsGap(b, -1100, 100));     // (between the slots, still the gap)
-    CHECK_FALSE(MouseOverRowsGap(b, -1100, 600));    // (on the option up on the left)
-    CHECK_FALSE(MouseOverRowsGap(b, -1100, -900));   // (on the one below)
-    CHECK_FALSE(MouseOverRowsGap(b, 0, -100));       // (right of the column: the list's side)
-    CHECK_FALSE(MouseOverRowsGap(RowBoxes{}, -1100, -100));   // (no row read: no column)
-    // Every row shown, the gaps between them are shared (RowAt): no gap left.
-    CHECK_FALSE(MouseOverRowsGap(FiveRows(), -1100, 420));
-}
-
-TEST_CASE("pause tab (report 296): the hover never bounces between the rows on either side of a gap") {
-    // The bounce: the mouse onto the option up on the left gives MouseRows a target; it went on into the gap before the
-    // cursor got there, and each step of ours toward the old target was undone by Longshot's mouse at its next move.
-    MouseRows m;
-    std::uint64_t t = 1000;
-    auto at = [&](float y, int focused) {
-        MouseRows::In in = At(t += 16, -1100, y, focused);
-        in.boxes = GapRows();
-        return in;
-    };
-    int focus = 4;
-    CHECK(m.Step(at(600, focus)) == kPadUp);   // (onto row 0 from row 4: up)
-    focus = 3;
-    m.Step(at(600, focus));                    // (let go)
-    int ours = 0, changes = 0;
-    float y = -200;   // (row 2's slot, hidden: the gap)
-    for (int i = 0; i < 60; ++i) {              // (the mouse wobbles a little over the gap, 1.2 s)
-        y += (i % 2 == 0) ? 6.0f : -6.0f;
-        const int was = focus;
-        focus = LongshotFocus(y, focus);
-        const std::uint64_t step = m.Step(at(y, focus));
-        if ((step & (kPadUp | kPadDown)) != 0) ++ours, focus += (step & kPadUp) != 0 ? -1 : 1;
-        if (focus != was) ++changes;
-    }
-    CHECK(ours == 0);       // (no step of ours while Longshot's mouse has the cursor in the gap)
-    CHECK(focus == 2);      // (where Longshot's mouse put it, row 2's slot under the mouse)
-    CHECK(changes <= 1);    // (it went there once, and stayed)
-    // Onto the option below: one way down, no way back.
-    focus = LongshotFocus(-900, focus);
-    CHECK(m.Step(at(-900, focus)) == 0);   // (Longshot's mouse already put it there)
-    CHECK(focus == 4);
-}
-
-TEST_CASE("pause tab (report 296): MouseHold, the one guard every page's cursor steps go through") {
-    MouseHold h;
-    const RowBoxes b = GapRows();
-    std::uint64_t t = 1000;
-    CHECK_FALSE(h.Step(false, -1100, 600, t, b));          // (the mouse off the game: never held)
-    CHECK(h.Step(true, -1100, 600, t += 16, b));           // (first seen: a move)
-    CHECK(h.Step(true, -1100, 600, t += 100, b));          // (still within kSettleMs of it)
-    CHECK_FALSE(h.Step(true, -1100, 601, t += MouseHold::kSettleMs, b));   // (at rest on a row: our steps may go)
-    CHECK(h.Step(true, -1100, -100, t += 1000, b));         // (moved into the gap)
-    CHECK(h.Step(true, -1100, -100, t += 5000, b));         // (at rest in the gap: still held)
-    CHECK(h.Step(true, 0, 600, t += 16, b));                // (moved onto the list on the right)
-    CHECK_FALSE(h.Step(true, 0, 600, t += 1000, b));        // (at rest there, the page names no button there)
-    CHECK(h.Step(true, 0, 600, t += 16, b, true));          // (the Settings list's Options row under it: held)
-    h.Reset();
-    CHECK(h.Step(true, 0, 600, t += 16, b));                // (after a reset the next read is a move again)
-}
-
-TEST_CASE("pause tab: our page comes and goes at once, and the menu opening on it shows it at once") {
-    Page p = UsablePage();
-    std::uint64_t now = 1000;
-    OnSystem(p, now);
-    p.OnPad(0, now);
-    CHECK(Open(p, now + 16) == 0);
-    Page::Do d = p.OnScreen(Pages(0xa000, kSystemPage, kSystemPage), now + 32);
-    CHECK(d.set_page);
-    CHECK(d.page_shown);
-    CHECK(d.slide == 0);   // (in System's place: no slide)
-    d = p.OnScreen(Pages(0xa000, kSystemPage, kSystemPage), now + 48);
-    CHECK_FALSE(d.set_page);   // (once)
-    // The menu closed on it, then opened again: on our page, at once.
-    p.OnPad(0, now + 64);
-    p.OnScreen(Pages(0xa000, kSystemPage, kSystemPage, 3), now + 80);
-    p.OnScreen(Strip(0x9000, 5, kSystemPage, kPlusMode, 3), now + 80);
-    CHECK_FALSE(p.Shown());
-    p.OnScreen(Pages(0xa000, kSystemPage, kSystemPage, 0), now + 400);
-    p.OnScreen(Strip(0x9000, 5, kSystemPage, kPlusMode, 0), now + 400);
-    d = p.OnScreen(Strip(0x9000, 5, kSystemPage, kPlusMode, 1), now + 3000);
-    CHECK(p.Shown());
-    CHECK(d.set_page);
-    CHECK(d.page_shown);
-    CHECK(d.slide == 0);
-    p.OnScreen(Pages(0xa000, kSystemPage, kSystemPage, 1), now + 3000);
-    p.OnScreen(Pages(0xa000, kSystemPage, kSystemPage), now + 3100);
-    p.OnScreen(Strip(0x9000, 5, kSystemPage), now + 3100);
-    // L: System back at once, no slide.
-    p.OnPad(0, now + 3116);
-    CHECK(p.OnPad(kPadL, now + 3132) == kPadL);
-    d = p.OnScreen(Pages(0xa000, kSystemPage, kSystemPage), now + 3148);
-    CHECK(d.set_page);
-    CHECK_FALSE(d.page_shown);
-    CHECK(d.slide == 0);
-}
-
-TEST_CASE("pause tab: the slide follows the game's measured curve and moves the two pages a page's width") {
+TEST_CASE("pause tab: the slide follows the game's measured curve") {
     CHECK(SlideProgress(0) == doctest::Approx(0.0f));
     CHECK(SlideProgress(17) == doctest::Approx(0.18f).epsilon(0.02));
     CHECK(SlideProgress(67) == doctest::Approx(0.51f).epsilon(0.02));   // (half by about 65 ms)
@@ -1471,18 +916,6 @@ TEST_CASE("pause tab: the slide follows the game's measured curve and moves the 
     CHECK(SlideProgress(kSlideMs) == doctest::Approx(1.0f));
     CHECK(SlideProgress(5000) == 1.0f);
     for (std::uint64_t t = 0; t < kSlideMs; t += 5) CHECK(SlideProgress(t + 5) >= SlideProgress(t));   // (never back)
-    auto [ours, system] = SlideOffsets(1, 0.0f);
-    CHECK(ours == doctest::Approx(kPageWidth));   // (ours a page to the right, System at its place)
-    CHECK(system == doctest::Approx(0.0f));
-    std::tie(ours, system) = SlideOffsets(1, 1.0f);
-    CHECK(ours == doctest::Approx(0.0f));
-    CHECK(system == doctest::Approx(-kPageWidth));
-    std::tie(ours, system) = SlideOffsets(-1, 0.0f);   // (L: ours at its place, System a page to the left)
-    CHECK(ours == doctest::Approx(0.0f));
-    CHECK(system == doctest::Approx(-kPageWidth));
-    std::tie(ours, system) = SlideOffsets(-1, 1.0f);
-    CHECK(ours == doctest::Approx(kPageWidth));
-    CHECK(system == doctest::Approx(0.0f));
 }
 
 TEST_CASE("pause tab (tabs-overhaul-01110): the - menu's tabs slide like the game's pages, the Map with them") {
@@ -1594,35 +1027,6 @@ TEST_CASE("pause tab (review-01110-c): ZR on Mods is kept from the game (Map.mod
     CHECK(p.MinusTab() == 2);
 }
 
-TEST_CASE("pause tab: System's Customize Link button opens the Multiplayer page on Customize, and goes back to System") {
-    Page p = UsablePage();
-    std::uint64_t now = 1000;
-    p.OnScreen(Pages(0xa000, kSystemPage, kSystemPage), now);
-    p.OnScreen(Strip(0x9000, 5, kSystemPage), now);
-    p.OnPad(0, now);
-    p.SetSystemButton(2);
-    CHECK(p.OnPad(kPadA, now + 16) == 0);   // (the game's A kept from it)
-    CHECK(p.Shown());
-    CHECK(p.Which() == 0);                  // (the Multiplayer page, in System's place)
-    CHECK(p.OpenedFrom() == 2);
-    CHECK(p.TakeCustomizeOpen());
-    CHECK_FALSE(p.TakeCustomizeOpen());
-    CHECK(p.TakeOpened());
-    p.SetSystemButton(-1);
-    p.OnPad(0, now + 32);
-    p.LeaveToButton("B on Customize Link");
-    CHECK_FALSE(p.Shown());
-    CHECK(p.TakeLeft());
-    CHECK(p.OpenedFrom() == 2);             // (the cursor back on its button)
-    // The Multiplayer button's own A: no Customize page.
-    p.OnPad(0, now + 48);
-    p.SetSystemButton(0);
-    p.OnPad(kPadA, now + 64);
-    CHECK(p.Shown());
-    CHECK(p.OpenedFrom() == 0);
-    CHECK_FALSE(p.TakeCustomizeOpen());
-}
-
 TEST_CASE("pause tab: Longshot Settings opens Longshot's own menu, never our copy of its rows (player report 261)") {
     Page p = UsablePage();
     p.SetLongshotMenu(true);
@@ -1634,7 +1038,6 @@ TEST_CASE("pause tab: Longshot Settings opens Longshot's own menu, never our cop
     // A on another of System's buttons is the game's.
     p.SetSystemButton(-1);
     CHECK(p.OnPad(kPadA, now + 16) == kPadA);
-    CHECK_FALSE(p.Shown());
     CHECK_FALSE(p.TakeOpenLongshotMenu());
     p.OnPad(0, now + 32);
     // A on the Longshot Settings button: Longshot's own menu (once), the game's A kept from the button, no page of ours.
@@ -1642,11 +1045,8 @@ TEST_CASE("pause tab: Longshot Settings opens Longshot's own menu, never our cop
     CHECK(p.OnPad(kPadA, now + 48) == 0);
     CHECK(p.TakeOpenLongshotMenu());
     CHECK_FALSE(p.TakeOpenLongshotMenu());
-    CHECK_FALSE(p.Shown());
-    CHECK_FALSE(p.TakeOpened());
-    CHECK(p.Which() == 0);
     // System's pages stay the game's: nothing set, System's tab lit.
-    CHECK_FALSE(p.OnScreen(Pages(0xa000, kSystemPage, kSystemPage), now + 64).set_page);
+    CHECK_FALSE(p.OnScreen(Pages(0xa000, kSystemPage, kSystemPage), now + 64).any());
     CHECK_FALSE(p.OnScreen(Strip(0x9000, 5, kSystemPage), now + 80).any());
     // Held, the A opens it no second time; let go and pressed again, it does.
     CHECK(p.OnPad(kPadA, now + 96) == 0);
@@ -1654,17 +1054,6 @@ TEST_CASE("pause tab: Longshot Settings opens Longshot's own menu, never our cop
     p.OnPad(0, now + 112);
     CHECK(p.OnPad(kPadA, now + 128) == 0);
     CHECK(p.TakeOpenLongshotMenu());
-    p.OnPad(0, now + 144);
-    p.SetSystemButton(-1);
-    // The Multiplayer button's A still opens the Multiplayer page (0), not the Longshot Settings page.
-    p.SetSystemButton(0);
-    CHECK(p.OnPad(kPadA, now + 160) == 0);
-    CHECK(p.Shown());
-    CHECK(p.Which() == 0);
-    CHECK_FALSE(p.TakeOpenLongshotMenu());
-    const Page::Do d = p.OnScreen(Pages(0xa000, kSystemPage, kSystemPage), now + 176);
-    CHECK(d.set_page);
-    CHECK(d.page_to == 1);   // (the Multiplayer page; 2, the old Longshot Settings page, is never shown)
 }
 
 TEST_CASE("pause tab: Longshot Settings where its menu cannot be opened shows nothing of ours (player report 261)") {
@@ -1677,10 +1066,8 @@ TEST_CASE("pause tab: Longshot Settings where its menu cannot be opened shows no
     p.OnPad(0, now);
     p.SetSystemButton(1);
     CHECK(p.OnPad(kPadA, now + 16) == 0);   // (kept from the game: it does not know the button)
-    CHECK_FALSE(p.Shown());
-    CHECK_FALSE(p.TakeOpened());
     CHECK_FALSE(p.TakeOpenLongshotMenu());
-    CHECK(p.Which() == 0);
+    CHECK(p.TakeRefusedA());
 }
 
 TEST_CASE("pause tab: without Longshot Settings (an older pack, or no settings from Longshot), A on its place is the game's") {
@@ -1691,169 +1078,11 @@ TEST_CASE("pause tab: without Longshot Settings (an older pack, or no settings f
     p.OnPad(0, now);
     p.SetSystemButton(1);
     CHECK(p.OnPad(kPadA, now + 16) == 0);
-    CHECK_FALSE(p.Shown());
-    CHECK_FALSE(p.TakeOpened());
+    CHECK_FALSE(p.TakeOpenLongshotMenu());
     p.SetSystemButton(-1);
-    // The Multiplayer button still opens its page.
+    // Another of System's buttons: the game's A.
     p.OnPad(0, now + 32);
-    CHECK(Open(p, now + 48) == 0);
-    CHECK(p.Shown());
-    CHECK(p.TakeOpened());
-    const Page::Do d = p.OnScreen(Pages(0xa000, kSystemPage, kSystemPage), now + 64);
-    CHECK(d.set_page);
-    CHECK(d.page_to == 1);
-    CHECK(p.Which() == 0);
-}
-
-TEST_CASE("pause tab: B on the Multiplayer page's rows gives System back, the game's cursor back on its button") {
-    Page p = UsablePage();
-    std::uint64_t now = 1000;
-    OnSystem(p, now);
-    REQUIRE(Open(p, now) == 0);
-    CHECK(p.TakeOpened());
-    p.OnScreen(Pages(0xa000, kSystemPage, kSystemPage), now + 16);
-    p.OnPad(0, now + 32);
-    CHECK_FALSE(p.TakeLeft());
-    CHECK(p.OnPad(kPadB, now + 48) == 0);   // (ours: the game's B would close the menu)
-    CHECK_FALSE(p.Shown());
-    CHECK(p.TakeLeft());
-    CHECK_FALSE(p.TakeLeft());   // (once)
-    CHECK(p.Which() == 0);
-    CHECK(p.TakeWhy() == "B on the Multiplayer page");
-    const Page::Do d = p.OnScreen(Pages(0xa000, kSystemPage, kSystemPage), now + 64);
-    CHECK(d.set_page);
-    CHECK_FALSE(d.page_shown);
-    CHECK(d.page_from == 1);
-    CHECK(d.page_to == 0);
-    CHECK(d.slide == 0);
-}
-
-TEST_CASE("pause tab: the Settings page's list: a category's settings, its pages, and the values a press asks for") {
-    std::vector<SettingRow> all;
-    for (int i = 0; i < 9; ++i) {
-        SettingRow r;
-        r.key = "g" + std::to_string(i), r.name = "Graphics " + std::to_string(i), r.text = "On", r.tab = "Graphics";
-        r.lo = 0, r.hi = 1, r.value = 1;
-        all.push_back(r);
-    }
-    SettingRow vol;
-    vol.key = "volume", vol.name = "Volume", vol.text = "80", vol.tab = "audio", vol.lo = 0, vol.hi = 100, vol.step = 5;   // (Longshot's: lower case)
-    vol.value = 80;
-    all.push_back(vol);
-    SettingRow dbg;
-    dbg.key = "debug", dbg.name = "Debug thing", dbg.tab = "Debug";
-    all.push_back(dbg);
-    SettingRow res;
-    res.key = "aspect", res.name = "Aspect ratio", res.text = "16:9", res.tab = "Graphics", res.restart = true;
-    res.lo = 0, res.hi = 3, res.value = 3;
-    all.push_back(res);
-
-    const auto graphics = SettingsOf(all, 0);
-    CHECK(graphics.size() == 10);
-    CHECK(SettingsOf(all, 1).size() == 1);
-    CHECK(SettingsOf(all, 4).empty());   // (Motion: none here)
-    for (const SettingRow& r : graphics) CHECK(r.tab != "Debug");
-    REQUIRE(SettingsOf(all, 5).size() == 1);   // (Debug: Longshot's Debug tab's settings)
-    CHECK(SettingsOf(all, 5)[0].key == "debug");
-    CHECK(SettingsOf(all, kSettingRows).empty());
-
-    // No setting of Longshot's is left out: each of the tabs its control bridge names (gpu/vk/vk_menu.cpp bridge_fill,
-    // v3.0.0 and rc.8: its strip's tabs, the Motion page, the FPS counter's Dev lines as gameplay, the Controls page's
-    // rows as controls) lands in exactly one category.
-    for (const char* tab : {"graphics", "audio", "gameplay", "controls", "nfc", "debug", "motion"}) {
-        SettingRow r;
-        r.key = std::string("k_") + tab, r.tab = tab;
-        int in = 0;
-        for (int c = 0; c < kSettingRows; ++c) in += static_cast<int>(SettingsOf({r}, c).size());
-        CHECK_MESSAGE(in == 1, tab);
-    }
-    SettingRow nfc;
-    nfc.key = "nfc_tag", nfc.name = "NFC tag", nfc.tab = "nfc";
-    CHECK(SettingsOf({nfc}, 3).size() == 1);   // (NFC tag: with Controls)
-    CHECK(SettingPages(6) == 1);
-    CHECK(SettingPages(10) == 2);
-    CHECK(SettingPages(13) == 3);
-    auto lines = SettingLines(graphics, 0, "Graphics");
-    REQUIRE(lines.size() == static_cast<std::size_t>(kSettingListRows));
-    CHECK(lines[kSettingListRows - 1].name.empty());   // (six a page: the eighth row unused)
-    CHECK(lines[0].name == "Graphics  < 1 of 2 >");   // (the header: the category, and its page when it has more)
-    CHECK(lines[0].value.empty());                     // (no value: the module hides its box)
-    CHECK(lines[1].name == "Graphics 0");
-    CHECK(lines[1].value == "On");
-    lines = SettingLines(graphics, 1, "Graphics");
-    CHECK(lines[0].name == "Graphics  < 2 of 2 >");
-    CHECK(lines[1].name == "Graphics 6");
-    CHECK(lines[4].name == "Aspect ratio (restart)");   // (a restart one: says so in words)
-    CHECK(lines[5].name.empty());
-    CHECK(lines[4].name_tail == " (restart)");   // (kept whole by the module's width fit)
-    CHECK(lines[4].name_brief == " *");
-    CHECK(lines[1].name_tail.empty());           // (not a restart one: no tag)
-    {   // a long name keeps 0.11.12's room beside the tag (28), the tag on top, within the live text's bytes
-        SettingRow longer = res;
-        longer.key = "long", longer.name = "A very long setting name that cannot fit its box", longer.tab = "Audio";
-        const auto row = SettingLines(SettingsOf(std::vector<SettingRow>{longer}, 1), 0, "Audio");
-        CHECK(row[1].name == CoopTextFit::Fit(longer.name, kListNameChars - 2) + " (restart)");
-        CHECK(row[1].name.size() < kListTextBytes);
-    }
-    // menu-restart-c41 (regression C4-1): every restart row of Longshot 3.2 (gpu/vk/menu/*.cpp, ".restart = true")
-    // that 0.11.12 showed whole ("name *" fitted to kListNameChars) shows its whole name in 0.11.13: with " (restart)"
-    // when the pane holds both, else 0.11.12's own text (the brief tag), the cut only past what 0.11.12 showed.
-    for (const char* n : {"Speaker layout", "Button prompts", "Skip title screen", "GPU device", "Robust buffers",
-                          "ASTC as RGBA8", "Intel shader compiles", "Game language", "Aspect ratio", "Output resolution",
-                          "Profile", "Threaded rendering", "Present queue"}) {
-        SettingRow r = res;
-        r.key = n, r.name = n, r.tab = "Audio";
-        const ListLine l = SettingLines(SettingsOf(std::vector<SettingRow>{r}, 1), 0, "Audio")[1];
-        CHECK_MESSAGE(l.name == std::string(n) + " (restart)", n);
-        CHECK_MESSAGE(CoopTextFit::FitShown(l.name, l.name_tail, l.name_brief, true, 0) ==
-                          CoopTextFit::Fit(std::string(n) + " *", kListNameChars), n);   // (0.11.12's row, exactly)
-        CHECK(l.name.size() < kListTextBytes);
-    }
-    {   // the header's page arrows are its tail, kept whole as well
-        CHECK(SettingLines(graphics, 0, "Graphics")[0].name_tail == "  < 1 of 2 >");
-        CHECK(SettingLines(SettingsOf(all, 1), 0, "Audio")[0].name_tail.empty());
-    }
-    CHECK(SettingLines(SettingsOf(all, 1), 0, "Audio")[0].name == "Audio");   // (one page: no page shown)
-
-    CHECK(SettingNext(vol, 1) == 85);
-    CHECK(SettingNext(vol, -1) == 75);
-    vol.value = 100;
-    CHECK(SettingNext(vol, 1) == 100);   // (the end of its range)
-    CHECK(SettingNext(vol, 0) == 100);   // (A on a slider: nothing, never back to 0)
-    CHECK(SettingNext(res, 0) == 0);     // (A on a few choices: the first after the last)
-    SettingRow onoff = graphics[0];
-    CHECK(SettingNext(onoff, 0) == 0);
-    onoff.value = 0;
-    CHECK(SettingNext(onoff, 0) == 1);
-    onoff.fixed = true;
-    CHECK(SettingNext(onoff, 1) == 0);   // (nothing to choose on this PC)
-
-    int page = 0, row = 0;
-    SettingMove(10, 1, &page, &row);
-    CHECK((page == 0 && row == 1));
-    page = 0, row = kSettingsPerPage - 1;
-    SettingMove(10, 1, &page, &row);     // (down past the page's last: the next page)
-    CHECK((page == 1 && row == 0));
-    SettingMove(10, -1, &page, &row);
-    CHECK((page == 0 && row == kSettingsPerPage - 1));
-    page = 1, row = 3;
-    SettingMove(10, 1, &page, &row);     // (the last setting: stays)
-    CHECK((page == 1 && row == 3));
-    page = 0, row = 0;
-    SettingMove(10, -1, &page, &row);
-    CHECK((page == 0 && row == 0));
-
-    // Seven a page with a pack whose page has its eighth list row (Pa_List_07).
-    CHECK(SettingPages(7, 7) == 1);
-    CHECK(SettingPages(10, 7) == 2);
-    lines = SettingLines(graphics, 0, "Graphics", 7);
-    REQUIRE(lines.size() == static_cast<std::size_t>(kSettingListRows));
-    CHECK(lines[7].name == "Graphics 6");   // (the seventh setting, on the eighth row)
-    lines = SettingLines(graphics, 1, "Graphics", 7);
-    CHECK(lines[1].name == "Graphics 7");
-    page = 0, row = 6;
-    SettingMove(10, 1, &page, &row, 7);
-    CHECK((page == 1 && row == 0));
+    CHECK(p.OnPad(kPadA, now + 48) == kPadA);
 }
 
 TEST_CASE("pause tab: the port and relay fields take what each can hold") {
@@ -2426,16 +1655,6 @@ TEST_CASE("pause tab (0.11.9): the - menu's own page: up and down among its rows
     CHECK(p.MinusTab() == 1);
 }
 
-// The - page's views and its list on the right (the module's rows and lines set as MinusWords would).
-Page MinusPageOn(std::uint64_t now) {
-    Page p = UsablePage();
-    p.SetMinusTabsUsable(true);
-    p.OnScreen(Strip(0x9000, 8, kMapCategory, kMinusMode), now);
-    p.OnPad(kPadR, now + 2), p.OnPad(0, now + 4);
-    p.TakeStripSound();
-    p.MinusTabChanged();
-    return p;
-}
 
 TEST_CASE("pause tab (0.11.9): the - page's list: Right into it, up and down among the lines picked, A, Left or B back") {
     std::uint64_t now = 1000;
@@ -2896,19 +2115,16 @@ TEST_CASE("row 223: DetailPages is the details list's page rule (DetailLines and
 TEST_CASE("pause tab: co-op's menu has the on-screen keys on the - menu's tabs too (row 297)") {
     const int none = -1, mp = static_cast<int>(MinusPage::kMultiplayer), lobby = static_cast<int>(MinusPage::kLobby);
     const int mods = static_cast<int>(MinusPage::kMods);
-    // System's page of ours, as before
-    CHECK(MenuKeysOn(true, none, -1, true, true));
     // row 297: the - menu's Multiplayer tab (co-op's home in free play): Room name, Your name, Port... get the keys
-    CHECK(MenuKeysOn(false, mp, -1, true, true));
-    CHECK(MenuKeysOn(false, lobby, -1, true, true));
+    CHECK(MenuKeysOn(mp, -1, true, true));
+    CHECK(MenuKeysOn(lobby, -1, true, true));
     // the Mods tab types through its own field; nowhere shown, no keys
-    CHECK_FALSE(MenuKeysOn(false, mods, -1, true, true));
-    CHECK_FALSE(MenuKeysOn(false, none, -1, true, true));
+    CHECK_FALSE(MenuKeysOn(mods, -1, true, true));
+    CHECK_FALSE(MenuKeysOn(none, -1, true, true));
     // not typing, another view, or a field of the page itself typed into (its own keys): none of co-op's menu's
-    CHECK_FALSE(MenuKeysOn(false, mp, -1, true, false));
-    CHECK_FALSE(MenuKeysOn(false, mp, -1, false, true));
-    CHECK_FALSE(MenuKeysOn(false, mp, 6, true, true));
-    CHECK_FALSE(MenuKeysOn(true, none, 0, true, true));
+    CHECK_FALSE(MenuKeysOn(mp, -1, true, false));
+    CHECK_FALSE(MenuKeysOn(mp, -1, false, true));
+    CHECK_FALSE(MenuKeysOn(mp, 6, true, true));
 }
 
 TEST_CASE("pause tab: the - page's list: line 0 at the foot is last for the pad (row 365)") {
@@ -2958,33 +2174,175 @@ TEST_CASE("pause tab: co-op's menu's list says its count when it scrolls (row 36
     CHECK(foot.value.ends_with(" >"));
 }
 
-TEST_CASE("pause tab: the list's lines move up one place and the heading's pane to the foot (row 365)") {
-    // (pause_menu.py: the rows ROW_STEP -172 apart from ROW_TOP 420, eight panes)
-    std::array<float, kMenuMost + 1> ys{};
-    for (int i = 0; i <= kMenuMost; ++i) ys[static_cast<std::size_t>(i)] = 420.0f - 172.0f * static_cast<float>(i);
-    const std::uint32_t all = (1u << (kMenuMost + 1)) - 1u;
-    const ListPlaces p = FootHeadingPlaces(ys, all);
-    REQUIRE(p.ok);
-    CHECK(p.y[1] == 420.0f);                                    // (line 1 on the top row)
-    CHECK(p.y[2] == 420.0f - 172.0f);
-    CHECK(p.y[0] == 420.0f - 172.0f * kMenuMost);               // (the heading's pane at the foot)
-    CHECK(p.head_drop == -172.0f * kMenuMost);
-    // (a layout opened again: the panes where the first call put them; the same places again)
-    const ListPlaces again = FootHeadingPlaces(p.y, all);
-    REQUIRE(again.ok);
-    CHECK(again.y == p.y);
-    CHECK(again.head_drop == p.head_drop);
-    // (seven panes, no Pa_List_07: the seventh place is the foot)
-    const ListPlaces seven = FootHeadingPlaces(ys, all >> 1);
-    REQUIRE(seven.ok);
-    CHECK(seven.y[0] == 420.0f - 172.0f * (kMenuMost - 1));
-    CHECK(seven.y[kMenuMost] == 0.0f);
-    // (a gap, one pane, or two panes at one y: left as they are)
-    CHECK_FALSE(FootHeadingPlaces(ys, all & ~2u).ok);
-    CHECK_FALSE(FootHeadingPlaces(ys, 1u).ok);
-    std::array<float, kMenuMost + 1> same = ys;
-    same[1] = same[0];
-    CHECK_FALSE(FootHeadingPlaces(same, all).ok);
+TEST_CASE("pause tab (native-tabs P1): the list's lines in the frame's slots, line 0 at FOOT") {
+    const auto line = [](const char* name, const char* value = "", bool arrows = false) {
+        ListLine l;
+        l.name = name, l.value = value, l.arrows = arrows;
+        return l;
+    };
+    // (a short page: rows from slot 1 in order, an empty line skipped, no FOOT)
+    std::vector<ListLine> lines(kMenuMost + 1);
+    lines[1] = line("Host a game"), lines[2] = line("Copy invite code", "ABCD"), lines[4] = line("Speed", "1", true);
+    FrameMap m = MapLines(lines, false, false, false);
+    CHECK(m.pane_line[0] == 1);
+    CHECK(m.pane_line[1] == 2);
+    CHECK(m.pane_line[2] == 4);
+    CHECK(m.pane_line[3] == -1);
+    CHECK(m.line_pane[3] == -1);
+    CHECK(m.line_pane[4] == 2);
+    CHECK(m.line_pane[0] == -1);
+    CHECK(m.kind[0] == CoopTabLayout::Kind::kButton);
+    CHECK(m.kind[1] == CoopTabLayout::Kind::kInfo);
+    CHECK(m.kind[2] == CoopTabLayout::Kind::kChoice);
+    CHECK_FALSE(m.look.foot);
+    CHECK(m.look.rows_shown == 3);
+    // (a note: rows from slot 3)
+    m = MapLines(lines, true, false, false);
+    CHECK(m.pane_line[0] == -1);
+    CHECK(m.pane_line[2] == 1);
+    CHECK(m.look.note);
+    // (7 rows fill SLOT 1..7; with the foot shown the 7th has no slot (P2 caps pages): cut, never on FOOT's pane)
+    for (int i = 1; i <= kMenuMost; ++i) lines[static_cast<std::size_t>(i)] = line(("Row " + std::to_string(i)).c_str());
+    m = MapLines(lines, false, false, false);
+    CHECK(m.look.rows_shown == 7);
+    CHECK(m.pane_line[6] == 7);
+    lines[0] = line("Chat", "Page 1/2");
+    m = MapLines(lines, false, true, false);
+    CHECK(m.look.foot);
+    CHECK(m.look.keys);
+    CHECK(m.pane_line[6] == 0);
+    CHECK(m.line_pane[0] == 6);
+    CHECK(m.line_pane[7] == -1);
+    CHECK(m.look.rows_cut == 1);
+    // (paging with no foot words: the keys alone, slot 7 empty)
+    lines[0] = ListLine{};
+    m = MapLines(lines, false, true, false);
+    CHECK(m.look.keys);
+    CHECK(m.pane_line[6] == -1);
+    CHECK(m.line_pane[0] == -1);
+    // (a typed field's foot: a field's look, box and text)
+    lines[0] = line("Name", "Link");
+    m = MapLines(lines, false, false, true);
+    CHECK(m.kind[6] == CoopTabLayout::Kind::kField);
+    // (every pane shows one line at most, every line one pane at most)
+    for (std::size_t p = 0; p < m.pane_line.size(); ++p) {
+        if (m.pane_line[p] >= 0) CHECK(m.line_pane[static_cast<std::size_t>(m.pane_line[p])] == static_cast<int>(p));
+    }
+}
+
+TEST_CASE("pause tab (native-tabs P1 step 6): every page of co-op's menu on the frame: first row, order, Up/Down stay") {
+    // (MapLines decides which pane draws each line since P1: on every page, idle and hosting, with and without the note,
+    // the cursor's line opens on the first line that can be picked, is drawn in a pane, panes keep the lines' order,
+    // and Up / Down keep the cursor on a drawn line of the same page: it never leaves the list's column)
+    using CoopPauseMenu::Input;
+    using CoopPauseMenu::Page;
+    std::vector<CoopPauseMenu::Session> sessions(2);
+    sessions[1].state = CoopPauseMenu::Session::State::kHosting;
+    sessions[1].hosting = true, sessions[1].players = 2, sessions[1].code = "ABCDE-FGHJK", sessions[1].code_done = true;
+    int pages_seen = 0;
+    for (const auto& session : sessions) {
+        for (int pg = 0; pg <= static_cast<int>(Page::kFindOptions); ++pg) {
+            const Page page = static_cast<Page>(pg);
+            {
+                CoopPauseMenu::Menu m;
+                m.Show({});
+                m.SetSession(session);
+                m.Open(page);
+                if (m.page() != page || m.view().typing) continue;
+                int top = 0;
+                MenuList ml = FrameMenuLines(m.view(), -1, top, true, kMenuMost);
+                top = ml.top;
+                bool note = false;
+                const auto map = [&] {   // (as MinusWords: an empty list's note goes in the note box, its line not drawn)
+                    const int k = NoteLine(ml.lines);
+                    note = k >= 0;
+                    if (note) ml.lines[static_cast<std::size_t>(k)].name.clear();
+                    ml.lines[0] = BottomHeading(ml.lines[0], false);   // (a scrolling page's count on FOOT)
+                    return MapLines(ml.lines, note, ml.lines[0].paged, false);
+                };
+                FrameMap f = map();
+                INFO("page " << pg << " hosting " << session.hosting << " note " << note);
+                // (panes in the lines' order; the foot's line 0 only on FOOT)
+                int last = 0;
+                for (int p = 0; p < CoopTabLayout::kSlots; ++p) {
+                    const int l = f.pane_line[static_cast<std::size_t>(p)];
+                    if (l <= 0) continue;
+                    CHECK(l > last);
+                    CHECK(p >= CoopTabLayout::FirstSlot(note));
+                    CHECK(f.line_pane[static_cast<std::size_t>(l)] == p);
+                    last = l;
+                }
+                if (f.line_pane[0] >= 0) CHECK(f.line_pane[0] == CoopTabLayout::kSlots - 1);
+                if (ml.picked < 0) continue;
+                ++pages_seen;
+                // (first cursor row: the menu's selected row on opening, on a line that can be picked, drawn in a pane)
+                CHECK(ml.selectable[static_cast<std::size_t>(ml.picked + 1)]);
+                CHECK(f.line_pane[static_cast<std::size_t>(ml.picked + 1)] >= 0);
+                // (Up / Down: the same page, the cursor's line always drawn in a pane of the list)
+                for (const Input step : {Input::kDown, Input::kDown, Input::kDown, Input::kDown, Input::kDown,
+                                         Input::kDown, Input::kDown, Input::kDown, Input::kUp, Input::kUp, Input::kUp,
+                                         Input::kUp, Input::kUp, Input::kUp, Input::kUp, Input::kUp, Input::kUp}) {
+                    m.Press(step);
+                    (void)m.TakeRequest();
+                    REQUIRE(m.page() == page);
+                    ml = FrameMenuLines(m.view(), -1, top, true, kMenuMost);
+                    top = ml.top;
+                    f = map();
+                    REQUIRE(ml.picked >= 0);
+                    const int line = ml.picked + 1;
+                    CHECK(ml.selectable[static_cast<std::size_t>(line)]);
+                    CHECK(f.line_pane[static_cast<std::size_t>(line)] >= 0);
+                }
+            }
+        }
+    }
+    CHECK(pages_seen > 20);
+}
+
+TEST_CASE("pause tab (native-tabs P1 step 6): Up / Down on the buttons never go into the list, Right does, B and L leave it") {
+    Page p = UsablePage();
+    p.SetMinusTabsUsable(true);
+    std::uint64_t now = 1000;
+    const auto press = [&](std::uint64_t b) {
+        p.OnScreen(Strip(0x9000, 8, kMapCategory, kMinusMode), now);
+        p.OnPad(b, now + 2), p.OnPad(0, now + 4);
+        now += 10;
+    };
+    press(kPadR);
+    REQUIRE(p.MinusTab() == 0);
+    p.SetMinusRows(0b11111);
+    p.SetMinusLines(0b110, true);
+    p.SetMinusRawBackKeeps(true);
+    CHECK(p.MinusRow() == 0);   // (first cursor row on opening: button 1)
+    for (int i = 0; i < 7; ++i) {
+        press(kPadDown);
+        CHECK_FALSE(p.MinusInList());
+        CHECK(p.MinusRow() >= 0);
+        CHECK(p.MinusRow() <= 4);
+    }
+    for (int i = 0; i < 9; ++i) {
+        press(kPadUp);
+        CHECK_FALSE(p.MinusInList());
+        CHECK(p.MinusRow() >= 0);
+        CHECK(p.MinusRow() <= 4);
+    }
+    const int row = p.MinusRow();
+    press(kPadRight);
+    REQUIRE(p.MinusInList());
+    for (const std::uint64_t b : {kPadDown, kPadDown, kPadUp, kPadDown, kPadUp, kPadUp}) {
+        press(b);
+        CHECK(p.MinusInList());     // (Up / Down are the list's: the menu's moves, never the buttons')
+        CHECK(p.MinusRow() == row);
+    }
+    press(kPadB);
+    CHECK(p.TakeMinusListBack());
+    p.MinusLeaveList();
+    CHECK_FALSE(p.MinusInList());
+    CHECK(p.MinusRow() == row);
+    press(kPadRight);
+    REQUIRE(p.MinusInList());
+    press(kPadL);   // (L from the list: the tab before, on its buttons)
+    CHECK_FALSE(p.MinusInList());
 }
 
 TEST_CASE("pause tab (owner6): the buttons' column panel stands behind its title and help too, rows or none") {
@@ -3011,22 +2369,6 @@ TEST_CASE("pause tab (owner6): in co-op's own menus' lists the frame goes only o
     CHECK(MinusLineAlpha(3, pickable, FramedLine(3, pickable, true), true) == 0.55f);
     CHECK(MinusLineAlpha(1, pickable, FramedLine(1, pickable, true), true) == 1.0f);
     CHECK(MinusLineAlpha(2, pickable, FramedLine(1, pickable, true), true) == 0.45f);
-}
-
-TEST_CASE("pause tab: the list's card shows while any line shows (the chat's too), not behind the note box (row 339b)") {
-    std::vector<ListLine> lines(kListRows);   // (a list with one line shown)
-    lines[1].name = "Mido's game";
-    CHECK(ListCardShown(lines, false));
-    CHECK_FALSE(ListCardShown(lines, true));    // (an empty list: the game's message box alone)
-    std::vector<ListLine> none(kListRows);             // (nothing shown: no card on the bare backdrop)
-    CHECK_FALSE(ListCardShown(none, false));
-    CHECK_FALSE(ListCardShown({}, false));
-    std::vector<ListLine> later(kListRows);            // (a line under an unset heading still has its card)
-    later[3].name = "Saria";
-    CHECK(ListCardShown(later, false));
-    SessionView d;   // (the Session view's details)
-    d.s.in_one = true, d.s.hosting = true;
-    CHECK(ListCardShown(DetailLines(d), false));
 }
 
 TEST_CASE("pause tab: the footer's A key hides when the game lays it on a shown key of its own (row 339b safety)") {
@@ -3412,4 +2754,73 @@ TEST_CASE("pause tab (design-menu-ux G3a): Your game's Players row shows the Lob
     CHECK(p.TakeStripSound() == nullptr);
     p.MinusShowTab(7);   // (not a tab)
     CHECK(p.MinusTab() == 1);
+}
+
+// native-tabs P5 (A10, A11): the mouse finds the line under it from the frame's table (CoopTabLayout::kSlotRects), the
+// rects the pack placed the panes by: every shown slot's centre, at 4 window sizes (pixels -> LayoutPoint), is its
+// line; a note's slots, the gap between two slots and the column of buttons are none.
+TEST_CASE("pause tab: the mouse's line from the frame's table at every window size (native-tabs P5)") {
+    std::vector<ListLine> lines(6);
+    lines[0].name = "Say something", lines[0].value = "hi";   // (the typed field: FOOT)
+    for (int k = 1; k <= 4; ++k) lines[static_cast<std::size_t>(k)].name = std::string("row ") + std::to_string(k);
+    const FrameMap m = MapLines(lines, false, false, true);
+    for (const auto& [w, h] : std::array<std::pair<int, int>, 4>{{{960, 1032}, {1280, 720}, {1920, 1080}, {3840, 2160}}}) {
+        CAPTURE(w);
+        int found = 0;
+        for (std::size_t s = 0; s < static_cast<std::size_t>(CoopTabLayout::kSlots); ++s) {
+            const CoopTabLayout::Rect& r = CoopTabLayout::kSlotRects[s];
+            const CoopTabLayout::Px px = CoopTabLayout::WindowPoint(r.x, r.y, w, h);
+            const auto [lx, ly] = LayoutPoint(static_cast<int>(px.x), static_cast<int>(px.y), w, h);
+            CHECK(FrameLineAt(m.pane_line, m.kind, lx, ly) == m.pane_line[s]);
+            if (m.pane_line[s] >= 0) ++found;
+        }
+        CHECK(found == 5);   // (4 letter rows + the field on FOOT)
+    }
+    const CoopTabLayout::Rect& a = CoopTabLayout::kSlotRects[0];
+    const CoopTabLayout::Rect& b = CoopTabLayout::kSlotRects[1];
+    CHECK(FrameLineAt(m.pane_line, m.kind, a.x, (a.Bottom() + b.Top()) / 2.0f) == -1);   // (between two rows)
+    CHECK(FrameLineAt(m.pane_line, m.kind, -1330.0f, a.y) == -1);                         // (the buttons' column)
+    // A note over slots 1-2: its place is no line; the rows under it are.
+    const FrameMap n = MapLines(lines, true, false, false);
+    CHECK(FrameLineAt(n.pane_line, n.kind, a.x, a.y) == -1);
+    CHECK(FrameLineAt(n.pane_line, n.kind, CoopTabLayout::kSlotRects[2].x, CoopTabLayout::kSlotRects[2].y) == 1);
+    // A heading or empty line has no slot (MapLines skips it): never lit, never hit.
+    std::vector<ListLine> gap = lines;
+    gap[2].name.clear();
+    const FrameMap g = MapLines(gap, false, false, false);
+    for (std::size_t s = 0; s < static_cast<std::size_t>(CoopTabLayout::kSlots); ++s) {
+        CHECK(FrameLineAt(g.pane_line, g.kind, CoopTabLayout::kSlotRects[s].x, CoopTabLayout::kSlotRects[s].y) != 2);
+    }
+}
+
+// native-tabs P5 (A10): the mouse moved onto a letter row picks it and types nothing; a click (PressKey) types.
+TEST_CASE("pause tab: hovering a letter row picks it, typing nothing (native-tabs P5)") {
+    Page p = MinusPageOn(990);
+    p.OnPad(0, 1016);
+    REQUIRE(p.MinusTab() == 0);
+    p.HoverKey(2);                                // (not typing: nothing)
+    p.StartTyping(0);
+    const std::string before = p.Field(0).text();
+    p.HoverKey(2);
+    CHECK(p.TypingKey() == 2);
+    CHECK(p.Field(0).text() == before);
+    p.HoverKey(99);                               // (no such row: the pick stays)
+    CHECK(p.TypingKey() == 2);
+    p.PressKey(2);
+    CHECK(p.Field(0).text().size() == before.size() + 1);
+}
+
+// L6: a "Players" press from the Squadala window just after the - menu closed: the tree is not up (the caller tells the
+// player where the Lobby is), not taken as the tree's for 500 ms and answered by nothing (the old stamp was kept).
+TEST_CASE("pause tab: the tree is up only while the pad's last read showed it (L6)") {
+    std::uint64_t stamp = 0;
+    CHECK_FALSE(TreeSeenUp(stamp, 1000));
+    stamp = TreeSeenStamp(true, 1000);
+    CHECK(TreeSeenUp(stamp, 1000));
+    CHECK(TreeSeenUp(stamp, 1000 + kTreeSeenMs));
+    CHECK_FALSE(TreeSeenUp(stamp, 1001 + kTreeSeenMs));   // (the pad not read since: a load)
+    stamp = TreeSeenStamp(false, 1016);                    // (the - menu shut at the next read)
+    CHECK_FALSE(TreeSeenUp(stamp, 1020));
+    CHECK_FALSE(TreeSeenUp(stamp, 1100));
+    CHECK(TreeSeenStamp(true, 0) != 0);                    // (a clock at 0 still stamps "shown")
 }

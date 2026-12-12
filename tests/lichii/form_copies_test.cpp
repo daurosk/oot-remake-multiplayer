@@ -213,6 +213,24 @@ TEST_CASE("form copies: back to Link, a new epoch, a player leaving, silence: th
     CHECK(c.HideLinkOf().empty());
 }
 
+// design-copy-giveup-retry-0141 phase 2: the game glue delays the make time each frame the spawn director still makes the
+// copy (asking, loading, retrying): their Link copy stays shown until the form copy is live, then it is hidden.
+TEST_CASE("form copies: a copy the director still makes is not given up, Link shown until it is live") {
+    Copies c;
+    c.Form(On(2, 1), 0);
+    REQUIRE(c.Plan(kField, kPack, 0).size() == 1);
+    std::vector<Copies::Want> gave_up;
+    for (std::uint64_t ms = 16; ms <= 8000; ms += 16) {
+        c.Delay(2, ms);  // the director: retrying
+        REQUIRE(c.Plan(kField, kPack, ms, &gave_up).size() == 1);
+        CHECK(c.HideLinkOf().empty());
+    }
+    CHECK(gave_up.empty());
+    c.Live(2, 1, true);
+    CHECK(c.Plan(kField, kPack, 8016, &gave_up).size() == 1);
+    CHECK(c.HideLinkOf() == std::set<std::uint8_t>{2});
+}
+
 TEST_CASE("form copies: a copy not made in time is given up for its epoch, tried again in a new scene or epoch") {
     Copies c;
     c.Form(On(2, 1), 0);
@@ -1014,4 +1032,22 @@ TEST_CASE("fix-owner8-form-attacks: a Foe hit's state is the enemy's own AttackP
     }
     CHECK(CoopFormCopies::HitStatusName(HitStatus::frozen) == "frozen");
     CHECK(CoopFormCopies::HitStatusName(HitStatus::burning) == "burning");
+}
+
+TEST_CASE("form copies: fix-hv-spirit-415-0141, a copy given up is asked again once we were in another scene") {
+    Copies c;
+    c.Form(On(2, 1), 0);
+    REQUIRE(c.Plan(kField, kPack, 0).size() == 1);
+    CHECK(c.Plan(kField, kPack, Copies::kMakeMs).empty());  // given up in the field
+    CHECK(c.Plan(kField, kPack, Copies::kMakeMs + 10).empty());
+    CHECK(c.Plan(std::nullopt, kPack, Copies::kMakeMs + 20).empty());  // a load (no scene): still given up
+    CHECK(c.Plan(kField, kPack, Copies::kMakeMs + 30).empty());
+    // We went elsewhere (they stayed: the same PLAYER_FORM) and came back: asked again, its own make time.
+    c.Form(On(2, 1), 5000);
+    CHECK(c.Plan(std::optional<std::string>{"KokiriForest"}, kPack, 5000).empty());  // (not their scene)
+    CHECK(c.Plan(kField, kPack, 5100).size() == 1);
+    CHECK(c.Plan(kField, kPack, 5100 + Copies::kMakeMs - 1).size() == 1);
+    // The game side holds it while the director still queues it (Delay), as while it makes it.
+    c.Delay(2, 5100 + Copies::kMakeMs - 1);
+    CHECK(c.Plan(kField, kPack, 5100 + 2 * Copies::kMakeMs - 2).size() == 1);
 }

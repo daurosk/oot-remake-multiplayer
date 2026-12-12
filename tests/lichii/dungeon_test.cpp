@@ -264,7 +264,8 @@ TEST_CASE("dungeon: Merge adds to the list, makes one when there is none, or doe
 
     const std::size_t all =
         CoopDungeon::Flags().size() + CoopDungeon::LiveFlags().size() + CoopDungeon::AutogenFlags().size() +
-        CoopDungeon::LockDoorFlags().size() + CoopDungeon::Keys().size() + CoopDungeon::WorldKeys().size();
+        CoopDungeon::LockDoorFlags().size() + CoopDungeon::SongOfTimeFlags().size() + CoopDungeon::Keys().size() +
+        CoopDungeon::WorldKeys().size();
     const std::size_t n = CoopDungeon::Merge(none, true);
     REQUIRE(none.has_value());
     CHECK(n == all);
@@ -1121,4 +1122,29 @@ TEST_CASE("dungeon: every locked door's saved open bool is shared, one per door 
             CHECK(f.door == 15964434394101837654ull);
         }
     }
+}
+
+TEST_CASE("dungeon: every Song of Time sign's saved state bool is shared (sot-blocks)") {
+    std::optional<host::SharedFlags> list;
+    CoopDungeon::Merge(list, true);
+    REQUIRE(list);
+    // The Spirit Temple's room 16 signs: A plays the song, B's blocks must move too.
+    CHECK(list->contains(host::FlagKey(host::flag_hash("IsSongOfTimeSymbolChangeState.282862333568476644"), 0)));
+    CHECK(list->contains(host::FlagKey(host::flag_hash("IsSongOfTimeSymbolChangeState.10944141327475646774"), 0)));
+    std::set<std::uint32_t> other;
+    for (const auto& f : CoopDungeon::Flags()) other.insert(f.hash);
+    for (const auto& f : CoopDungeon::LiveFlags()) other.insert(f.hash);
+    for (const auto& f : CoopDungeon::AutogenFlags()) other.insert(f.hash);
+    for (const auto& f : CoopDungeon::LockDoorFlags()) other.insert(f.hash);
+    std::set<std::uint32_t> seen;
+    for (const auto& f : CoopDungeon::SongOfTimeFlags()) {
+        const std::string name = "IsSongOfTimeSymbolChangeState." + std::to_string(f.sign);
+        CHECK_MESSAGE(host::flag_hash(name) == f.hash, name);
+        CHECK(seen.insert(f.hash).second);
+        CHECK_FALSE(other.contains(f.hash));
+        CHECK(list->contains(host::FlagKey(f.hash, std::uint16_t{0})));
+        CHECK_FALSE(CoopDungeon::HeldIn(f.hash).has_value());  // written at once, as the lock doors' bools
+    }
+    CHECK(seen.size() == 12);  // 13 signs; Spirit Temple room 22's keeps no saved state
+    CHECK_FALSE(seen.contains(host::flag_hash("IsSongOfTimeSymbolChangeState.11723591217473557144")));
 }

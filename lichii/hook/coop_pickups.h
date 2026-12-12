@@ -88,6 +88,18 @@ std::string Fnv64Hex(std::string_view bytes);
 // for everyone. Nothing when the file is missing or bad (`note` says which).
 std::optional<OneTime> LoadOneTime(const std::string& file, std::string& note);
 
+// fix-local-coop-profile-files-0141 (row 543): what the start merge (merge_tables.py, Longshot 4: each profile's game
+// runs its own at boot, coop_start_merge.h) said about a file it writes, for the refusal lines its absence causes
+// (no heart list; our Link with no LiftableRef). The problem report keeps only problem lines, never the merge's own, so
+// these lines carry them. The out file: LICHII_COOP_START_MERGE_OUT (coop_hookshot sets it, CoopStartMerge::OutFile).
+inline constexpr const char* kStartMergeOutEnv = "LICHII_COOP_START_MERGE_OUT";
+// Pure: the lines of `text` that begin with `head` (and hold `needle` when it is not empty), at most `most` of them,
+// then the file's last line (the merge's end word: "ended 0", "cut after N ms", "no kit", ...), joined by "; ".
+std::string MergeSaidOf(std::string_view text, std::string_view head, std::string_view needle = {}, std::size_t most = 2);
+// The same of the out file; "the start merge left no out file" when the variable is set and the file cannot be read,
+// "" when the variable is unset (Lichii, a v3 game).
+std::string StartMergeSaid(std::string_view head, std::string_view needle = {});
+
 // Any thread: the list the walk's removal and the world sync go by (SetOneTime at a session's start).
 void SetOneTime(const OneTime& list);
 // A listed placement (pickup, holder or gold-twin pickup): a copy still loaded here goes when another game took it.

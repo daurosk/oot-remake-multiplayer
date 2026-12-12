@@ -101,6 +101,11 @@ TEST_CASE("start merge: the home is <version>/squadala for a builds/<name> game,
     CHECK(Home(fs::path("C:/L/longshot-4.0.0/builds/default")) == fs::path("C:/L/longshot-4.0.0/squadala"));
     CHECK(Home(fs::path("C:/L/longshot-4.0.0/builds/ab12/")) == fs::path("C:/L/longshot-4.0.0/squadala"));
     CHECK(Home(fs::path("C:/dev/game")) == fs::path("C:/dev/game"));
+    // fix-rc-mods-tab-0141: Squadala's folder from api.game_dir, the module home itself (patch-v4 0027) or a build folder
+    CHECK(SquadalaHome(fs::path("C:/S/longshot-4.1.0/squadala")) == fs::path("C:/S"));
+    CHECK(SquadalaHome(fs::path("C:/S/longshot-4.1.0/squadala/")) == fs::path("C:/S"));
+    CHECK(SquadalaHome(fs::path("C:/S/longshot-4.1.0/builds/9286554bda110eeb")) == fs::path("C:/S"));
+    CHECK(SquadalaHome(fs::path("C:/dev/game")).empty());   // (v3 / a developer's game: none)
 }
 
 TEST_CASE("start merge: the saved list, one id a line: net and ipc permissions asked or not") {

@@ -61,7 +61,9 @@ struct World {
     int fail_at = -1;  // the run (0, 1, ...) that fails
     std::string fail_output;  // what OOTRR writes into its log (each run)
     std::set<std::string> bad_presets;  // presets this OOTRR cannot make (#16: OOTRR 0.5.0's full_shuffle)
-    std::set<std::string> stopped_presets;  // presets whose run is stopped (a timeout, the game closing)
+    std::set<std::string> stopped_presets;  // presets whose try runs over its time limit (kTimedOut)
+    int stop_at = -1;     // the run (0, 1, ...) the game's close ends (kStopped; every later run too, as g_stop_ootrr)
+    int timeout_at = -1;  // the run that runs over its limit (kTimedOut)
     bool probe = false;                 // Hooks::probe_presets (off: the tests count every run)
     bool spoiler = true;                // generate writes the --spoiler file (false: an OOTRR that writes none)
     bool silver = false;                // generate places Silver Rupees (a Settings string with shuffle_silver_rupees)
@@ -91,7 +93,9 @@ struct World {
             if (!fail_output.empty()) Put(log, fail_output);
             const int at = static_cast<int>(runs.size());
             runs.push_back(line);
-            if (args.size() >= 2 && args[0] == "generate" && stopped_presets.count(args[1]) != 0) return kStopped;
+            if (stop_at >= 0 && at >= stop_at) return kStopped;
+            if (at == timeout_at) return kTimedOut;
+            if (args.size() >= 2 && args[0] == "generate" && stopped_presets.count(args[1]) != 0) return kTimedOut;
             if (args.size() >= 2 && args[0] == "generate" && bad_presets.count(args[1]) != 0) {
                 Put(log, "This build cannot apply these settings yet: bridge is dungeons\n");
                 return 1;
@@ -401,6 +405,97 @@ TEST_CASE("rando: a failed build is said once and not tried again until the sett
     rando.Wait();
     CHECK(w.runs.size() == 4);
     CHECK(On(loader, "randomizer-GOOD2"));
+}
+
+TEST_CASE("rando: seed gate (row 643): a Yes builds a seed that failed before, and its outcome is never a stale line") {
+    World w;
+    w.fail_at = 1;  // the first build only
+    CoopMods::Loader loader(w.mods, {nullptr, 1, nullptr, nullptr});
+    loader.Start();
+    Rando rando(loader, w.Hooks());
+    rando.Start();
+    w.Settings(loader);
+    REQUIRE(loader.Set(kFolder, "seed", "FAIL1"));
+    REQUIRE(loader.Set(kFolder, "on", "1"));
+    rando.Wait();
+    REQUIRE(w.runs.size() == 2);
+    const std::string folder = FolderFor("FAIL1", "default");
+    // Another setting, the same seed: not built again, and For says the build's own failure (not the last line said).
+    REQUIRE(loader.Set(kFolder, "game_folder", CoopMods::ToUtf8(w.game) + "/"));
+    rando.Wait();
+    CHECK(w.runs.size() == 2);
+    Rando::Outcome o = rando.For(folder);
+    CHECK_FALSE(o.building);
+    CHECK(o.why.find("OOTRR could not build the seed (exit 3)") != std::string::npos);
+    // The Mods tab's note is the reason, not "Randomizer on: ... restart" (Discord 12-10: "restart needed randomizer on"
+    // stayed while no seed was made).
+    {
+        const auto why = loader.RestartNeeded().why;
+        const bool reason = std::any_of(why.begin(), why.end(), [](const std::string& l) {
+            return l.find("its seed could not be made") != std::string::npos && l.find("exit 3") != std::string::npos;
+        });
+        const bool stale = std::any_of(why.begin(), why.end(),
+                                       [](const std::string& l) { return l == SwitchLine(true); });
+        CHECK(reason);
+        CHECK_FALSE(stale);
+    }
+    // Another seed asked for: the plan says so.
+    o = rando.For(FolderFor("OTHER", "default"));
+    CHECK(o.why.find("another seed: " + folder) != std::string::npos);
+    // A Yes (AdoptSeed: Retry, then off / on; row 643 showed AdoptSeed's off line 4x because this folder was passed
+    // over): built again, and switched on.
+    rando.Retry();
+    REQUIRE(loader.Set(kFolder, "on", "0"));
+    REQUIRE(loader.Set(kFolder, "on", "1"));
+    rando.Wait();
+    CHECK(w.runs.size() == 4);
+    CHECK(rando.Status().find("the randomizer is off") == std::string::npos);
+    CHECK(On(loader, folder));
+    {
+        const auto why = loader.RestartNeeded().why;
+        CHECK(std::none_of(why.begin(), why.end(), [](const std::string& l) {
+            return l.find("its seed could not be made") != std::string::npos;
+        }));
+    }
+    // The randomizer off: For gives the plan's own reason.
+    REQUIRE(loader.Set(kFolder, "on", "0"));
+    rando.Wait();
+    o = rando.For(folder);
+    CHECK_FALSE(o.building);
+    CHECK_FALSE(o.why.empty());
+}
+
+TEST_CASE("rando: a player's own switch turned on again builds a seed that failed before (settings string or default)") {
+    // Discord 12-10: "keeps saying in the mods menu restart needed randomizer on", "even on default settings i cant get
+    // rando to enable a seed": the failed folder was never tried again and the note said only "restart".
+    for (const std::string& settings : {std::string(), std::string("OOTRR1-AbC_def-123")}) {
+        CAPTURE(settings);
+        World w;
+        w.fail_at = 1;  // the first build only
+        CoopMods::Loader loader(w.mods, {nullptr, 1, nullptr, nullptr});
+        loader.Start();
+        auto hooks = w.Hooks();
+        hooks.probe_presets = false;
+        Rando rando(loader, hooks);
+        rando.Start();
+        w.Settings(loader);
+        REQUIRE(loader.Set(kFolder, "seed", "OWN1"));
+        if (!settings.empty()) REQUIRE(loader.Set(kFolder, "settings", settings));
+        REQUIRE(loader.Set(kFolder, "on", "1"));
+        rando.Wait();
+        REQUIRE(w.runs.size() == 2);
+        const std::string folder = FolderFor("OWN1", settings.empty() ? "default" : settings);
+        CHECK_FALSE(fs::exists(w.mods / folder));
+        const auto why = loader.RestartNeeded().why;
+        CHECK(std::any_of(why.begin(), why.end(), [](const std::string& l) {
+            return l.find("its seed could not be made") != std::string::npos;
+        }));
+        REQUIRE(loader.Set(kFolder, "on", "0"));
+        REQUIRE(loader.Set(kFolder, "on", "1"));
+        rando.Wait();
+        CHECK(w.runs.size() == 4);
+        CHECK(On(loader, folder));
+    }
 }
 
 TEST_CASE("rando: without OOTRR or the game folder it says what to set") {
@@ -1434,9 +1529,152 @@ TEST_CASE("rando: a preset whose try was stopped is offered, not cached, and tri
 TEST_CASE("rando: only a real refusal counts as a bad preset") {
     CHECK(PresetRefused(1, "error: This build cannot apply these settings yet: bridge is dungeons"));
     CHECK_FALSE(PresetRefused(1, " \r\n"));      // said nothing
-    CHECK_FALSE(PresetRefused(kStopped, "half"));  // a timeout or a stop
+    CHECK_FALSE(PresetRefused(kStopped, "half"));   // the game's close
+    CHECK_FALSE(PresetRefused(kTimedOut, "half"));  // a timeout
     CHECK_FALSE(PresetRefused(-1, ""));            // did not start
     CHECK_FALSE(PresetRefused(0, "fine"));
+}
+
+TEST_CASE("rando: a run's exit says a timeout with its limit, apart from the game's close") {
+    CHECK(ExitText(kTimedOut) == "ran longer than 10 minutes");
+    CHECK(ExitText(kTimedOut, kProbeLimit) == "ran longer than 90 s");
+    CHECK(ExitText(kStopped) == "ended by the game's close");
+    CHECK(ExitText(3) == "exit 3");
+    CHECK(ExitText(-1) == "did not start");
+}
+
+namespace {
+bool AnyHas(const std::vector<std::string>& lines, std::string_view word) {
+    return std::any_of(lines.begin(), lines.end(), [&](const std::string& l) { return l.find(word) != std::string::npos; });
+}
+}  // namespace
+
+TEST_CASE("rando: a build ended by the game's close is no failure, and the next start makes the seed") {
+    for (const int at : {0, 1}) {  // the generate, the build
+        CAPTURE(at);
+        World w;
+        w.stop_at = at;
+        std::vector<std::string> log;
+        std::mutex log_mutex;
+        std::string folder;
+        {
+            CoopMods::Loader loader(w.mods, {nullptr, 1, nullptr, nullptr});
+            loader.Start();
+            auto hooks = w.Hooks();
+            hooks.log = [&](const std::string& l) {
+                const std::lock_guard lock(log_mutex);
+                log.push_back(l);
+            };
+            Rando rando(loader, hooks);
+            rando.Start();
+            w.Settings(loader);
+            REQUIRE(loader.Set(kFolder, "on", "1"));
+            rando.Wait();
+            folder = FolderFor(loader.Value(kId, "seed"), "default");
+            CHECK(w.runs.size() == static_cast<std::size_t>(at + 1));
+            CHECK(rando.Status().find("ended by the game's close") != std::string::npos);
+            const auto chat = rando.TakeLines();
+            CHECK_FALSE(AnyHas(chat, "could not"));
+            CHECK_FALSE(AnyHas(chat, "plays without it"));
+            CHECK_FALSE(fs::exists(w.mods / folder));
+            CHECK_FALSE(fs::exists(w.mods / kFolder / "_seed-build"));
+            REQUIRE(loader.Set(kFolder, "seed", "OTHER1"));  // closing: nothing more is built in this run
+            rando.Wait();
+            CHECK(w.runs.size() == static_cast<std::size_t>(at + 1));
+        }
+        {
+            const std::lock_guard lock(log_mutex);
+            for (const std::string& l : log) {
+                CHECK_MESSAGE(l.find("could not") == std::string::npos, l);  // (no problem filter word)
+                CHECK_MESSAGE(l.find("fail") == std::string::npos, l);
+            }
+        }
+        // The next start: the same settings build the seed.
+        w.stop_at = -1;
+        CoopMods::Loader loader(w.mods, {nullptr, 1, nullptr, nullptr});
+        loader.Start();
+        Rando rando(loader, w.Hooks());
+        rando.Start();
+        REQUIRE(loader.Set(kFolder, "on", "0"));  // (a setting's change runs the check, as the game's start does)
+        REQUIRE(loader.Set(kFolder, "on", "1"));
+        rando.Wait();
+        const std::string seed = loader.Value(kId, "seed");
+        CHECK(fs::is_regular_file(w.mods / FolderFor(seed, "default") / kSeedFile));
+    }
+}
+
+TEST_CASE("rando: a guest's build of the host's seed ended by the game's close tells the others nothing") {
+    World w;
+    Told told;
+    auto hooks = w.Hooks();
+    hooks.tell_others = told.Hook();
+    w.stop_at = 1;
+    CoopMods::Loader loader(w.mods, {nullptr, 1, nullptr, nullptr});
+    loader.Start();
+    Rando rando(loader, hooks);
+    rando.Start();
+    w.Settings(loader);
+    loader.SetHostValues(std::vector<CoopMods::SharedValue>{{kId, "on", "1"}, {kId, "seed", "HOSTS1"}});
+    rando.Wait();
+    CHECK(w.runs.size() == 2);
+    CHECK(told.Get().empty());
+    const auto chat = rando.TakeLines();
+    CHECK_FALSE(AnyHas(chat, "without the host's seed"));
+    CHECK_FALSE(AnyHas(chat, "could not"));
+}
+
+TEST_CASE("rando: the presets' try ended by the game's close starts no generate and is no failure") {
+    World w;
+    w.probe = true;
+    w.stop_at = 0;  // the first preset's try
+    {
+        CoopMods::Loader loader(w.mods, {nullptr, 1, nullptr, nullptr});
+        loader.Start();
+        Rando rando(loader, w.Hooks());
+        rando.Start();
+        w.Settings(loader);
+        REQUIRE(loader.Set(kFolder, "seed", "PROBE1"));
+        REQUIRE(loader.Set(kFolder, "on", "1"));
+        rando.Wait();
+        CHECK(w.runs.size() == 1);  // no generate of the seed at the close
+        CHECK(rando.Status().find("ended by the game's close") != std::string::npos);
+        const auto chat = rando.TakeLines();
+        CHECK_FALSE(AnyHas(chat, "could not"));
+        CHECK_FALSE(AnyHas(chat, "plays without it"));
+        CHECK_FALSE(fs::exists(w.mods / FolderFor("PROBE1", "default")));
+    }
+    // The next start: the presets are tried and the seed is made.
+    w.stop_at = -1;
+    CoopMods::Loader loader(w.mods, {nullptr, 1, nullptr, nullptr});
+    loader.Start();
+    Rando rando(loader, w.Hooks());
+    rando.Start();
+    REQUIRE(loader.Set(kFolder, "on", "0"));
+    REQUIRE(loader.Set(kFolder, "on", "1"));
+    rando.Wait();
+    CHECK(fs::is_regular_file(w.mods / FolderFor("PROBE1", "default") / kSeedFile));
+}
+
+TEST_CASE("rando: a build over its time limit fails and says the limit") {
+    World w;
+    w.timeout_at = 1;
+    Told told;
+    auto hooks = w.Hooks();
+    hooks.tell_others = told.Hook();
+    CoopMods::Loader loader(w.mods, {nullptr, 1, nullptr, nullptr});
+    loader.Start();
+    Rando rando(loader, hooks);
+    rando.Start();
+    w.Settings(loader);
+    loader.SetHostValues(std::vector<CoopMods::SharedValue>{{kId, "on", "1"}, {kId, "seed", "HOSTT1"}});
+    rando.Wait();
+    CHECK(rando.Status().find("OOTRR could not build the seed (ran longer than 10 minutes)") != std::string::npos);
+    const auto lines = told.Get();
+    REQUIRE(lines.size() == 1);
+    CHECK(lines[0] == "[randomizer] I play without the host's seed: OOTRR could not build the seed (ran longer than 10 minutes)");
+    loader.SetHostValues(std::vector<CoopMods::SharedValue>{{kId, "on", "1"}, {kId, "seed", "HOSTT1"}});
+    rando.Wait();
+    CHECK(w.runs.size() == 2);  // remembered as failed: not built again in a loop
 }
 
 TEST_CASE("rando: OOTRR's output is read from its end, at most the cap") {
@@ -1538,6 +1776,8 @@ TEST_CASE("rando: a puppet pack made after the seed: the seed's size table is ma
         const auto lines = rando.TakeLines();
         CHECK(Count(lines, RefreshLine("PACK1")) == 1);
         CHECK(rando.HoldPack());  // this run read the old table: no puppet until the restart
+        rando.SayHeld();  // fix-form-held-pack-0141: a form swap refused: the restart line again
+        CHECK(Count(rando.TakeLines(), RefreshLine("PACK1")) == 1);
         const auto why = loader.RestartNeeded().why;
         CHECK(std::find(why.begin(), why.end(), RefreshLine("PACK1")) != why.end());
         CHECK(On(loader, "randomizer-PACK1"));
@@ -2202,6 +2442,8 @@ TEST_CASE("rando: a run whose actor table lacks the pack's rows holds the pack a
         CHECK(rando.HoldPack());  // (the others show as fairies, not as nothing)
         const std::string line = ChatSafe(RowsLine("randomizer-S1", kActors.filename().string()), 300);
         CHECK(line.find("\"randomizer-S1\" has its own ActorInfo table") != std::string::npos);
+        CHECK(Count(rando.TakeLines(), line) == 1);
+        rando.SayHeld();  // fix-form-held-pack-0141: a form swap refused: the rows line again
         CHECK(Count(rando.TakeLines(), line) == 1);
         CHECK(RowsLine(std::string(80, 'x'), "ActorInfo.Product.111.rstbl.byml.zs").size() <= 300);
     }

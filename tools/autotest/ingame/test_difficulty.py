@@ -15,9 +15,9 @@ read by state: in play by test_menu_pages.open_page (the - menu's Multiplayer ta
 title's own menu (its logged focus), and a row by menu.coop.focused_name. stale_paths.py SETUP-FAILs the old ways.
 
 Sources of every value (worker-rules "no guessed values"):
-- 'coop: difficulty: Hard' / '... Automatic': hs-difficulty-lobby.steps.txt lines hard-A/hard-B/no-auto-A; the module's
+- 'coop: difficulty: Hard' / '... Normal (N players)' (the lobby's choice lost): hs-difficulty-lobby.steps.txt lines hard-A/hard-B/no-auto-A; the module's
   line is lichii/hook/coop_difficulty_game.cpp:205 'coop: difficulty: {Describe} (set by N)', Describe =
-  coop_difficulty.cpp:109 (a preset's name first, 'Automatic (N players)' when automatic).
+  coop_difficulty.cpp Describe (the level's name first, '(N players)' after it when scaled).
 - 'kept for the next lobby' / 'refused': hs-host-difficulty.steps.txt lines kept-A (min=3), kept-custom-A (min=4),
   refused-A (max=0); the module's line hookshot/src/coop_pause.cpp:1230 (Request::Kind::kDifficulty).
 - the Difficulty row: coop_pause_menu.cpp DifficultyLines Choice("Difficulty", ...) on the Settings page (:808) and the
@@ -52,7 +52,7 @@ from test_menu_typing import minus, coop, tap
 
 BOOT = "live-lobby-hard"
 HARD = r"coop: difficulty: Hard"
-AUTO = r"coop: difficulty: Automatic"
+AUTO = r"coop: difficulty: Normal \("
 KEPT = r"coop: multiplayer tab: difficulty kept for the next lobby"
 REFUSED = r"coop: multiplayer tab: difficulty refused"
 TITLE_MENU = r"coop: title: the title's own menu: Continue, New Game, Multiplayer, Options"
@@ -62,7 +62,8 @@ PAGE_ON_TITLE = r"coop: multiplayer tab: its page on the title's own rows"
 PAGE_LEFT = r"coop: title: menu: the page left: Multiplayer's rows again"
 TO_TITLE_STAY = r"coop: multiplayer tab: test: to-title\.now 'stay': no Continue on the title"  # (coop_pause.cpp)
 TITLE_MULTIPLAYER, SUB_HOST = 3, 1      # (CoopTitleMenu::MenuFor: the rows with a save; Multiplayer's rows)
-DIFFICULTY = "Difficulty"
+DIFFICULTY = "Difficulty"   # (the Settings page's row)
+LEVEL = "Level"             # (the Host page's own row)
 KEPT_FILE = "coop-difficulty.ini"
 
 
@@ -174,7 +175,7 @@ def test_lobby_difficulty_from_first_player(pair):
 @pytest.mark.needs_boot(BOOT)
 @pytest.mark.budget(360)
 @pytest.mark.look
-@pytest.mark.row("#114 the title's Host page: Difficulty Automatic -> Hard -> Custom kept for the next lobby "
+@pytest.mark.row("#114 the title's Host page: Level Normal -> Hard -> Custom kept for the next lobby "
                  "(hs-host-difficulty)")
 def test_host_page_difficulty_kept(pair):
     """hs-host-difficulty started A co-op idle (`start A idle`); here A leaves the lane's session first (menu leave)
@@ -210,11 +211,11 @@ def test_host_page_difficulty_kept(pair):
         pair.until("A: the Host page in the state (menu.coop.page host)",
                    lambda: coop(pair.state("A")).get("open") and coop(pair.state("A")).get("page") == "host" or None,
                    max_frames=60)
-        assert DIFFICULTY in row_names(pair, "A"), "A: the Host page has no Difficulty row (%s)" % row_names(pair, "A")
+        assert LEVEL in row_names(pair, "A"), "A: the Host page has no Level row (%s)" % row_names(pair, "A")
         pair.check_shot("A", "hd-page", tolerance=0.88)
-        to_row(pair, "A", DIFFICULTY)
+        to_row(pair, "A", LEVEL)
         kept_at = pair.log["A"].mark()
-        for n, name in ((1, "Easy"), (2, "Normal"), (3, "Hard"), (4, "Custom")):
+        for n, name in ((1, "Hard"), (2, "Custom")):
             tap(pair, "A", "RIGHT")
             pair.until("'kept for the next lobby' line %d (%s)" % (n, name),
                        lambda: count(pair, "A", KEPT, kept_at) >= n, max_frames=60)

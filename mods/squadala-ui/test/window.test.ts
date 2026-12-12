@@ -106,6 +106,30 @@ export default {
     assert.ok(game.granted.has("ipc") && game.granted.has("ui.window"));
   },
 
+  "no module answering: the window says co-op is not running in this game, then connects when one comes": async (game, assert) => {
+    game.ipc.platform = "windows";
+    game.input.tapKey("F2");
+    await game.frames(2);
+    assert.ok(game.ui.text().includes("Connecting to co-op..."), "connecting at first");
+    await game.frames(80, { dt: 1 });   // (10 rounds of endpoints, one every 2 s or more)
+    const t = game.ui.text();
+    assert.ok(t.includes("Co-op is not running in this game") && t.includes("Squadala kit"), `the plain note: ${t}`);
+    assert.ok(!t.includes("Connecting to co-op..."), "no endless connecting");
+    assert.equal(game.logs.filter((l) => l.text.includes("no co-op module answered")).length, 1, "one log line, once");
+    const pipe = game.ipc.attempts.map((a) => a.endpoint).find((e) => e.startsWith("pipe:"))!;
+    game.ipc.listen(pipe, (conn) => {
+      const f = new Frames();
+      conn.on("data", (bytes: Uint8Array) => {
+        for (const m of f.push(bytes) as Msg[]) {
+          if (m.t === "hello") conn.send(frame({ t: "hello_r", v: 1, module: "test", tabs: ["Multiplayer", "Mods"], title: "Squadala" })!);
+          if (m.t === "show" && m.tab === 0) conn.send(frame(PAGE)!);
+        }
+      });
+    });
+    await game.frames(10, { dt: 1 });
+    assert.ok(!game.ui.text().includes("Co-op is not running"), "a module that comes late still connects");
+  },
+
   "connects to the module's endpoint and says hello, version 1; no window until one is wanted": async (game, assert) => {
     const fake = await connected(game);
     const hello = fake.got.find((m) => m.t === "hello")!;

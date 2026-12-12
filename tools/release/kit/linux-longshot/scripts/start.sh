@@ -9,19 +9,26 @@
 #
 #   bash start-squadala.sh                     all of the above
 #   bash start-squadala.sh --game FILE.nup     the game file, no question (also --exefs, --rebuild, --jobs N)
+#   bash start-squadala.sh --choose-game       another game file: the .nup files found on this PC in a numbered list,
+#                                              or one dragged in; kept for the next starts (Longshot 4 kits)
 #   bash start-squadala.sh --dlss              NVIDIA DLSS: asks for NVIDIA's license once, builds the game with it
 #                                              (--no-dlss: without it again)
 #   bash start-squadala.sh --fsr4              AMD FSR 4 and its native AA: builds the game with it (--no-fsr4: without
 #                                              it again; AMD's Linux library is yours to put beside the game)
 #   bash start-squadala.sh --no-update         no update check this time
+#   bash start-squadala.sh --local 2|3|4       local co-op on this PC: a game window and a controller per player, game 1
+#                                              hosts, the others join it (start-squadala-local-coop.sh; Longshot 4 kits)
 #   bash start-squadala.sh --logs              collect the logs for a bug report, start nothing
 #   bash start-squadala.sh --pack              make the puppet pack again (how you see the others), start nothing
-#   bash start-squadala.sh --problem-reports send|nosend|on|off   send problem reports after games (or not); local
-#                                              reports at each start (or not); off turns both off (docs: problem-reports)
+#   bash start-squadala.sh --problem-reports send|nosend|on|off|note-on|note-off   send problem reports after games
+#                                              (or not); local ones at each start; off: both; note-off: no "What happened?"
 # Started without a terminal (Steam's Game Mode, a desktop shortcut) it asks nothing: an update is
 # left for the next start from a terminal, and a game that is not built yet is said in a dialog.
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+# The kit's layout: KIT_TOP is the kit folder (start-squadala.sh, collect-logs.sh, Tools/, "Squadala files"), KIT its
+# "Squadala files" (an older kit: both the same folder).
+. "$(dirname "${BASH_SOURCE[0]}")/kit-layout.sh"
 
 no_update=0 pack_only=0 build_args=()
 # A restart from the game's menu (rows 472 + 473, reports/design-restart-472.md; the game's host/hos_relaunch.c, patch
@@ -34,7 +41,7 @@ for a in "$@"; do
     if ((skip_next)); then skip_next=0; continue; fi
     case $a in
         --game | --exefs | --problem-reports) skip_next=1 ;;
-        --rebuild | --pack | --logs | --check-only | --no-update) ;;
+        --rebuild | --pack | --logs | --check-only | --no-update | --choose-game) ;;
         *) restart_args+=("$a") ;;
     esac
 done
@@ -45,17 +52,25 @@ while (($#)); do
         --pack) pack_only=1 ;;
         --game | --exefs | --jobs) build_args+=("$1" "${2-}"); shift ;;
         --rebuild | --check-only | --dlss | --no-dlss | --fsr4 | --no-fsr4) build_args+=("$1") ;;
+        --choose-game) build_args+=("$1") ;;   # (Longshot 4: longshot-install.sh; the 0.13 build: build.sh says so)
+        --local)   # (start-squadala-local-coop.sh sets OOT_COOP_LOCAL_PLAYERS itself; exported, so an update's restart keeps it)
+            case ${2-} in 2 | 3 | 4) export OOT_COOP_LOCAL_PLAYERS=$2 ;; *) fail 'Use: --local 2, 3 or 4' ;; esac
+            shift ;;
         --problem-reports)
             pr_py=$DATA/builder/image/usr/python/bin/python3
             [[ -x $pr_py ]] || pr_py=$(command -v python3 || true)
             [[ -n $pr_py ]] || fail 'Problem reports need Python 3 (python3), which this PC does not have.'
-            case ${2-} in send | nosend | on | off) ;; *) fail 'Use: --problem-reports send, nosend, on or off' ;; esac
+            case ${2-} in send | nosend | on | off | note-on | note-off) ;; *) fail 'Use: --problem-reports send, nosend, on, off, note-on or note-off' ;; esac
             exec "$pr_py" -I -B "$KIT/scripts/problem_report.py" --kit "$KIT" "$2" ;;
-        -h | --help) sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h | --help) awk 'NR > 1 { if (!/^#/) exit; sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}"; exit 0 ;;   # (the whole header)
         *) fail "Unknown option: $1 (bash start-squadala.sh --help lists them)" ;;
     esac
     shift
 done
+
+# A new zip unzipped over an older kit, or an update that stopped half-way: the folder is tidied first (kit-layout.sh;
+# the player's data/game, saves, settings and logs move into "Squadala files", nothing of theirs is deleted).
+[[ $KIT == "$KIT_TOP" ]] || kit_layout_tidy_at_start "$KIT_TOP"
 
 # Without a terminal, what is said goes to data/logs/start.log too.
 mkdir -p "$LOGS" 2>/dev/null || true
@@ -154,7 +169,7 @@ if ((!no_update)) && [[ $mode != no ]] && [[ -z ${OOT_COOP_NO_UPDATE-} ]]; then
                 bash "$KIT/scripts/update.sh" --launch
                 code=$?
                 set -e
-                ((code == 3)) && exec bash "$KIT/start-squadala.sh" --no-update "${build_args[@]}"
+                ((code == 3)) && exec bash "$KIT_TOP/start-squadala.sh" --no-update "${build_args[@]}"
                 ((code == 0)) || warn 'the update did not finish (said why above); starting this version.'
             fi ;;
         'failed '*) warn "no update check this time (${status#failed })." ;;
@@ -169,23 +184,43 @@ kit_menu_entry() {
     entry=$apps/oot-coop.desktop
     # (written again when it starts another kit or still has its name up to v0.11.3, "OoT Co-op")
     if [[ -d $(dirname "$apps") && -z ${OOT_COOP_NO_SHORTCUT-} ]] &&
-        { ! grep -qF -- "$KIT/start-squadala.sh" "$entry" 2>/dev/null || grep -qx 'Name=OoT Co-op' "$entry" 2>/dev/null; }; then
+        { ! grep -qF -- "$KIT_TOP/start-squadala.sh" "$entry" 2>/dev/null || grep -qx 'Name=OoT Co-op' "$entry" 2>/dev/null; }; then
         mkdir -p "$apps"
         # (the desktop entry spec: inside "...", \ " ` $ are escaped with a backslash)
-        q=${KIT//\\/\\\\}; q=${q//\"/\\\"}; q=${q//\`/\\\`}; q=${q//\$/\\\$}
+        q=${KIT_TOP//\\/\\\\}; q=${q//\"/\\\"}; q=${q//\`/\\\`}; q=${q//\$/\\\$}
         {
             echo '[Desktop Entry]'
             echo 'Type=Application'
             echo 'Name=Squadala'
             echo 'Comment=Ocarina of Time co-op on Longshot: host or join in the game'
             echo "Exec=bash \"$q/start-squadala.sh\""
-            echo "Path=$KIT"
+            echo "Path=$KIT_TOP"
             [[ -f $1 ]] && echo "Icon=$1"
             echo "StartupWMClass=squadala"
             echo 'Terminal=false'
             echo 'Categories=Game;'
         } >"$entry"
         say "A menu entry 'Squadala' was added (Steam Deck: add it to Steam with 'Add a Non-Steam Game')."
+    fi
+    # The local co-op entry (design-linux-local-coop phase 3): its setup questions as dialogs, then a game per player.
+    entry=$apps/oot-coop-local.desktop
+    if [[ -f $KIT_TOP/start-squadala-local-coop.sh && -d $(dirname "$apps") && -z ${OOT_COOP_NO_SHORTCUT-} ]] &&
+        ! grep -qF -- "$KIT_TOP/start-squadala-local-coop.sh" "$entry" 2>/dev/null; then
+        mkdir -p "$apps"
+        q=${KIT_TOP//\\/\\\\}; q=${q//\"/\\\"}; q=${q//\`/\\\`}; q=${q//\$/\\\$}
+        {
+            echo '[Desktop Entry]'
+            echo 'Type=Application'
+            echo 'Name=Squadala Local Co-op'
+            echo 'Comment=Ocarina of Time co-op on one PC: a game window and a controller per player'
+            echo "Exec=sh \"$q/start-squadala-local-coop.sh\""
+            echo "Path=$KIT_TOP"
+            [[ -f $1 ]] && echo "Icon=$1"
+            echo "StartupWMClass=squadala"
+            echo 'Terminal=false'
+            echo 'Categories=Game;'
+        } >"$entry"
+        say "A menu entry 'Squadala Local Co-op' was added (Steam Deck: in Desktop Mode; start Steam first so the controllers work)."
     fi
 }
 
@@ -224,6 +259,12 @@ kit_run_game() {
     if [[ -f $LOGS/game-output.log ]] && (($(stat -c %s -- "$LOGS/game-output.log" 2>/dev/null || echo 0) > 20971520)); then
         mv -f -- "$LOGS/game-output.log" "$LOGS/game-output.1.log" 2>/dev/null || true
     fi
+    # (fix-deck-no-mp-menu: where this game's output starts, so whether co-op was in it is read after it)
+    local coop_from=0 coop_stamp=$LOGS/.game-start
+    if ((${v4:-0})); then
+        coop_from=$(stat -c %s -- "$LOGS/game-output.log" 2>/dev/null) || coop_from=0
+        : >"$coop_stamp" 2>/dev/null || true
+    fi
     if kit_tty; then
         # Row 433: from a terminal the game logs to the terminal alone (Longshot writes logs/longshot_log.txt only when its
         # stderr goes nowhere: host/hos_main.c, a tty is the console), so --logs found no game log. The same lines into
@@ -242,6 +283,10 @@ kit_run_game() {
     if [[ -n $py && -f $KIT/scripts/problem_report.py ]] && grep -qs '"send": "on"' "$LOGS/problem-send.json"; then
         "$py" -I -B "$KIT/scripts/problem_report.py" --kit "$KIT" after-game-bg >/dev/null 2>&1 9>&- || true
     fi
+    if ((${v4:-0} && code != restart_code)); then
+        squadala_coop_after_game "$LOGS" "$coop_from" "$coop_stamp" "$(squadala_game_dir || true)"
+    fi
+    rm -f -- "$coop_stamp"
     if ((code == restart_code)); then
         say "The game's menu asked for a restart: start-squadala.sh starts again${restart_args[*]:+ (${restart_args[*]})}."
         # (the lock let go and its file closed, so the start below takes it anew as at any start)
@@ -249,7 +294,7 @@ kit_run_game() {
         exec 9>&-
         cd "$KIT"
         export SQUADALA_RESTART=1   # (squadala_shader_retry: no shader retry on a restart from the game)
-        exec bash "$KIT/start-squadala.sh" "${restart_args[@]}"
+        exec bash "$KIT_TOP/start-squadala.sh" "${restart_args[@]}"
     fi
     exit "$code"
 }
@@ -257,11 +302,13 @@ kit_run_game() {
 # --- 3 and 4 on the player's Longshot 4 ----------------------------------------------------------
 if ((v4)); then
     kit_clean_env
+    squadala_coop_last_say "$LOGS"
     install_args=()
     for ((i = 0; i < ${#build_args[@]}; i++)); do
         case ${build_args[i]} in
             --game) install_args+=(--game "${build_args[i + 1]}"); i=$((i + 1)) ;;
             --rebuild) install_args+=(--repair) ;;
+            --choose-game) install_args+=(--choose-game) ;;
             --exefs | --jobs) i=$((i + 1)) ;;
             --check-only) exit 0 ;;
             *) warn "${build_args[i]} does nothing on Longshot 4." ;;
@@ -278,7 +325,10 @@ if ((v4)); then
     if [[ -n $py && -f $KIT/scripts/problem_report.py ]]; then
         "$py" -I -B "$KIT/scripts/problem_report.py" --kit "$KIT" at-start || true
     fi
-    step 'Starting the game: Host or Join in its menu (Multiplayer)'
+    case ${OOT_COOP_LOCAL_PLAYERS-} in
+        2 | 3 | 4) step "Starting local co-op: $OOT_COOP_LOCAL_PLAYERS games, game 1 hosts and the others join it" ;;
+        *) step 'Starting the game: Host or Join in its menu (Multiplayer)' ;;
+    esac
     export LONGSHOT_NO_UPDATE_CHECK=1 OOT_COOP_KIT=$DATA LONGSHOT_CACHE=$SQUADALA_CACHE
     kit_window_env
     kit_steam_input_hint
@@ -286,6 +336,12 @@ if ((v4)); then
     # Set-SquadalaSelfTunic): without the own tile the game's start merge leaves a mod's Link models on the game's
     # shared tunic and your colour never shows on your own Link (owner5c symptom 2).
     v4_pack=$SQUADALA_PROFILE/mods/coop-puppet
+    # (fix-v4-pack-missing-0141: no whole pack -> why, for the game's log: its "no puppet pack at ..." line says it)
+    if [[ -f $v4_pack/coop_puppet.json ]]; then
+        unset SQUADALA_PACK_WHY
+    else
+        export SQUADALA_PACK_WHY=${SQUADALA_PACK_WHY:-no pack in place after the pack step (none made this start)}
+    fi
     v4_py=$(command -v python3 || true)
     if [[ -f $v4_pack/coop_puppet.json && -n $v4_py && -f $DATA/tools/puppet_pack/self_tunic.py ]]; then
         own=$("$v4_py" -I -B "$DATA/tools/puppet_pack/self_tunic.py" --pack "$v4_pack" --options "$DATA/coop-options.ini" \
@@ -297,7 +353,28 @@ if ((v4)); then
             unset LICHII_COOP_SELF_TUNIC
         fi
     fi
-    export OOT_COOP_KIT_START=1 OOT_COOP_RESTART_LOOP=1
+    # Local co-op (design-linux-local-coop P1): 2 to 4 games of this build, each its own profile and controller, game 1
+    # hosting (scripts/local-coop.sh). Asked for only by start-squadala-local-coop.sh / --local / OOT_COOP_LOCAL_PLAYERS:
+    # a solo start never comes in here. Steam Deck's Game Mode shows one window at a time: the solo game there.
+    export OOT_COOP_KIT_START=1
+    if [[ -f $KIT/scripts/local-coop.sh ]]; then
+        . "$KIT/scripts/local-coop.sh"
+        if local_n=$(local_coop_wanted); then
+            if local_coop_gamescope; then
+                warn 'Local co-op on one Steam Deck needs Desktop Mode (or a docked screen in Desktop Mode): Game Mode shows one game window at a time. This start opens one game.'
+            else
+                code=0 LOCAL_COOP_SOLO=
+                local_coop_start "$local_n" || code=$?
+                if [[ -z $LOCAL_COOP_SOLO ]]; then   # (LOCAL_COOP_SOLO=1: it said why it could not start; the solo game below)
+                    if [[ -n $py && -f $KIT/scripts/problem_report.py ]] && grep -qs '"send": "on"' "$LOGS/problem-send.json"; then
+                        "$py" -I -B "$KIT/scripts/problem_report.py" --kit "$KIT" after-game-bg >/dev/null 2>&1 9>&- || true
+                    fi
+                    exit "$code"
+                fi
+            fi
+        fi
+    fi
+    export OOT_COOP_RESTART_LOOP=1
     cd "${SQUADALA_PROGRAM%/*}"
     kit_run_game "$SQUADALA_PROGRAM" play --profile "$SQUADALA_PROFILE" --output user
 fi
@@ -372,6 +449,8 @@ if [[ -n $py && -f $KIT/scripts/problem_report.py ]]; then
     "$py" -I -B "$KIT/scripts/problem_report.py" --kit "$KIT" at-start || true
 fi
 step 'Starting the game: Host or Join in its menu (Multiplayer)'
+[[ ${OOT_COOP_LOCAL_PLAYERS-} == [234] ]] &&
+    warn 'Local co-op on Linux needs a Longshot 4 kit (the one with scripts/squadala-builders.json): this kit starts one game.'
 kit_clean_env
 export LONGSHOT_NO_UPDATE_CHECK=1 OOT_COOP_KIT=$DATA
 kit_window_env

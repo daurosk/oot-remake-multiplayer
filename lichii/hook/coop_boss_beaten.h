@@ -26,6 +26,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "coop/protocol/messages.hpp"
@@ -69,7 +70,7 @@ bool InDungeon(std::uint8_t room, std::string_view scene);
 // The room whose boss `m` proves dead, or nothing. The same rule as the server's (server/session.cpp):
 // a BOSS_SCENE outro_start or outro_end: a game took the boss's death event itself (its own death setting or
 // Dm_<Dungeon>_BossOut, by name; a copy's game only once its owner died) and, for outro_end, that game's death event
-// ended (only the game that started it sends it). In that boss's DeathScene (not the boss rush, GanondorfStage or
+// ended (every game whose own death event ended sends it: bsc-scenes-ledger). In that boss's DeathScene (not the boss rush, GanondorfStage or
 // GanonStage). Its boss index 0 to 7 is the room (coop_boss_scenes.cpp kBosses), 8 and 9 are Ganondorf and Ganon. The server keeps the outro_starts and tells a joiner each as an
 // outro_end from the same player (its cutscene rules do nothing with an end of a death they never saw).
 // BOSS_ROOM defeated is never one: it only says that player's fight is over (maybe a guess: a long event, no
@@ -115,6 +116,39 @@ struct AliveBits {
     std::uint16_t alive = 0;
 };
 AliveBits AliveInSave(const std::function<std::optional<std::uint32_t>(std::uint32_t)>& read);
+
+// Row 669 (fix-boss-alive-send-lost-0141): the host's BOSS_ALIVE is due from its own save load until a send is
+// taken. A refused one (the connection dropped: Client::send while not connected) is asked again on later frames
+// with the bits read then (a second load meanwhile: one send, the newest bits), said once, never sent twice.
+class AliveDue {
+public:
+    enum class Step { none, sent, refused_first, refused_again };
+    void Arm() {
+        due_ = true;
+        said_ = false;
+    }
+    void Drop() {
+        due_ = false;
+        said_ = false;
+    }
+    bool Due() const { return due_; }
+    // `bits`: read now; `send` true when the client took it. Nothing while not due or no quest reads yet.
+    template <typename Send>
+    Step Try(const AliveBits& bits, Send&& send) {
+        if (!due_ || bits.known == 0) {
+            return Step::none;
+        }
+        if (send(bits)) {
+            Drop();
+            return Step::sent;
+        }
+        return std::exchange(said_, true) ? Step::refused_again : Step::refused_first;
+    }
+
+private:
+    bool due_ = false;
+    bool said_ = false;  // "not sent" logged for this due one
+};
 
 // The host's BOSS_ALIVE, from the network thread to the hook's frame (the newest one wins).
 class HostAliveBox {
@@ -213,7 +247,8 @@ public:
                              const std::function<WaitWhy(std::uint8_t)>& why = {});
     // Row 138 (4): the host loaded a save. The beaten set's Bools are each game's own, so its FLAG_RESET never sets
     // them back, while a boss's quest that is shared (`quests_shared`: CoopQuests, Get_StoneOfForest,
-    // Get_StoneOfFire, Get_StoneOfWater, SageOfForest, SageOfFire) is written to the host's step. A guest that held
+    // Get_StoneOfFire, Get_StoneOfWater, SageOfForest, SageOfFire, and since fix-quests-sage-sync SageOfWater,
+    // SageOfShadow, SageOfSpirit) is written to the host's step. A guest that held
     // the boss beaten (its own kill, D9 or this class's set) then had Gohma deleted by nothing and the blue warp
     // up, or the warp AND Gohma: the room's logic reads both live. So for each such boss, at the next Check where
     // the set would be given (in its own dungeon: out of its area, or in it once no death of ours can run there,
@@ -222,12 +257,13 @@ public:
     // raises (true) and the game holds goes back to false, and a `<quest>_IsBefore_<Step>` Bool the death clears goes
     // back to true when the quest is before that step. Left alone: the boss's intro (`..._BossIn`: a save from after
     // the intro has it), Bools the death clears with no rule for their value before (King Dodongo's BossAppear).
-    // Quests each game keeps (SageOfWater, SageOfShadow, SageOfSpirit, Defeat_Ganon) are not reset by the host: the
+    // Quests each game keeps (Defeat_Ganon) are not reset by the host: the
     // guest's boss stays as its own save has it, quest and Bools together (no mixed room). On the host its own save
     // holds the alive values: nothing to write.
     void HostReset(bool quests_shared);
     // Row 159 (B #38): the host's BOSS_ALIVE. A boss whose quest the host's FLAG_RESET does not set for us (each
-    // game's own: SageOfWater, SageOfShadow, SageOfSpirit, Defeat_Ganon; every boss when `quests_shared` is false)
+    // game's own: Defeat_Ganon; every boss when `quests_shared` is false; Morpha, Bongo Bongo and Twinrova were
+    // until fix-quests-sage-sync)
     // stayed beaten in a guest's game while the host fights it again, and its room's logic makes the boss, the warp
     // and the container from our own quest (romfs: WaterTemple_Level_Room_23, ShadowTemple_Level_Room_B3FB4F_Q,
     // SpiritTemple_Level_Room_34: Create_WarpPrefab and the boss's Delete from `<Quest>_IsAfter_<step>_Exp`), while

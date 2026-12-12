@@ -9,13 +9,14 @@
 #include "coop/protocol/messages.hpp"
 #include "coop_i18n.h"
 #include "coop_room_list.h"
+#include "coop_version_names.h"
 
 namespace CoopRoomList {
 
 std::string CellText(const Room& r, int my_protocol) {
     std::string tail;
     if (r.protocol != my_protocol) {
-        tail = " (other version)";
+        tail = CoopVersionNames::Cell(r.protocol, my_protocol);
     } else if (r.max > 0 && r.players >= r.max) {
         tail = " (full)";
     } else if (r.max > 0) {
@@ -30,6 +31,7 @@ bool Joinable(const Room& r, int my_protocol) {
 }
 
 static_assert(kPublicListingBit == coop::protocol::kPublicListingBit);
+static_assert(kListingNotScaledBit == coop::protocol::kListingNotScaledBit);
 static_assert(kListingDifficultyShift == coop::protocol::kListingDifficultyShift);
 
 Room FromListing(std::string room, std::string host, int players, int max, int version) {
@@ -37,6 +39,7 @@ Room FromListing(std::string room, std::string host, int players, int max, int v
     Room r{std::move(room), std::move(host), players, max, coop::protocol::listing_protocol(v), false, false};
     r.is_public = (v & coop::protocol::kPublicListingBit) != 0;
     r.difficulty = static_cast<int>(coop::protocol::listing_difficulty(v));
+    r.not_scaled = coop::protocol::listing_not_scaled(v);
     return r;
 }
 
@@ -67,7 +70,15 @@ std::string DetailText(const Room& r, int my_protocol) {
                                                     std::to_string(r.max));
     }
     // (the lobby's difficulty, the host's pick when making it: the Difficulty row's own words)
-    if (const char* word = DifficultyWord(r.difficulty); word[0] != 0) out += Tr(", ") + Tr(word);
+    if (const char* word = DifficultyWord(r.difficulty); word[0] != 0) {
+        out += Tr(", ") + Tr(word);
+        // ("Automatic" and "Normal" already say it; the other levels can be either)
+        using L = coop::protocol::ListedDifficulty;
+        const auto listed = static_cast<L>(r.difficulty);
+        if (r.not_scaled && (listed == L::easy || listed == L::hard || listed == L::custom)) {
+            out += Tr(" (not scaled)");
+        }
+    }
     if (!r.tag.empty()) {   // (row 281: the seed and settings names as the host's randomizer gave them)
         constexpr std::string_view kRando = "Randomizer ";
         out += Tr(", ") + (r.tag.rfind(kRando, 0) == 0 ? Tr("Randomizer") + " " + r.tag.substr(kRando.size()) : r.tag);

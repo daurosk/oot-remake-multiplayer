@@ -170,11 +170,30 @@ TEST_CASE("look menu: everything back to the game's own, the picture follows the
     page.Press(Input::kDecide);
     CHECK(page.look() == Look{});
     CHECK(page.TakeChange() == Look{});
-    // Up from the first part wraps to the last row, past the heading
+    // Up from the first part wraps to the last row, past the heading and the note above it
     page.Open(Look{});
-    page.Select(1);
+    page.Select(2);   // (row 0 the note, row 1 the first heading)
     page.Press(Input::kUp);
     CHECK(page.view().selected == static_cast<int>(all));
+}
+
+TEST_CASE("look menu (fix-menu-help-fit-0141-2): the list's first line says how the colour rows work, it is never picked") {
+    Page page;
+    page.Open(Look{});
+    const auto v = page.view();
+    REQUIRE(v.rows.size() > 2);
+    CHECK(v.rows[0].name == CoopLookMenu::kListHowTo);
+    CHECK(v.rows[0].kind == 4);                       // (a note row)
+    CHECK(std::string(CoopLookMenu::kListHowTo).size() <= 46);   // (one list line: CoopPauseTab::kListLineChars)
+    CHECK(v.rows[1].kind == 3);                       // (the first heading)
+    CHECK(v.selected == 2);                           // (the page opens on the first part)
+    page.Press(Input::kUp);                           // (Up from it wraps to the last row, past the note)
+    CHECK(v.rows[static_cast<std::size_t>(page.view().selected)].kind != 4);
+    page.Select(0);
+    CHECK(page.view().selected != 0);
+    // (a colour row's help says what it colours; how to change it is the note's)
+    page.Select(static_cast<std::size_t>(RowOf(page, "Boots", "Leather")));
+    CHECK(page.view().help.find("Left and Right") == std::string::npos);
 }
 
 TEST_CASE("look menu: the Cap trim, under the Tunic heading after the tunics, follows the tunic until set") {

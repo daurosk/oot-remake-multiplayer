@@ -1968,6 +1968,73 @@ TEST_CASE("flag watcher: a load node's start with no save in ends after kNativeL
   CHECK(sent);
 }
 
+// Row 645 (fix-load-window-link-read-0141): a window whose hold ran almost a minute reaches the minute in its settle
+// frames: Link is read, our change made in the hold is already sent, and window_hold() says so (the hook's line).
+TEST_CASE("flag watcher: a change held by a long load window goes out once our Link is back (row 645)") {
+  FakeStore store = game();
+  FlagWatcher w(shared(), FlagRole::player);
+  w.set_scene(true);
+  w.frame(store);
+  CHECK(w.window_hold() == FlagWatcher::WindowHold::none);
+  w.set_loading(true);  // no Link of ours read: a long cutscene that takes it away
+  w.frame(store);
+  store.set(kChest, 1);  // our game's own change inside the hold
+  const std::uint64_t hold = 59 * 60;
+  for (std::uint64_t i = 1; i < hold; ++i) {
+    w.set_loading(true);
+    for (const auto& m : decode(w.frame(store))) CHECK_FALSE(std::holds_alternative<proto::FlagSet>(m));
+  }
+  CHECK(w.window_hold() == FlagWatcher::WindowHold::no_link);
+  CHECK(w.window_held_by() == FlagWatcher::WindowHold::no_link);
+  CHECK(w.window_held_for() == hold - 1);
+  w.set_loading(false);  // Link back
+  bool sent = false;
+  for (const auto& m : decode(w.frame(store))) {
+    if (const auto* set = std::get_if<proto::FlagSet>(&m)) {
+      sent = sent || std::find(set->flags.begin(), set->flags.end(), entry(kChest, 1)) != set->flags.end();
+    }
+  }
+  CHECK(sent);  // held, not lost: sent on Link's first frame, before the window ends
+  CHECK(w.window_hold() == FlagWatcher::WindowHold::settle);
+  CHECK(w.window_held_by() == FlagWatcher::WindowHold::no_link);  // what held it, for the line
+  CHECK(w.window_held_for() == hold - 1);
+  for (int i = 0; i < 58 * 60 && w.settling(); ++i) {
+    w.set_loading(false);
+    w.frame(store);
+  }
+  CHECK_FALSE(w.settling());
+  w.frame(store);  // the window closes on the frame after the settle's last
+  CHECK(w.window_for() == 0);
+  CHECK(w.window_hold() == FlagWatcher::WindowHold::none);
+  CHECK(w.window_held_for() == 0);
+}
+
+TEST_CASE("flag watcher: window_hold names the title menu and the game's own load node (row 645)") {
+  FakeStore store = game();
+  FlagWatcher w(shared(), FlagRole::player);
+  w.set_native_loads(true);
+  w.frame(store);
+  w.set_title(true);
+  w.set_loading(true);  // the session's set_loading(no Link || title up)
+  w.frame(store);
+  CHECK(w.window_hold() == FlagWatcher::WindowHold::title);
+  link_back(w, store);
+  CHECK(w.window_hold() == FlagWatcher::WindowHold::none);
+  w.note_save_load_start();
+  w.set_loading(false);  // Link still read: the System menu's Load
+  w.frame(store);
+  CHECK(w.window_hold() == FlagWatcher::WindowHold::save_load);
+  for (std::uint64_t i = 0; i <= FlagWatcher::kNativeLoadMaxFrames; ++i) {
+    w.set_loading(false);
+    w.frame(store);
+  }
+  CHECK(w.stats().native_timeouts == 1);
+  CHECK(w.window_hold() == FlagWatcher::WindowHold::settle);  // the node's limit: held no more
+  CHECK(w.window_held_by() == FlagWatcher::WindowHold::save_load);
+  CHECK(w.window_held_for() >= FlagWatcher::kNativeLoadMaxFrames - 1);  // (the window opens a frame after the start)
+  CHECK(w.window_held_for() < FlagWatcher::kNativeLoadMaxFrames + 4);
+}
+
 TEST_CASE("flag watcher: both players open the map chest at the same time and both keep the map (issue 146)") {
   FakeStore host_game = dungeon_game();
   FakeStore player_game = dungeon_game();
@@ -4911,4 +4978,39 @@ TEST_CASE("flag watcher, host: the loaded slot's playthrough decides over the gr
       CHECK(std::ranges::find(sent, entry(kR360Other, 1)) != sent.end());
     }
   }
+}
+
+// Row 669 (fix-boss-alive-send-lost-0141): the host's save load's FLAG_RESET refused in a drop. The reconnect's table
+// goes as FLAG_RESET (a FLAG_SNAPSHOT only adds what the server lacks), and it is no new load for this game.
+TEST_CASE("flag watcher, host: a refused save load's FLAG_RESET goes again as FLAG_RESET at the reconnect") {
+  FakeStore store = game();
+  store.set(kChest, 1);
+  FlagWatcher w(shared(), FlagRole::host);
+  w.frame(store);  // in play
+  w.request_table_reset();
+  CHECK(w.table_owed());
+  const auto sent = decode(w.frame(store));
+  REQUIRE(sent.size() == 1);
+  const auto* reset = std::get_if<proto::FlagReset>(&sent[0]);
+  REQUIRE(reset);
+  CHECK(reset->flags.size() == 4);
+  CHECK_FALSE(w.table_owed());
+  CHECK(w.stats().table_resets == 1);
+  CHECK(w.stats().host_resets == 0);  // the load was counted when it was made
+  CHECK_FALSE(w.take_reset());         // nothing for this game to clear again
+  CHECK(w.frame(store).empty());       // sent once
+}
+
+TEST_CASE("flag watcher: a refused FLAG_RESET is dropped when we stop hosting") {
+  FakeStore store = game();
+  FlagWatcher w(shared(), FlagRole::host);
+  w.frame(store);
+  w.request_table_reset();
+  w.set_role(FlagRole::player);
+  w.set_role(FlagRole::host);
+  w.request_snapshot();  // the next host change: a plain table again
+  const auto sent = decode(w.frame(store));
+  REQUIRE(sent.size() == 1);
+  CHECK(std::holds_alternative<proto::FlagSnapshot>(sent[0]));
+  CHECK(w.stats().table_resets == 0);
 }

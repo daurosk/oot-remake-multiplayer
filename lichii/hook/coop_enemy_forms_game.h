@@ -74,6 +74,12 @@ constexpr bool WorldVerb(std::int32_t v) {
     return false;
 }
 static_assert(WorldVerb(CoopEnemyForms::verb::kInterruptSmallHit) && WorldVerb(CoopEnemyForms::verb::kInterruptDie));
+// The asks OnRequest leaves to the game for a form of `kind`: every WorldVerb, but InterruptDrown only when the kind's
+// action root has that move (Kind::drowns). Asked of a root without it, the Drown stayed in slot 0 with nothing to play
+// (AS command Wait, result 4/2) and every Walk asked under it was refused (the Moblin in a 1.6 m stream).
+constexpr bool LeftToGame(std::int32_t v, const CoopEnemyForms::Kind& kind) {
+    return WorldVerb(v) && (v != CoopEnemyForms::verb::kInterruptDrown || kind.drowns);
+}
 static_assert(!WorldVerb(40 /* Wait */) && !WorldVerb(112 /* BasicAttack */) && !WorldVerb(1 /* Walk */));
 
 // The pad's buttons as the hook gets them (hookshot/src/coop_pause_tab.h kPad*, coop_dbno.h pad::).
@@ -109,34 +115,10 @@ constexpr std::uint64_t LinkInForm(std::uint64_t buttons) {
 constexpr std::uint64_t StunnedInForm(std::uint64_t buttons) {
     return buttons & (plus | minus | stick_r_dirs | zl);
 }
-// fix-493 R3.3 (reports/fix-493-ztarget.md, CoopFormAnchor::GroundWindow): one pad read against the ground window.
-// Neutral = no button but ZL and the camera stick's directions, and the left stick under kGroundStill of full in each
-// axis (the right stick moves the camera only). Eaten (the window on and this read not neutral, or a close waiting
-// for Free): the read is cut to LinkInForm's bits and the left stick zeroed, so neither Link nor the form acts on it
-// (a held press reaches the form on the first uneaten read: delayed, not lost).
-inline constexpr float kGroundStill = 0.15f;
-struct GroundRead {
-    std::uint64_t buttons = 0;
-    bool neutral = false;
-    bool eaten = false;
-    std::uint8_t close = 0;  // CoopFormAnchor::GroundWindow::kPadButton / kPadStick when the window was on
-};
-inline GroundRead Ground(std::uint64_t buttons, std::int32_t stick[4], bool window_on, bool closing) {
-    const float still = kGroundStill * kStickMax;
-    const float sx = static_cast<float>(stick[0]), sy = static_cast<float>(stick[1]);
-    const bool stick_still = (sx < 0 ? -sx : sx) < still && (sy < 0 ? -sy : sy) < still;
-    const bool keys_still = (buttons & ~(zl | stick_r_dirs)) == 0;
-    GroundRead r;
-    r.neutral = stick_still && keys_still;
-    r.eaten = closing || (window_on && !r.neutral);
-    if (window_on && !r.neutral) {
-        r.close = keys_still ? 2 : 1;  // (stick only: kPadStick; any button: kPadButton)
-    }
-    r.buttons = r.eaten ? LinkInForm(buttons) : buttons;
-    if (r.eaten) {
-        stick[0] = stick[1] = 0;
-    }
-    return r;
+// design-forms-known-issues-0141 phase 1: ZL held in what Link gets in a form (LinkInForm / StunnedInForm's return):
+// the Anchor's hold (Link outside the form's body while it is held). Nothing is eaten: Link gets ZL as before.
+constexpr bool FormZl(std::uint64_t link_buttons) {
+    return (link_buttons & zl) != 0;
 }
 }  // namespace pad
 
@@ -222,6 +204,22 @@ std::uint64_t OnPad(std::uint64_t buttons, std::int32_t stick[4], std::uint64_t 
 // form actor's name. False: not a kind (nothing changes). A form already on stays what it is until it ends; a kind
 // the installed pack has no actor for is refused at the next start (NoStart::not_in_pack), as the default is.
 bool ChooseKind(std::string_view actor) noexcept;
+// Heroes vs Villains (docs/heroes-villains.md; any thread): start the form of `enemy` (a kKinds `enemy` name) as the
+// forms button would, the kill gate skipped. False: not a kind, or a form is already on (nothing changes). The
+// Session's own start rules still apply (event, menu, downed, carried ...: it refuses with its line).
+// Step 3: `villain` makes the Villain variant (CoopFormVillain_<X>, CoopEnemyForms::VillainActor); `at` (none: our
+// Link's place) is where the form is made: the taken enemy's place.
+bool StartFor(std::string_view enemy, bool villain = false, const std::array<float, 3>* at = nullptr) noexcept;
+// End the form that is on, as the forms button would; with none on, a possession's start asked by StartFor is taken
+// back (no form comes after a refused or ended take).
+void EndForm() noexcept;
+// The live form's life ran out (its death plays; any thread).
+bool OurFormDied() noexcept;
+// Heroes vs Villains (any thread): a hit on our form; the player's own end of a possession then waits
+// CoopEnemyForms::kPossessNoLeaveMs from the next frame (EndForm is never held). The last form end's reason (none
+// before any).
+void HoldPress() noexcept;
+CoopEnemyForms::Leave LastLeave() noexcept;
 // The chosen kind's form actor (row 0, the Stalchild, until ChooseKind picks another).
 std::string_view ChosenKind() noexcept;
 
@@ -248,6 +246,9 @@ std::uint64_t OurFormLife() noexcept;
 // carry-form (any thread): the frame's Session is on (s.on: from the form's start, also the up-to-4 s before its copy
 // is live and OurFormOn turns true). Our player is then never lifted (CoopLiftPlayer::Local::formed).
 bool OurFormStarted() noexcept;
+// fix-form-held-pack-0141 (any thread): a swap was refused since the last call because the module holds the form's
+// actor this run (NoStart::pack_held); the module then puts the hold's line into the chat (coop_rando.h SayHeld).
+bool TakeHeldRefusal() noexcept;
 // design-forms-pvp-hit P2 (any thread): a PvP strike was applied to our form (CoopPvpNative::PathBApply::form_life):
 // the body's small-hit reaction is asked at the caller's next move (ef::Pad::hit), streamed to the others' copies
 // by FORM_MOVES once taken. Nothing while no form is live.

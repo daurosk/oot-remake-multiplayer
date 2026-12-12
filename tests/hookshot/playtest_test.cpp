@@ -975,6 +975,18 @@ TEST_CASE("playtest: RoomMember gives the room of the nearest placement, null wh
     CHECK(RoomMember(nullptr, "Dungeon", rooms) == ",\"room\":null");
 }
 
+TEST_CASE("playtest: MotionMembers says swimming from the Swim and WaterDive verbs and riding from the ride read") {
+    CHECK(MotionMembers(kVerbSwim, false) ==
+          ",\"verb\":84,\"verb_name\":\"Swim\",\"swimming\":true,\"riding\":false");
+    CHECK(MotionMembers(kVerbWaterDive, false).find(",\"swimming\":true") != std::string::npos);
+    CHECK(MotionMembers(40, true) == ",\"verb\":40,\"verb_name\":\"Wait\",\"swimming\":false,\"riding\":true");
+    CHECK(MotionMembers(999, std::nullopt) ==
+          ",\"verb\":999,\"verb_name\":null,\"swimming\":false,\"riding\":null");
+    // No Link (no BSA, a load): nothing known, never a false "not swimming".
+    CHECK(MotionMembers(std::nullopt, std::nullopt) ==
+          ",\"verb\":null,\"verb_name\":null,\"swimming\":null,\"riding\":null");
+}
+
 TEST_CASE("playtest: BodyMember reads the age from our Link actor's name, null without a live list") {
     CoopWorldSnapshot::Snapshot snap;
     CoopWorldSnapshot::WorldActor puppet;

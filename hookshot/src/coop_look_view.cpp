@@ -240,10 +240,41 @@ std::optional<Angles> Steer::Restore() {
     return back;
 }
 
-void Steer::Lose(const std::string& why) {
+void Steer::Lose(const std::string& why, bool no_view) {
     phase_ = Phase::lost;
+    lost_calls_ = 0;
+    lost_no_view_ = no_view;
+    seen_.reset();
+    if (why == lost_said_) {
+        return;   // (each reason once an opening: the tries again would repeat it)
+    }
+    lost_said_ = why;
+    std::string then;
+    if (no_view) {
+        then = "tried again when a view is seen";
+    } else if (tries_ < kRetries) {
+        then = "tried again in " + std::to_string(kRetryCalls << tries_) + " camera calls";
+    } else {
+        then = "left alone until the page is left";
+    }
     Say("coop: look: the game camera does not turn with the Customize picture (" + why +
-            "): the picture keeps its own framing, and the camera is put back");
+            "): the picture keeps its own framing, and the camera is put back; " + then);
+}
+
+bool Steer::Retry() {
+    if (lost_no_view_) {
+        // A view again (the load or stall over): the probe starts again at once.
+        if (!seen_) {
+            return false;
+        }
+    } else if (tries_ >= kRetries || ++lost_calls_ < (kRetryCalls << tries_)) {
+        return false;
+    } else {
+        ++tries_;
+    }
+    lost_no_view_ = false;
+    phase_ = Phase::idle;
+    return true;
 }
 
 std::optional<Angles> Steer::Drive() {
@@ -276,7 +307,7 @@ std::optional<Angles> Steer::Command(Angles now, int state, bool asked) {
 }
 
 void Steer::Watch(int state, bool asked) {
-    if (!asked || phase_ == Phase::probe || phase_ == Phase::drive) {
+    if (!asked || phase_ == Phase::probe || phase_ == Phase::drive || (phase_ == Phase::lost && RetryPending())) {
         gate_now_.reset();
         gate_said_.reset();   // (said again at the next opening that does not turn)
         gate_calls_ = 0;
@@ -297,7 +328,7 @@ void Steer::Watch(int state, bool asked) {
                   "state %d, the page is asked, a wanted direction: %s, the steer %s): the probe starts only in "
                   "states 3 and 4 with a wanted direction",
                   state, gate.want ? "yes" : "no",
-                  phase_ == Phase::lost ? "gave up on it (lost)" : "has not started (idle)");
+                  phase_ == Phase::lost ? "gave up on it for this opening (lost, no tries left)" : "has not started (idle)");
     Say(line);
 }
 
@@ -323,6 +354,12 @@ std::optional<Angles> Steer::Step(Angles now, int state, bool asked) {
     if (!asked || !want_) {
         phase_ = Phase::idle;
         seen_.reset();
+        if (!asked) {
+            // The page left: the next opening tries anew.
+            tries_ = 0;
+            lost_no_view_ = false;
+            lost_said_.clear();
+        }
         return Restore();
     }
     if (!std::isfinite(now.yaw) || !std::isfinite(now.pitch)) {
@@ -330,7 +367,10 @@ std::optional<Angles> Steer::Step(Angles now, int state, bool asked) {
     }
     switch (phase_) {
     case Phase::lost:
-        return Restore();
+        if (!Retry()) {
+            return Restore();
+        }
+        [[fallthrough]];   // (tried again: the camera's angles now are the ones put back)
     case Phase::idle:
         original_ = now;
         phase_ = Phase::probe;
@@ -344,7 +384,7 @@ std::optional<Angles> Steer::Step(Angles now, int state, bool asked) {
         if (step_ > 0) {
             if (!seen_) {
                 if (++waited_ > kProbeWait) {
-                    Lose("no view seen");
+                    Lose("no view seen", true);
                     return Restore();
                 }
                 return last_;   // (the same angles until a view of them is seen)

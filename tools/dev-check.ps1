@@ -14,4 +14,6 @@ Step "cmake" @("-S", ".", "-B", $BuildDir, "-DCOOP_BUILD_TESTS=ON")
 Step "cmake" @("--build", $BuildDir, "--config", "Release", "--parallel")
 Step "ctest" @("--test-dir", $BuildDir, "-C", "Release", "--output-on-failure")
 Step $py @("tools/check_content.py")
+# Prints "romfs tests: ran <n>, skipped <n>"; with COOP_TEST_ROMFS / COOP_GAME_MAIN set it fails when any of their tests skipped.
+Step $py @("tools/romfs_tests.py")
 Write-Host "dev-check: all passed"

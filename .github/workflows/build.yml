@@ -21,11 +21,21 @@ name: Build
 # A pull request from a branch of this repo into anything but main runs nothing:
 # the push already ran it. A pull request from a fork runs the branch tier.
 # Docs-only changes skip Build; Content guard still checks them.
+# KIT SCOPE (row dev-speed-9): windows-kit runs only when a kit input changed (scope output kit: a work-branch manual
+# run's merge-base diff, a push to integrate-*'s own commits; tools/ci_scope.py KIT_NEVER_READ_*); main, tags, pull
+# requests and manual runs on main / integrate-* / release-* always run it. linux-longshot uploads the module and server
+# as artifact hookshot-linux-<code tree hash> (tools/dev/code_tree.py) for the release's Linux kit.
+# ONE RUN PER CODE TREE (design-dev-speed 3.3, row dev-speed-5): a manual run (workflow_dispatch) first looks for a
+# full-tier Build (push or manual run on main / integrate-* / release-*) that is green or still running on the same code
+# tree (tools/dev/code_tree.py: the commit's tree without doc-only files; tools/ci_dedup.py). When there is one, this
+# run builds nothing: every build/test job is skipped and job same-tree waits for that run and ends with its result
+# (its summary links it). A red or cancelled run is never the proof. Input full_run=true builds anyway. A push to
+# release-* starts no Build (the push + dispatch pairs of 0.14.0); pushes to main and integrate-* are unchanged.
 # BRANCH TIER of a manual run (OWNER 2026-11-28 00:16 UTC via B #160): a workflow_dispatch on a work branch runs scope,
 # python-tools (ubuntu 3.12, windows 3.12), windows, linux (clang), and linux-longshot unless every changed
 # file is one it never reads (tools/ci_scope.py LONGSHOT_NEVER_READ_*; scope output `longshot`). asan, tsan, gcc and Python 3.10 run only on integrate-*/main/
 # release-*/tag Builds (and a pull request into main); a red integrate batch gets bisected. The work-branch dispatch test:
-#   github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/integrate-')
+#   github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref != 'refs/heads/dev' && !startsWith(github.ref, 'refs/heads/integrate-')
 #   && !startsWith(github.ref, 'refs/heads/release-') && !startsWith(github.ref, 'refs/tags/')
 # Scope (B #131, 2026-11-26): a manual run on a work branch whose diff vs its merge-base with the `base` input
 # (default auto = the newest origin/integrate-* by merge-base, tools/ci_scope.py auto_base) touches only python-only paths (tools/ci_scope.py SCOPED: tools/autotest, docs, *.md, ...)
@@ -37,18 +47,27 @@ name: Build
 #   github.event_name == 'workflow_dispatch'
 #   || (github.event_name == 'pull_request' && github.base_ref == 'main')
 #   || (github.event_name == 'push' && (github.ref == 'refs/heads/main'
-#       || startsWith(github.ref, 'refs/heads/integrate-')))
+#       || github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/integrate-')))
 # and the jobs that also run on a branch push have `!(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/'))` (tag tier).
-
+# DEV TIERS (design-ci-queue-seconds-0141 3.2, owner yes 1 via coordinator 12-10): a push to dev runs the FAST tier,
+# so every job has a runner in seconds: scope, linux (clang), python-tools (ubuntu, 3.12), windows, windows-hook, and
+# windows-kit / linux-longshot as scope says. The long legs (linux gcc, asan, tsan; python-tools ubuntu 3.10 and windows
+# 3.10 / 3.12) run in workflow Build full (build-full.yml, tier=full through workflow_call): one group per ref, so one runs
+# and only the latest pushed dev commit waits; every release candidate gets them (a manual Build full on its sha).
+# The tier is ONE expression, the scope job's output 'tier' ('full' | 'fast' | ''); jobs and matrices read
+# needs.scope.outputs.tier. main, integrate-*, tags, pull requests and manual Build runs: no tier, unchanged.
+# tools/tests/test_ci_tiers.py evaluates these expressions and proves both job lists.
 on:
   push:
-    # Only main, integrate-*, release-* and tags: a push to a work branch starts nothing (every work-branch push used to start a
+    # Only main, dev (the one integration branch, dev-speed-12; integrate-* kept for the frozen old ones) and tags (release-*: no push Build since dev-speed-5; a release branch is proven by its
+    # integrate Build on the same code tree, or by a manual run, which points at that Build: ONE RUN PER CODE TREE).
+    # A push to a work branch starts nothing (every work-branch push used to start a
     # full Build while the worker dispatched one on the same sha: 13 duplicate runs, 2026-11-25). A work branch gets
     # Build by workflow_dispatch (one full run on the sha logged ready); Content guard is its own workflow and still runs.
     branches:
       - main
+      - dev
       - "integrate-*"
-      - "release-*"
     tags:
       - "**"
     paths-ignore:
@@ -66,6 +85,35 @@ on:
         description: "Branch the scope job diffs against (merge-base); auto = the newest integrate-*; a python-only diff skips the C++ jobs"
         required: false
         default: auto
+      full_run:
+        description: "Build and test even when a Build on the same code tree is green or running (default: point at that run)"
+        type: boolean
+        required: false
+        default: false
+  # Build full (build-full.yml, ci-queue-2-tiers) calls this workflow with tier=full: the long legs only (header, DEV TIERS).
+  # In a call, github.* is the caller's (event_name push / workflow_dispatch, github.workflow 'Build full').
+  workflow_call:
+    inputs:
+      base:
+        description: "Branch the scope job diffs against (as the manual run's input)"
+        type: string
+        required: false
+        default: auto
+      tier:
+        description: "'full': gcc, asan, tsan, Python 3.10 and the Windows python rows only; '' = the usual Build"
+        type: string
+        required: false
+        default: ''
+      sha:
+        description: "Commit to build (default: the caller's commit)"
+        type: string
+        required: false
+        default: ''
+      full_run:
+        description: "Build and test even when a Build full on the same code tree is green or running"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -76,42 +124,95 @@ permissions:
 # group also holds the commit, because a group keeps only one waiting run and a third push would otherwise
 # cancel the second while the first still runs (0.11.4: back-to-back integration pushes left twelve merges
 # without a finished run).
+# dev too keeps a group per commit (design-ci-queue-seconds-0141 3.4 replaces dev-ci-queue-0141's one group per ref):
+# the FAST tier is small enough that every dev push gets its runners at once; the long legs wait in Build full instead.
+# Under Build full (tier=full) github.workflow and github.event_name are the caller's, so this group could meet the
+# caller's or the FAST run's: it is keyed on the run id instead (one group per run: never waits, never cancels; the
+# caller's own concurrency is the queue).
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/integrate-') || startsWith(github.ref, 'refs/heads/release-') || startsWith(github.ref, 'refs/tags/')) && format('-{0}', github.sha) || '' }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/integrate-') && !startsWith(github.ref, 'refs/heads/release-') && !startsWith(github.ref, 'refs/tags/') }}
+  group: ${{ inputs.tier == 'full' && format('{0}-tier-full-run-{1}', github.workflow, github.run_id) || format('{0}-{1}-{2}{3}', github.workflow, github.event_name, github.ref, (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/integrate-') || startsWith(github.ref, 'refs/heads/release-') || startsWith(github.ref, 'refs/tags/')) && format('-{0}', github.sha) || '') }}
+  cancel-in-progress: ${{ inputs.tier != 'full' && github.ref != 'refs/heads/main' && github.ref != 'refs/heads/dev' && !startsWith(github.ref, 'refs/heads/integrate-') && !startsWith(github.ref, 'refs/heads/release-') && !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
   # Full or python-only (header, 'Scope'). Runs on every event; only a manual run on a work branch can come out
   # python-only. The C++ jobs need it, so it must never be skipped.
   scope:
-    runs-on: ${{ (github.repository == 'daurosk/oot-remake-multiplayer' && github.actor == 'daurosk' && github.triggering_actor == 'daurosk' && vars.COOP_SELF_HOSTED_LINUX == 'on' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/integrate-') || startsWith(github.ref, 'refs/heads/release-') || startsWith(github.ref, 'refs/tags/'))))) && fromJSON('["self-hosted", "linux", "x64", "squadala-wsl"]') || 'ubuntu-latest' }}
+    runs-on: ${{ (github.repository == 'daurosk/oot-remake-multiplayer' && github.actor == 'daurosk' && github.triggering_actor == 'daurosk' && vars.COOP_SELF_HOSTED_LINUX == 'on' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/integrate-') || startsWith(github.ref, 'refs/heads/release-') || startsWith(github.ref, 'refs/tags/'))))) && fromJSON('["self-hosted", "linux", "x64", "squadala-wsl"]') || 'ubuntu-latest' }}
+    # actions: read lets tools/ci_dedup.py list Build runs (ONE RUN PER CODE TREE in the header).
+    permissions:
+      contents: read
+      actions: read
     outputs:
-      full: ${{ steps.scope.outputs.full }}
-      longshot: ${{ steps.scope.outputs.longshot }}
+      full: ${{ steps.dedup.outputs.run != '' && 'false' || steps.scope.outputs.full }}
+      longshot: ${{ steps.dedup.outputs.run != '' && 'false' || steps.scope.outputs.longshot }}
+      kit: ${{ steps.dedup.outputs.run != '' && 'false' || steps.scope.outputs.kit }}
+      same_tree: ${{ steps.dedup.outputs.run }}
+      # DEV TIERS (header): 'full' under Build full, 'fast' on a push to dev, '' everywhere else (unchanged Build).
+      tier: ${{ inputs.tier == 'full' && 'full' || (github.event_name == 'push' && github.ref == 'refs/heads/dev') && 'fast' || '' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
+          ref: ${{ inputs.sha }}
           fetch-depth: 0
           filter: blob:none
+      - id: dedup
+        name: Same code tree as a green or running full-tier Build (manual runs only)
+        if: github.event_name == 'workflow_dispatch' && !inputs.full_run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # (a Build full run looks only at Build full runs: a FAST dev Build is never its proof; a manual Build looks
+          # only at Build runs on main / integrate-* / release-*, never at a FAST dev push: tools/ci_dedup.py full_tier)
+          DEDUP_SHA: ${{ inputs.sha || github.sha }}
+          DEDUP_WORKFLOW: ${{ inputs.tier == 'full' && 'build-full.yml' || 'build.yml' }}
+        run: python3 tools/ci_dedup.py --repo-slug "$GITHUB_REPOSITORY" find --run-id "$GITHUB_RUN_ID" --sha "$DEDUP_SHA" --workflow "$DEDUP_WORKFLOW" >> "$GITHUB_OUTPUT"
       - id: scope
+        if: steps.dedup.outputs.run == ''
         env:
           SCOPE_BASE: ${{ inputs.base || 'auto' }}
-        run: python3 tools/ci_scope.py --event "$GITHUB_EVENT_NAME" --ref "$GITHUB_REF" --base "$SCOPE_BASE" >> "$GITHUB_OUTPUT"
+          SCOPE_BEFORE: ${{ github.event.before }}
+        run: python3 tools/ci_scope.py --event "$GITHUB_EVENT_NAME" --ref "$GITHUB_REF" --base "$SCOPE_BASE" --before "$SCOPE_BEFORE" >> "$GITHUB_OUTPUT"
+
+  # ONE RUN PER CODE TREE (header): a manual run whose code tree equals a green or running full-tier Build builds
+  # nothing (scope: full=false, python-tools skipped) and this job ends with THAT run's conclusion, so this run is
+  # green only when the proof it points at is green. Hosted runner: it only polls the API (every 2 min).
+  same-tree:
+    needs: scope
+    if: needs.scope.outputs.same_tree != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          sparse-checkout: tools/ci_dedup.py
+          sparse-checkout-cone-mode: false
+      - name: Wait for the Build on the same code tree and take its result
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SAME_TREE_RUN: ${{ needs.scope.outputs.same_tree }}
+        run: python3 tools/ci_dedup.py --repo-slug "$GITHUB_REPOSITORY" wait --run "$SAME_TREE_RUN"
 
   # The puppet pack tool runs on the player's PC (Windows, any recent Python 3), so its
   # tests run there too, on the oldest and newest Python we support. The tests use
   # made-up data only; nothing from the game is needed. Fast tier: ubuntu, 3.12 only.
   python-tools:
-    if: (github.event_name != 'pull_request' || github.base_ref == 'main' || github.event.pull_request.head.repo.full_name != github.repository) && !(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/'))
+    needs: scope
+    if: needs.scope.outputs.same_tree == '' && ((github.event_name != 'pull_request' || github.base_ref == 'main' || github.event.pull_request.head.repo.full_name != github.repository) && !(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')))
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/integrate-')))) && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest"]') }}
-        python: ${{ fromJSON(!(github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/integrate-') && !startsWith(github.ref, 'refs/heads/release-') && !startsWith(github.ref, 'refs/tags/')) && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/integrate-')))) && '["3.10", "3.12"]' || '["3.12"]') }}
-    runs-on: ${{ matrix.os == 'ubuntu-latest' && (github.repository == 'daurosk/oot-remake-multiplayer' && github.actor == 'daurosk' && github.triggering_actor == 'daurosk' && vars.COOP_SELF_HOSTED_LINUX == 'on' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/integrate-') || startsWith(github.ref, 'refs/heads/release-') || startsWith(github.ref, 'refs/tags/'))))) && fromJSON('["self-hosted", "linux", "x64", "squadala-wsl"]') || matrix.os }}
+        # DEV TIERS: fast = ubuntu 3.12 only; full = ubuntu 3.10 + windows 3.10 / 3.12 (the ubuntu 3.12 row is the fast tier's)
+        os: ${{ fromJSON(needs.scope.outputs.tier == 'full' && '["ubuntu-latest", "windows-latest"]' || needs.scope.outputs.tier == 'fast' && '["ubuntu-latest"]' || (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/integrate-')))) && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest"]') }}
+        python: ${{ fromJSON(needs.scope.outputs.tier == 'full' && '["3.10", "3.12"]' || needs.scope.outputs.tier == 'fast' && '["3.12"]' || !(github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref != 'refs/heads/dev' && !startsWith(github.ref, 'refs/heads/integrate-') && !startsWith(github.ref, 'refs/heads/release-') && !startsWith(github.ref, 'refs/tags/')) && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/integrate-')))) && '["3.10", "3.12"]' || '["3.12"]') }}
+        exclude: ${{ fromJSON(needs.scope.outputs.tier == 'full' && '[{"os":"ubuntu-latest","python":"3.12"}]' || '[]') }}
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && (github.repository == 'daurosk/oot-remake-multiplayer' && github.actor == 'daurosk' && github.triggering_actor == 'daurosk' && vars.COOP_SELF_HOSTED_LINUX == 'on' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/integrate-') || startsWith(github.ref, 'refs/heads/release-') || startsWith(github.ref, 'refs/tags/'))))) && fromJSON('["self-hosted", "linux", "x64", "squadala-wsl"]') || matrix.os }}
     name: python-tools (${{ matrix.os }}, ${{ matrix.python }})
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          ref: ${{ inputs.sha }}
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
         with:
           python-version: ${{ matrix.python }}
@@ -141,6 +242,8 @@ jobs:
         run: python tools/puppet_pack/tests/test_ui_pack.py -v
       - name: Pause menu Multiplayer tab and page tests
         run: python tools/puppet_pack/tests/test_pause_menu.py -v
+      - name: Native tabs' frame table tests (tab_layout.py; the frame on the game's files needs COOP_TEST_ROMFS)
+        run: python tools/puppet_pack/tests/test_tab_layout.py -v
       - name: Co-op's own - menu screen (CoopMenu_00) tests
         run: python tools/puppet_pack/tests/test_coop_menu.py -v
       - name: Mods tab layout inside its panels (owner6) tests
@@ -173,6 +276,8 @@ jobs:
         run: python tools/puppet_pack/tests/test_autogen_flags.py -v
       - name: Locked door open bools tests
         run: python tools/puppet_pack/tests/test_lock_doors.py -v
+      - name: Song of Time signs' bools tests
+        run: python tools/puppet_pack/tests/test_song_of_time.py -v
       - name: Boss beaten sets tests
         run: python tools/puppet_pack/tests/test_boss_beaten.py -v
       - name: Start points table tests
@@ -237,10 +342,18 @@ jobs:
         run: python tools/autotest/tests/test_kit_fight.py -v
       - name: Play-test go_to and record_route (routes) tests
         run: python tools/autotest/tests/test_kit_route.py -v
+      - name: Play-test scene exits (get_world exits, go_to scene) tests
+        run: python tools/autotest/tests/test_kit_exits.py -v
       - name: Play-test kit moves tests (shoot, climb, push, jump)
         run: python tools/autotest/tests/test_kit_move.py -v
+      - name: Play-test kit swim and Epona tests (swim, dive, mount, ride, dismount)
+        run: python tools/autotest/tests/test_kit_swim.py -v
       - name: Play-test kit doctor tests
         run: python tools/autotest/tests/test_kit_doctor.py -v
+      - name: Play-test screens tests (boot, type_text)
+        run: python tools/autotest/tests/test_kit_screens.py -v
+      - name: Play-test songs tests (play_song)
+        run: python tools/autotest/tests/test_kit_songs.py -v
       - name: Shared play-test library (scripts and data) tests
         run: python tools/autotest/tests/test_kit_library.py -v
       - name: Shared play-test library check (every script and data file)
@@ -265,6 +378,8 @@ jobs:
         run: python tools/hookshot/tests/test_loading_fade_keep.py -v
       - name: Character Select's closed screens freed (Longshot patch 0087, patches-v4 0043, crash-0140-13) tests
         run: python tools/hookshot/tests/test_charsel_screens_free.py -v
+      - name: Save picture guard (Longshot patch 0088, patches-v4 0047, row 651) tests
+        run: python tools/hookshot/tests/test_save_picture_guard.py -v
       - name: This PC's pad numbers (Longshot patch 0050, patches-v4 0029) tests
         run: python tools/hookshot/tests/test_pad_numbers.py -v
       - name: Release logs hold back repeated stats (Longshot patch 0084, patches-v4 0039) tests
@@ -325,12 +440,34 @@ jobs:
         run: python tools/discord-bot/tests/test_intake_core.py -v
       - name: Linux kit problem reports (problem_report.py) tests
         run: python tools/release/tests/test_problem_report_py.py -v
+      - name: Linux kit local co-op window places (local_place.py) tests
+        run: python tools/release/tests/local_place_test.py -v
       - name: Content guard tests (test names with ';')
         run: python tools/tests/test_check_content.py -v
       - name: Build scope (python-only runs) tests
         run: python tools/tests/test_ci_scope.py -v
+      - name: One run per code tree (ci_dedup.py) tests
+        run: python tools/tests/test_ci_dedup.py -v
+      - name: Build tiers (FAST dev push, Build full) tests
+        run: python tools/tests/test_ci_tiers.py -v
+      - name: Crash privacy log families (every log family decided) tests
+        run: python tools/tests/test_log_families.py -v
+      - name: No absolute path in a compile definition (shared sccache) tests
+        run: python tools/tests/test_no_baked_paths.py -v
       - name: Squadala window mod copy (squadala_ui_mod.py) tests
         run: python tools/tests/test_squadala_ui_mod.py -v
+      - name: Proof-line log checker (seen_check.py) tests
+        run: python tools/tests/test_seen_check.py -v
+      - name: Game-file tests runner (romfs_tests.py) tests
+        run: python tools/tests/test_romfs_tests.py -v
+      - name: Longshot v4 patch 0046 (NVIDIA draw markers) content tests
+        run: python tools/tests/test_v4_nv_draw_markers.py -v
+      - name: Longshot v4 patch 0041 + module (one typing fact, every key reader) content tests
+        run: python tools/tests/test_v4_typing_keys.py -v
+      # No game files in CI (never uploaded): the tests that need them skip, and this prints how many ("ran 0, skipped N")
+      # so the skip is in the log. The offline gate (tools/dev-check.sh / .ps1) runs it with the files and fails on a skip.
+      - name: Game-file tests are counted (romfs_tests.py)
+        run: python tools/romfs_tests.py
       - name: Study tools tests (main reader, vtables, callers)
         run: python tools/game_scan/tests/test_game_scan.py -v
       - name: Game names file tests
@@ -346,14 +483,13 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           if ! command -v clang >/dev/null || ! command -v ld.lld >/dev/null; then
-            sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends clang lld
+            bash tools/ci/apt-install.sh --no-install-recommends clang lld
           fi
           clang --version | head -1
           python tools/switch_mod/build.py
           cat build/switch-proto/subsdk1.entries
-      # The kit's patch applier for Hookshot (hookshot-kit); skipped until that branch is merged.
+      # The kit's patch applier for Hookshot. No `if: hashFiles(...)` gate: a renamed test file must fail here, not skip.
       - name: Kit patch applier tests
-        if: hashFiles('tools/release/tests/test_apply_patch.py') != ''
         run: python tools/release/tests/test_apply_patch.py -v
       - name: Kit Discord status tests
         run: python tools/release/tests/test_discord_status.py -v
@@ -394,6 +530,8 @@ jobs:
         run: python tools/puppet_pack/tests/test_self_tunic.py -v
       - name: Shared anchor tests
         run: python tools/puppet_pack/tests/test_shared_anchors.py -v
+      - name: Code tree hash and local gate helper tests (tools/dev/code_tree.py, dev-speed-4)
+        run: python tools/dev/tests/test_code_tree.py -v
       # The Windows kit's puppet pack tool staged as make_kit_hookshot.ps1 stages it (kit_pack.ps1) and run from that
       # copy alone: a module, data folder or strings file the pack needs and the kit misses fails here (the 0.11.12
       # integrate-01110 kit lacked charsel\data and coopmenu\data). Here, not in the windows job: that one may run on the
@@ -427,11 +565,11 @@ jobs:
   # setting COOP_SELF_HOSTED to anything else; jobs fall back to GitHub.
   # (Not installed: the owner dropped the Windows runner on 2026-11-26; COOP_SELF_HOSTED stays unset.)
   # The Linux jobs (scope, python-tools' ubuntu row, linux) use the WSL runners (squadala-wsl): daurosk's own
-  # push to main, integrate-*, release-* or a tag, or daurosk's manual run, while COOP_SELF_HOSTED_LINUX is
+  # push to main, dev, integrate-*, release-* or a tag, or daurosk's manual run, while COOP_SELF_HOSTED_LINUX is
   # 'on'; pull requests never. linux-longshot stays on ubuntu-22.04 (its glibc 2.35 baseline).
   windows:
     needs: scope
-    if: needs.scope.outputs.full == 'true' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/integrate-'))))
+    if: needs.scope.outputs.tier != 'full' && needs.scope.outputs.full == 'true' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/integrate-'))))
     runs-on: ${{ (github.event_name == 'push' && github.repository == 'daurosk/oot-remake-multiplayer' && github.actor == 'daurosk' && github.triggering_actor == 'daurosk' && vars.COOP_SELF_HOSTED == 'on') && fromJSON('["self-hosted", "windows", "x64", "daurosk-pc"]') || 'windows-latest' }}
     timeout-minutes: 90
     env:
@@ -491,9 +629,12 @@ jobs:
         run: cmake --build build --parallel
       # Every doctest case is its own ctest test (doctest_discover_tests: ~6000 processes), so the run is process
       # starts: one per core at a time. The tests are made for that (tests/test_temp.h: a temp folder per process,
-      # servers on port 0).
+      # servers on port 0). At most 8, as tools/dev: on a self-hosted PC, ctest -j 32 left test exes unable to start
+      # (0xc0000142); --interactive-debug-mode 0 keeps Windows from opening an error box for one.
       - name: Test
-        run: ctest --test-dir build -C Release --output-on-failure -j $env:NUMBER_OF_PROCESSORS
+        run: |
+          $j = [Math]::Min([int]$env:NUMBER_OF_PROCESSORS, 8)
+          ctest --test-dir build -C Release --output-on-failure --interactive-debug-mode 0 -j $j
       # Our Longshot patches' Windows code (host/*.c, gpu/vk/*.cpp and their includers), compiled syntax only with
       # Longshot's own llvm-mingw clang and build.py's flags: nothing else in CI compiles it for Windows (the Linux jobs
       # build the renderer alone, for Linux), and 0.11.4's patch 0025 reached a game build with a character literal
@@ -524,9 +665,12 @@ jobs:
 
   # The kit's Windows tests (PowerShell, fakes only: nothing from the build above), a job of their own so they run
   # beside the windows job's build instead of after it (ci-speed-parallel: 9 min of the windows job's 27).
+  # Only when a kit input changed (scope output kit, tools/ci_scope.py KIT_NEVER_READ_*; row dev-speed-9): a push to
+  # integrate-* whose commits touch only C++ folders the kit tests never read (coop/, server/, lichii/, tests/, cmake/ ...)
+  # skips it. Such a Build is no publish proof on its own (publish.ps1 -ProofJobs): run Build by hand with full_run.
   windows-kit:
     needs: scope
-    if: needs.scope.outputs.full == 'true' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/integrate-'))))
+    if: needs.scope.outputs.tier != 'full' && needs.scope.outputs.full == 'true' && needs.scope.outputs.kit == 'true' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/integrate-'))))
     runs-on: ${{ (github.event_name == 'push' && github.repository == 'daurosk/oot-remake-multiplayer' && github.actor == 'daurosk' && github.triggering_actor == 'daurosk' && vars.COOP_SELF_HOSTED == 'on') && fromJSON('["self-hosted", "windows", "x64", "daurosk-pc"]') || 'windows-latest' }}
     timeout-minutes: 60
     steps:
@@ -612,7 +756,7 @@ jobs:
   # same compile from msvc-hook.yml's own push trigger. Always GitHub's runner.
   windows-hook:
     needs: scope
-    if: needs.scope.outputs.full == 'true' && ((github.event_name == 'pull_request' && github.base_ref != 'main' && github.event.pull_request.head.repo.full_name != github.repository) || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/integrate-'))))
+    if: needs.scope.outputs.tier != 'full' && needs.scope.outputs.full == 'true' && ((github.event_name == 'pull_request' && github.base_ref != 'main' && github.event.pull_request.head.repo.full_name != github.repository) || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/integrate-'))))
     uses: ./.github/workflows/msvc-hook.yml
 
   # gcc: Release, -Werror (fast tier). clang: the same with clang. asan: clang
@@ -621,11 +765,12 @@ jobs:
   linux:
     needs: scope
     if: needs.scope.outputs.full == 'true' && (github.event_name != 'pull_request' || github.base_ref == 'main' || github.event.pull_request.head.repo.full_name != github.repository) && !(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/'))
-    runs-on: ${{ (github.repository == 'daurosk/oot-remake-multiplayer' && github.actor == 'daurosk' && github.triggering_actor == 'daurosk' && vars.COOP_SELF_HOSTED_LINUX == 'on' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/integrate-') || startsWith(github.ref, 'refs/heads/release-') || startsWith(github.ref, 'refs/tags/'))))) && fromJSON('["self-hosted", "linux", "x64", "squadala-wsl"]') || 'ubuntu-latest' }}
+    runs-on: ${{ (github.repository == 'daurosk/oot-remake-multiplayer' && github.actor == 'daurosk' && github.triggering_actor == 'daurosk' && vars.COOP_SELF_HOSTED_LINUX == 'on' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/integrate-') || startsWith(github.ref, 'refs/heads/release-') || startsWith(github.ref, 'refs/tags/'))))) && fromJSON('["self-hosted", "linux", "x64", "squadala-wsl"]') || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
-        job: ${{ fromJSON((github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/integrate-') && !startsWith(github.ref, 'refs/heads/release-') && !startsWith(github.ref, 'refs/tags/')) && '["clang"]' || ((github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/integrate-')))) && '["gcc", "clang", "asan", "tsan"]' || '["gcc"]')) }}
+        # DEV TIERS: fast = clang only; full = gcc, asan, tsan
+        job: ${{ fromJSON(needs.scope.outputs.tier == 'full' && '["gcc", "asan", "tsan"]' || needs.scope.outputs.tier == 'fast' && '["clang"]' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref != 'refs/heads/dev' && !startsWith(github.ref, 'refs/heads/integrate-') && !startsWith(github.ref, 'refs/heads/release-') && !startsWith(github.ref, 'refs/tags/')) && '["clang"]' || ((github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/integrate-')))) && '["gcc", "clang", "asan", "tsan"]' || '["gcc"]')) }}
     name: linux (${{ matrix.job }})
     env:
       ASAN_OPTIONS: detect_leaks=1:abort_on_error=1:strict_string_checks=1
@@ -638,6 +783,8 @@ jobs:
       CMAKE_BUILD_PARALLEL_LEVEL: 4
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          ref: ${{ inputs.sha }}
       - name: Settings for ${{ matrix.job }}
         env:
           JOB: ${{ matrix.job }}
@@ -667,13 +814,21 @@ jobs:
           { echo "CMAKE_BUILD_PARALLEL_LEVEL=$j"; echo "CTEST_PARALLEL_LEVEL=$j"; } >> "$GITHUB_ENV"
           echo "runner $RUNNER_NAME: $(nproc) threads / $n runners = $j parallel jobs"
       - name: Install ccache
-        run: sudo apt-get install -y -q ccache || { sudo apt-get update -q && sudo apt-get install -y -q ccache; }
-      - name: ccache
+        run: bash tools/ci/apt-install.sh ccache
+      # ccache (dev-speed-6): one key per job, CMake files and ISO week, no run id (one 368 MB copy per run filled the
+      # 10 GB Actions cache and evicted the windows sccache objects). Restored everywhere; SAVED only by a run on the
+      # integration branch (integrate-*, dev) or main, at most once per key; pull requests and work branches only read.
+      - name: ccache week
+        id: ccache-week
         if: runner.environment != 'self-hosted'
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
+        run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+      - name: ccache
+        id: ccache
+        if: runner.environment != 'self-hosted'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
         with:
           path: .ccache
-          key: ccache-${{ matrix.job }}-${{ hashFiles('CMakeLists.txt', 'cmake/**') }}-${{ github.run_id }}
+          key: ccache-${{ matrix.job }}-${{ hashFiles('CMakeLists.txt', 'cmake/**') }}-${{ steps.ccache-week.outputs.week }}
           restore-keys: |
             ccache-${{ matrix.job }}-${{ hashFiles('CMakeLists.txt', 'cmake/**') }}-
             ccache-${{ matrix.job }}-
@@ -722,7 +877,7 @@ jobs:
       - name: Compile the hook code (the Hookshot module)
         if: matrix.job == 'gcc'
         run: |
-          command -v g++-13 >/dev/null || sudo apt-get install -y -q g++-13
+          command -v g++-13 >/dev/null || bash tools/ci/apt-install.sh g++-13
           cmake -S . -B build-hook -DCMAKE_C_COMPILER=gcc-13 -DCMAKE_CXX_COMPILER=g++-13 -DCMAKE_BUILD_TYPE=Release -DCOOP_BUILD_HOOKSHOT=ON -DCOOP_BUILD_TESTS=OFF -DCOOP_HOOK_STRICT=ON \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DFETCHCONTENT_SOURCE_DIR_ENET="$GITHUB_WORKSPACE/.deps/enet" \
@@ -730,13 +885,22 @@ jobs:
           cmake --build build-hook --target hookshot_coop --parallel "$CMAKE_BUILD_PARALLEL_LEVEL"
       - name: ccache stats
         run: ccache --show-stats
+      - name: ccache save (integration branch and main only)
+        if: ${{ !cancelled() && runner.environment != 'self-hosted' && steps.ccache.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/integrate-')) }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
+        with:
+          path: .ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
       # (one test per core at a time, as the windows job: ~6000 process starts, 24 min serial under ASan; on a WSL runner
       # CTEST_PARALLEL_LEVEL is the runner's share of the PC, ci-runners-more)
       - name: Test
         run: ctest --test-dir build --output-on-failure -j "${CTEST_PARALLEL_LEVEL:-$(nproc)}"
       - name: Linux Longshot kit tests
         if: matrix.job == 'gcc'
-        run: bash tools/release/tests/linux_longshot_kit_test.sh
+        run: |
+          bash tools/release/tests/linux_longshot_kit_test.sh
+          bash tools/release/tests/linux_update_layout_test.sh
+          bash tools/release/tests/linux_local_coop_test.sh
       - name: Linux Longshot finder and installer tests (I3)
         if: matrix.job == 'gcc'
         run: |
@@ -755,7 +919,7 @@ jobs:
         if: matrix.job == 'gcc'
         run: |
           if ! command -v clang >/dev/null; then
-            sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends clang
+            bash tools/ci/apt-install.sh --no-install-recommends clang
           fi
           python3 tools/switch_mod/net_host.py --server build/server/coop_server --client build/tools/coop_test/coop_test
       - name: coop_test, 2 clients for 20 seconds
@@ -774,7 +938,7 @@ jobs:
   # (a release tag v*: the only Build job of a tag push).
   linux-longshot:
     needs: scope
-    if: needs.scope.outputs.full == 'true' && needs.scope.outputs.longshot == 'true' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/integrate-') || startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/linux-longshot')))
+    if: needs.scope.outputs.tier != 'full' && needs.scope.outputs.full == 'true' && needs.scope.outputs.longshot == 'true' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/integrate-') || startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/linux-longshot')))
     runs-on: ubuntu-22.04
     name: linux-longshot (module, kit, patched renderer)
     env:
@@ -782,7 +946,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
       - name: Compilers and tools
-        run: sudo apt-get update -q && sudo apt-get install -y -q g++-12 zip
+        run: bash tools/ci/apt-install.sh g++-12 zip
       - name: Build the module and the server
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc-12 -DCMAKE_CXX_COMPILER=g++-12 \
@@ -797,6 +961,8 @@ jobs:
           test -n "$module" && test -n "$server"
           echo "MODULE=$module" >> "$GITHUB_ENV"
           echo "SERVER=$server" >> "$GITHUB_ENV"
+          # the code tree hash (tools/dev/code_tree.py) names the module artifact below (row dev-speed-9)
+          echo "CODE_TREE=$(python3 -B tools/dev/code_tree.py hash)" >> "$GITHUB_ENV"
           gcc -O2 -o "$RUNNER_TEMP/load_module" tests/hookshot/load_module.c
           "$RUNNER_TEMP/load_module" "$module"
           # (no C++ runtime needed from the system, and nothing newer than glibc 2.35)
@@ -811,16 +977,21 @@ jobs:
           release=$(if [ "$GITHUB_REF_TYPE" = tag ]; then echo "$GITHUB_REF_NAME"; else echo "ci-${GITHUB_SHA::8}"; fi)
           bash tools/release/make_kit_linux.sh --module "$MODULE" --server "$SERVER" --licenses build \
             --release "$release" --out "$RUNNER_TEMP/kit"
-          # Squadala-<tag>-linux.zip and its .sha256 only (no oot-coop-* copy from v0.11.4 on)
-          (cd "$RUNNER_TEMP/kit" && sha256sum -c Squadala-*-linux.zip.sha256)
+          # Squadala-<tag>-linux.zip and its checksum only (no oot-coop-* copy from v0.11.4 on): Squadala-<tag>-linux.sha256
+          # for a clean-layout kit, Squadala-<tag>-linux.zip.sha256 for an old-layout one (the Linux bridge; design-kit-cleanup K6)
+          (cd "$RUNNER_TEMP/kit" && sha256sum -c Squadala-*-linux*.sha256)
           if ls "$RUNNER_TEMP"/kit/oot-coop-* >/dev/null 2>&1; then echo "::error::the kit has an oot-coop-* asset"; exit 1; fi
           unzip -l "$RUNNER_TEMP"/kit/Squadala-*-linux.zip | tail -n +4 | head -n 60
           # every pack data file (charsel/data: the Characters tab and its code patch; coopmenu/data: CoopMenu_00), byte for byte
-          kitdir=$(ls -d "$RUNNER_TEMP"/kit/Squadala-*-linux)
+          # (KIT: the kit's own folder, "Squadala files" in a clean kit, the top in an old one; KIT_TOP: where start-squadala.sh is)
+          kittop=$(ls -d "$RUNNER_TEMP"/kit/Squadala-*-linux)
+          kitdir=$kittop
+          if [ -d "$kittop/Squadala files" ]; then kitdir="$kittop/Squadala files"; fi
           for f in tools/puppet_pack/*/data/*; do
             cmp -s "$f" "$kitdir/data/$f" || { echo "::error::the kit misses $f (or it differs)"; exit 1; }
           done
-          echo "KIT=$(ls -d "$RUNNER_TEMP"/kit/Squadala-*-linux)" >> "$GITHUB_ENV"
+          echo "KIT=$kitdir" >> "$GITHUB_ENV"
+          echo "KIT_TOP=$kittop" >> "$GITHUB_ENV"
       # (a Longshot 4 kit, with a stand-in builder list: its own static zstd is built and applies a delta)
       - name: The Linux kit with a builder list carries a working zstd
         run: |
@@ -828,7 +999,9 @@ jobs:
           printf '{"platforms": {"linux-x64": {}}}\n' > "$RUNNER_TEMP/builders.json"
           bash tools/release/make_kit_linux.sh --module "$MODULE" --server "$SERVER" --licenses build \
             --builders "$RUNNER_TEMP/builders.json" --out "$RUNNER_TEMP/kit4" --no-zip
-          z=$(ls -d "$RUNNER_TEMP"/kit4/Squadala-*-linux)/scripts/zstd
+          z=$(ls -d "$RUNNER_TEMP"/kit4/Squadala-*-linux)
+          if [ -d "$z/Squadala files" ]; then z="$z/Squadala files"; fi
+          z=$z/scripts/zstd
           file "$z" | grep -q 'statically linked'
           "$z" -q -f --long=31 --patch-from=hookshot/PIN-v4 THIRD_PARTY_NOTICES.md -o "$RUNNER_TEMP/d.zst"
           "$z" -q -f -d --long=31 --patch-from=hookshot/PIN-v4 "$RUNNER_TEMP/d.zst" -o "$RUNNER_TEMP/d.out"
@@ -865,18 +1038,33 @@ jobs:
       - name: A first start without a game stops in plain words
         run: |
           set +e
-          out=$(bash "$KIT/start-squadala.sh" --no-update </dev/null 2>&1)
+          out=$(bash "$KIT_TOP/start-squadala.sh" --no-update </dev/null 2>&1)
           code=$?
           printf '%s\n' "$out" | tail -n 15
           [ $code -ne 0 ] && printf '%s' "$out" | grep -q 'needs your game file' || { echo "::error::expected the no-game message"; exit 1; }
           # one start file: the old name (start-oot-coop.sh, up to v0.11.3) is not in the kit
-          [ ! -e "$KIT/start-oot-coop.sh" ] || { echo "::error::the kit still has start-oot-coop.sh"; exit 1; }
+          [ ! -e "$KIT_TOP/start-oot-coop.sh" ] || { echo "::error::the kit still has start-oot-coop.sh"; exit 1; }
+      # The Linux module and server by code tree hash (design-dev-speed 3.4, rows dev-speed-9 / -11): a release's Linux
+      # kit is made from the artifact of the Build with the candidate's code tree, not from a second build.
+      - name: Module artifact name
+        run: |
+          set -eu
+          case "$CODE_TREE" in *[!0-9a-f]*|"") echo "::error::code tree hash '$CODE_TREE' is not hex"; exit 1;; esac
+          mkdir -p "$RUNNER_TEMP/module"
+          cp "$MODULE" "$SERVER" "$RUNNER_TEMP/module/"
+          (cd "$RUNNER_TEMP/module" && sha256sum hookshot_coop.so coop_server > SHA256SUMS && cat SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: hookshot-linux-${{ env.CODE_TREE }}
+          path: ${{ runner.temp }}/module/
+          if-no-files-found: error
+          retention-days: 14
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: oot-coop-linux
           path: |
             ${{ runner.temp }}/kit/Squadala-*-linux.zip
-            ${{ runner.temp }}/kit/Squadala-*-linux.zip.sha256
+            ${{ runner.temp }}/kit/Squadala-*-linux*.sha256
           retention-days: 14
 
   # linux-longshot's tests on its own compiler (gcc-12, Ubuntu 22.04): the module's Linux clipboard tests and the Linux
@@ -884,7 +1072,7 @@ jobs:
   # that job's 32). ccache from the Actions cache as in the linux job.
   linux-longshot-tests:
     needs: scope
-    if: needs.scope.outputs.full == 'true' && needs.scope.outputs.longshot == 'true' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/integrate-') || startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/linux-longshot')))
+    if: needs.scope.outputs.tier != 'full' && needs.scope.outputs.full == 'true' && needs.scope.outputs.longshot == 'true' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/integrate-') || startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/linux-longshot')))
     runs-on: ubuntu-22.04
     name: linux-longshot (clipboard and kit tests)
     env:
@@ -894,12 +1082,17 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
       - name: Compilers and tools
-        run: sudo apt-get update -q && sudo apt-get install -y -q g++-12 zip ccache
+        run: bash tools/ci/apt-install.sh g++-12 zip ccache
+      # ccache keys and saving as in the linux job (dev-speed-6): no run id, saved only on integrate-*, dev and main.
+      - name: ccache week
+        id: ccache-week
+        run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
       - name: ccache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
+        id: ccache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
         with:
           path: .ccache
-          key: ccache-longshot-tests-${{ hashFiles('CMakeLists.txt', 'cmake/**') }}-${{ github.run_id }}
+          key: ccache-longshot-tests-${{ hashFiles('CMakeLists.txt', 'cmake/**') }}-${{ steps.ccache-week.outputs.week }}
           restore-keys: |
             ccache-longshot-tests-${{ hashFiles('CMakeLists.txt', 'cmake/**') }}-
             ccache-longshot-tests-
@@ -910,7 +1103,15 @@ jobs:
           cmake --build build-tests --target coop_tests --parallel "$(nproc)"
           "$(find build-tests -name coop_tests -type f -perm -u+x | head -n1)" -tc='Linux clipboard*'
           bash tools/release/tests/linux_longshot_kit_test.sh
+          bash tools/release/tests/linux_update_layout_test.sh
+          bash tools/release/tests/linux_local_coop_test.sh
           bash tools/release/tests/linux_longshot_find_test.sh
           bash tools/release/tests/linux_longshot_install_test.sh
       - name: ccache stats
         run: ccache --show-stats
+      - name: ccache save (integration branch and main only)
+        if: ${{ !cancelled() && steps.ccache.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/integrate-')) }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
+        with:
+          path: .ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}

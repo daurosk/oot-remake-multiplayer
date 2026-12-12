@@ -435,11 +435,14 @@ class BootEnv(unittest.TestCase):
 
 
 DEADLINE_TESTS = """
-import time, pytest
+import pytest
 
 @pytest.mark.smoke
-def test_first(pair):
-    time.sleep(2.0)          # (wall clock on purpose: it carries the run past --deadline-min)
+def test_first(pair, request):
+    # The run's clock carried past --deadline-min here, during the first test: no wall clock. (Was a 2 s sleep under
+    # --deadline-min 0.02: 1.2 s from configure, which a loaded runner's own pytest start-up used up before test_first
+    # began, Build full fe0bfc893 py3.10: test_first NOT-RUN too.)
+    request.config._bt_started -= 3600
 
 def test_second(pair):
     pass
@@ -466,14 +469,14 @@ class DeadlineMin(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def test_rest_not_run_lane_closed_summary_written(self):
-        p = pytest_run([".", "--fake", "--out", self.out, "-q", "--deadline-min", "0.02"], cwd=self.dir)
+        p = pytest_run([".", "--fake", "--out", self.out, "-q", "--deadline-min", "5"], cwd=self.dir)
         s = summary(self.out)
         self.assertEqual(results(s), {"test_first": "PASS", "test_second": "NOT-RUN", "test_third": "NOT-RUN"},
                          p.stdout[-2000:])
         self.assertEqual(s["counts"]["NOT-RUN"], 2)
         self.assertEqual(s["verdict"], "NOT PASS")
         self.assertNotEqual(p.returncode, 0)
-        self.assertIn("--deadline-min 0.02", s["stopped"])
+        self.assertIn("--deadline-min 5", s["stopped"])
         self.assertTrue(s["lane_closed"])          # (the lane's fixture ran its teardown before the summary)
         self.assertIn("NOT-RUN", [r for r in s["tests"] if r["test"].endswith("test_third")][0]["why"])
 
@@ -703,11 +706,16 @@ class BootCommand(unittest.TestCase):
         self.assertIsNone(B.last_json("no json at all"))
 
     def test_refused_start_leaves_no_watchdog_or_lock(self):
+        # (a start with no boot is no longer refused: it plays the Kakariko boot, live.DEFAULT_BOOT. A boot script the
+        # runner refuses is.)
         ses = os.path.join(self.tmp, "s")
-        out = self.live("--session", ses, "--playtest", *self.games())
+        bad = os.path.join(self.tmp, "bad.txt")
+        with open(bad, "w", encoding="utf-8") as f:
+            f.write("frobnicate 3\n")
+        out = self.live("--session", ses, "--playtest", *self.games(), "--boot-a", bad, "--boot-b", bad)
         self.assertFalse(out["ok"])
         self.assertEqual(out["lock"], "not taken")
-        self.assertIn("--script-a", out["error"])
+        self.assertIn("unknown command frobnicate", out["error"])
         self.assertFalse(os.path.exists(os.path.join(ses, "watchdog.json")))
         self.assertFalse(os.path.exists(os.path.join(ses, "session.json")))
 

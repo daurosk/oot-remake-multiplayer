@@ -28,6 +28,13 @@ try {
     $nb = [KitPads]::Base([byte[]]@(), [System.Text.Encoding]::UTF8.GetBytes('Xbox Controller'), 0x045e, 0x0b13, 0)
     $twins = [KitPads]::Keys([uint64[]]@($nb, $nb))
     Check ((Hex $twins[0]) -eq '00fa641f955e9d97' -and (Hex $twins[1]) -eq '60ffb8173f28e106') "no path: 'pad' + name + USB ids + index; two of one model: the second counts 1 ($(Hex $twins[0]), $(Hex $twins[1]))"
+    # Longshot 4 (the builder's pads: no path, index -1, name cut to 127 bytes on a character's edge)
+    $xb = [System.Text.Encoding]::UTF8.GetBytes('Xbox Controller')
+    $bb = [KitPads]::BuilderBase($xb, 0x045e, 0x0b13)
+    Check ($bb -eq [KitPads]::Base($null, $xb, 0x045e, 0x0b13, -1) -and $bb -ne $nb) "Longshot 4: the no-path key with index -1 ($(Hex $bb))"
+    $long = [System.Text.Encoding]::UTF8.GetBytes(('a' * 126) + [char]0xe9 + 'b')   # (the e9 takes bytes 126-127: cut before it)
+    $cut = [KitPads]::BuilderName($long)
+    Check ($cut.Length -eq 126 -and [KitPads]::BuilderBase($long, 1, 2) -eq [KitPads]::Base($null, $cut, 1, 2, -1) -and [KitPads]::BuilderName($xb).Length -eq 15) 'Longshot 4: a name over 127 bytes cut as the builder cuts it'
 
     # --- The table (pad_numbers.h on a fake byte[]) ---
     $t = New-Object byte[] ([KitPads]::Size)
@@ -80,9 +87,20 @@ try {
     $script:KitLocalPadHeld = $null
     $skip = @(Lock-KitLocalPads $kit 2 -Skip1)
     Check (($skip -join ',') -eq '-1,1') "v3 adding games: player 1 (game 1 already running) not claimed, player 2 is ($($skip -join ','))"
-    # (review #357: Longshot 4 claims nothing; game 1 lost at a v3 start: the launcher lets go at once)
-    $v4src = (Get-Command Start-KitLocalCoopV4).Definition + (Get-Command Add-KitLocalCoopV4).Definition
-    Check (-not ($v4src -match 'Lock-KitLocalPads|Unlock-KitLocalPads|-Pad ')) 'Longshot 4: no claim at a start or when adding games'
+    # (Longshot 4 claims as Longshot 0.13 does, with the builder's keys; game 1 lost at a start: the launcher lets go at once)
+    foreach ($f in 'Start-KitLocalCoopV4', 'Add-KitLocalCoopV4') {
+        $src = (Get-Command $f).Definition
+        Check ($src -match 'Lock-KitLocalPads \$Kit \$Players\)' -and $src -match '-V4 -Pad \$script:KitLocalPadNumbers\[\$p - 1\]' -and $src -match 'Unlock-KitLocalPads \$Kit') "Longshot 4 ${f}: claims, writes each player's number, lets go"
+    }
+    Check ((Get-Command Start-KitLocalCoopV4).Definition -match 'KitLocalClosed = @\(1\)\s+Unlock-KitLocalPads \$Kit 0[^
+]*\s+return @\(\)') 'Longshot 4 start, game 1 lost: Unlock before the early return'
+    $sd = Join-Path $root 'sdl'; $vd = Join-Path $sd 'ver'; $gd = Join-Path $sd 'game'
+    New-Item -ItemType Directory -Force -Path $vd, $gd | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $gd 'SDL3.dll'), '')
+    $d1 = Get-KitLocalV4PadDir ([pscustomobject]@{ Version = $vd; GameDir = $gd })
+    [System.IO.File]::WriteAllText((Join-Path $vd 'SDL3.dll'), '')
+    $d2 = Get-KitLocalV4PadDir ([pscustomobject]@{ Version = $vd; GameDir = $gd })
+    Check ($d1 -eq $gd -and $d2 -eq $vd) "Longshot 4: the SDL3 beside the builder first, else the game folder's"
     $v3src = (Get-Command Start-KitLocalCoop).Definition
     Check ($v3src -match 'KitLocalClosed = @\(1\)\s+Unlock-KitLocalPads \$Kit 0[^\r\n]*\s+return @\(\)') 'v3 start, game 1 lost: Unlock before the early return'
     Unlock-KitLocalPads $kit 0

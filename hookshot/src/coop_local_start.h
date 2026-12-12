@@ -21,12 +21,20 @@ namespace CoopLocalStart {
 
 // The launcher, in the kit's scripts folder.
 inline constexpr const char* kScript = "local-coop-start.ps1";
+// The Linux kit's launcher (design-linux-local-coop phase 4): <kit>/scripts/local-coop.sh --add, where the kit
+// (CoopFiles::FindKit) is the Linux kit's data/ folder, so the script is in the folder beside it.
+inline constexpr const char* kShellScript = "local-coop.sh";
 // What it wrote (beside the extra games' folders): <game>\local-players\start-result.txt.
 inline constexpr const char* kResultFile = "start-result.txt";
 // The first port tried for the session (as the launcher's Get-KitLocalPort: a Host.bat server may hold 27510).
 inline constexpr std::uint16_t kFirstPort = 27560;
-// How long the page waits for the launcher's answer before it says it did not answer.
-inline constexpr std::uint64_t kAnswerMs = 60000;
+// The page's wait for the launcher's answer (rows 557/562: a first start of game 2 on Longshot 4, its profile and mods
+// made and its window waited for, takes well over a minute, so a wait for the whole job said "did not answer" while it
+// worked). It counts SILENCE, from the launcher's last word (its start, or a new working= line, ParseWorking), and
+// ends early only when the launcher's process is gone with no answer (Waited). kAnswerMs: the silence allowed when its
+// process cannot be watched; kHungMs: when it still runs (a launcher hung that long). A later answer is still shown.
+inline constexpr std::uint64_t kAnswerMs = 180000;
+inline constexpr std::uint64_t kHungMs = 900000;
 // (Row 325's local co-op Field of view, 150%, is undone (owner 2026-12-08): every game keeps its player's own; neither
 // the kit nor this page sets one.)
 
@@ -97,6 +105,20 @@ struct Result {
     std::string problem;
 };
 std::optional<Result> ParseResult(std::string_view text);
+// The launcher's word while it works (local-coop.ps1 Write-KitLocalWorking: "working=Starting game 2..." alone in
+// kResultFile until the answer replaces it), cut to a native list line (kWorkingChars); nullopt for none, or once the
+// answer (started=) is there. A module before this reads only started=, so to it the file is still unwritten.
+inline constexpr std::size_t kWorkingChars = 46;
+std::optional<std::string> ParseWorking(std::string_view text);
+
+// The launcher's process, as the page's wait sees it (LastLauncher): unknown (none started by this game, or it cannot be
+// watched), running, or ended.
+enum class Launcher { kUnknown, kRunning, kEnded };
+// What the page's wait does now, no answer read yet (the launcher's state is taken BEFORE its file is read, so an
+// ended one had written all it ever will): wait on; gone (it ended with no answer: "did not answer"); silent (no word
+// for kHungMs while it runs, kAnswerMs when it cannot be watched: the page stops waiting but still reads a later answer).
+enum class Waited { kWait, kGone, kSilent };
+Waited WaitVerdict(std::uint64_t now_ms, std::uint64_t heard_ms, Launcher launcher);
 // The page's line for it (at most CoopPauseTab::kListLineChars: a native list line). Most important first: lost >
 // failed > restart (the ask) > restarted (+started) > started > notrefit > placed.
 std::string ResultNote(const Result& r);
@@ -173,18 +195,40 @@ std::string CommandLine(const std::filesystem::path& kit, const std::filesystem:
 struct LauncherLines {
     std::string line, in_job;
 };
+// Windows: CommandLine's powershell lines; elsewhere ShellLine(ShellArgs(...)), the same order for the Linux kit.
 LauncherLines Lines(const std::filesystem::path& kit, const std::filesystem::path& exe, int players,
                     const Session& session, std::uint32_t host_pid, const std::filesystem::path& result,
                     LineFlags flags);
 
-// --- The OS part (coop_local_start_os.cpp; Windows only, elsewhere none) ---
-// Whether this game can start the others: Windows, a kit with the launcher, game 1 (ThisPlayer: not an extra game; not
-// a Nucleus Co-op instance: those have coop-player.ini, v4 in <profile>\squadala). "profile": LONGSHOT_PROFILE.
+// The Linux kit's launcher (kShellScript) for kit (its data/ folder: <kit>/../scripts/local-coop.sh).
+std::filesystem::path ShellScript(const std::filesystem::path& kit);
+// Its arguments, one each (no shell ever reads them): bash, the script, --add, --exe, --players (2 to 4), --port,
+// --password, --host-pid, --result, then --place-only, or --restart (host_pid set) / --reshape "2,3", and --keep-host.
+std::vector<std::string> ShellArgs(const std::filesystem::path& kit, const std::filesystem::path& exe, int players,
+                                   const Session& session, std::uint32_t host_pid, const std::filesystem::path& result,
+                                   const LineFlags& flags = {});
+// The arguments as one line, each in single quotes (a ' inside as '\''), and back: SplitShellLine reads only what
+// ShellLine writes (words in single quotes, '\'' and bare words without quotes, spaces between); {} for anything else.
+std::string ShellLine(const std::vector<std::string>& args);
+std::vector<std::string> SplitShellLine(std::string_view line);
+
+// --- The OS part (coop_local_start_os.cpp; Windows, and Linux for Longshot 4 games: design-linux-local-coop P4) ---
+// Whether this game can start the others: a kit with the launcher (Windows: local-coop-start.ps1; Linux: a v4 game,
+// the kit's scripts/local-coop.sh), game 1 (ThisPlayer: not an extra game; not a Nucleus Co-op instance: those have
+// coop-player.ini, v4 in <profile>\squadala). "profile": LONGSHOT_PROFILE. Files only: no process is looked at.
 bool Offered(const std::optional<std::filesystem::path>& kit, const std::filesystem::path& game_dir, const char* profile);
 // The players 2..9 whose game runs now: v3 a longshot.exe from <game>\local-players\playerN; v4 ("profile" set) a
 // profileB.. whose builder holds it (<profile>\.longshot.lock, as the kit's Test-KitV4ProfileHeld: the builder that
-// plays a profile holds its lock until it ends).
+// plays a profile holds its lock until it ends). Linux (v4 only): RunningSeatsIn("/proc", ...).
 std::vector<int> RunningPlayers(const std::filesystem::path& game_dir, const char* profile);
+#ifndef _WIN32
+// The players 2..9 of the profiles beside "profile" that a game plays now, from a /proc tree ("proc"): a process
+// (not self_pid) whose program's name holds "longshot" (the builder's longshot-game, or the builder become the game)
+// and whose environment's LONGSHOT_PROFILE (the builder gives its game its profile) is profileB.. in the same folder.
+// The kit's local_coop_seat_pid has the same rule.
+std::vector<int> RunningSeatsIn(const std::filesystem::path& proc, const std::filesystem::path& profile,
+                                std::uint32_t self_pid);
+#endif
 // A UDP port on 127.0.0.1 nobody holds, from kFirstPort up (0 none); whether that one port is free.
 std::uint16_t FreePort();
 bool PortFree(std::uint16_t port);
@@ -194,7 +238,12 @@ std::filesystem::path ThisExe();
 std::uint32_t ThisPid();
 // Runs the command line with no window, outside this game's job; false when it did not start. A job that does not let
 // it out: `in_job_line` instead when given (row R2 [C1]: the same line with -KeepHost, as a launcher inside the job may
-// end with this game, so it must never close it), else command_line inside the job.
+// end with this game, so it must never close it), else command_line inside the job. Linux: the line is ShellLine's
+// (SplitShellLine; never a shell): fork + exec of its program from PATH in a session of its own, stdin/out/err on
+// /dev/null, none of this game's other files (its sockets, the session's port) open in it, signals as new.
 bool Launch(const std::string& command_line, const std::string& in_job_line = {});
+// The process the last Launch started (the page's wait for its answer, WaitVerdict); kUnknown when none (or, on
+// Linux, when this game's own child reaping took it first).
+Launcher LastLauncher();
 
 }  // namespace CoopLocalStart

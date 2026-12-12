@@ -126,6 +126,11 @@ function Get-SquadalaBaseUpscalers([string]$VersionDir) {
 function Read-LongshotInstall([string]$Version, [string]$How, [string]$LocalAppData) {
     $exe = Join-Path $Version 'Longshot.exe'
     if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { return $null }
+    # (fix-update-unknown-longshot, report #535: an earlier kit's game folder, ...\hookshot\game, holds Longshot 3's longshot.exe
+    # beside the game's unpacked files; given as "your Longshot" it was taken for a Longshot 4 "of an unknown version", its
+    # cache named to the builder and its game never found. It is no Longshot 4: longshot-install.ps1 uses it as the earlier
+    # kit's game, Get-SquadalaV3GameIn)
+    if ((Test-LongshotV3Game $Version) -and -not (Test-Path -LiteralPath (Join-Path $Version 'longshot_release.json') -PathType Leaf)) { return $null }
     $release = Read-LongshotJson (Join-Path $Version 'longshot_release.json')
     $instance = Read-LongshotJson (Join-Path $Version 'launcher-instance.json')
     if ($instance -and $instance.format -and [int]$instance.format -ne 1) { $instance = $null }   # (a newer format: not ours to read)
@@ -152,6 +157,18 @@ function Read-LongshotInstall([string]$Version, [string]$How, [string]$LocalAppD
         Profile = $prof; Game = $game
         Upscalers = @($ups)
     }
+}
+
+# A Longshot 3 game folder (an earlier kit's hookshot\game, or a Longshot 3 launcher's game): the game's files unpacked,
+# romfs\ and the game's code as read in .longshot_exefs\ (ls32 nx2/make_game.py:3148), or the kit's build stamp
+# coop-built-from.txt. A Longshot 4 version folder has neither at its top (its game is in builds\<name>\).
+function Test-LongshotV3Game([string]$Dir) {
+    if (-not $Dir) { return $false }
+    foreach ($d in (Join-Path $Dir 'bin'), $Dir) {
+        if (Test-Path -LiteralPath (Join-Path $d 'coop-built-from.txt') -PathType Leaf) { return $true }
+        if ((Test-Path -LiteralPath (Join-Path $d 'romfs') -PathType Container) -and (Test-Path -LiteralPath (Join-Path $d '.longshot_exefs') -PathType Container)) { return $true }
+    }
+    return $false
 }
 
 # A folder the player named (or install.json remembered): a version folder itself, or a launcher folder whose

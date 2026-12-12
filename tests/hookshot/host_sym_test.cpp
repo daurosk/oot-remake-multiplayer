@@ -2,6 +2,7 @@
 // coop_host_sym.h (design-longshot4-p4 R1, patch-v4 0022): the module finds the host's functions through
 // HosCoopApi.host_sym first and the exe only after, so one module works on Longshot v4 (no exe exports) and v3.
 #include <doctest/doctest.h>
+#include "coop_test_paths.hpp"
 
 #include <cstddef>
 #include <cstdint>

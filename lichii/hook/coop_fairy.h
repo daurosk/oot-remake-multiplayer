@@ -96,6 +96,9 @@ struct Settings {
     std::size_t look_copies = 0;
     std::size_t look_neutral = 0;   // (LookItems::neutral; 0 none)
     std::function<std::optional<std::size_t>(std::uint8_t number)> copy_of;
+    // fix-fairy-no-pack-0142: true once the game is known not to make the copies here (CoopPuppet::Director::
+    // LookCopiesOff: it kept refusing them, none ever made): every fairy is `actor` itself, the game's own, from then.
+    std::function<bool()> copies_off;
 };
 
 // Row 316: the actor player `number`'s fairy is made as (Settings::look_copies), given their worn copy `copy`.
@@ -257,6 +260,7 @@ private:
     std::set<std::uint8_t> called_logged_;      // per player: this call's log line written
     std::map<std::uint8_t, bool> sampled_logged_;  // row 316, per player: placed from a sample, as last logged
     std::map<std::uint8_t, std::pair<std::uint8_t, bool>> over_logged_;  // phase 2, per player: target, placed over it
+    std::set<std::uint8_t> plain_said_;  // fix-fairy-no-pack-0142, per player: 'the game's own fairy' said
     static constexpr std::uint32_t kLocalKey = 0x100;  // our Link in rooms_
 };
 

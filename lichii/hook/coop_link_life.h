@@ -25,6 +25,7 @@ public:
     GameLinkLife(Core::System& system, std::uint64_t main) : system_(system), main_(main) {}
     bool set_life(std::int32_t quarters) override { return Put(false, quarters); }
     bool set_max(std::int32_t quarters) override { return Put(true, quarters); }
+    bool set_mp(std::int32_t value) override;
 
 private:
     bool Put(bool max, std::int32_t quarters);

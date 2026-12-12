@@ -1,6 +1,7 @@
 // Every caller of game functions has its own order (lichii/hook/coop_caller_orders.h, room-objects): the numbers are
 // unique, and every AddCaller in the hook takes its order from that file, so a clash fails here, not at run time.
 #include <doctest/doctest.h>
+#include "coop_test_paths.hpp"
 
 #include <filesystem>
 #include <fstream>

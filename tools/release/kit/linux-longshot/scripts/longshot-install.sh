@@ -110,13 +110,24 @@ squadala_fetch_builder() {
     rm -rf "$stage"
 }
 
-# squadala_install_module KIT VERSIONDIR: the co-op module's one home on v4, <version>/squadala/: hookshot_coop.so and
+# The player's own co-op files in a module home (as longshot-install.ps1's $SquadalaPlayerFiles; gold-race is a folder).
+SQUADALA_PLAYER_FILES='coop.ini coop-options.ini player-key.txt coop-player.ini coop-name-checked.txt coop-bans.txt
+    coop-saves.ini coop-difficulty.ini coop-ngplus.ini coop-character-ages.txt gold-race'
+
+# squadala_install_module KIT VERSIONDIR [PREVIOUSVERSIONDIR]: the co-op module's one home on v4, <version>/squadala/: hookshot_coop.so and
 # any library beside it, the window icon, coop.ini and coop-options.ini (when there is none), coop-kit.txt (the kit's
-# data folder).
+# data folder). A new Longshot version has a new, empty home, so first the player's own files are copied from the version
+# before (install.json's version_dir). A file already there is never written over.
 squadala_install_module() {
-    local kit=$1 to=$2/squadala so
+    local kit=$1 to=$2/squadala before=${3-} so n
     [[ -f $kit/data/longshot/hookshot_coop.so ]] || { say "No data/longshot/hookshot_coop.so in this kit: co-op cannot be put in."; return 1; }
     mkdir -p "$to" || return 1
+    if [[ -n $before ]]; then
+        for n in $SQUADALA_PLAYER_FILES; do
+            [[ -e $before/squadala/$n && ! -e $to/$n ]] || continue
+            cp -a -- "$before/squadala/$n" "$to/$n" || { say "Your co-op file $n could not be copied from $before."; return 1; }
+        done
+    fi
     for so in "$kit"/data/longshot/*.so; do
         cp -f -- "$so" "$to/${so##*/}.new" && mv -f -- "$to/${so##*/}.new" "$to/${so##*/}" || return 1
     done
@@ -413,12 +424,51 @@ for f in sys.argv[1:]:
 # stays off.
 # Run before the build, which reads the pack. Never stops the start (a pack that cannot be made is said).
 # Not here yet (Windows has them): the make beside the build, kept packs for other Character Select sets (data/pack-variants).
-squadala_pack_python() {   # the first python that runs (Windows has a python3 stub that only opens the Store)
+squadala_any_python() {   # the first python that runs (Windows has a python3 stub that only opens the Store)
     local x
     for x in python3 python; do
         command -v "$x" >/dev/null 2>&1 && "$x" -c '' >/dev/null 2>&1 </dev/null && { command -v "$x"; return 0; }
     done
     return 1
+}
+# squadala_pack_python KIT (fix-linux-no-coop-0141): SQUADALA_PACK_PY, the Python that can make the pack. The pack tool needs
+# the zstandard package (tools/puppet_pack/zs.py, nup.py: "this tool needs the 'zstandard' Python package"); the python3 of
+# SteamOS and of most distros has none, so on 0.14.0 every make failed and no pack was ever made (no Multiplayer row on the
+# title, the others' look and your own tunic colour missing: rows 587/642/647/652/653, Discord 12-10). As the 0.13 kit did
+# (build.sh: the pack on Longshot's builder Python, numpy added): that Python first (got once by build.sh --builder-only,
+# about 95 MB, as squadala_charsel), else the PC's python3/python when it has zstandard. None: 1, SQUADALA_PACK_PY_WHY says
+# why. numpy (Character Select's voices only) is pip-installed once into the builder's Python, as squadala_charsel does.
+# OOT_COOP_PACK_PY (tests): used as it is.
+SQUADALA_PACK_PY='' SQUADALA_PACK_PY_WHY=''
+squadala_py_zstd() { "$1" -I -c 'import zstandard' >/dev/null 2>&1 </dev/null; }
+squadala_pack_python() {
+    local kit=$1 bpy=$1/data/builder/image/usr/python/bin/python3 x pc=''
+    SQUADALA_PACK_PY='' SQUADALA_PACK_PY_WHY=''
+    if [[ -n ${OOT_COOP_PACK_PY-} ]]; then SQUADALA_PACK_PY=$OOT_COOP_PACK_PY; return 0; fi
+    if [[ ! -x $bpy ]] || ! squadala_py_zstd "$bpy"; then
+        for x in python3 python; do
+            command -v "$x" >/dev/null 2>&1 && "$x" -c '' >/dev/null 2>&1 </dev/null || continue
+            [[ -n $pc ]] || pc=$(command -v "$x")
+            if squadala_py_zstd "$x"; then SQUADALA_PACK_PY=$(command -v "$x"); return 0; fi
+        done
+        if [[ -f $kit/scripts/build.sh && -f $kit/data/longshot/LINUX.txt ]]; then
+            say "  The puppet pack needs Python's zstandard package${pc:+ ($pc has none)}: using Longshot's builder Python (it has it)."
+            (KIT=$kit bash "$kit/scripts/build.sh" --builder-only) 9>&- || true
+        fi
+        if [[ ! -x $bpy ]] || ! squadala_py_zstd "$bpy"; then
+            if [[ -n $pc ]]; then
+                SQUADALA_PACK_PY_WHY="$pc has no zstandard package and Longshot's builder Python could not be had"
+            else
+                SQUADALA_PACK_PY_WHY="no python3 on this PC and Longshot's builder Python could not be had"
+            fi
+            return 1
+        fi
+    fi
+    SQUADALA_PACK_PY=$bpy
+    if ! "$bpy" -I -c 'import numpy' >/dev/null 2>&1 </dev/null; then
+        "$bpy" -I -m pip install --quiet --disable-pip-version-check --retries 1 --timeout 15 numpy </dev/null >/dev/null 2>&1 || true
+    fi
+    return 0
 }
 squadala_pack_stamp() {   # KIT PROFILE: one line that changes when the pack must be made again
     local tool=$1/data/tools/puppet_pack cs_json cs_name models stamp
@@ -460,24 +510,27 @@ squadala_pack_step() {   # the make (squadala_pack_make), then the pack in place
     [[ -n $program && -f $2/mods/coop-puppet/coop_puppet.json ]] && squadala_enable_mod "$program" "$2" "$3" coop-puppet
     return 0
 }
+# fix-v4-pack-missing-0141: why this start has no pack, handed to the game by start.sh as SQUADALA_PACK_WHY (the module's
+# "no puppet pack at ..." line says it: a problem report carries no line of this window). Empty: none said.
+SQUADALA_PACK_WHY=
 squadala_pack_make() {
-    SQUADALA_PACK_MADE=0
+    SQUADALA_PACK_MADE=0 SQUADALA_PACK_WHY=
     local kit=$1 profile=$2 cache=$3 game=$4 tool=$1/data/tools/puppet_pack py stamp mod new old rc had=0 gap
     mod=$profile/mods/coop-puppet new=$profile/mods/_coop-puppet.new old=$profile/mods/_coop-puppet.old
     # (a kill between the two renames below left the pack as _coop-puppet.old: put it back before anything is removed)
     [[ ! -e $mod && -f $old/coop_puppet.json ]] && mv "$old" "$mod"
     if [[ ! -f $tool/build.py ]]; then
         say "  No puppet pack: this kit has no pack tool ($tool/build.py). The other players show as names only."
+        SQUADALA_PACK_WHY='this kit has no pack tool (data/tools/puppet_pack/build.py)'
         return 0
     fi
-    py=$(squadala_pack_python) || {
-        say "  No puppet pack this time (no python3 on this PC): the other players show as names only. The next start tries again."
-        return 0
-    }
     stamp=$(squadala_pack_stamp "$kit" "$profile") || stamp=
     [[ -f $mod/coop_puppet.json ]] && had=1
     if [[ -z ${SQUADALA_PACK_FRESH-} && -n $stamp && -f $mod/coop_puppet.json && $(cat "$mod/.coop-stamp" 2>/dev/null) == "$stamp" ]]; then
-        gap=$(squadala_pack_gap "$py" "$mod")
+        # (any Python reads the manifest; none: the files are not checked, the pack in place is kept)
+        py=$(squadala_any_python) || py=
+        gap=''
+        [[ -n $py ]] && gap=$(squadala_pack_gap "$py" "$mod")
         if [[ -z $gap ]]; then
             say '  puppet pack: up to date (made again only when the pack tool or the Character Select characters change)'
             SQUADALA_PACK_MADE=1
@@ -485,6 +538,12 @@ squadala_pack_make() {
         fi
         say "  puppet pack: $gap is missing from it, so it is made again."
     fi
+    squadala_pack_python "$kit" || {
+        say "  No puppet pack this time ($SQUADALA_PACK_PY_WHY): the title has no Multiplayer row (press - on the title, View on a Steam Deck, for the Multiplayer tab) and the other players show as names only. Install it (pip install --user zstandard, or your distro's python3-zstandard), or start again to retry."
+        SQUADALA_PACK_WHY="$SQUADALA_PACK_PY_WHY (the pack tool needs zstandard)"
+        return 0
+    }
+    py=$SQUADALA_PACK_PY
     say '  Making the puppet pack (how you see the other players; 1 to 4 minutes; with the Character Select mod about 20 minutes the FIRST time: its characters'\'' voices are made from your game, then kept for later updates) ... The lines below count up: it is working, keep this window open.'
     # (numpy makes Character Select's voices from the game's own clips; without it they are silent, by design)
     "$py" -I -c 'import numpy' 2>/dev/null ||
@@ -495,12 +554,15 @@ squadala_pack_make() {
     rm -f "$rc"
     { "$py" -I -B -u "$tool/build.py" --romfs "$game" --mod-dir "$new" --title-rows --pause-tab --puppet-body=auto \
             --puppet-liftable=auto --puppet-pvp=auto --enemy-forms --puppet-carry --voice-cache "$kit/data/voice-cache" \
-            </dev/null 9>&- 2>&1 && echo 0 >"$rc" || echo $? >"$rc"; } | sed 's/^/    /'   # (the make's own exit code, not sed's)
+            </dev/null 9>&- 2>&1 && echo 0 >"$rc" || echo $? >"$rc"; } | tee "$kit/data/pack-make.log" | sed 's/^/    /'   # (the make's own exit code, not sed's)
     if [[ $(cat "$rc" 2>/dev/null) != 0 || ! -f $new/coop_puppet.json ]]; then
+        local last
+        last=$(grep -v '^[[:space:]]*$' "$kit/data/pack-make.log" 2>/dev/null | tail -n 1 | cut -c1-160) || last=
+        SQUADALA_PACK_WHY="the make failed (code $(cat "$rc" 2>/dev/null || echo '?'))${last:+; it said: $last}"
         rm -f "$rc"
         rm -rf "$new"
         if ((had)); then say '  The puppet pack could not be made (the lines above say why): the one from before stays. Every start tries again.'
-        else say '  The puppet pack could not be made (the lines above say why): the game starts, and the other players show as names only until it is made. Every start tries again.'
+        else say '  The puppet pack could not be made (the lines above say why): the game starts, but until it is made the title has no Multiplayer row (press - on the title, View on a Steam Deck, for the Multiplayer tab) and the other players show as names only. Every start tries again.'
         fi
         return 0
     fi
@@ -509,12 +571,14 @@ squadala_pack_make() {
     if [[ -e $mod ]] && ! mv "$mod" "$old"; then
         rm -rf "$new"
         say '  The puppet pack was made but could not be put in place (is a file in it held open?): the one from before stays. Every start tries again.'
+        SQUADALA_PACK_WHY='made, but the pack in place could not be moved aside (a file in it held open?)'
         return 0
     fi
     if ! mv "$new" "$mod"; then
         [[ -e $old ]] && mv "$old" "$mod"
         rm -rf "$new"
         say '  The puppet pack was made but could not be put in place: the one from before stays. Every start tries again.'
+        SQUADALA_PACK_WHY='made, but it could not be put in place (a rename failed)'
         return 0
     fi
     rm -rf "$old"
@@ -651,17 +715,82 @@ print(c + ": " + t if c else "")
     return 0
 }
 
+# squadala_mod_id MODS FOLDER: Longshot 4's id for MODS/FOLDER: its mod.toml's id (OOTRR 0.9.1's seeds: local/randomizer-
+# <seed in lower case>), else local/FOLDER (kit-paths.ps1 Get-KitModId).
+squadala_mod_id() {
+    local id=
+    [[ -f $1/$2/mod.toml ]] && id=$(sed -n 's/^[[:space:]]*id[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$1/$2/mod.toml" | head -n 1)
+    printf '%s\n' "${id:-local/$2}"
+}
+
+# squadala_remove_mod PROGRAM PROFILE CACHE FOLDER: <profile>/mods/FOLDER out with Longshot's own `mod remove` (its entry and
+# folder together; deleting the folder by hand would leave a stale entry), as longshot-install.ps1 Remove-SquadalaModFolder.
+# Prints '' when it is gone, else why not.
+squadala_remove_mod() {
+    local program=$1 profile=$2 cache=$3 f=$4 id out code=0
+    id=$(squadala_mod_id "$profile/mods" "$f")
+    out=$( (cd "${program%/*}" && LONGSHOT_CACHE=$cache "$program" mod --profile "$profile" --output json remove "$id") </dev/null 2>/dev/null 9>&-) || code=$?
+    if ((code != 0)); then
+        # (no entry in Longshot's list at all: the folder alone goes)
+        if [[ $out == *'"not_found"'* ]] && ! grep -qF "\"$id\"" "$profile/profile.json" 2>/dev/null; then
+            rm -rf "$profile/mods/$f"
+        else
+            printf '%s\n' "$(printf '%s' "$out" | grep -o '"code"[[:space:]]*:[[:space:]]*"[^"]*"' | head -n 1 | sed 's/.*"\([^"]*\)"$/\1/')" | sed "s/^$/exit $code/"
+            return 0
+        fi
+    fi
+    [[ -d $profile/mods/$f ]] && printf 'its folder is still there\n'
+    return 0
+}
+
+# The randomizer on Longshot 4 (the Linux twin of longshot-install.ps1 Invoke-SquadalaRandoStep; 0.13 does it in build.sh
+# step 5): OOTRR (data/longshot/OOTRR.txt) into <Squadala home>/tools/ootrr, where the module finds it (coop_rando.cpp
+# FindOotrr with CoopStartMerge::SquadalaHome; fix-rando-npcmod-linux-win-0142: the Linux Longshot 4 start put it nowhere,
+# so Mods > Randomizer said "OOTRR ... is not in tools/ootrr in Squadala's folder"). Another release than the one there
+# before: the seeds this PC can make again go with Longshot's `mod remove` (the game makes them again); a seed without its
+# seed file here is kept and marked (row 474). Runs before the build, while the game is closed.
+# squadala_rando_step KIT HOME PROGRAM PROFILE CACHE
+squadala_rando_step() {
+    local kit=$1 sq=$2 program=$3 profile=$4 cache=$5 rel had d name control why
+    [[ -f $kit/data/longshot/OOTRR.txt ]] || return 0
+    kit_ootrr_install "$kit/data/longshot/OOTRR.txt" "$sq" "$sq/downloads" "${OOT_COOP_OFFLINE-}" "${OOT_COOP_FETCH_LOCAL-}" || return 0
+    rel=$KIT_OOTRR_REL had=${KIT_OOTRR_HAD%% *}
+    [[ -n $had && $had != "$rel" ]] || return 0
+    control=$profile/mods/oot-remake-randomizer
+    for d in "$profile"/mods/randomizer-*/; do
+        [[ -f ${d}coop-seed.txt && -f ${d}coop-rando.txt ]] || continue   # (put in by hand: the player's, kept)
+        name=$(basename "$d")
+        if [[ ! -f $control/$name.ootrr ]]; then
+            : >"${d}coop-seed-kept.txt" || true
+            say "  randomizer: seed $name kept (made with OOTRR $had, and this PC has no seed file to make it again with $rel): it may not match the other players' any more; ask the host for the seed made with the new OOTRR, or type its seed $(head -n 1 "${d}coop-seed.txt" | tr -d '\r') in Mods > Randomizer."
+            continue
+        fi
+        why=$(squadala_remove_mod "$program" "$profile" "$cache" "$name")
+        rm -f "$control/$name.ootrr" "$control/$name.spoiler.txt"
+        if [[ -n $why ]]; then say "  randomizer: seed $name could not be removed for OOTRR $rel ($why)"
+        else say "  randomizer: seed $name removed for OOTRR $rel: the game makes it again at its next start (another world: start a new save)"; fi
+    done
+}
+
+# squadala_is_nup FILE: FILE is a .nup package (it starts with NUP 01, as Longshot's builder and the pack tool read it).
+SQUADALA_NUP_WORDS='Your game file is the .nup your dumper wrote when you dumped the game: one big file (about 25 GB) whose name ends in .nup.'
+squadala_is_nup() {
+    [[ -f $1 ]] || return 1
+    [[ $(head -c 4 -- "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n') == 4e555001 ]]
+}
+
 # squadala_install KIT [--game FILE] [--repair]: find, say, install, build. Leaves SQUADALA_PROGRAM, SQUADALA_PROFILE
 # and SQUADALA_CACHE for the start. Fails (said) when the game is not ready.
 squadala_install() {
-    local kit=$1 repair=0 game_arg= sq list bases was_from= none= asked= found line how base= facts= theirs tag version_dir
+    local kit=$1 repair=0 choose=0 game_arg= sq list bases was_from= none= asked= found line how base= facts= theirs tag version_dir
     local base_exe= base_sha= base_tag= base_profile= base_upscalers= base_game= cache= profile game= stored= v3= built=0 code=0
-    local kit_release module_sha was_release was_module was_sha info build_dir record free was_retry= retry_key=
+    local kit_release module_sha was_release was_module was_sha info build_dir record free was_retry= retry_key= f
     shift
     while (($#)); do
         case $1 in
             --repair) repair=1 ;;
             --game) game_arg=${2-}; shift ;;
+            --choose-game) choose=1 ;;
         esac
         shift
     done
@@ -702,6 +831,7 @@ squadala_install() {
     else
         say 'No Longshot found: Squadala brings what it needs.'
     fi
+    squadala_stray_builders_say "$kit"
     mkdir -p "$sq" || { say "Cannot make $sq."; return 1; }
     free=$(df -Pk "$sq" 2>/dev/null | awk 'NR == 2 { print $4 }')
     if [[ $free =~ ^[0-9]+$ ]] && ((free < ${OOT_COOP_TEST_FREE_KB:-$SQUADALA_FREE_KB})); then
@@ -721,29 +851,87 @@ squadala_install() {
     elif [[ -n $was_sha && ($was_module != "$module_sha" || $was_release != "$kit_release") ]]; then
         say "Updating Squadala (${was_release:-an older version} -> ${kit_release:-a test build}): co-op files only, seconds. Your saves are kept."
     fi
-    squadala_install_module "$kit" "$version_dir" || return 1
+    squadala_install_module "$kit" "$version_dir" "$(squadala_install_get version_dir)" || return 1
 
     profile=$(squadala_profile_dir)
     game=$game_arg
     # (every stored path is checked before it is used: the profile's game file that is gone (moved, renamed, its drive not
     # mounted, a reinstall after an uninstall that kept the profile) is said and the next source is asked; the answer is
     # stored in the profile below, so a dead path is never taken again; Resolve-SquadalaGame on Windows)
+    # (a file is the game only when it is a .nup, NUP 01 at its start, as Longshot's builder reads it: report Sammy-Sama
+    # 12-10 (0.14.0, Windows) gave longshot.exe, which was stored and built from; Test-SquadalaNupFile on Windows)
     stored=$(squadala_profile_game "$profile") || stored=
+    # (--choose-game, the Windows kit's Tools\Choose Game File.bat: the PC's .nup files in a numbered list even when there
+    # is one, or another dragged in; nothing chosen keeps the stored one; Select-SquadalaAnotherGame on Windows)
+    if [[ -z $game ]] && ((choose)); then
+        if ! kit_tty; then
+            say '--choose-game needs a terminal to answer in: nothing changed.'
+        else
+            say 'Choose another game file for Squadala.'
+            [[ -n $stored ]] && say "  The one you use now: $stored"
+            kit_nup_check "$kit/data/builder/image/usr/python/bin/python3" "$kit/data/tools/puppet_pack" "$kit/data"
+            say 'Looking for game files (.nup) on this PC...'
+            kit_find_nups "$kit" "$stored" "${KIT_NUP_CHECK[@]}"
+            KIT_NUP_PICK=''
+            if ((${#KIT_NUPS[@]})); then KIT_NUP_LIST=1 kit_pick_nup; else say '  No other game file found on this PC.'; fi
+            game=$KIT_NUP_PICK
+            if [[ -z $game ]]; then
+                read -r -p 'Drag your game file (the .nup) into this window, then press Enter (Enter alone = keep the one you have): ' game || game=
+                game=${game#[\"\']}; game=${game%[\"\' ]}; game=${game%[\"\']}
+            fi
+            if [[ -n $game ]] && squadala_is_nup "$game"; then
+                game=$(cd "$(dirname "$game")" && pwd)/${game##*/}
+                if [[ $game == "$stored" ]]; then say '  That is the one you use now: nothing changed.'
+                else
+                    kit_newer_nups "$game" "$kit" "$sq/game-file-answers.txt"
+                    for f in ${KIT_NEWER[@]+"${KIT_NEWER[@]}"}; do kit_nup_answered "$sq/game-file-answers.txt" "$f"; done
+                    say "  Using $game from now on: the game is built from it."
+                fi
+            elif [[ -n $game ]]; then
+                say "$game is not your game file (not a .nup). $SQUADALA_NUP_WORDS"; game=
+            fi
+        fi
+    fi
     if [[ -z $game && -n $stored ]]; then
-        if [[ -f $stored ]]; then game=$stored
+        if squadala_is_nup "$stored"; then
+            game=$stored
+            # (0.14.1: a newer .nup beside it, the kit or the kit's parent is asked about once, lib.sh kit_ask_newer_nup;
+            # names only until a new file is there, then dumpcheck.py; no Python yet: not asked, as before)
+            if ((!choose)) && declare -F kit_ask_newer_nup >/dev/null && kit_tty; then
+                kit_newer_nups "$stored" "$kit" "$sq/game-file-answers.txt"
+                if ((${#KIT_NEWER[@]})); then
+                    kit_nup_check "$kit/data/builder/image/usr/python/bin/python3" "$kit/data/tools/puppet_pack" "$kit/data"
+                    if [[ ${KIT_NUP_CHECK[0]} != true ]]; then
+                        kit_ask_newer_nup "$stored" "$kit" "$sq/game-file-answers.txt" "${KIT_NUP_CHECK[@]}"
+                        [[ -n $KIT_NUP_PICK ]] && squadala_is_nup "$KIT_NUP_PICK" && game=$(cd "$(dirname "$KIT_NUP_PICK")" && pwd)/${KIT_NUP_PICK##*/}
+                    fi
+                fi
+            fi
+        elif [[ -f $stored ]]; then say "Squadala's stored game file is wrong: $stored is not a .nup. $SQUADALA_NUP_WORDS"
         else say "Your game file is not at $stored any more (moved, renamed, or its drive is not mounted)."; fi
     fi
-    [[ -z $game && -n $base_game && -f $base_game ]] && game=$base_game
+    [[ -z $game && -n $base_game ]] && squadala_is_nup "$base_game" && game=$base_game
     if [[ -z $game && -f $kit/data/game-files.txt ]]; then
         IFS= read -r game <"$kit/data/game-files.txt" || true
         game=${game%$'\r'}
-        [[ $game == *.nup && -f $game ]] || game=
+        [[ $game == *.nup ]] && squadala_is_nup "$game" || game=
+    fi
+    if [[ -z $game ]] && declare -F kit_find_game_answer >/dev/null; then
+        # (owner 12-10, 0.14.1: the PC is looked through before the question, lib.sh kit_find_game_answer; the right game
+        # only: dumpcheck.py with the builder's Python, else the PC's)
+        kit_nup_check "$kit/data/builder/image/usr/python/bin/python3" "$kit/data/tools/puppet_pack" "$kit/data"
+        kit_find_game_answer "$kit" "$stored" "${KIT_NUP_CHECK[@]}"
+        game=$KIT_NUP_PICK
     fi
     if [[ -z $game ]] && kit_tty; then
         read -r -p 'Drag your game file (the .nup) into this window, then press Enter: ' game || game=
         game=${game#[\"\']}; game=${game%[\"\' ]}; game=${game%[\"\']}
     fi
-    if [[ -z $game || ! -f $game ]]; then
+    if [[ -n $game && -f $game ]] && ! squadala_is_nup "$game"; then
+        say "$game is not your game file (not a .nup). $SQUADALA_NUP_WORDS"
+        game=
+    fi
+    if [[ -z $game ]]; then
         say 'Squadala needs your game file (the .nup) to build the game: start it from a terminal and drag the file in, or start with --game <your .nup>.'
         return 1
     fi
@@ -788,6 +976,7 @@ squadala_install() {
     fi
     export OOT_COOP_KIT=$kit/data
     squadala_charsel "$kit" "$profile" "$game" "$SQUADALA_PROGRAM" "$cache"   # (before the code approval and the build: his ExeFS in this build)
+    squadala_rando_step "$kit" "$sq" "$SQUADALA_PROGRAM" "$profile" "$cache"   # (OOTRR into <home>/tools/ootrr, as Windows)
     squadala_pack_step "$kit" "$profile" "$cache" "$game"
     squadala_approve_kit_code "$SQUADALA_PROGRAM" "$profile" "$cache" "$kit"   # (the kit's own mods' code in this build)
     code=0
@@ -800,6 +989,11 @@ squadala_install() {
         [[ -f $SQUADALA_PROGRAM.previous ]] && say "Squadala's program from before this update is kept beside it until the new game is built."
         return 1
     fi
+    # Seeds older than the other mods' size tables (a puppet pack made again), built again in their own folders from
+    # the profile's game file now that every size-table mod of this start is in place, before play (Windows:
+    # longshot-install.ps1 Update-SquadalaRandoSeeds; a stale seed aborts the game while it loads).
+    f=$(KIT_SEED_MODS=$profile/mods rando_tables | while IFS= read -r t; do printf '%s\t%s\n' "$(stat -c %Y "$t" 2>/dev/null || echo 0)" "$t"; done | sort -rn | head -n 1 | cut -f2-)
+    [[ -z $f ]] || kit_rebuild_stale_seeds "$profile/mods" "$sq/tools/ootrr/ootrr" "$game" "$f" || true
     if [[ -f $SQUADALA_PROGRAM.previous ]]; then
         rm -f "$SQUADALA_PROGRAM.previous"
         say 'The new game is built: the program from before this update was removed.'
@@ -823,4 +1017,85 @@ squadala_install() {
         say 'Repair: the game folder was checked (a damaged file was put back).'
     fi
     SQUADALA_PROFILE=$profile SQUADALA_CACHE=$cache
+}
+
+# --- Co-op not in the game (fix-deck-no-mp-menu, player report "No Multiplayer menu after building", 0.14.0 Steam Deck) ---
+# On Longshot 4 co-op is only in OUR program playing from <Squadala home>/longshot-<tag>/builds/<name>/: the co-op module
+# is loaded from longshot-<tag>/squadala/ (patches-v4 0027 hos_coop_home.h), and a game anywhere else says nothing about
+# co-op at all. The release page lists the kit's own downloads (squadala-builder-<version>-linux-x64): started by hand,
+# that file is Longshot's own launcher building and playing a plain game beside itself (no Multiplayer tab, no Host/Join).
+
+# squadala_stray_builders DIR...: the squadala-builder-* programs a player downloaded by hand, at the top of each DIR (the
+# places a browser or a file manager puts them), one path a line, each once. Not the deltas (.zst), the Windows .exe or
+# the list, and never a file in Squadala's own home.
+squadala_stray_builders() {
+    local d f real sq
+    local -A seen=()
+    sq=$(squadala_home)
+    for d in "$@"; do
+        [[ -n $d && -d $d ]] || continue
+        for f in "$d"/squadala-builder-*; do
+            [[ -f $f && $f != *.zst && $f != *.exe && $f != *.json ]] || continue
+            real=$(cd "$(dirname "$f")" && pwd -P)/${f##*/}
+            [[ $real == "$sq"/* || -n ${seen[$real]-} ]] && continue
+            seen[$real]=1
+            printf '%s\n' "$real"
+        done
+    done
+    return 0
+}
+
+# squadala_stray_builders_say KIT: says each squadala-builder-* file found by hand (Downloads, Desktop, Documents, the home
+# folder, the folder the kit is in) and what to start instead. Never stops the start.
+squadala_stray_builders_say() {
+    local f top=${KIT_TOP:-$1}
+    while IFS= read -r f; do
+        say "$f is a file this kit downloads for itself. Started by itself it is plain Longshot: no Multiplayer tab, no co-op. You can delete it (and the folders it made beside it). Squadala is start-squadala.sh, or the Squadala entry in your menu and in Steam."
+    done < <(squadala_stray_builders "$HOME/Downloads" "$HOME/Desktop" "$HOME/Documents" "$HOME" "$(dirname "$top")")
+    return 0
+}
+
+# squadala_coop_said: what co-op did in a game, from its log lines (stdin): started (the module loaded), failed (it did not
+# load, lacks an export or stays off; its line says why), off (HOS_COOP=0), none (the game's own lines, "[hos ...]", but no co-op line: not a Squadala
+# game folder), nogame (no line of the game at all: it never started, or its log went elsewhere; nothing to tell from).
+squadala_coop_said() {
+    awk '/coop: .*(did not load|co-op off|stays off)/ { f = 1 } /coop: module (loaded|found|started)/ { s = 1 } /coop: off/ { o = 1 } /\[hos / { g = 1 }
+         END { print f ? "failed" : s ? "started" : o ? "off" : g ? "none" : "nogame" }'
+}
+
+# squadala_coop_after_game LOGS FROM STAMP GAMEDIR: after a game of this kit: the game's output from byte FROM of
+# LOGS/game-output.log, and GAMEDIR's longshot_log.txt when it is newer than STAMP, read by squadala_coop_said. Says it
+# when co-op was not in the game, and keeps the answer in LOGS/coop-last-game.txt (the next start and --logs see it).
+squadala_coop_after_game() {
+    local logs=$1 from=$2 stamp=$3 dir=${4-} text= log state why
+    if [[ -f $logs/game-output.log ]]; then text=$(tail -c +$((from + 1)) -- "$logs/game-output.log" 2>/dev/null) || text=; fi
+    if [[ -n $dir ]]; then
+        log=$(squadala_log_dir "$dir")/longshot_log.txt
+        if [[ -f $log && ( ! -f $stamp || $log -nt $stamp ) ]]; then text+=$'\n'$(cat -- "$log" 2>/dev/null || true); fi
+    fi
+    [[ -n ${text//[$'\n\r ']/} ]] || return 0   # (no log of this game at all: nothing to tell from)
+    state=$(printf '%s\n' "$text" | squadala_coop_said)
+    [[ $state != nogame ]] || return 0
+    printf '%s %s\n' "$(date -u '+%Y-%m-%d %H:%M:%S')" "$state" >"$logs/coop-last-game.txt" 2>/dev/null || true
+    case $state in
+        failed)
+            why=$(printf '%s\n' "$text" | grep -m1 -o -E 'coop: .*(did not load|co-op off|stays off).*' || true)
+            say "Co-op did not load in this game ($why). Send bash start-squadala.sh --logs with a problem report." ;;
+        none)
+            say "This game had no co-op (its log has no 'coop: module' line). Send bash start-squadala.sh --logs with a problem report." ;;
+    esac
+    return 0
+}
+
+# squadala_coop_last_say LOGS: at a start, what the last game's check above found, once (Steam's Game Mode shows no
+# terminal, so its game's answer is said at the next start from a terminal).
+squadala_coop_last_say() {
+    local f=$1/coop-last-game.txt line
+    [[ -f $f ]] || return 0
+    IFS= read -r line <"$f" || line=
+    case ${line##* } in
+        failed | none) say "The last game had no co-op (checked ${line% *} UTC). If it says so again, send bash start-squadala.sh --logs with a problem report." ;;
+    esac
+    rm -f -- "$f"
+    return 0
 }

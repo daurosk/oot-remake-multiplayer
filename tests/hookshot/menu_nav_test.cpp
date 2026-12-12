@@ -3,6 +3,7 @@
 #include <doctest/doctest.h>
 
 #include <cstdint>
+#include <string>
 
 #include "coop_menu_nav.h"
 
@@ -198,4 +199,31 @@ TEST_CASE("menu nav: the stick's directions as the d-pad's for the game") {
     CHECK(StickAsDpad(1u << 17, stick, dpad) == (1u << 13));
     CHECK(StickAsDpad((1u << 19) | (1u << 18) | 1u, stick, dpad) == ((1u << 15) | (1u << 14)));
     CHECK(StickAsDpad(1u << 13, stick, dpad) == 0);   // (the d-pad's own bits are not the stick's)
+}
+
+TEST_CASE("menu nav: each act's sound is the one its screen's own sound user knows (row 424)") {
+    // the title (UI_Title_00): its own cursor step and decide, no back, no tabs, no "no effect"
+    CHECK(std::string(SoundOn(SoundScreen::kTitle, kSoundMove)) == "mc_button_on");
+    CHECK(std::string(SoundOn(SoundScreen::kTitle, kSoundDecide)) == "button_decide");
+    CHECK(SoundOn(SoundScreen::kTitle, kSoundBack) == nullptr);
+    CHECK(SoundOn(SoundScreen::kTitle, kSoundTabRight) == nullptr);
+    CHECK(SoundOn(SoundScreen::kTitle, kSoundTabLeft) == nullptr);
+    CHECK(SoundOn(SoundScreen::kTitle, kSoundRefused) == nullptr);
+    // the + pages (UI_PlusMenu_00): step, decide, no effect; no back, no tabs
+    CHECK(std::string(SoundOn(SoundScreen::kPages, kSoundMove)) == "button_on");
+    CHECK(std::string(SoundOn(SoundScreen::kPages, kSoundDecide)) == "button_decide");
+    CHECK(std::string(SoundOn(SoundScreen::kPages, kSoundRefused)) == "button_noeffect");
+    CHECK(SoundOn(SoundScreen::kPages, kSoundBack) == nullptr);
+    CHECK(SoundOn(SoundScreen::kPages, kSoundTabRight) == nullptr);
+    // the tab strip (UI_MenuOverlay_00): the tabs only
+    CHECK(std::string(SoundOn(SoundScreen::kStrip, kSoundTabRight)) == "mc_TabToRight");
+    CHECK(std::string(SoundOn(SoundScreen::kStrip, kSoundTabLeft)) == "mc_TabToLeft");
+    CHECK(SoundOn(SoundScreen::kStrip, kSoundMove) == nullptr);
+    CHECK(SoundOn(SoundScreen::kStrip, kSoundDecide) == nullptr);
+    CHECK(SoundOn(SoundScreen::kStrip, kSoundBack) == nullptr);
+    // the act is matched by its text, not its address; nothing for no act or a name no act has
+    const std::string move = "button_on";
+    CHECK(std::string(SoundOn(SoundScreen::kTitle, move.c_str())) == "mc_button_on");
+    CHECK(SoundOn(SoundScreen::kPages, nullptr) == nullptr);
+    CHECK(SoundOn(SoundScreen::kPages, "button_cancel") == nullptr);
 }

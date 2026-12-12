@@ -496,15 +496,19 @@ Actions Director::Tick(const Local& local, const std::vector<Request>& ours, std
                                   std::to_string(f.starter) + "'s still runs: the boss starts with theirs");
             }
         } else {
-            if (f.outro_by == local.self) {
-                Say(out, b, proto::BossSceneKind::outro_end, local);
-            }
+            // bsc-scenes-ledger: every game whose own death event ended says so (the starter's end, as before, and
+            // each follower's), so the server's ledger knows which games played the death. A follower's end reaches
+            // the others after the starter's outro_start: it only ends an outro that game is not playing (Take).
+            Say(out, b, proto::BossSceneKind::outro_end, local);
             f.phase = Phase::done;
         }
         playing_.reset();
     }
     if (playing_ && local.event) {
         playing_->seen = true;
+        // bsc-scenes-ledger: our game ran this boss's intro / death (the watch's end line says so).
+        Fight& pf = fights_[playing_->boss];
+        (playing_->kind == Kind::intro ? pf.intro_ran : pf.outro_ran) = true;
     }
 
     for (std::size_t i = 0; i < fights_.size(); ++i) {

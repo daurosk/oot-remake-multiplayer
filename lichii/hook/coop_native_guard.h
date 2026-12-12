@@ -227,5 +227,32 @@ void NoteVetoDropped(std::uint8_t number);
 inline constexpr std::uint64_t kRefusedEvery = 600;
 void NoteRefused(std::uint8_t number, std::string_view event);
 std::vector<std::string> TakeRefusedLines();
+// design-fix-coop-sfx-dropout phase 1: the refusals NoteRefused counted since the last take (all players), with the
+// event asked most in that window ("" none): the sound count line's A (coop_link_sound.h SoundCountDue). Any thread.
+inline constexpr std::size_t kRefusedWindowNames = 64;  // distinct names kept per window (more are counted, unnamed)
+std::pair<std::uint64_t, std::string> TakeRefusedWindow();
+
+// Row 548 (fix-copy-falldown-loop-0141): a copy never judges its own fall. Its own Player code took a pit, water or a
+// void plane under it for a void-out: the action PreAbyss (verb 156, coop_dbno_body.h:199), whose AI node
+// ExecutePlayerReactionPreAbyss (update main+0x27fe410) asks DmF_SY_FallDown through its performer when its timer
+// runs out and asks AGAIN every frame after the refusal above (design-fix-460-461 section 3), ~29,000 asks in one
+// player's log. The copy's player's own game judges that fall; its void-out reaches the copy as a pose and a respawn.
+// So a listed copy's PreAbyss ask is answered as taken on the action-verb wrap (hookshot HOS_COOP_WRAP_ACTION_VERB),
+// as our held Link's is (CoopLiftPlayer::HeldSkipsVerb): the node never runs, nothing is asked.
+// Only that verb: the other events a copy asks (talk, sign, chest, door, item get) come from its player's input, one
+// ask per press, and stay refused by the event wrap; Fall / Land / Swim / PreDie / PreEvent run as before.
+inline constexpr std::int32_t kPreAbyssVerb = 156;
+inline constexpr bool CopySkipsVerb(std::int32_t main_verb) { return main_verb == kPreAbyssVerb; }
+// A copy's BSA (its action component): [table + kTableBsa] (coop_boss_native.h kComponentBsa).
+inline constexpr std::uint64_t kTableBsa = 0x188;
+// Lists player `number`'s copy's BSA, only while its table is listed. Nothing (the slot's BSA cleared) for a number
+// outside 1-16, a BSA of 0 or equal to our Link's `local_bsa`, or no listed table. Cleared with the table (Clear,
+// ClearAll, a Set that lists nothing). Any thread.
+bool SetBsa(std::uint8_t number, std::uint64_t bsa, std::uint64_t local_bsa);
+// The player (1-16) whose listed copy has this BSA, 0 when none (0 never is). Any thread, nothing allocated.
+std::uint8_t CopyOfBsa(std::uint64_t bsa);
+// One log line for a copy's PreAbyss answered as taken: the first of each player's (since the last ClearAll), then
+// every kRefusedEvery-th; taken with the refusals (TakeRefusedLines). Any thread (the same short lock).
+void NoteCopyVerbSkipped(std::uint8_t number);
 
 }  // namespace CoopNativeGuard

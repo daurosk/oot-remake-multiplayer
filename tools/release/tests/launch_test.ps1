@@ -2077,13 +2077,13 @@ exit 0
     Check ($pt -match 'game-files\.txt is missing' -and $pt -match '\.nup') "pack source text: no game-files.txt said plainly [$pt]"
     # pack-retry: the .nup moved (Downloads, Desktop, beside the kit): the start finds it before it asks.
     $nf = Join-Path $hk 'nup-find'
-    $isGame = { param($p) [System.IO.File]::ReadAllText($p) -eq 'GAME' }
+    $isGame = { param($p) [System.IO.File]::ReadAllText($p) -like 'GAME*' }
     Write-File (Join-Path $nf 'Downloads\sub\OoT.nup') 'GAME'
     Write-File (Join-Path $nf 'Downloads\manual.nup') 'NOT'
     Write-File (Join-Path $nf 'Desktop\deep\er\far\Other.nup') 'GAME'
     $places = @((Join-Path $nf 'gone'), (Join-Path $nf 'Downloads'), (Join-Path $nf 'Desktop'))
     Check ((Find-KitGameNup (Join-Path $nf 'gone\OoT.nup') $hk $isGame $places) -eq (Join-Path $nf 'Downloads\sub\OoT.nup')) 'nup find: moved into a Downloads subfolder: found; not the game file and too deep left out'
-    Write-File (Join-Path $nf 'Desktop\Renamed.nup') 'GAME'
+    Write-File (Join-Path $nf 'Desktop\Renamed.nup') 'GAME-2'   # (another size: another file; the same size counts once, 0.14.1)
     Check ((Find-KitGameNup (Join-Path $nf 'gone\OoT.nup') $hk $isGame $places) -eq (Join-Path $nf 'Downloads\sub\OoT.nup')) 'nup find: two game files: the one with the remembered name'
     Check ((Find-KitGameNup '' $hk $isGame $places) -eq '') 'nup find: two game files and no name to go by: none (asked)'
     Remove-Item -LiteralPath (Join-Path $nf 'Downloads\sub\OoT.nup')

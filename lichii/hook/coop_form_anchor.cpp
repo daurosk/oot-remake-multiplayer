@@ -197,73 +197,14 @@ MoveState::Do MoveState::Step(bool in_form, std::optional<std::int32_t> now) {
     return *now == addr::kStateFree ? Do::back : Do::none;
 }
 
-GroundWindow::Do GroundWindow::Step(const GroundIn& in) {
-    if (closing_) {
-        if (in.state && *in.state == addr::kStateFree) {
-            closing_ = false;  // (Free is back: the pad is the form's again, Link is set on the form again)
-        } else if (++close_wait_ >= kCloseFrames) {
-            closing_ = false;  // (review-design-fix-493-ztarget-4 note 1: a Free ask that keeps failing never eats on)
-            close_timed_out_ = true;
-        }
-    }
-    if (on_) {
-        ++frames_;
-        if (in.navi_id && *in.navi_id != addr::kNoLock && !target_) {
-            target_ = new_target_ = *in.navi_id;
-        }
-        if (in.pad_reads && *in.pad_reads != last_pad_) {
-            last_pad_ = *in.pad_reads;
-            pad_quiet_ = 0;
-        } else {
-            ++pad_quiet_;
-        }
-        const char* why = nullptr;
-        if (in.pad_close == kPadStick) {
-            why = "stick";
-        } else if (in.pad_close != 0) {
-            why = "button";
-        } else if (in.drift_m && *in.drift_m > kDriftM) {
-            why = "drift";
-        } else if (in.drop_m && *in.drop_m > kDropM) {
-            why = "drop";
-        } else if (in.state && *in.state != addr::kStateGround) {
-            why = "state";
-        } else if (pad_quiet_ > kPadQuietFrames) {
-            why = "pad unread";
-        }
-        if (why == nullptr) {
-            return Do::hold;
-        }
-        on_ = false;
-        closing_ = latched_ = true;
-        close_wait_ = 0;
-        why_ = why;
-        return Do::close;
-    }
-    if (latched_ || closing_ || in.formed < kFormedFrames || !in.ours || !in.state || *in.state != addr::kStateFree ||
-        !in.navi_id || *in.navi_id != addr::kNoLock || !in.neutral_reads || *in.neutral_reads < kNeutralReads ||
-        !in.pad_reads) {
-        return Do::none;
-    }
-    on_ = true;
-    frames_ = 0;
-    pad_quiet_ = 0;
-    last_pad_ = *in.pad_reads;
-    target_.reset();
-    new_target_.reset();
-    why_ = "";
-    return Do::open;
-}
-
-void GroundWindow::OpenFailed() {
-    on_ = closing_ = false;
-    latched_ = true;
-    why_ = "open failed";
-}
-
-void GroundWindow::Clear() {
-    on_ = closing_ = false;
-    new_target_.reset();
+std::string HoldVerdict(bool capped, float dy, std::optional<float> read_off, std::optional<float> slope) {
+    std::string why;
+    const auto add = [&why](const char* w) { why += why.empty() ? w : std::string(", ") + w; };
+    if (capped) add("capped");
+    if (!(std::fabs(dy) <= kCleanDyM)) add("dy");
+    if (read_off && !(*read_off <= kCleanReadM)) add("read off");
+    if (slope && !(std::fabs(*slope) <= kCleanSlope)) add("slope");
+    return why.empty() ? "clean" : "not clean (" + why + ")";
 }
 
 std::array<std::uint8_t, FakeNode::kSize> FakeNode::Build(std::uint64_t at, std::uint64_t actor) {
@@ -278,11 +219,12 @@ void Anchor::Begin(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t l
                    const std::array<float, 3>& form_at, const std::optional<std::array<float, 9>>& form_rows,
                    bool keep_hidden) {
     pending_ = Pending::none;
+    spirit_free_ = false;  // (BeginHidden sets it after; a form's own Begin never)
     calls_.clear();
     lock_.reset();
     const std::optional<std::uint32_t> live_lock = std::exchange(live_lock_, std::nullopt);  // (this Begin's only)
-    navi_ = std::exchange(navi_set_, std::nullopt);  // fix-493 (this Begin's only)
-    pad_ = std::exchange(pad_set_, std::nullopt);
+    const bool zl = std::exchange(zl_set_, false);           // (design-forms-known-issues-0141: this Begin's only)
+    target_at_ = std::exchange(target_set_, std::nullopt);
     const bool placed_last = std::exchange(placed_, false);
     malloc_tried_ = state_done_ = false;
     if (main != main_) {
@@ -308,11 +250,28 @@ void Anchor::Begin(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t l
         form_rows_ = form_rows;
     }
     const std::optional<float> aim = std::exchange(aim_set_, std::nullopt);
-    place_at_ = aim ? AimPlace(form_at_, *aim) : LeadPlace(form_at_, form_rows_);
+    // Today's place (the gap log's reference, and the place with no hold): kLeadM along the aim or the facing.
+    const std::array<float, 3> lead = aim ? AimPlace(form_at_, *aim) : LeadPlace(form_at_, form_rows_);
+    const std::array<float, 3> set_last = place_at_;
+    place_at_ = lead;
     if (form_ != was) {
-        // fix-493 R4.2: form end or swap with the window on: off, nothing eaten, NO call here (a form end leaves Link
-        // on the ground state, MoveState's leave path sees Ours(); a swap's new form asks Free by MoveState's own ask).
-        GroundOff(form_ == 0 ? "form end" : "form swap");
+        // design-forms-known-issues-0141: a form swap or end ends the ZL hold (its winner line), a new hold starts at
+        // the new form's own R if ZL is still held.
+        HoldEnd(form_ == 0 ? "form end" : "form swap");
+        if (was != 0 && std::exchange(out_, false) && link_ != 0 && link_ == link) {
+            // The leave (or swap gap) with Link last set R out: back on the form's own place before anything else
+            // (before Show gives him back), never R ahead.
+            place_at_ = last_form_at_;
+            if (guest.Write(link_ + kActorPosition, place_at_.data(), sizeof place_at_)) {
+                CoopPuppet::Call c;
+                c.function = main_ + CoopPuppet::addr::kSetMatrix;
+                c.x[0] = link_;
+                c.x[1] = 0;
+                calls_.push_back(c);
+            }
+        }
+        slope_from_.reset();
+        slope_.reset();
         formed_ = 0;
         form_entities_.Reset();  // design-forms-0433 F4: another form (or none): its bodies are new
         form_entities_said_ = false;
@@ -328,14 +287,53 @@ void Anchor::Begin(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t l
         ++formed_;
         Hide(guest);
         CheckSelfLock(guest, live_lock);
+        // design-forms-known-issues-0141 phase 1: the ZL hold (ZL up: off the same frame, Link at kLeadM again).
+        if (zl && !hold_.on) {
+            hold_ = {};
+            hold_.on = true;
+            hold_.from = formed_;
+        } else if (!zl && hold_.on) {
+            HoldEnd("zl up");
+        }
+        if (hold_.on) {
+            ++hold_.frames;
+        }
+        // The slope under the form: its height change per metre over its last 0.5 m walked (log only).
+        if (!slope_from_) {
+            slope_from_ = form_at_;
+        } else {
+            const float sx = form_at_[0] - (*slope_from_)[0], sz = form_at_[2] - (*slope_from_)[2];
+            const float walked = std::sqrt(sx * sx + sz * sz);
+            if (std::isfinite(walked) && walked >= 0.5f) {
+                slope_ = (form_at_[1] - (*slope_from_)[1]) / walked;
+                slope_from_ = form_at_;
+            }
+        }
         std::array<float, 3> link_at{};
         if (placed_last && guest.Read(link_ + kActorPosition, link_at.data(), sizeof link_at)) {
-            const float dx = link_at[0] - place_at_[0], dz = link_at[2] - place_at_[2];
+            const float dx = link_at[0] - lead[0], dz = link_at[2] - lead[2];
             const float off = std::sqrt(dx * dx + dz * dz);
-            if (std::isfinite(off)) {
+            if (std::isfinite(off) && !out_) {  // (the gap log is for the kLeadM place only)
                 ++gap_.frames;
                 gap_.sum_m += off;
                 gap_.max_m = std::max(gap_.max_m, off);
+            }
+            if (hold_.on && out_) {
+                const float rx = link_at[0] - set_last[0], ry = link_at[1] - set_last[1], rz = link_at[2] - set_last[2];
+                const float read = std::sqrt(rx * rx + ry * ry + rz * rz);
+                if (std::isfinite(read)) {
+                    hold_.read_off = std::max(hold_.read_off.value_or(0.0f), read);
+                }
+            }
+        }
+        place_at_ = PlaceNow(aim);
+        out_ = hold_.on;
+        last_form_at_ = form_at_;
+        if (hold_.on) {
+            hold_.dy = place_at_[1] - form_at_[1];
+            if (lock_ && !hold_.said) {
+                hold_.said = true;
+                say_(HoldLine("target " + Hex(*lock_) + " after " + std::to_string(hold_.frames) + " frames"));
             }
         }
     } else if (keep_hidden && hidden_) {
@@ -384,6 +382,14 @@ void Anchor::Begin(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t l
     }
 }
 
+void Anchor::BeginHidden(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t link, bool hide, bool free) {
+    Begin(guest, main, link, 0, {}, std::nullopt, hide);  // (keep_hidden: a Link hidden last frame is hidden again)
+    spirit_free_ = hide && free && link_ != 0;
+    if (hide && link_ != 0 && !hidden_) {
+        Hide(guest);  // (the first frame)
+    }
+}
+
 void Anchor::CheckSelfLock(CoopPuppet::Guest& guest, std::optional<std::uint32_t> live_id) {
     // design-fix-493-2 phase 1: only the live lock (Navi LockingOn 1 + her manager's target id, from the caller); the
     // cursor link is never read (it names our own Link by default). No live lock: no target (moves go ahead).
@@ -417,7 +423,7 @@ std::optional<CoopPuppet::Call> Anchor::Next(CoopPuppet::Guest& guest) {
         return c;
     }
     if (!state_done_) {
-        if (form_ == 0 && !state_.Ours()) {
+        if (form_ == 0 && !spirit_free_ && !state_.Ours()) {
             state_.Reset();  // (nothing of ours on his controller)
             state_done_ = true;
         } else if (block_ == 0) {
@@ -434,19 +440,7 @@ std::optional<CoopPuppet::Call> Anchor::Next(CoopPuppet::Guest& guest) {
         } else {
             state_done_ = true;
             const auto now = StateNow(guest);
-            // fix-493 R4.1: the ground window first. Open: the pad side told BEFORE the call (it eats from the first
-            // ground read), then the ground state; state_ is not stepped (ours_ stays true). Held: no state_ step, no
-            // call (else MoveState would ask Free back at once). Close: falls through to MoveState's own Free ask.
-            const auto g = form_ != 0 ? GroundStep(guest, now) : GroundWindow::Do::none;
-            if (g == GroundWindow::Do::open) {
-                if (auto c = FreeCall(guest, addr::kFreeLeave)) {
-                    return c;
-                }
-                ground_.OpenFailed();  // (review-4 note 2: off in the same frame, the session's window spent)
-                GroundPublish();
-                say_("anchor lock: ground window: the ground move state call could not be written: off for the session");
-            }
-            if (g != GroundWindow::Do::hold) switch (state_.Step(form_ != 0, now)) {
+            switch (state_.Step(form_ != 0 || spirit_free_, now)) {
             case MoveState::Do::free:
                 if (frees_++ < 4) {
                     say_("anchor: our Link's controller to the game's Free move state (" + std::to_string(frees_) +
@@ -470,8 +464,7 @@ std::optional<CoopPuppet::Call> Anchor::Next(CoopPuppet::Guest& guest) {
             }
         }
     }
-    // fix-493 R3.3 / R4.1: no set while the ground window is on or its close waits for Free (Link stands still).
-    if (form_ != 0 && !placed_ && !ground_.On() && !ground_.Closing()) {
+    if (form_ != 0 && !placed_) {
         placed_ = true;
         // Our Link on the form's place (its actor place: its ground point, no height added), through the game's own
         // setter (as ExecuteActorForceSetMtx): he keeps the camera, the loading zones and the attention there.
@@ -494,10 +487,11 @@ std::optional<CoopPuppet::Call> Anchor::Next(CoopPuppet::Guest& guest) {
 }
 
 std::optional<CoopPuppet::Call> Anchor::PlaceAim(CoopPuppet::Guest& guest, float yaw) {
-    if (form_ == 0 || link_ == 0 || !placed_ || !std::isfinite(yaw) || ground_.On() || ground_.Closing()) {
+    if (form_ == 0 || link_ == 0 || !placed_ || !std::isfinite(yaw)) {
         return std::nullopt;
     }
-    place_at_ = AimPlace(form_at_, yaw);
+    place_at_ = PlaceNow(yaw);  // (design-forms-known-issues-0141 review change 2: ZL held = LockPlace, not AimPlace)
+    if (hold_.on) hold_.dy = place_at_[1] - form_at_[1];
     if (!guest.Write(link_ + kActorPosition, place_at_.data(), sizeof place_at_)) {
         return std::nullopt;
     }
@@ -529,80 +523,32 @@ std::optional<CoopPuppet::Call> Anchor::FreeCall(CoopPuppet::Guest& guest, std::
     return c;
 }
 
-GroundWindow::Do Anchor::GroundStep(CoopPuppet::Guest& guest, std::optional<std::int32_t> state) {
-    GroundIn in;
-    in.formed = formed_;
-    in.ours = state_.Ours();
-    in.state = state;
-    in.navi_id = navi_;
-    if (pad_) {
-        in.neutral_reads = pad_->neutral_reads;
-        in.pad_close = pad_->close;
-        in.pad_reads = pad_->reads;
+std::array<float, 3> Anchor::PlaceNow(std::optional<float> aim) const {
+    if (hold_.on) {
+        return LockPlace(form_at_, form_rows_, reach_.r, lock_ ? target_at_ : std::nullopt);
     }
-    std::array<float, 3> at{};
-    if (guest.Read(link_ + kActorPosition, at.data(), sizeof at)) {
-        const float dx = at[0] - place_at_[0], dz = at[2] - place_at_[2], dy = form_at_[1] - at[1];
-        const float off = std::sqrt(dx * dx + dz * dz);
-        if (std::isfinite(off) && std::isfinite(dy)) {
-            in.drift_m = off;
-            in.drop_m = dy;
-        }
-    }
-    const auto g = ground_.Step(in);
-    if (ground_.TakeCloseTimedOut()) {
-        say_("anchor lock: ground window: no Free move state read " + std::to_string(GroundWindow::kCloseFrames) +
-             " frames after the close: the pad is the form's again");
-    }
-    if (const auto t = ground_.TakeNewTarget()) {
-        say_("anchor lock: ground window f" + std::to_string(formed_) + ": navi target " + Hex(*t) + " after " +
-             std::to_string(ground_.Frames()) + " frames");
-    }
-    switch (g) {
-    case GroundWindow::Do::open:
-        say_("anchor lock: ground window on f" + std::to_string(formed_) +
-             ": no target, pad still; our Link's controller on the ground move state, Link held still (R3)");
-        break;
-    case GroundWindow::Do::close:
-        say_("anchor lock: ground window off (" + std::string(ground_.Why()) + ") after " +
-             std::to_string(ground_.Frames()) + " frames: Free asked again, no window again this session");
-        GroundNoTarget();
-        break;
-    case GroundWindow::Do::none:
-    case GroundWindow::Do::hold:
-        break;
-    }
-    GroundPublish();
-    return g;
+    return aim && std::isfinite(*aim) ? AimPlace(form_at_, *aim) : LeadPlace(form_at_, form_rows_);
 }
 
-void Anchor::GroundNoTarget() {
-    if (!ground_.Target()) {
-        say_("anchor lock: ground window f" + std::to_string(formed_) + ": no target in " +
-             std::to_string(ground_.Frames()) + " frames");
-    }
+// design-forms-known-issues-0141 section 3: `anchor lock: zl f<n>: <head>, Link <R> m out (kind <radius+0.25> m, capped
+// yes|no), dy <m>, read off <m>|n/a, slope <per m>|n/a: clean | not clean (...)`.
+std::string Anchor::HoldLine(const std::string& head) const {
+    char tail[200];
+    char read[16] = "n/a", slope[16] = "n/a";
+    if (hold_.read_off) std::snprintf(read, sizeof read, "%.2f m", static_cast<double>(*hold_.read_off));
+    if (slope_) std::snprintf(slope, sizeof slope, "%.2f", static_cast<double>(*slope_));
+    std::snprintf(tail, sizeof tail, ", Link %.2f m out (kind %.2f m, capped %s), dy %.2f m, read off %s, slope %s: ",
+                  static_cast<double>(reach_.r), static_cast<double>(reach_.kind_m), reach_.capped ? "yes" : "no",
+                  static_cast<double>(hold_.dy), read, slope);
+    return "anchor lock: zl f" + std::to_string(hold_.from) + ": " + head + tail +
+           HoldVerdict(reach_.capped, hold_.dy, hold_.read_off, slope_);
 }
 
-void Anchor::GroundOff(const char* why) {
-    if (ground_.On()) {
-        say_("anchor lock: ground window off (" + std::string(why) + ") after " + std::to_string(ground_.Frames()) +
-             " frames: no call");
-        GroundNoTarget();
+void Anchor::HoldEnd(const char* why) {
+    if (hold_.on && !hold_.said) {
+        say_(HoldLine("no target in " + std::to_string(hold_.frames) + " frames (" + why + ")"));
     }
-    ground_.Clear();
-    GroundPublish();
-}
-
-void Anchor::GroundPublish() {
-    const bool on = ground_.On(), closing = ground_.Closing();
-    if (on == out_on_ && closing == out_closing_) {
-        return;
-    }
-    out_on_ = on;
-    out_closing_ = closing;
-    if (ground_out_) {
-        ground_out_(on, closing);
-    }
+    hold_ = {};
 }
 
 CoopCharColours::Game Anchor::GameOf(CoopPuppet::Guest& guest) const {
@@ -1085,7 +1031,10 @@ void Anchor::Drop() {
     form_entities_said_ = false;
     state_.Reset();
     calls_.clear();
-    GroundOff("game or Link change");  // fix-493 R4.2 (no call; the latch stays: one window a session)
+    HoldEnd("drop");  // (design-forms-known-issues-0141: a game or Link change ends the hold)
+    out_ = false;
+    slope_from_.reset();
+    slope_.reset();
     formed_ = 0;
 }
 
@@ -1156,6 +1105,29 @@ std::vector<EntityOff::Body> Anchor::Entities(CoopPuppet::Guest& guest, std::uin
             out.push_back(b);
         }
     }
+    return out;
+}
+
+std::vector<EntityOff::Body> Anchor::BodiesWithControllerOf(CoopPuppet::Guest& guest, std::uint64_t actor,
+                                                            std::size_t* entities, bool* controller) {
+    std::vector<EntityOff::Body> out = Entities(guest, actor);
+    if (entities) *entities = out.size();
+    if (controller) *controller = false;
+    const std::uint64_t cb = ControllerBody(guest, actor);
+    if (cb == 0 || std::any_of(out.begin(), out.end(), [cb](const EntityOff::Body& b) { return b.body == cb; })) {
+        return out;
+    }
+    EntityOff::Body b;
+    std::uint64_t a = 0, pending = 0, flags = 0;
+    if (!guest.Read(cb + addr::kBodyMask, &b.mask, sizeof b.mask) || !guest.Read(cb + addr::kBodyPendingA, &a, sizeof a) ||
+        !guest.Read(cb + addr::kBodyPendingB, &pending, sizeof pending) ||
+        (pending != 0 && !guest.Read(pending + addr::kBodyPendingFlags, &flags, sizeof flags))) {
+        return out;
+    }
+    b.body = cb;
+    b.settled = a == 0 && (flags & addr::kBodyPendingBit) == 0;
+    out.push_back(b);
+    if (controller) *controller = true;
     return out;
 }
 

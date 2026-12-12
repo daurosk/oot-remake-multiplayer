@@ -55,10 +55,9 @@ HIDE = ("Pa_Parts_00",) + tuple("N_Info_%02d" % i for i in range(9)) + ("N_Detai
 BACKDROP = "N_IsOpen_01"
 BACKDROP_PICTURE = "P_NotOpen_00"
 BACKDROP_HIDE = ("Pa_Message_00",)
-# Row 339b: that message box (PaMenuMessage_00: the game's MenuMessageBase_00 frame and its T_Message_00 words, the box
-# Key Items shows on a page not open yet) is also our empty list's note (the browser's "Looking for games..."): moved
-# over the list on the right (its centre at the list's x, pause_menu.ROW_X from the page's place; its own y kept) and
-# still stored hidden; the co-op module shows it with the note's words (Coop_Minus_22), else the note stays a line.
+# That message box (Pa_Message_00) stays where Key Items has it, stored hidden (BACKDROP_HIDE). P1 (the frame): our
+# empty list's note is the System layout's own copy under the frame's panel (pause_menu.add_note: Pa_CoopNote_00 at
+# tab_layout.NOTE), so it is in both homes of our page (this screen and the strip) at the table's place.
 NOTE = "Pa_Message_00"
 # (under the root: a new pane is the last one, and only the root's subtree reaches it (ui_pack's notes), not the guide
 # group's; the co-op module slides the rows in and out on the game's curve with the page's own In and Out)
@@ -131,9 +130,6 @@ def make_layout(source, place, size):
     if pause_menu.MINUS_PAGE in names:
         raise CoopMenuError("%s has %s already" % (SOURCE, pause_menu.MINUS_PAGE))
     d = hide(hide(rename(source, SCREEN), HIDE + BACKDROP_HIDE), (BACKDROP, BACKDROP_PICTURE), shown=True)
-    nx = ui_pack.frame_offset(d, NOTE, PAGE_PARENT)[0] + struct.unpack_from("<f", d, next(
-        p for p in panes if p.name == NOTE).record + 0x1c)[0]
-    d = ui_pack.move_panes(d, {NOTE: (place[0] + pause_menu.ROW_X - nx, 0.0)})
     sx, sy = struct.unpack_from("<ff", d, next(p for p in panes if p.name == PAGE_SOURCE).record + 0x1c)
     move = (place[0] - sx, place[1] - sy)   # (the copy's translate under the root is the source's plus the move)
     return ui_pack.clone_parts(d, [ui_pack.Copy(PAGE_SOURCE, pause_menu.MINUS_PAGE, move, parent=PAGE_PARENT,

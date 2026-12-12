@@ -40,7 +40,7 @@ if __package__ in (None, ""):
     __package__ = "puppet_pack"  # noqa: A001
 
 from . import merge_tables  # noqa: E402
-from . import ainb, asb_carry, bfres, byml, longpath, native_copy, charsel_ui, coop_menu, coop_talk, dumpcheck, dungeon_rooms, enemy_forms, form_icons, form_swap_ui, hud, look_cap, look_items, look_live, look_metal, map_captures, map_icons, msbt, nup, pause_menu, rstb, sarc, skin, talk_marks, title_menu, tunic, tunic_extra, ui_pack, voice_cache, zs  # noqa: E402
+from . import ainb, asb_carry, bfres, byml, longpath, native_copy, charsel_ui, coop_menu, coop_talk, dumpcheck, dungeon_rooms, enemy_forms, spirit_fairy, form_icons, form_swap_ui, hud, look_cap, look_items, look_live, look_metal, map_captures, map_icons, msbt, nup, pause_menu, rstb, sarc, skin, talk_marks, title_menu, tunic, tunic_extra, ui_pack, voice_cache, zs  # noqa: E402
 
 TITLE_ID = "0400486024DEC000"
 DEFAULT_MOD_NAME = "coop-puppet"
@@ -3236,10 +3236,60 @@ def write_enemy_forms(romfs, out_romfs, dicts, table, ai_rows, new_ai, new_gai, 
             out.append({"actor": foe, "from": source, "copy_of": name, "foe": True, "pack": foe_rel,
                         "pack_bytes": len(foe_pack), "members": sorted(foe_files)})
             log(f"{foe}: the victims' copy of {name} (PvP: the enemy's own attack), {len(foe_pack)} bytes -> {foe_rel}")
+        # Heroes and Villains: the third variant, the form with the enemy's own affiliation and attention
+        # (enemy_forms.make_villain_variant); every kind that has a Foe has one.
+        villain = None
+        if foe:
+            try:
+                villain, villain_files = enemy_forms.make_villain_variant(files, name, members, source,
+                                                                          flatten_actor_param, ref_to_member,
+                                                                          actor_param_path)
+            except (enemy_forms.FormError, byml.BymlError) as e:
+                log(f"{name}: no Villain: {e}")
+        if villain:
+            villain_pack = sarc.write(villain_files)
+            villain_rel = f"Pack/Actor/{villain}.pack.zs"
+            write(os.path.join(out_romfs, villain_rel), dicts.compress(villain_pack, PACK_DICT))
+            new_ai.append(enemy_forms.form_row(ai_rows[source], villain, INFO_OVERRIDES))
+            new_gai.append({"__RowId": villain})
+            table.add_new(strip_zs(villain_rel), ((len(villain_pack) + 0x1F) & ~0x1F) + PACK_SIZE_MARGIN)
+            table.add_new(actor_param_path(villain),
+                          chain_entry(table, ap_chain, villain_files[actor_param_path(villain)], members))
+            out.append({"actor": villain, "from": source, "copy_of": name, "villain": True, "pack": villain_rel,
+                        "pack_bytes": len(villain_pack), "members": sorted(villain_files)})
+            log(f"{villain}: the Villain of {name} (the enemy's own affiliation), {len(villain_pack)} bytes -> {villain_rel}")
         # D4: every row of this kind keeps the enemy's effect and sound users.
         enemy_forms.check_rows_effects(ai_rows[source], [r for r in new_ai if r.get("__RowId") in
-                                                         (name, enemy_forms.copy_name(name), enemy_forms.foe_name(name))])
+                                                         (name, enemy_forms.copy_name(name), enemy_forms.foe_name(name),
+                                                          enemy_forms.villain_name(name))])
     return out
+
+
+def write_spirit_fairy(romfs, out_romfs, dicts, table, ai_rows, new_ai, new_gai, log=print):
+    """Heroes and Villains, the spirit: `CoopSpiritFairy` from the game's own Obj_Fairy pack (spirit_fairy.py). Left out
+    with a note when the game has no Obj_Fairy. Returns the manifest entries (none or one)."""
+    source, name = spirit_fairy.SPIRIT_SOURCE, spirit_fairy.SPIRIT_NAME
+    src = os.path.join(romfs, "Pack", "Actor", f"{source}.pack.zs")
+    if not os.path.isfile(src) or source not in ai_rows:
+        log(f"{name}: no {source} in this romfs, left out")
+        return []
+    members = sarc.read(dicts.decompress(read(src)))
+    try:
+        files = spirit_fairy.make_spirit_fairy(members, flatten_actor_param, actor_param_path)
+        spirit_fairy.check_spirit(files, actor_param_path)
+    except (ValueError, BuildError, byml.BymlError) as e:
+        log(f"{name}: left out: {e}")
+        return []
+    pack = sarc.write(files)
+    dst_rel = f"Pack/Actor/{name}.pack.zs"
+    write(os.path.join(out_romfs, dst_rel), dicts.compress(pack, PACK_DICT))
+    new_ai.append(enemy_forms.form_row(ai_rows[source], name, INFO_OVERRIDES))
+    new_gai.append({"__RowId": name})
+    table.add_new(strip_zs(dst_rel), ((len(pack) + 0x1F) & ~0x1F) + PACK_SIZE_MARGIN)
+    ap_chain = [path for path, _ in actor_param_chain(members, source)]
+    table.add_new(actor_param_path(name), chain_entry(table, ap_chain, files[actor_param_path(name)], members))
+    log(f"{name}: from {source}, {len(files)} files, {len(pack)} bytes -> {dst_rel}")
+    return [{"actor": name, "from": source, "pack": dst_rel, "pack_bytes": len(pack), "members": sorted(files)}]
 
 
 def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=False, sound_user=None,
@@ -3900,7 +3950,12 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
     if enemy_forms_on:
         if game_reader is not None:
             fetch_from_game(romfs, game_reader, forms_game_files(game_reader))
+            fetch_from_game(romfs, game_reader, [f"Pack/Actor/{spirit_fairy.SPIRIT_SOURCE}.pack.zs"])
         forms = write_enemy_forms(romfs, out_romfs, dicts, table, ai_rows, new_ai, new_gai, log)
+        # The spirit goes in the manifest's forms so other games make its copy; "copy_of" keeps it out of the names
+        # and icons steps (they list only a kind's own form).
+        forms += [dict(f, copy_of=f["from"]) for f in
+                  write_spirit_fairy(romfs, out_romfs, dicts, table, ai_rows, new_ai, new_gai, log)]
     write_form_names(romfs, mod_dir, dicts, forms, log)
 
     # The title screen's Host, Join and Co-op Settings rows (title_menu.py): left out on any trouble,

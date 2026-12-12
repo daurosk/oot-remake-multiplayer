@@ -10,6 +10,7 @@
 #pragma once
 
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -199,6 +200,8 @@ Applied ParseApplied(std::string_view text);
 // A file that is there but cannot be opened or is not valid is read again, up to 10 times 50 ms apart (another
 // game's host may be writing it, share mode 0). No file: no retry.
 Applied LoadApplied(const std::filesystem::path& mods_root);
+// The same; `wait` does each wait between reads (tests: counted, no real time).
+Applied LoadApplied(const std::filesystem::path& mods_root, const std::function<void(std::chrono::milliseconds)>& wait);
 
 // coop-mods.starting: the code mod whose library is being opened and started now. Written before, removed after; a
 // file still there at the next start means that mod crashed or hung the game in its start, so it is skipped.

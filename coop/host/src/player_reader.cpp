@@ -292,6 +292,29 @@ std::optional<protocol::Equipment> PlayerReader::read_equipment() {
   return e;
 }
 
+std::optional<std::uint8_t> PlayerReader::read_guard_state(const std::optional<protocol::Animation>& animation) {
+  const auto actor = find_player_actor();
+  if (!actor) return std::nullopt;
+  const auto components = read_ptr(memory_, *actor + addr::kActorComponents);
+  if (!components) return std::nullopt;
+  const auto user = read_ptr(memory_, *components + addr::kComponentsEquipmentUser);
+  if (!user) return std::nullopt;
+  const auto word = read_u32(memory_, *user + addr::kEquipmentUserGuardWord);
+  if (!word) return std::nullopt;
+  std::uint8_t state = 0;
+  if ((*word & addr::kEquipmentUserGuarding) != 0) state |= protocol::kGuardStateGuarding;
+  // Z-targeting: the main AS is one of the lock-on moves (LockOnWait, LockOnMove, CrouchLockOnMove, ...), the rule
+  // lichii's CoopPvpNative::LockOnStance has (any case).
+  if (animation) {
+    std::string name = animation->name;
+    for (char& c : name) {
+      if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    if (name.find("lockon") != std::string::npos) state |= protocol::kGuardStateLockOn;
+  }
+  return state;
+}
+
 std::optional<std::uint8_t> PlayerReader::read_drawn() {
   const auto actor = find_player_actor();
   if (!actor) return std::nullopt;
@@ -456,7 +479,9 @@ std::optional<std::string> PlayerReader::read_armor_link_name(std::uint32_t link
 // so the flag is never sent for a moment. A flag naming anything else stands
 // (Armor_Adult_Normal is no piece in a child's links).
 // An ADULT keeps the rule before row 148 (its gear on a puppet is not yet
-// checked against the links in a game): a flag with a name stands, an empty
+// checked against the links in a game; the game that draws the puppet logs
+// "coop: seen: gear of p<n> (adult): tunic <x>, boots <y>" after each change,
+// read by tools/seen_check.py): a flag with a name stands, an empty
 // or unknown flag is filled from a link piece of its kind. The one exception
 // (puppet-gear-148, the other direction): a flag naming a CHILD's piece
 // (Armor_Child_*: the bracelet, a mask) is decided by the links at any age,
@@ -608,6 +633,10 @@ std::optional<PlayerReading> PlayerReader::read() {
     reading.shield_state = mirror_shield::state_of(read, *link);
   }
   if (const auto life = read_life()) reading.dead = *life <= 0;
+  reading.guard_state = read_guard_state(reading.animation);
+  if (reading.guard_state && (reading.event_running.value_or(false) || reading.dead.value_or(false))) {
+    reading.guard_state = 0;  // an event or Game Over: nobody's strike is judged there (the victim keeps it off)
+  }
   return reading;
 }
 

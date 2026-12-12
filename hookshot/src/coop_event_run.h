@@ -101,6 +101,9 @@ using ReadFn = std::function<bool(std::uint64_t, void*, std::size_t)>;
 bool SystemActorName(std::string_view actor_name);
 // The actor's name (addr::kActorNameText) into *name; false when it cannot be read.
 bool ReadActorName(const ReadFn& read, std::uint64_t actor, std::string* name);
+// test-owner-fix-revert-proof-0141: the wrap's (coop_event_run_module.cpp) owner8 minimap rule, moved here unchanged:
+// the actor's name reads and is a system actor's (SystemActorName): it keeps the game's pause. `name` is set when read.
+bool SystemActorAt(const ReadFn& read, std::uint64_t actor, std::string* name);
 
 // Whether the actor is in an event (the game's own test, addr above). A read that fails = not known = a member (the
 // game's pause applies: never refuse on a wrong read).

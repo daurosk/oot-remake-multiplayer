@@ -46,8 +46,8 @@ typedef struct HosCoopHostOptions {
     const char *bans_file;  /* the host's kept bans (one player key a line, coop-bans.txt beside coop.ini): read at
                                the start, written when a ban by key is made; NULL or "": none kept */
     uint8_t difficulty;     /* the lobby's difficulty, in force from the first player on (docs/play-online.md
-                               "Difficulty"; the host can change it in the session): 0 automatic (more as more
-                               players join; every older caller), 1 easy, 2 normal, 3 hard, 4 custom (the three
+                               "Difficulty"; the host can change it in the session): 0 Normal, more as more
+                               players join (every older caller), 1 easy, 2 normal, 3 hard, 4 custom (the three
                                values below) */
     uint8_t party_wait;     /* 1: wait for the party (docs/party-wait.md): a player is told on the banner to wait for the
                                others before a boss door, a locked room or a big chest; 0, every older caller's
@@ -55,6 +55,10 @@ typedef struct HosCoopHostOptions {
     uint16_t difficulty_life;     /* custom: enemy life, percent (25 to 500, steps of 25) */
     uint16_t difficulty_damage;   /* custom: the damage enemies deal, percent (25 to 400) */
     uint16_t difficulty_enemies;  /* custom: how many enemies, percent (100 to 300) */
+    uint8_t difficulty_no_scale;  /* 1: the level of difficulty 1 to 4 does not grow with the players; 0, every
+                                     older caller: it does */
+    uint16_t difficulty_boss_life;    /* custom: boss life, percent (25 to 500); 0, every older caller: as enemies */
+    uint16_t difficulty_boss_damage;  /* custom: boss damage, percent (25 to 400); 0: as enemies */
 } HosCoopHostOptions;
 
 typedef struct HosCoopJoinOptions {
@@ -96,8 +100,11 @@ enum {
     HOS_COOP_PROBLEM_SYMMETRIC_NAT = 15,     /* a hint: friends may not get through this router (still hosting) */
     HOS_COOP_PROBLEM_RELAY_JOIN = 16,        /* the relay did not let this game in: no such code or room, too many
                                                 tries, a full host, or no answer */
-    HOS_COOP_PROBLEM_NO_WAY = 17             /* joining, still WAIT_HOST: no way through the routers was found after
+    HOS_COOP_PROBLEM_NO_WAY = 17,            /* joining, still WAIT_HOST: no way through the routers was found after
                                                 the helper's wait (both strict, or CGNAT): a VPN network is the way */
+    HOS_COOP_PROBLEM_UPNP_PORT_TAKEN = 18    /* the router did not open the port: it already forwards it to another
+                                                device, or to an old address of this PC (UPnP error 718; still
+                                                hosting) */
 };
 
 typedef struct HosCoopStatus {

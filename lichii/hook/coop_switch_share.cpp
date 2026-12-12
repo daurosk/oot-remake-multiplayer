@@ -56,6 +56,7 @@ std::vector<Hold> Sharer::Tick(const std::string& scene, const std::vector<Seen>
         // here is kept.
         std::erase_if(states_, [&scene](const auto& kv) { return kv.first->scene != scene; });
         scene_ = scene;
+        repulses_.clear();
     }
     std::vector<Hold> holds;
     ++tick_;
@@ -98,6 +99,37 @@ std::vector<Hold> Sharer::Tick(const std::string& scene, const std::vector<Seen>
                             std::string(v.line->guard) + " here (holding it would raise our asker's trigger: a replay; the result is our asker's)");
         }
         if (armed || !remote_on) s.told_waiting = false;  // review-a38-3: a press that ends unarmed logs the next wait
+        if (remote_on && !s.remote_was_on) {
+            // Issue 194 probe: every new press of another player, and how our room takes it.
+            std::uint8_t by = 0;
+            for (const auto& r : s.remote) {
+                if (!away.contains(r.first)) {
+                    by = r.first;
+                    break;
+                }
+            }
+            const bool repulse = !armed && v.asker_here == std::optional<bool>(true) && !v.line->asks.empty();
+            char text[120];
+            std::snprintf(text, sizeof text, "switch: timed %.*s start by=P%u at=%llu ms (%s)",
+                          static_cast<int>(v.line->name.size()), v.line->name.data(), static_cast<unsigned>(by),
+                          static_cast<unsigned long long>(now_ms),
+                          armed ? "held" : repulse ? "our asker's re-pulse" : "waiting");
+            notes.emplace_back(text);
+            if (repulse && sets_plugs_) {
+                // fix-194-asker-repulse: our asker survived the result path (it was set by our asker's outputs, not
+                // by its own event's flow), so the plate is never held this visit; the press reaches our room through
+                // a new rising edge of our asker's outputs instead (CoopEventResult::Setter::Repulse).
+                std::string_view asks = v.line->asks;
+                while (!asks.empty()) {
+                    const std::size_t plus = asks.find('+');
+                    const std::string_view event = asks.substr(0, plus);
+                    if (repulses_.size() >= kMaxRepulses) repulses_.erase(repulses_.begin());
+                    repulses_.push_back(Repulse{scene, std::string(event), by});
+                    asks = plus == std::string_view::npos ? std::string_view() : asks.substr(plus + 1);
+                }
+            }
+        }
+        s.remote_was_on = remote_on;
         if (s.held && !remote) {
             s.held = false;
             s.told_held = false;
@@ -184,10 +216,24 @@ std::vector<Hold> Sharer::Tick(const std::string& scene, const std::vector<Seen>
     return holds;
 }
 
+std::vector<Repulse> Sharer::TakeRepulses() {
+    std::lock_guard lock(mutex_);
+    std::vector<Repulse> out;
+    out.swap(repulses_);
+    return out;
+}
+
+void Sharer::SetsPlugs(bool on) {
+    std::lock_guard lock(mutex_);
+    sets_plugs_ = on;
+    if (!on) repulses_.clear();
+}
+
 void Sharer::Clear() {
     std::lock_guard lock(mutex_);
     states_.clear();
     scene_.clear();
+    repulses_.clear();
 }
 
 void Setter::Want(const std::vector<Hold>& holds, std::uint64_t main, std::uint64_t now_ms) {

@@ -19,7 +19,21 @@ BASE (same go): --base auto (the default) picks the origin/integrate-* whose mer
 (committer time), so a branch off integrate-0121 is not diffed against a stale integrate-0120 (that sent every tests-only
 branch to the full Build). A named --base (the workflow's `base` input) overrides it.
 
-Prints `full=true|false` and `longshot=true|false` (for $GITHUB_OUTPUT) on stdout and one `scope: ...` line on stderr and in $GITHUB_STEP_SUMMARY.
+KIT AND BUILDER (design-dev-speed 3.3, row dev-speed-9): `kit=true|false` says whether build.yml's windows-kit job (the
+Windows kit tests) runs; `builder=true|false` whether squadala-builder.yml builds (its own scope job runs this script).
+Each is false only when a KNOWN, NON-EMPTY diff touches none of that job's inputs:
+  - windows-kit is skipped when every changed file is one it never reads (KIT_NEVER_READ_*: the C++-only folders, which
+    no kit test or kit script reads from the repo; hookshot/src IS read, by local_coop_test.ps1);
+  - the builder is skipped when no changed file is a builder input (BUILDER_INPUTS: PIN-v4, patches-v4, mods/,
+    tools/release, tools/hookshot, tools/squadala_ui_mod.py and the workflow itself).
+The diff: a manual run on a work branch, the merge-base diff above; a PUSH to integrate-* or dev,
+--before..HEAD (the push's own commits; GitHub's github.event.before). main, release-*, tags, pull requests, a manual
+run on main / integrate-* / release-* and a push whose before is unknown (new branch, all zeros, not fetched) run both.
+A Build that skipped windows-kit is no publish proof (publish.ps1 -ProofJobs): a manual run with full_run, or a
+release-tier gate receipt (it runs the kit tests), proves such a code tree.
+
+Prints `full=`, `longshot=`, `kit=` and `builder=` true|false (for $GITHUB_OUTPUT) on stdout and one `scope: ...` line on
+stderr and in $GITHUB_STEP_SUMMARY.
 Any doubt (unknown event, no merge-base, git error, empty diff) = full.
 """
 import argparse
@@ -45,7 +59,7 @@ SCOPED = (
     "tools/check_actions_test.py",
 )
 
-ALWAYS_FULL_REF = re.compile(r"^refs/(heads/(main|integrate-.*|release-.*)|tags/.*)$")
+ALWAYS_FULL_REF = re.compile(r"^refs/(heads/(main|dev|integrate-.*|release-.*)|tags/.*)$")
 # linux-longshot is skipped in the branch tier only when EVERY changed file is one it never reads (review-mod-153-2
 # 2026-11-28 00:23: it builds CMakeLists.txt, cmake/, coop/, server/, hookshot/, reads tools/release (make_kit_linux.sh,
 # linux_longshot_kit_test.sh, linux_longshot_find_test.sh (it reads hookshot/PIN-v4), kit-paths.ps1, tests/fixtures),
@@ -56,6 +70,23 @@ ALWAYS_FULL_REF = re.compile(r"^refs/(heads/(main|integrate-.*|release-.*)|tags/
 LONGSHOT_NEVER_READ_FILES = (".github/workflows/content-guard.yml",)
 LONGSHOT_NEVER_READ_DIR_EXT = (("tools/release/tests", ".ps1"),)
 BASE_NAME = re.compile(r"^[A-Za-z0-9._/-]+$")
+
+# windows-kit (build.yml) never reads these (checked 2026-12-10, row dev-speed-9, against every script the job runs:
+# tools/release/tests/*.ps1, tools/nucleus/test_handler.js, tools/ci-runner/*_test.ps1 and what they dot-source from
+# tools/release/kit/scripts; their 'server\...', 'hookshot\patches\...' names are paths inside a made-up kit, not the
+# repo). NOT here: hookshot/src (local_coop_test.ps1 reads its .cpp/.h), hookshot/PIN*, hookshot/patches*, tools/**,
+# mods/**, kit-read docs. Adding a path needs that same check; any doubt = windows-kit runs.
+KIT_NEVER_READ_DIRS = ("coop/", "server/", "lichii/", "switch/", "tests/", "cmake/", "hookshot/compat/", "hookshot/dropin/")
+KIT_NEVER_READ_FILES = ("CMakeLists.txt", "hookshot/CMakeLists.txt", ".github/workflows/content-guard.yml",
+                        ".github/workflows/msvc-hook.yml")
+# Everything squadala-builder.yml reads from the repo (a folder ends in '/'). tools/tests/test_ci_scope.py checks that
+# every repo path the workflow names is under one of these. Any doubt = the builder runs.
+BUILDER_INPUTS = ("hookshot/PIN-v4", "hookshot/patches-v4/", "mods/", "tools/release/", "tools/hookshot/",
+                  "tools/squadala_ui_mod.py", ".github/workflows/squadala-builder.yml")
+# A push to one of these is diffed against its github.event.before (kit / builder); main stays the full proof.
+# Not squadala-builder/*: a push there asks for a build, and its newer push cancels the older run (never skip it).
+PUSH_DIFF_REF = re.compile(r"^refs/heads/(dev|integrate-.*)$")
+SHA = re.compile(r"^[0-9a-f]{40}$")
 
 # KIT-READ docs (review-mod-153-2 2026-11-28 00:26): SCOPED has docs/** and **.md, but the kits copy or read some of them
 # (make_kit_linux.sh: docs/setup-linux.md, docs/known-issues.md, THIRD_PARTY_NOTICES.md; make_kit_hookshot.ps1 $KitDocs:
@@ -160,6 +191,32 @@ def longshot_never_read(path):
     return any(d == folder and name.lower().endswith(ext) for folder, ext in LONGSHOT_NEVER_READ_DIR_EXT)
 
 
+def kit_never_read(path):
+    """True when build.yml's windows-kit job never reads path (see KIT_NEVER_READ_*)."""
+    if scoped_path(path) or path in KIT_NEVER_READ_FILES:
+        return True
+    return path.startswith(KIT_NEVER_READ_DIRS)
+
+
+def kit_needed(files):
+    """True when windows-kit must run: unknown/empty diff, or any file it may read."""
+    if not files:
+        return True
+    return not all(kit_never_read(f) for f in files)
+
+
+def builder_input(path):
+    """True when squadala-builder.yml may read path (BUILDER_INPUTS)."""
+    return any(path == p or (p.endswith("/") and path.startswith(p)) for p in BUILDER_INPUTS)
+
+
+def builder_needed(files):
+    """True when the Squadala builder must build: unknown/empty diff, or any builder input changed."""
+    if not files:
+        return True
+    return any(builder_input(f) for f in files)
+
+
 def longshot_needed(files):
     """True when linux-longshot must run in the branch tier: unknown/empty diff, or any file it may read."""
     if not files:
@@ -184,11 +241,26 @@ def changed_files(base):
         return None
 
 
-def auto_base():
-    """The integrate-* branch whose merge-base with HEAD is the newest commit (committer time), or None."""
+def pushed_files(before):
+    """Files changed by a push: --before..HEAD, or None when before is not a known commit (new branch: all zeros)."""
+    if not SHA.match(before or "") or before == "0" * 40:
+        return None
     try:
-        heads = [l.split("refs/heads/", 1)[1] for l in git("ls-remote", "--heads", "origin", "integrate-*").splitlines()
+        try:
+            git("cat-file", "-e", before + "^{commit}")
+        except subprocess.CalledProcessError:
+            git("fetch", "--no-tags", "--filter=blob:none", "origin", before)
+        return [l for l in git("diff", "--name-only", "--no-renames", before, "HEAD").splitlines() if l]
+    except (subprocess.CalledProcessError, OSError):
+        return None
+
+
+def auto_base():
+    """The dev or integrate-* branch whose merge-base with HEAD is the newest commit (committer time), or None."""
+    try:
+        heads = [l.split("refs/heads/", 1)[1] for l in git("ls-remote", "--heads", "origin", "integrate-*", "dev").splitlines()
                  if "refs/heads/" in l]
+        heads = [h for h in heads if h == "dev" or h.startswith("integrate-")]
     except (subprocess.CalledProcessError, OSError):
         return None
     best = None
@@ -201,16 +273,40 @@ def auto_base():
             t = int(git("show", "-s", "--format=%ct", mb).strip())
         except (subprocess.CalledProcessError, OSError, ValueError):
             continue
-        if best is None or t > best[0] or (t == best[0] and b > best[1]):
-            best = (t, b)
+        # A tie in committer seconds (commits made in the same second: CI's test repos) goes to the merge-base that
+        # descends from the other one, then to the later name (integrate-0121 over integrate-0120).
+        if best is None or t > best[0] or (t == best[0] and (_descends(mb, best[2]) or (mb == best[2] and b > best[1]))):
+            best = (t, b, mb)
     return best[1] if best else None
+
+
+def _descends(new, old):
+    """new is a later commit than old on old's line (old is its ancestor, not the same commit)."""
+    if new == old:
+        return False
+    try:
+        git("merge-base", "--is-ancestor", old, new)
+        return True
+    except (subprocess.CalledProcessError, OSError):
+        return False
+
+
+def parts_files(event, ref, branch, files, before):
+    """The diff windows-kit and the builder are judged on: a work-branch manual run's merge-base diff, a push to a
+    PUSH_DIFF_REF's before..HEAD; None (both run) for everything else."""
+    if branch:
+        return files
+    if event == "push" and PUSH_DIFF_REF.match(ref or ""):
+        return pushed_files(before)
+    return None
 
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--event", default=os.environ.get("GITHUB_EVENT_NAME", ""))
     p.add_argument("--ref", default=os.environ.get("GITHUB_REF", ""))
-    p.add_argument("--base", default="auto", help="integrate-* branch to diff against; auto = newest merge-base")
+    p.add_argument("--base", default="auto", help="dev or integrate-* branch to diff against; auto = newest merge-base")
+    p.add_argument("--before", default="", help="a push's github.event.before (kit / builder diff of a push)")
     a = p.parse_args(argv)
     branch = a.event == "workflow_dispatch" and not ALWAYS_FULL_REF.match(a.ref)
     base = a.base
@@ -219,10 +315,18 @@ def main(argv=None):
     files = changed_files(base) if branch else []
     full, reason = decide(a.event, a.ref, files)
     longshot = (not branch) or longshot_needed(files)
-    line = "scope: %s (base %s%s); linux-longshot %s" % (reason, base, " auto" if a.base in ("", "auto") and branch else "",
-                                                       "runs" if longshot else "skipped (every file is one it never reads)")
+    jobs_files = parts_files(a.event, a.ref, branch, files, a.before)
+    kit = kit_needed(jobs_files)
+    builder = builder_needed(jobs_files)
+    line = "scope: %s (base %s%s); linux-longshot %s; windows-kit %s; builder %s" % (
+        reason, base, " auto" if a.base in ("", "auto") and branch else "",
+        "runs" if longshot else "skipped (every file is one it never reads)",
+        "runs" if kit else "skipped (no kit input changed)",
+        "builds" if builder else "skipped (no builder input changed)")
     print("full=%s" % ("true" if full else "false"))
     print("longshot=%s" % ("true" if longshot else "false"))
+    print("kit=%s" % ("true" if kit else "false"))
+    print("builder=%s" % ("true" if builder else "false"))
     print(line, file=sys.stderr)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:

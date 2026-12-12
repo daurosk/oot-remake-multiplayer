@@ -346,8 +346,60 @@ struct DekuD {
     }
     // One walk of this room without the switch (its room unloaded, or the game is reloading).
     void Gone() { b.Tick("InsideTheDekuTree", {}, true, 2, t += 100, out, notes); }
+    // Another player's press ends (SWITCH_STATE off), seen at one walk with our asker `asker`.
+    void Release(bool flag_on, std::optional<bool> asker) {
+        proto::SwitchState off;
+        off.player_number = 1;
+        off.scene = "InsideTheDekuTree";
+        off.name = "Obj_StepSwitch_A_02";
+        off.place = {-17.5f, 119.6f, -4.9f};
+        off.plug = PlugKey("OnState");
+        off.on = false;
+        b.Receive(off, t);
+        Seen v{line, 0x2000, false, true, flag_on, asker};
+        b.Tick("InsideTheDekuTree", {v}, true, 2, t += 100, out, notes);
+    }
 };
 }  // namespace
+
+TEST_CASE("switch share: issue 194: each new press with our asker still here asks one re-pulse of its result") {
+    // fix-194-asker-repulse: our asker survived the result path (its outputs set by us, not its event's flow), so the
+    // plate is never held this visit; each later press of another player must still move our lifts: one re-pulse of
+    // the line's event per press (not per walk), and never while held or in probe mode.
+    DekuD d;
+    CHECK_FALSE(d.HeldAsker(false, true));  // loaded with the flag off, our asker here; the press rises
+    auto r = d.b.TakeRepulses();
+    REQUIRE(r.size() == 1);
+    CHECK(r[0] == Repulse{"InsideTheDekuTree", "InsideTheDekuTree_Gimmick_RoomD_PlatformUp", 1});
+    CHECK(Has(d.notes, "switch: timed Obj_StepSwitch_A_02 start by=P1"));
+    CHECK(Has(d.notes, "(our asker's re-pulse)"));
+    for (int i = 0; i < 10; ++i) CHECK_FALSE(d.HeldAsker(true, true));  // the same press: nothing more
+    CHECK(d.b.TakeRepulses().empty());
+    d.Release(true, true);
+    CHECK_FALSE(d.HeldAsker(true, true));  // the next press
+    CHECK(d.b.TakeRepulses().size() == 1);
+    // Probe mode (LICHII_COOP_SWITCH_SHARE=2): logged, nothing asked.
+    d.Release(true, true);
+    d.b.SetsPlugs(false);
+    CHECK_FALSE(d.HeldAsker(true, true));
+    CHECK(d.b.TakeRepulses().empty());
+    d.b.SetsPlugs(true);
+    // Our asker gone (our own press ran its event): the plate is held, no re-pulse.
+    d.Release(true, false);
+    CHECK(d.HeldAsker(true, false));
+    CHECK(d.b.TakeRepulses().empty());
+    CHECK(Has(d.notes, "(held)"));
+}
+
+TEST_CASE("switch share: issue 194: no re-pulse without an asker read, nor for a line with no asker") {
+    DekuD unread;  // asker not read: the old wait alone
+    CHECK_FALSE(unread.HeldAsker(false, std::nullopt));
+    CHECK(unread.b.TakeRepulses().empty());
+    CHECK(Has(unread.notes, "(waiting)"));
+    DekuD late;  // loaded with the flag on (a late joiner): held at once, no re-pulse
+    CHECK(late.HeldAsker(true, std::nullopt));
+    CHECK(late.b.TakeRepulses().empty());
+}
 
 TEST_CASE("switch share: a load guard that lands mid-visit never arms, a room load with it on does") {
     // objects-next-a-6 (events-next-a-5, Room_D_Prefab_b6c3): the lifts are ORPulse(asker.EventBool, AND(flag,

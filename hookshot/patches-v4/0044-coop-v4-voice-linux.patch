@@ -1,0 +1,74 @@
+coop: v4 voice on Linux (design-voice-linux phase 1): the voice attaches as on Windows, push to talk's key through the table
+
+Base: Longshot v4.1.0 + patches-v4 0001-0043. Apply with: git apply hookshot/patches-v4/0044-coop-v4-voice-linux.patch
+
+host/coop_voice.c look(): the `#ifdef _WIN32 ... #else tried = 2 #endif` of 0023 goes: the bridge's module handle
+(hos_coop_module_sym = dlsym on Linux), hos_coop_call_enter/leave and hos_coop_is_off are outside any #ifdef, so the
+same attach runs on Linux. host/hos_coop_voice.h: key_held appended (VERSION stays 1; the module checks each later
+field by its own end, hookshot/src/coop_voice_table.h), filled only off Windows with the posix shim's
+GetAsyncKeyState while GetForegroundWindow (the game's window focused); NULL on Windows, where the module keeps its
+own pid-checked key read. hookshot/src/hos_coop_voice.h is the same file: keep them equal.
+
+diff --git a/host/coop_voice.c b/host/coop_voice.c
+index 586c2510d..e78b5907a 100644
+--- a/host/coop_voice.c
++++ b/host/coop_voice.c
+@@ -75,6 +75,15 @@ static void voice_decoder_free(void *d) {
+ }
+ static uint64_t voice_now_us(void) { return (uint64_t)hos_now_ns() / 1000u; }
+ 
++#ifndef _WIN32
++/* (patches-v4 0044) Push to talk's key for the module, which cannot reach this program's keys from its .so: the posix
++   shim's SDL keyboard state by virtual key (display_sdl.c), only while the game's window has the focus. Windows: none
++   (real GetForegroundWindow is any program in front; the module reads the key itself there, its own window checked). */
++static int voice_key_held(unsigned vk) {
++    return vk && vk < 256 && GetForegroundWindow() && (GetAsyncKeyState((int)vk) & 0x8000) ? 1 : 0;
++}
++#endif
++
+ static int tried;           /* (the mixer's thread only) 0 looking, 1 attached, 2 never */
+ static int64_t next_look_ns;
+ static hos_coop_voice_render_fn render;
+@@ -85,7 +94,6 @@ static void look(void) {
+         tried = 2;
+         return;
+     }
+-#ifdef _WIN32
+     if (hos_coop_is_off()) {   /* (no module, HOS_COOP off, or the game closing: never) */
+         tried = 2;
+         return;
+@@ -106,6 +114,9 @@ static void look(void) {
+     api.opus_decoder_new = voice_decoder_new, api.opus_decode = voice_decode, api.opus_decoder_free = voice_decoder_free;
+     api.now_us = voice_now_us;
+     api.mic_list = hos_voice_mic_list, api.mic_choose = hos_voice_mic_choose;
++#ifndef _WIN32
++    api.key_held = voice_key_held;   /* (patches-v4 0044; Windows: NULL, the static table's zero) */
++#endif
+     const int took = attach(&api);
+     hos_coop_call_leave();
+     if (!took) {
+@@ -116,9 +127,6 @@ static void look(void) {
+     render = r;
+     tried = 1;
+     hos_log("coop voice: on (the voices in the game's final mix)");
+-#else
+-    tried = 2;   /* (Linux: not yet; the module is a .so found another way) */
+-#endif
+ }
+ 
+ /* nn_audio.c render_frame, the mixer's thread: the final mix's buffers before its effects and volume. */
+diff --git a/host/hos_coop_voice.h b/host/hos_coop_voice.h
+index 6873d47c8..7518101ef 100644
+--- a/host/hos_coop_voice.h
++++ b/host/hos_coop_voice.h
+@@ -46,6 +46,10 @@ typedef struct HosCoopVoiceApi {
+        silence until it is back (no other microphone stands in for it). */
+     int (*mic_list)(char *names, int name_size, int max);
+     void (*mic_choose)(const char *name);
++    /* (patches-v4 0044) Push to talk's key on Linux, where the module cannot read the game's keys itself: 1 while the
++       Windows virtual key vk is held and the game's window has the focus, any thread. NULL on Windows (the module reads
++       the key there, its own window checked). */
++    int (*key_held)(unsigned vk);
+ } HosCoopVoiceApi;
+ 
+ /* The module's optional exports (extern "C"). attach: any thread, once; 1 = render me. */

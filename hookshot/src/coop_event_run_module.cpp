@@ -17,8 +17,10 @@
 
 #include "coop_event_refused.h"  // phase 3 (appendix D): the actors refused in this event
 #include "coop_event_shield.h"
+#include "coop_link_sound.h"  // design-fix-coop-sfx-dropout: the system-actor pauses kept (the sound count line)
 #include "coop_native_ui.h"
 #include "coop_pause_world_mode.h"
+#include "coop_log_quiet.h"
 #include "hos_coop_api.h"
 
 namespace CoopEventRun {
@@ -30,7 +32,8 @@ bool Read(std::uint64_t a, void* out, std::size_t n) {
     return g_api != nullptr && g_api->read != nullptr && g_api->read(a, out, n) != 0;
 }
 void Log(const std::string& line) {
-    if (g_api != nullptr && g_api->log != nullptr) g_api->log(line.c_str());
+    // (co-op's family: the crash report's filter skips the line, lichii/hook/coop_log_quiet.h CoopFamily)
+    if (g_api != nullptr && g_api->log != nullptr) g_api->log(CoopLogQuiet::CoopFamily(line).c_str());
 }
 std::uint64_t NowMs() {
     return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -133,7 +136,14 @@ int Wrap(std::uint32_t /*id*/, int phase, std::uint64_t* x) {
     if (EventRunPlan(true, kind, site, member, load, kept) != Answer::refuse) return 0;
     // Owner8 minimap: the game's system actors keep the game's pause (coop_event_run.h SystemActorName). An actor
     // whose name cannot be read is refused as before (the walk's NPCs and enemies all have one).
-    if (std::string name; ReadActorName(Read, x[0], &name) && SystemActorName(name)) {
+    if (std::string name; SystemActorAt(Read, x[0], &name)) {
+        // design-fix-coop-sfx-dropout phase 1: counted for the sound count line (K; only while a copy is listed),
+        // with the event the pause came under (the last taken request's name; "" when the lock is busy).
+        if (CoopLinkSound::CopyListed()) {
+            std::string event;
+            if (std::unique_lock lock(g_mutex, std::try_to_lock); lock.owns_lock()) event = g_current;
+            CoopLinkSound::NoteSystemPauseKept(name, event);
+        }
         static std::mutex said_lock;
         static std::set<std::string> said;
         if (std::unique_lock lock(said_lock, std::try_to_lock); lock.owns_lock() && said.insert(name).second) {

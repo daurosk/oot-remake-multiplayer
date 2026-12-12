@@ -16,6 +16,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -233,6 +234,68 @@ class Deadline:
     def check(self, what):
         if self.left() <= 0:
             raise TestTimeout("timeout after %.0f s: %s" % (self.seconds, what))
+
+
+class Wall:
+    """A real lane's clock: wall seconds (time.monotonic) and a real sleep. Pair.wall; every test deadline counts on
+    Pair.wall.now (Pair.begin), and a test's real-time window (bridge `resume`, keys meanwhile) is timed with it."""
+
+    now = staticmethod(time.monotonic)
+    sleep = staticmethod(time.sleep)
+
+    def close(self):
+        pass
+
+
+class FakeWall:
+    """The fake lane's clock (bt_plugin --fake; fix-typing-blink-flaky): the seconds the lane RAN, not wall seconds.
+
+    - A stall of the whole process longer than MAX_GAP_S counts as MAX_GAP_S: a ticker thread adds each gap since its
+      last tick, capped. A CI job tree stopped for minutes (tools/ci-freeze.sh STOP while the owner plays, Build
+      48325931177 attempt 1: 14:45:11 to 14:50:56 with no line from any worker) no longer spends a fake test's budget:
+      its child test_typing_blink.py ran 346 s for a budget of 240 s and FAILed 'timeout after 240 s: pause'.
+    - sleep(s) is stepped: it adds s to the clock at once. A fake game never runs free (fakegame.py `resume` only clears
+      its hold; frames run on `step`), so a real-time window proves nothing in a fake but cost its wall seconds (15 s of
+      test_typing_blink's ~20 s a run, 5 runs per selftest) and made the selftest the longest target for a stall.
+    - The lane's bridge clients wait their replies on it too (Pair._new_client sets playtest_client.Client.clock): a
+      socket wait counts wall seconds, so a stop in the middle of a call timed the reply out at once on resume.
+    Normal time still counts in full (the ticker runs while the test waits on a socket), so a fake test that hangs is
+    still ended by its budget, and pytest-timeout (bt_plugin _backstop, wall seconds) stays the backstop."""
+
+    TICK_S = 0.05
+    MAX_GAP_S = 2.0
+
+    def __init__(self, clock=time.monotonic, tick=True):
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._last = clock()
+        self._ran = 0.0
+        self._slept = 0.0
+        self._stop = threading.Event()
+        if tick:
+            threading.Thread(target=self._tick, daemon=True).start()
+
+    def _advance(self):
+        t = self._clock()
+        self._ran += min(max(0.0, t - self._last), self.MAX_GAP_S)
+        self._last = t
+
+    def _tick(self):
+        while not self._stop.wait(self.TICK_S):
+            with self._lock:
+                self._advance()
+
+    def now(self):
+        with self._lock:
+            self._advance()
+            return self._ran + self._slept
+
+    def sleep(self, seconds):
+        with self._lock:
+            self._slept += max(0.0, seconds)
+
+    def close(self):
+        self._stop.set()
 
 
 class Log:
@@ -473,17 +536,21 @@ def _loaded(st):
 class Pair:
     """Both games of one lane. `games` = {"A": {"port", "folder", "log"}, "B": {...}} (the live.py session's)."""
 
-    def __init__(self, games, client=pc.Client, out_dir=None, refs_dir=None):
+    wall = Wall()    # (a class default: a Pair made with Pair.__new__ by a selftest has it too)
+
+    def __init__(self, games, client=pc.Client, out_dir=None, refs_dir=None, wall=None):
         self.games = games
+        if wall is not None:     # (the fake lane's: FakeWall, the seconds it ran; bt_plugin --fake)
+            self.wall = wall
         self._client = client
-        self.c = {x: client(g["port"], timeout=30.0) for x, g in games.items()}
+        self.c = {x: self._new_client(g["port"]) for x, g in games.items()}
         self.log = {x: Log(g["log"]) for x, g in games.items()}
         self.session = None    # the live.py session folder (bt_plugin lane_pair sets it; rejoin needs it)
         self.live = None       # live.py runner (args, timeout) -> its JSON answer (bt_plugin lane_pair sets _live)
         self.boot = {}         # {x: the boot script the lane booted x with} (bt_plugin lane_pair, boot_paths(--boot))
         self.out_dir = out_dir
         self.refs_dir = refs_dir
-        self.deadline = Deadline(3600)
+        self.deadline = Deadline(3600, clock=self.wall.now)
         self.shots = []        # [{"game", "name", "path", "ref", "score", "ok"}] of the running test
         self.boot_scene = None # the boot's scene (bt_plugin._boot_proof): where every default-boot test starts
         self.notes = []
@@ -492,6 +559,12 @@ class Pair:
         # 'NAME=V' / 'A:NAME=V' -> bool: does the boot give that switch (its '#! switches' + --env; bt_plugin lane_pair
         # sets it). None: not known (a Pair made outside the plugin), nothing is checked.
         self.has_switch = None
+
+    def _new_client(self, port):
+        c = self._client(port, timeout=30.0)
+        if isinstance(self.wall, FakeWall):   # (its replies waited on the seconds the lane ran: playtest_client.clock)
+            c.clock = self.wall.now
+        return c
 
     def starved(self, why, slow=False):
         """`why` (a set-up or boot failure's text) with the games' frame-rate reading added when it is a frame timeout
@@ -509,7 +582,7 @@ class Pair:
     # -- per test ---------------------------------------------------------------------------------------------
     def begin(self, seconds):
         """A new test: its deadline, fresh log marks, no shots yet."""
-        self.deadline = Deadline(seconds)
+        self.deadline = Deadline(seconds, clock=self.wall.now)
         self.shots, self.notes = [], []
         for lg in self.log.values():
             lg.mark()
@@ -517,6 +590,7 @@ class Pair:
     def close(self):
         for c in self.c.values():
             c.close()
+        self.wall.close()
 
     @contextlib.contextmanager
     def setup(self, limit=SETUP_LIMIT_S):
@@ -1494,7 +1568,7 @@ class Pair:
         finally:
             for y in others:
                 self.c[y].pause()
-        self.c[x] = self._client(self.games[x]["port"], timeout=30.0)
+        self.c[x] = self._new_client(self.games[x]["port"])
         self.log[x] = Log(self.games[x]["log"])
         self.log[x].pos = 0
         h = self.c[x].hello()

@@ -51,11 +51,134 @@ Remove-Item -LiteralPath $early, $sa, $sb -Force
 Check (Test-ProblemLine $problems[2]) 'a failure is a problem'
 Check (-not (Test-ProblemLine $problems[1])) 'a routine counter (refused/s) is not a problem'
 Check (-not (Test-ProblemLine '[hos host] coop: host: player 2 joined: Mido')) 'a join is not a problem'
+$lockLog = New-Log 'lock_log.txt' '33333333333333333333333333333333' @(
+    "[hos sead::MainThread] warning: coop: multiplayer tab: the menu's lock held 90 ms",
+    "[hos sead::MainThread] warning: coop: multiplayer tab: the menu's lock waited 200 ms",
+    "[hos sead::MainThread] warning: coop: multiplayer tab: the menu's lock held 480 ms",
+    "[hos sead::MainThread] warning: coop: multiplayer tab: the menu's lock waited 160 ms")
+$lockEv = @((Read-ProblemRun $lockLog (New-MaskState) 'Testuser' 'TESTPC-01').Events.Values)
+Check ($lockEv.Count -eq 1 -and $lockEv[0].Line -match 'held 480 ms') 'the menu lock lines: one line, the largest, from 150 ms'
+$lockLog2 = New-Log 'lock_log2.txt' '44444444444444444444444444444444' @("[hos sead::MainThread] warning: coop: multiplayer tab: the menu's lock held 149 ms")
+Check (@((Read-ProblemRun $lockLog2 (New-MaskState) 'Testuser' 'TESTPC-01').Events.Values).Count -eq 0) 'a lock under 150 ms is no problem'
+# 0.14.1: routine notes that only contain problem words are not problems; real ones stay
+foreach ($l in @(
+    '[hos host] coop: flags: traffic: 415 not sent, 3 failures',
+    '[hos host] coop: host: stopping; relayed 12 not sent',
+    '[hos host] coop: host: flags relayed 4, refused 0',
+    '[hos host] coop: event run: Mido''s non-member pauses refused 3',
+    '[hos host] coop: event run: the first non-member pause refused',
+    '[hos host] coop: bosses: boss shots: 4 refused',
+    '[hos host] coop: bosses: shots: 9 refused',
+    '[hos host] coop: objects: copies: 7 own plays refused',
+    '[hos host] coop: pvp native: 2 refused',
+    '[hos host] coop: pvp stun: ended, not taken',
+    '[hos host] coop: pvp stun: our Link plays ''Damage_Stun'' 0.5 s in (rule 3 not taken yet)',
+    '[hos host] coop: drops: Rupee unloaded here, not taken',
+    '[hos host] coop: refused: server refused: server full',
+    '[hos host] coop: refused: server the host ended the session',
+    '[hos host] coop: actors: ''Octorok'' not made: a copy enemy''s own shot',
+    '[hos host] coop: save: our game''s gate took the autosave ask after 0 refusals',
+    '[hos sead::MainThread] coop: save: our game''s gate took the autosave ask (an earlier ask was still marked) after 0 refusals: it saves at its own next step',
+    '[hos host] coop: stuck load: it ended after all',
+    '[hos host] coop: title: a load never ended last time',
+    '[hos host] coop: puppet: P2 real Player''s poses, last 60 frames: 60 seen, 0 refused',
+    '[hos host] coop: host: refused a connection, reason 11',
+    '[hos host] warning: coop: flags: a load window open for 12 s (title menu up: yes)',
+    '[hos host] CRASH:   x0 0000000000000001 x1 0000000000000002',
+    '[hos host] coop: host: UPnP: could not remove the forward of UDP port 7777: the router drops it by itself within 60 minutes',
+    '[hos Presentation Thread] coop: world: b47325837019c730 Obj_LiftRock_A_01: the mover''s break came: ours not sent',
+    '[hos host] coop: teleport: B asked to come here: refused, reason 1',
+    '[hos host] coop: teleport: B asked to come here: refused, reason 2',
+    '[hos host] coop: teleport: B asked to come here: refused, reason 3',
+    '[hos host] coop: teleport: B asked to come here: refused (off)',
+    '[hos host] coop: host: UPnP: the router refused to forward UDP port 27510 (HTTP 500, UPnP error 403)',
+    '[hos host] coop: multiplayer tab: local co-op: launcher: 2 started, 0 ran already, 0 did not start; restart asked [], restarted [], lost [], not refit []',
+    '[hos host] coop: lift: P2''s copy is left to our Link''s lift (carrying Pot), not asked: asked already in this lift (refused or ended)',
+    '[hos host] coop: drops: P2 Rupee lost, actor deleted',
+    '[hos host] coop: puppet: P2: create refused 10 times; trying again every 5 s',
+    '[hos host] coop: hearts: save check: MaxLife 12 expected 14 (a b) -> refused: a randomizer seed is served (its placements may hold other items)',
+    '[hos host] coop: hearts: save check: MaxLife 12 expected 14 (a b) -> refused: a mod''s saved values list is served',
+    '[hos host] coop: multiplayer tab: host: a pasted answer code was not taken: No answer code found in what you copied',
+    '[hos host] coop: puppet: P2 lift: our Link''s lift would take it, but its game is known to refuse (carrying Pot): not left to the game, placed again (no rise, no ask)',
+    '[hos host] coop: puppet: P2''s real Player is taken out from under our thrown Link (it stood 1.13 m under it, 0.15 m flat): parked until the throw is over, its donor stands in (the game''s throw is one speed, lost at once by a Link that stands on something)',
+    '[hos host] coop: drops: P1#0x2ade188 Obj_Rupee_Green lost to P2#0xf6b875a, actor kept',
+    '[hos host] coop: puppet: P66: Ocarina module 0x108a9ef5a8, user +0x40 0x108a9ef908 '''' accessor 0x0 flags 0x2 fails the user check, back link 0x108a9ef658, its +0x8 0x108a9ef6a8 ''Ocarina'' accessor 0x108a65f908 passes the user check',
+    '[hos host] coop: puppet: P66 shield ''Weapon_Shield_Deku_Look1_A'': its slot holds nothing (the game''s equip from our save, after ours on a new actor): worn again (gear-refused-0130)',
+    '[hos host] coop: world: efdc0a94a9a0cc67 sign word c+0x268+0x98 not written: holds 42fec1154304d300 here (a pointer or two floats), 42dd6b2ec225545d not written over it',
+    '[hos host] CRASH: [x1+00000] 00 11 22 33',
+    '[hos host] coop: host: boss fight: a boss in InsideTheDekuTree: owner changes 1 (turn 0, stun 0, finder 0, unready 0, other 1); stuns asked 0 given 0, refused: cooldown 0, owner hit 0, ask pending 0, stunner unfit 0, finish 0 (its end)',
+    '[hos host] coop: host: boss fight: Enemy_MiddleBoss_FlareDancer in FireTemple: owner changes 1 (turn 0, stun 0, finder 0, unready 0, other 1); stuns asked 0 given 0, refused: cooldown 2, owner hit 0, ask pending 0, stunner unfit 0, finish 0 (its end)',
+    '[hos host] coop: host: refused a connection, reason 9: the host left before answering')) { Check (-not (Test-ProblemLine $l)) "routine: $l" }
+foreach ($l in @(
+    '[hos host] coop: host: refused a connection, reason 9: the host did not like it',
+    '[hos host] coop: host: refused a connection, reason 4: name taken',
+    '[hos host] coop: puppet: P2 real Player''s poses, last 60 frames: 60 seen, 5 refused',
+    '[hos host] warning: coop: flags: a load window open for 12 s (title menu up: no)',
+    '[hos host] warning: coop: flags: a load window open for 12 s',
+    '[hos host] CRASH: exception 0xc0000005 (read 0x8) at longshot.exe+0x1a2b3c',
+    '[hos host] CRASH: guest backtrace 0x1 0x2',
+    '[hos host] CRASH: host backtrace longshot.exe+0x10',
+    '[hos host] coop: stuck load: the load has run 30 s',
+    '[hos host] coop: net: lost the link, no packets from the server for 10 s',
+    '[hos host] coop: lift: Pot has no Liftable, refused',
+    '[hos host] coop: save: our game''s gate took the autosave ask (an earlier ask was still marked) after 3 refusals: it saves at its own next step',
+    '[hos host] warning: coop: save: our game did not save within 30 s of the ask',
+    '[hos host] coop: owner: the owner''s move for Pot was not taken',
+    '[hos host] coop: host: UPnP: could not remove the forward of UDP port 7777: remove it in the router''s page',
+    '[hos host] coop: world: b47325837019c730 Obj_LiftRock_A_01: sign word 3 not written',
+    '[hos host] coop: teleport: B asked to come here: refused, reason 4',
+    '[hos host] coop: teleport: B asked to come here: refused, reason 11',
+    '[hos host] coop: multiplayer tab: the invite code is on the clipboard (it could not be)',
+    '[hos host] coop: multiplayer tab: local co-op: launcher: 1 started, 0 ran already, 1 did not start; restart asked [], restarted [], lost [], not refit []',
+    '[hos host] coop: multiplayer tab: local co-op: launcher: 2 started, 0 ran already, 0 did not start; restart asked [], restarted [], lost [2], not refit []',
+    '[hos host] coop: multiplayer tab: local co-op: launcher: 2 started, 0 ran already, 0 did not start; restart asked [], restarted [], lost [], not refit []: the launcher failed',
+    '[hos host] coop: puppet: P2: create refused (most often the game does not know Octorok: no row); trying again each second',
+    '[hos host] coop: hearts: save check: MaxLife 12 expected 14 (a b) -> refused: no one-time list with heart lines',
+    '[hos host] coop: multiplayer tab: host: a pasted answer code was not taken: it could not be used',
+    '[hos host] coop: puppet: P66: the Ocarina sound user is lost',
+    '[hos host] coop: world: efdc0a94a9a0cc67 sign word c+0x268+0x98 not written: the component moved',
+    '[hos host] coop: pvp native: the client refused to send message type 542',
+    '[hos host] coop: bosses: En_Goma: the owner''s move (verb 4) was asked again 3 times, not taken',
+    '[hos host] coop: pvp native: the client refused to send message type 12 (1 so far)')) { Check (Test-ProblemLine $l) "still a problem: $l" }
+# 0.14.1 filter-6: the frame-time lines end with a part name that can hold a problem word
+foreach ($l in @('[hos sead::MainThread] coop: frame: 1 of 290 calls of our frame work took over 25 ms in 5.0 s (the slowest 28.6 ms, site 1, part pick-guard-and-stuck-load 23.4 ms)', '[hos sead::MainThread] coop: boss kill frame: 40.1 ms ours=28.6 ms top=pick-guard-and-stuck-load 23.4 ms')) { Check (-not (Test-ProblemLine $l)) "routine: $l" }
+Check (Test-ProblemLine '[hos host] coop: stuck load: a scene load Kokiri Forest has run 120 s and not ended') 'the stuck load warning stays a problem'
+Check (Test-ProblemLine '[hos host] coop: net: lost the link, no packets from the server for 10 s') 'a problem line beside a frame line stays'
 Check (-not (Test-ProblemLine '[hos host] coop: scene: Lost Woods, entrance 3')) 'a scene named Lost Woods is not a problem'
 Check (-not (Test-ProblemLine '[hos host] coop: guard: crash handler is on')) 'a note that mentions a crash is not a problem'
 Check (-not (Test-ProblemLine '[hos host] coop: actors: unfailing wrongness')) 'the words are whole words'
 Check (Test-ProblemLine '[hos host] coop: link: lost the server') 'lost, as the module writes it, is a problem'
 Check (Test-ProblemLine '[hos host] CRASH: access violation at 0x1234') 'a CRASH line is a problem'
+
+# filter-13: a context line (never a report alone, in the text beside another problem), a pair line (a problem only beside
+# its abandon line), the repeat save ask (routine)
+$ctx13 = '[hos sead::MainThread] warning: coop: the game was not started with Start Squadala (the kit''s start file): the title and the chat say so'
+$pair13 = '[hos host] coop: puppet: P2: request 0x1a in handle slot 0x3 timed out before it gave an actor (90 game frames): watched, kept or deleted if it still lands'
+$abandon13 = '[hos host] coop: puppet: P2: its create timed out (300 game frames): abandoned'
+$save13 = '[hos host] warning: coop: save: player 2 asked for our save again within 10 s: ignored'
+$near13 = '[hos host] warning: coop: save: player 2 asked for our save again: could not answer'
+Check ((Get-ProblemKind $ctx13) -eq 'context' -and -not (Test-ProblemLine $ctx13)) 'the not-started notice is context, not a problem'
+Check ((Get-ProblemKind $pair13) -eq 'pair' -and -not (Test-ProblemLine $pair13)) 'a request timed out line is a pair line'
+Check (-not (Test-ProblemLine $save13)) 'the repeat save ask is routine'
+Check ((Test-ProblemLine $near13) -and (Test-ProblemLine $abandon13)) 'a real neighbour (save could not answer, create abandoned) is a problem'
+function Get-Report13([string]$N, [string[]]$Lines) {
+    $l = New-Log "longshot_log.f13$N.txt" ($N * 32) $Lines
+    $st = @{ choice = 'on'; runs = @(); sent = [ordered]@{} }
+    $r = New-ProblemReport @($l) $st $tmp '' 'Testuser' 'TESTPC-01'
+    if ($null -eq $r) { return $null }
+    $z = [System.IO.Compression.ZipFile]::OpenRead($r.Zip)
+    try { $rd = New-Object System.IO.StreamReader($z.GetEntry('problem-report.txt').Open()); try { $txt = $rd.ReadToEnd() } finally { $rd.Dispose() } } finally { $z.Dispose() }
+    @{ Count = $r.Count; Text = $txt }
+}
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+Check ($null -eq (Get-Report13 '1' @($ctx13, $ctx13, $ctx13))) 'the context line alone makes no report'
+Check ($null -eq (Get-Report13 '2' @($pair13, $save13))) 'a pair line alone and the save ask make no report'
+$r3 = Get-Report13 '3' @($ctx13, $ctx13, $near13)
+Check ($null -ne $r3 -and $r3.Count -eq 1 -and $r3.Text -match '2x .*Start Squadala') 'the context line beside a problem is in the text, not counted'
+$r4 = Get-Report13 '4' @($pair13, $abandon13)
+Check ($null -ne $r4 -and $r4.Count -eq 2 -and $r4.Text -match 'timed out before it gave an actor') 'a pair line beside its abandon line is a problem'
+$r5 = Get-Report13 '5' @($pair13, $near13)
+Check ($null -ne $r5 -and $r5.Count -eq 1 -and $r5.Text -notmatch 'timed out before it gave an actor') 'a pair line beside another problem is dropped'
 
 # One session: masked, one fingerprint per problem
 $log1 = New-Log 'longshot_log.1.txt' '0123456789abcdef0123456789abcdef' $problems
@@ -151,6 +274,95 @@ $zipState = @{ choice = 'on'; runs = @(); sent = [ordered]@{} }
 [void](New-ProblemReport @($log1) $zipState $zips '' 'Testuser' 'TESTPC-01')
 $left = @(Get-ChildItem -LiteralPath $zips -Filter 'coop-report-*.zip' | Sort-Object Name)
 Check ($left.Count -eq $script:ProblemZipsKept -and $left[0].Name -eq 'coop-report-200001004-000000.zip') "only the newest $($script:ProblemZipsKept) zips are kept"
+
+# filter-10 (0141): four more info lines, the seed gate and password refusals, a boss's end lines, 'coop: seen:' tallies
+foreach ($l in @(
+    '[hos host] coop: flags: count 0x04735978 +1 here was a pickup another player had taken: put back, not sent',
+    '[hos host] coop: scrubs: brother One 9b04ae25f50c7fca hit by another game''s hit given here: not sent back',
+    '[hos host] coop: boss: Dm_Deku_BossOut: our game asked it again, not taken (refused at the request once its event is over): its death cutscene played here already (one per game)',
+    '[hos host] coop: boss: Dm_DodongoCave_BossOut: our game asked it again, not taken (refused at the request once its event is over): its death cutscene played here already (one per game)',
+    '[hos host] coop: boss: our boss left its pre-battle phase or lost life here: ready to own it without our intro',
+    '[hos host] coop: native player: P2''s copy''s own PreAbyss (the game''s void-out reaction) not taken: its player''s game judges its fall (600 times)',
+    '[hos host] coop: host: player 2: 1 flag change(s) refused just after the host''s save load (sent before its game had the reset; report 138)',
+    '[hos host] coop: seed gate: the host''s game refused this one for the randomizer seed: Mido plays randomizer seed 5',
+    '[hos host] coop: host: refused a connection, reason 6: wrong join password',
+    '[hos host] coop: flags: reward Bottle (0x12) got here while another player''s copy of the same reward had come: put back, not sent',
+    '[hos host] coop: drops: P1#12 Obj_DekuNut listed again but taken or lost meanwhile: deleted')) { Check (-not (Test-ProblemLine $l)) "routine: $l" }
+foreach ($l in @(
+    '[hos host] coop: no packets from the server for 10 s: stuck',
+    '[hos host] coop: connection lost; reconnecting',
+    '[hos host] coop: puppet: P1: actor 0x12 is a stray (its create timed out)',
+    '[hos host] coop: look: row 198 cross guard refused',
+    '[hos host] coop: boss: Dm_Deku_BossOut: our game asked it again, not taken (its death cutscene is not over)',
+    '[hos host] coop: native player: our held Link''s own PreAbyss (x) not taken: lift',
+    '[hos host] coop: host: refused a connection, reason 7: wrong thing',
+    'boss end: InsideTheDekuTree (boss 0): missing outro from player 3',
+    'boss watch: BossGoma end win: drifts anim=2 verb=0 life=0 parts=0 worst=anim 40 ms')) { Check (Test-ProblemLine $l) "still a problem: $l" }
+Check (-not (Test-ProblemLine 'boss end: InsideTheDekuTree (boss 0): players 2 intro 2 outro 2 beaten 2')) 'a complete boss end is no problem'
+Check (-not (Test-ProblemLine 'boss watch: BossGoma end win: drifts anim=0 verb=0 life=0 parts=0 worst=none 0 ms')) 'a boss watch end with no drift is no problem'
+# filter-12 (0142): routine forms quiet, their kept neighbours still problems
+foreach ($l in @(
+    '[hos host] coop: refused',
+    '[hos host] coop: cutscene: our game started the story cutscene Cs_DekuTree: not sent',
+    '[hos host] coop: save: resync from host: refused (not a guest in a session)',
+    '[hos host] coop: host: refused a connection, reason 4',
+    '[hos host] coop: hearts: save check: MaxLife 12 expected 12 -> refused: no one-time list')) { Check (-not (Test-ProblemLine $l)) "routine: $l" }
+foreach ($l in @(
+    '[hos host] coop: refused: server refused: name taken',
+    '[hos host] coop: save: resync from host: refused (race mode)',
+    '[hos host] coop: save: resync from host: refused (save folder not writable)',
+    '[hos host] coop: host: refused a connection, reason 9: not let in',
+    '[hos host] coop: hearts: save check: MaxLife 64 expected 12 -> refused: no one-time list')) { Check (Test-ProblemLine $l) "still a problem: $l" }
+$seenLog = New-Log 'seen_log.txt' '55555555555555555555555555555555' @(
+    '[hos host] coop: seen: p2 hidden (other area)', '[hos host] coop: seen: p3 hidden (other area)',
+    '[hos host] coop: seen: floor Obj_Floor_A_03 fell 6.0 m in 1200 ms, from p2')
+$seenEv = @((Read-ProblemRun $seenLog (New-MaskState) 'Testuser' 'TESTPC-01').Events.Values)
+Check ($seenEv.Count -eq 2 -and (@($seenEv | Where-Object { $_.Count -eq 2 }).Count -eq 1)) "'coop: seen:' lines come as a tally: one line a kind with its count"
+
+# filter-14 (0142): five by-design info lines quiet; the near lines still count
+foreach ($c in @(
+    @{ l = '[hos host] coop: lift probe: the manager refused our Link''s request ''Obj_Bombchu'': actor 0x80a1 +30 0x1c'; r = $true }
+    @{ l = '[hos host] coop: bosses: BossGoma: copy key Dm_Goma (0x4a3): 3 put back, 0 refused'; r = $true }
+    @{ l = '[hos host] coop: bosses: BossGoma: copy key Dm_Goma (0x4a3): 3 put back, 2 refused'; r = $false }
+    @{ l = '[hos host] coop: world: 0x80b2 ''Obj_Rock'': another game''s life 0 not written: our Link moves it (fix-rock-midair-0140)'; r = $true }
+    @{ l = '[hos host] coop: save: our game''s gate refused the autosave ask (its cooldown after a save, +0x15c = 40): asked again every 250 ms for 6 s'; r = $true }
+    @{ l = '[hos host] warning: coop: save: our game''s gate refused the autosave the whole window'; r = $false }
+    @{ l = '[hos host] warning: coop: save: our game did not save within 6 s'; r = $false }
+    @{ l = '[hos host] warning: coop: server refused: the host restarted its server (it has a new join password now): ask the host for the new invite, then join again'; r = $true }
+    @{ l = '[hos host] warning: coop: server refused: the version differs'; r = $false }
+    @{ l = '[gst guest] warning: coop: server refused: the host took you out of the game: you can join again'; r = $true }
+    @{ l = '[gst guest] warning: coop: server refused: wrong join password: ask the host for it, then start Join.bat again and type it'; r = $false }
+    @{ l = '[hos host] warning: coop: host: player 2 left: Ann (timed out: no packets for 10 s)'; r = $false }
+)) { Check ((Test-ProblemLine $c.l) -eq (-not $c.r)) "filter-14 routine=$($c.r): $($c.l)" }
+
+# filter-15 (0142): the own-saves line is quiet; the near lines still count
+foreach ($c in @(
+    @{ l = '[hos host] coop: save: the host''s save not written: this game uses its own saves (C:/x/save.bin)'; r = $true }
+    @{ l = '[hos host] warning: coop: save: the host''s save not written: the file is locked (C:/x/save.bin)'; r = $false }
+    @{ l = '[hos host] warning: coop: puppet: P2: create refused (most often the game does not know Octorok: no row); trying again each second'; r = $false }
+    @{ l = '[hos host] coop: net: lost the link, no packets from the server for 3000 ms'; r = $false }
+)) { Check ((Test-ProblemLine $c.l) -eq (-not $c.r)) "filter-15 routine=$($c.r): $($c.l)" }
+
+# filter-10: a session last written before the kit's install time is an earlier kit's game: not read, known from now on
+$oldLog = New-Log 'older_log.txt' 'aaaa0000aaaa0000aaaa0000aaaa0000' @('[hos host] coop: net: CRASH: exception 0xc0000005 at longshot.exe+0xf9f3dae')
+$newLog = New-Log 'newer_log.txt' 'bbbb0000bbbb0000bbbb0000bbbb0000' @('[hos host] coop: flags: could not apply a flag of this kit')
+(Get-Item -LiteralPath $oldLog).LastWriteTimeUtc = [datetime]::UtcNow.AddDays(-3)
+$inst = [datetime]::UtcNow.AddDays(-1)
+$oState = @{ choice = 'on'; runs = @(); sent = [ordered]@{} }
+$oRep = New-ProblemReport @($oldLog, $newLog) $oState (Join-Path $tmp 'older') 'Squadala! 0.14.1' 'Testuser' 'TESTPC-01' $null $inst
+Check ($null -ne $oRep -and $oRep.Count -eq 1) 'older session: only the newer log gives a problem'
+$oz = [System.IO.Compression.ZipFile]::OpenRead($oRep.Zip)
+try { $oe = New-Object System.IO.StreamReader($oz.GetEntry('problem-report.txt').Open()); try { $oText = $oe.ReadToEnd() } finally { $oe.Dispose() } } finally { $oz.Dispose() }
+Check ($oText -match '1 older session\(s\) of an earlier kit not sent' -and $oText -notmatch 'CRASH|0xc0000005' -and $oText -match 'could not apply') 'the header counts 1 older session, its CRASH line is not in the report'
+Check ($oState.runs -contains 'aaaa0000aaaa0000aaaa0000aaaa0000' -and $oState.runs -contains 'bbbb0000bbbb0000bbbb0000bbbb0000') 'both sessions are known after it'
+Check ($null -eq (New-ProblemReport @($oldLog, $newLog) $oState (Join-Path $tmp 'older') '' 'Testuser' 'TESTPC-01' $null $inst)) 'a second run reads neither again'
+$nState = @{ choice = 'on'; runs = @(); sent = [ordered]@{} }
+$nRep = New-ProblemReport @($oldLog, $newLog) $nState (Join-Path $tmp 'older2') '' 'Testuser' 'TESTPC-01'
+Check ($null -ne $nRep -and $nRep.Count -ge 2) 'no install time known: both read as before'
+$onlyState = @{ choice = 'on'; runs = @(); sent = [ordered]@{} }
+Check ($null -eq (New-ProblemReport @($oldLog) $onlyState (Join-Path $tmp 'older3') '' 'Testuser' 'TESTPC-01' $null $inst) -and -not (Test-Path (Join-Path $tmp 'older3'))) 'only older sessions: no report is made'
+Check ($onlyState.runs -contains 'aaaa0000aaaa0000aaaa0000aaaa0000') 'the only-older session is known from now on'
+
 
 Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 if ($failed) { Write-Host "$failed check(s) failed"; exit 1 }

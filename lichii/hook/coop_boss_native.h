@@ -54,6 +54,7 @@
 #include <vector>
 
 #include "coop/protocol/messages.hpp"
+#include "coop_boss_mirror.h"
 #include "coop_caller_orders.h"
 #include "coop_puppet.h"
 
@@ -316,7 +317,12 @@ bool PlainDeath(std::optional<std::int32_t> life, bool owner_dead);
 // Row 149's stall check (Table::kStallSteps) judges only a fight move: an animation read, a life above 0, and
 // neither a death animation (coop::protocol::anim::IsDeath) nor a cutscene's (anim::IsEvent). Every boss and every
 // part (Twinrova's sisters, Bongo Bongo's hands, Ganon) is judged by its own animation and life.
-bool StallJudged(std::string_view animation, std::optional<std::int32_t> life);
+// fix-deadhand-wait-stall-0141: nor a wait its AI chose. `attacking` is Boss::attacking, the game's own Attack and
+// Interrupt attributes of its current action verbs (addr::InAttackSequence: a reaction's tail stays on): false is a
+// move that is neither an attack nor a reaction's tail, a wait the game leaves on a player's act (Dead Hand's
+// 'Wait_UnderGround' until a hand has caught someone), however long the players keep away. Not read: judged.
+bool StallJudged(std::string_view animation, std::optional<std::int32_t> life,
+                 std::optional<bool> attacking = std::nullopt);
 
 // Row 138 (2)(7), #238: whether our game's own hit on a copy took life (its life read before the hit, in the walk
 // before, and after it). Such a hit is the owner's to judge: its DAMAGE goes to the owner, the server keeps the boss
@@ -379,6 +385,8 @@ constexpr bool TurnsSwitch(std::string_view value) { return value != "0"; }
 // enemy-sync (reports/design-enemy-sync.md, "a copy is a body"): LICHII_COOP_COPY_BODY's text; on unless "0" (the
 // kill switch until phase 7). Phase 2 here: Table::SetHeldFromFirst.
 constexpr bool CopyBodySwitch(std::string_view value) { return value != "0"; }
+// design-150-darklink-mirror-0141: LICHII_COOP_DARKLINK_MIRROR's text; on unless "0" (Table::SetMirror).
+constexpr bool MirrorSwitch(std::string_view value) { return CoopBossMirror::MirrorSwitch(value); }
 
 // What a copy that becomes ours does (Table::Publish), condition (1) of the boss turns: a hand-over between moves
 // must let the new owner's own brain go on from where the copy stands, not start the phase or the move over.
@@ -463,6 +471,13 @@ struct Counts {
     std::uint64_t drift_fixes = 0;    // a copy's brain verb put back after it differed for long
     std::uint64_t minions_stopped = 0; // a copy boss's own minion not made (the owner's comes)
     std::uint64_t copy_own_run = 0;   // a copy's own change run (our event, its death, a rally sent back)
+    // design-150-darklink-mirror-0141: a mirror copy's (Dark Link's) own brain and action changes run (it mirrors
+    // our Link), the owner's states it dropped, our hits on it that took life (sent whole to the owner), and its
+    // owner changes (the reasons are on the server's line).
+    std::uint64_t mirror_own_steps = 0;
+    std::uint64_t mirror_states_dropped = 0;
+    std::uint64_t mirror_hits_sent = 0;
+    std::uint64_t mirror_owner_changes = 0;
     std::uint64_t copy_own_late = 0;  // a copy's own skipped change made late (an event; made ours after our hit)
     std::uint64_t copy_life_held = 0; // a copy's own Life step that would have killed it, held at 1
     std::uint64_t copy_killed = 0;    // a copy let die by its Life step after its owner's died
@@ -490,6 +505,20 @@ struct Counts {
     // so the owner's move is asked again next frame (action_busy_again), at most kBusyAsks times.
     std::uint64_t action_slot_busy = 0;
     std::uint64_t action_busy_again = 0;
+    // fix-enemy-move-not-taken-0141: a busy answer whose slot the copy's own AI took this frame by asking this same
+    // move on (the game runs it: taken, not said, not asked again); and its own repeats of the put move held one frame
+    // so the owner's next move for that slot, answered busy by such a repeat, goes in (OnActionVerb, OwnerMoveWaits).
+    std::uint64_t action_busy_own_runs = 0;
+    std::uint64_t own_repeats_held = 0;
+    // fix-enemy-move-heal-giveup-0141: a busy answer for put_action in its state now (no new start) where the game's
+    // own record says the copy's slot already runs that verb (ActionVerbAt, BSA +0x54): not said, not retried, left to
+    // the heal, which reads the slot after the game's update (the request that filled the slot may be another move).
+    std::uint64_t action_busy_slot_runs = 0;
+    // fix-enemy-late-move-busy-0141: a copy's own move made late (copy_own_late) answered busy because its AI's ask of
+    // that frame took the slot (Entry::game_asks): the same move (the game runs it: taken, not said), or another,
+    // newer one (the late one stale: dropped, not said).
+    std::uint64_t late_busy_own_runs = 0;
+    std::uint64_t late_busy_stale = 0;
     std::uint64_t action_refused = 0;
     // Row 222 part 2: the owner's action requests whose variation we keep to send (plain or a plug name); a copy's
     // put-ins named by the owner's variation (plain: no plug; a name: our pooled string), by its own AI's as before
@@ -523,6 +552,8 @@ struct Counts {
     std::uint64_t owner_repeat_left = 0;
     std::uint64_t heal_asks = 0;
     std::uint64_t heal_given_up = 0;
+    std::uint64_t heal_own_runs = 0;  // fix-enemy-move-not-taken-0141: no heal: its own AI asks the move on (it runs)
+    std::uint64_t heal_slot_runs = 0;  // fix-enemy-move-heal-giveup-0141: no heal: its slot runs the verb (ActionVerbAt)
     std::uint64_t early_asks_learnt = 0;
     // enemy-sync phase 2 (held from the first frame): our bosses and enemies whose state now (the brain verb its
     // BSA is in) went out before any change of theirs was kept; copies first held from such a state.
@@ -574,6 +605,14 @@ public:
     // held (its own changes skipped, the owner's made) from the owner's first sample. Off: as before.
     void SetHeldFromFirst(bool on);
     bool HeldFromFirstOn() const;
+    // design-150-darklink-mirror-0141 (on by default; LICHII_COOP_DARKLINK_MIRROR=0 turns it off): a copy of the
+    // mirror boss (CoopBossMirror::MirrorsOwnLink: Dark Link) runs its own AI, body, animation and place for the
+    // whole fight: OwnTime and LeavesPlace hold for it, Receive drops the owner's states (nothing put in, no
+    // resync, no put-back, no hand-over re-choice), its early asks are not learnt. Its life stays held (HeldLifeStep)
+    // and dies with the owner's. Off: as before (every copy plays the owner's mirror).
+    void SetMirror(bool on);
+    bool MirrorOn() const;
+    bool Mirrors(std::string_view name) const;  // on, and the mirror boss (or a part of it)
     bool BrainOn() const;
     bool ActionsOn() const;
 
@@ -632,6 +671,14 @@ public:
     void SetEvent(bool running);
     // design-pause-run-v2 phase 3: the boss and boss-part actors the table knows now (for BossEventHolds).
     std::vector<std::uint64_t> Actors() const;
+    // bsc-watch (design-boss-sync-complete phase 1): each copy's brain verb as its last step read it and its owner's
+    // latest (only copies with both). Read only.
+    struct CopyVerb {
+        std::uint64_t actor = 0;
+        std::int32_t ours = 0;
+        std::int32_t owner = 0;
+    };
+    std::vector<CopyVerb> CopyBrainVerbs() const;
     // Our game took a hit of its own on this copy that took no life (the Objects walk: its Life's last hit id
     // moved, not to one we replayed, and OwnHitTookLife is false; or our shot ended at it; or, `stun`, its own stun
     // plays here, row 169: Sync::TakeOwnStuns, every walk while it plays). design-enemy-sync phase 6: no own time
@@ -863,8 +910,8 @@ public:
     static constexpr std::size_t kMaxShotEnds = 16;
     // Row 149 (King Dodongo rolling forever, unwinnable): our own boss (never a plain enemy) whose AS slot 0
     // animation, brain verb and last action verb stayed the same for this many steps (about 25 s at 60 frames)
-    // with its life unchanged, while its AI kept asking actions (the held move asked again: it is in a fight,
-    // not waiting), is stuck in that move. Its brain verb is then set again (force) through the game's own
+    // with its life unchanged, while its AI kept asking actions, in an attack or a reaction's tail (StallJudged:
+    // a wait its AI chose asks itself again every frame too, Dead Hand under the ground), is stuck in that move. Its brain verb is then set again (force) through the game's own
     // function by our caller: its AI leaves the held move and chooses again, every copy does the same (the
     // change is sent as any), and the log says so. No real move holds one animation that long with no hit
     // taken (King Dodongo's roll ends at a wall within a few seconds, Barinade's spin, Bongo Bongo's hands,
@@ -903,6 +950,7 @@ private:
         bool have_mine = false;
         // Copy: the owner's latest, and its changes still to make here.
         std::optional<BossBsa> wanted;
+        std::optional<std::int32_t> read_brain;  // bsc-watch: the brain verb its last step read (StepOne)
         std::optional<BossVariants> wanted_variants;  // row 222 part 2: the owner's, with `wanted`
         // Owner (row 222 part 2): the variations of our action changes in mine.recent, and of our action now.
         std::vector<BossVariant> mine_variants;
@@ -990,6 +1038,8 @@ private:
         bool dying = false;                // its death has begun (SetDying, or Boss::own_death): its own game runs it
         bool body_dead = false;            // a boss body's Boss::own_death (kept through SetDying)
         bool plain = false;                // (Boss::plain)
+        bool mirror = false;               // design-150-darklink-mirror-0141: Dark Link with the mirror on (SetMirror)
+        bool mirror_said = false;          // ... "a copy mirrors its own Link" said (once per entry)
         std::uint64_t part_hold_since = 0;  // fix-discord-u16-b1: the step its hold began (0: none)
         bool part_hold_spent = false;       // ... held kPartHoldSteps: not again until no part of it is dying
         std::optional<std::int32_t> part_hold_verb;  // fix-discord-u16-b1-3: its brain verb when the hold began
@@ -1050,6 +1100,9 @@ private:
         bool roll_rechoose = false;
         // Row 222: per slot, the owner's move (verb) the copy's own AI last asked itself, and the step it did.
         std::map<std::int32_t, std::pair<std::int32_t, std::uint64_t>> own_moves;
+        // fix-enemy-late-move-busy-0141: per slot, the newest ask of its own AI the game ran (verb, step): a copy's
+        // with no owner's state, in its own time or the row-222 repeat, or every one of ours (not our caller's).
+        std::map<std::int32_t, std::pair<std::int32_t, std::uint64_t>> game_asks;
         // Per slot, the move its own AI last asked as a copy and was not held (PlanMadeOurs's own_ask_same, every
         // boss, row 361; Twinrova hand-over: own_ask_other), and the own start held now (OnActionVerb's answer): its slot, verb, first step, asks again.
         std::map<std::int32_t, std::int32_t> own_last_verb;
@@ -1085,6 +1138,14 @@ private:
     void Hold(Entry& e, const Boss& b);   // the owner's stall check (Publish)
     void Fall(Entry& e, const Boss& b);   // row 178's fall guard (Publish; a boss, owner or copy: its start)
     bool OwnTime(const Entry& e) const;   // the copy's own changes run now
+    // fix-enemy-move-not-taken-0141: the front change is an owner's move for the slot answered busy (row 211): it goes
+    // in again this frame, so the copy's own repeat of the put move waits.
+    bool OwnerMoveWaits(const Entry& e, std::int32_t slot) const;
+    // fix-enemy-move-not-taken-0141: the asked front move is put_action in its variation (no new start, or the state
+    // now) and the copy's own AI asked it on this frame or the last (own_moves): the game runs it.
+    bool OwnRunsDue(const Entry& e) const;
+    // ... the asked front move is put_action in its variation, no new start (the part of OwnRunsDue without own_moves).
+    bool PutStateDue(const Entry& e) const;
     bool OwnWindow(const Entry& e) const; // ... because of an after-time (own_until, rally_until), not the event/death
     bool LeavesPlace(const Entry& e) const;  // its place is its own now (our event, its death, own_until)
     void SetRestart(Entry& e);            // row 178: its put move starts over as ours (Publish, EndSession)
@@ -1130,6 +1191,7 @@ private:
     bool actions_on_ = false;
     bool turns_ = false;
     bool held_from_first_ = true;  // (enemy-sync phase 2: SetHeldFromFirst)
+    bool mirror_ = true;           // (design-150-darklink-mirror-0141: SetMirror)
     // Row 524 (design-fix-523 3.3): the highest seq any entry of ours has held. A re-made entry of ours goes on above
     // it, so a copy that lived through our entry's absence never holds a higher seq of us. Never cleared (not by
     // EndSession, a new game or Reset): a seq that only rises is harmless.
@@ -1195,7 +1257,10 @@ private:
     // Row 190: the game's answer to an action request of ours (counted; the first few said).
     void NoteAnswer(const char* what, std::uint64_t result, bool is_action);
     std::uint64_t pending_bsa_ = 0;  // the copy whose change pending_ is (brain, action, late)
-    void Made(bool made);            // pending_bsa_'s asked change: out of its queue (made) or asked again
+    // pending_bsa_'s asked change: out of its queue (made) or asked again; late_ran: a late move the game ran
+    // (taken, or its AI's same ask of that frame), the only kind that sets own_action_ran.
+    void Made(bool made, bool late_ran = true);
+    void NoteGameAsk(Entry& e, const Request& request);  // its AI's ask the game runs: game_asks
 };
 
 Table& TheTable();

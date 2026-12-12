@@ -142,6 +142,15 @@ class FlagWatcher {
   // the host's load raised them again, each quest step showing the game's
   // 'New Event' notice (world-fails-0115).
   void request_snapshot() { snapshot_requested_ = true; }
+  // Row 669: our save load's FLAG_RESET was refused (the connection dropped before it went out). The table asked
+  // for at the reconnect goes out as FLAG_RESET, so the guests still take that save. Not a new load: take_reset()
+  // stays false for it (this game cleared what the load undoes when it was made).
+  void request_table_reset() {
+    snapshot_requested_ = true;
+    table_reset_owed_ = true;
+  }
+  // Row 669: a table asked for is still to go out (what must follow it waits).
+  bool table_owed() const { return snapshot_requested_; }
 
   // One emulated frame: writes what came in, then compares the shared flags
   // with last frame, and returns the messages to send, in order.
@@ -599,6 +608,26 @@ class FlagWatcher {
   // How long (1/60 s) the snapshot has been held, and the load window open; 0 when not.
   std::uint64_t holding_for() const { return holding_ ? frames_ - holding_since_ : 0; }
   std::uint64_t window_for() const { return window_ ? frames_ - window_since_ : 0; }
+  // Row 645 (fix-load-window-link-read-0141): why the load window is open now. Only the first three hold our own
+  // changes (diff()'s window_ && loading_); in `settle` our Link is back, the changes go out again and the window
+  // ends within kSettleFrames. The hook's "load window open" line names this, not the frame's Link read.
+  enum class WindowHold {
+    none,       // no window
+    no_link,    // set_loading: no Link of ours read (a scene or room load, a cutscene that takes our Link away)
+    title,      // set_loading: the title menu up (Hookshot), Link read or not
+    save_load,  // the game's own load node started and the save is not in yet (native_forced_, kNativeLoadMaxFrames)
+    settle,     // Link back: the settle frames after the hold, our changes sent
+  };
+  WindowHold window_hold() const {
+    if (!window_) return WindowHold::none;
+    if (!loading_) return WindowHold::settle;
+    if (native_forced_) return WindowHold::save_load;
+    return title_up_ ? WindowHold::title : WindowHold::no_link;
+  }
+  // How long (1/60 s) this window held our changes (its loading frames, from its start to its last loading frame),
+  // and what held them last (never `settle`); 0 / none when no window.
+  std::uint64_t window_held_for() const { return window_ ? window_held_at_ - window_since_ : 0; }
+  WindowHold window_held_by() const { return window_ ? window_held_by_ : WindowHold::none; }
   // A held snapshot was dropped by kHoldMaxFrames or kHeldStatesMax since the last call (the hook's notice).
   bool take_hold_timeout() { return std::exchange(hold_timed_out_, false); }
   // Local changes sent and not answered yet.
@@ -640,7 +669,7 @@ class FlagWatcher {
   void diff(FlagStore& store, Table& changes);
   void send_snapshot(FlagStore& store, std::vector<Outgoing>& out);
   // Host: the whole table as FLAG_RESET at the end of a save load a table was asked for in (request_snapshot).
-  void send_table_reset(FlagStore& store, std::vector<Outgoing>& out);
+  void send_table_reset(FlagStore& store, std::vector<Outgoing>& out, bool again = false);
 
   // True when the entry is for a shared flag and may be applied: a pickup's
   // 0 is not, and an unknown 64-bit key set to 1 is learned first.
@@ -875,10 +904,13 @@ class FlagWatcher {
   std::set<FlagKey> restate_;  // host: counts a delta was added to this frame
   bool resend_pending_ = false;
   bool snapshot_requested_ = false;
+  bool table_reset_owed_ = false;  // row 669: request_table_reset
   bool holding_ = false;
   std::uint64_t holding_since_ = 0;  // frames_ at part 0
   bool hold_timed_out_ = false;      // take_hold_timeout
   std::uint64_t window_since_ = 0;   // frames_ when window_ opened
+  std::uint64_t window_held_at_ = 0;           // frames_ at this window's last loading frame (window_held_for)
+  WindowHold window_held_by_ = WindowHold::none;  // window_hold() then
   std::uint16_t snapshot_next_part_ = 0;
   std::uint16_t snapshot_part_count_ = 0;
   Table snapshot_;                        // parts so far

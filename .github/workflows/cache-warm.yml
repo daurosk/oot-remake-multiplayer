@@ -1,0 +1,244 @@
+name: Cache warm
+
+# Fills the build caches under main's scope so the first run of any branch or pull request starts warm (dev-speed-7;
+# design-dev-speed.md 3.3). A cache saved by a run on main is readable from every branch and pull request; one saved
+# on a work branch is readable only there, which is why this workflow must be on main (a schedule runs the default
+# branch's copy of this file).
+#
+# It checks out the integration branch (repository variable COOP_WARM_REF, default "dev") and
+# only BUILDS: no tests, no kit, no artifacts, no secrets, read-only token. Code on that branch is unreviewed by main,
+# so nothing here may publish, comment, push or read a secret. Cache saves use the runner's own cache token, not the
+# GITHUB_TOKEN, so contents: read is enough.
+#
+# Caches it writes:
+# - windows and msvc-module: sccache (GitHub Actions backend), one entry per object file, saved as the compile runs.
+#   Same compiler, flags and source paths as Build's `windows` job and MSVC module (msvc-hook.yml), so the keys match.
+# - linux gcc and clang: ccache under Build's linux job's exact key (ccache-<job>-<cmake hash>-<ISO week>), saved only
+#   when that key is missing, so main's scope gets at most one copy per job per week (368 MB each). No extra key
+#   suffix and no asan/tsan: more copies overflow the 10 GB Actions cache and evict the windows sccache objects.
+#
+# Who reads them (ci-queue-3, 12-11): only HOSTED legs. Our own dev/main/tag pushes run their linux legs on the WSL
+# runners (squadala-wsl), which read the shared local ccache /var/cache/squadala-ccache, never the Actions cache. The
+# Actions ccache serves outside pull requests (linux gcc; all four to main) and every leg while COOP_SELF_HOSTED_LINUX
+# is off (dev FAST: clang; Build full: gcc), the windows sccache serves every hosted windows / MSVC module job.
+# The schedule fires only once this file is on main (it is not there yet).
+#
+# A manual run on another ref writes caches under that ref's scope, not main's: dispatch it on main.
+on:
+  schedule:
+    - cron: "17 */3 * * *"
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch to build (default: the COOP_WARM_REF variable, else dev)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cache-warm
+  cancel-in-progress: false
+
+env:
+  WARM_REF: ${{ inputs.ref || vars.COOP_WARM_REF || 'dev' }}
+
+jobs:
+  windows:
+    if: github.repository == 'daurosk/oot-remake-multiplayer'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      SCCACHE_GHA_ENABLED: "true"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          ref: ${{ env.WARM_REF }}
+          persist-credentials: false
+      - name: Fetched libraries cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
+        with:
+          path: .deps
+          key: deps-${{ hashFiles('cmake/enet.cmake', 'cmake/doctest.cmake', 'cmake/monocypher.cmake') }}
+      - name: Fetch libraries (ENet, doctest, Monocypher) at their pinned commits
+        shell: bash
+        run: |
+          fetch() {  # name, url, cmake file with the GIT_TAG commit
+            local dir=".deps/$1" rev
+            rev=$(sed -n 's/.*GIT_TAG *\([0-9a-f]\{40\}\).*/\1/p' "$3")
+            [ -n "$rev" ] || { echo "no GIT_TAG commit in $3"; exit 1; }
+            if [ -f "$dir.rev" ] && [ "$(cat "$dir.rev")" = "$rev" ]; then return; fi
+            rm -rf "$dir"; git init -q "$dir"
+            git -C "$dir" fetch -q --depth 1 "$2" "$rev"
+            git -C "$dir" checkout -q FETCH_HEAD
+            echo "$rev" > "$dir.rev"
+          }
+          fetch enet https://github.com/lsalzman/enet.git cmake/enet.cmake
+          fetch doctest https://github.com/doctest/doctest.git cmake/doctest.cmake
+          fetch monocypher https://github.com/LoupVaillant/Monocypher.git cmake/monocypher.cmake
+      - name: MSVC environment
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756  # v1.13.0
+      - name: sccache
+        uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad  # v0.0.9
+      - name: Configure
+        shell: bash
+        run: >
+          cmake -S . -B build -G Ninja -DCOOP_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
+          -DFETCHCONTENT_SOURCE_DIR_ENET="$(pwd -W)/.deps/enet"
+          -DFETCHCONTENT_SOURCE_DIR_DOCTEST="$(pwd -W)/.deps/doctest"
+          -DFETCHCONTENT_SOURCE_DIR_MONOCYPHER="$(pwd -W)/.deps/monocypher"
+      - name: Build
+        run: cmake --build build --parallel
+      - name: sccache stats
+        if: always()
+        run: sccache --show-stats
+
+  msvc-module:
+    if: github.repository == 'daurosk/oot-remake-multiplayer'
+    # As msvc-hook.yml: Visual Studio 2022, toolset 14.44 (the shipping module's compiler).
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      SCCACHE_GHA_ENABLED: "true"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          ref: ${{ env.WARM_REF }}
+          persist-credentials: false
+      - name: Fetched libraries cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
+        with:
+          path: .deps
+          key: deps-${{ hashFiles('cmake/enet.cmake', 'cmake/doctest.cmake', 'cmake/monocypher.cmake') }}
+      - name: Fetch libraries (ENet, Monocypher) at their pinned commits
+        shell: bash
+        run: |
+          fetch() {  # name, url, cmake file with the GIT_TAG commit
+            local dir=".deps/$1" rev
+            rev=$(sed -n 's/.*GIT_TAG *\([0-9a-f]\{40\}\).*/\1/p' "$3")
+            [ -n "$rev" ] || { echo "no GIT_TAG commit in $3"; exit 1; }
+            if [ -f "$dir.rev" ] && [ "$(cat "$dir.rev")" = "$rev" ]; then return; fi
+            rm -rf "$dir"; git init -q "$dir"
+            git -C "$dir" fetch -q --depth 1 "$2" "$rev"
+            git -C "$dir" checkout -q FETCH_HEAD
+            echo "$rev" > "$dir.rev"
+          }
+          fetch enet https://github.com/lsalzman/enet.git cmake/enet.cmake
+          fetch monocypher https://github.com/LoupVaillant/Monocypher.git cmake/monocypher.cmake
+      - name: MSVC environment (Visual Studio 2022, toolset 14.44)
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756  # v1.13.0
+        with:
+          toolset: "14.44"
+      - name: Compiler is cl 19.44 (the shipping module's)
+        shell: bash
+        run: |
+          v=$(cl 2>&1 | head -1)
+          echo "$v"
+          echo "$v" | grep -q 'Version 19\.44\.' || { echo "::error::want cl 19.44 (VS 2022 toolset 14.44), got: $v"; exit 1; }
+      - name: sccache
+        uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad  # v0.0.9
+      - name: Compile the Hookshot module (hookshot_coop, coop_server)
+        shell: bash
+        run: |
+          cmake -S . -B build -G Ninja -DCOOP_BUILD_TESTS=OFF -DCOOP_BUILD_HOOKSHOT=ON -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
+            -DFETCHCONTENT_SOURCE_DIR_ENET="$(pwd -W)/.deps/enet" \
+            -DFETCHCONTENT_SOURCE_DIR_MONOCYPHER="$(pwd -W)/.deps/monocypher"
+          cmake --build build --target hookshot_coop coop_server --parallel
+      - name: sccache stats
+        if: always()
+        run: sccache --show-stats
+
+  linux:
+    if: github.repository == 'daurosk/oot-remake-multiplayer'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        job: [gcc, clang]
+    name: linux (${{ matrix.job }})
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_MAXSIZE: 400M
+      CMAKE_BUILD_PARALLEL_LEVEL: 4
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          ref: ${{ env.WARM_REF }}
+          persist-credentials: false
+      - name: Install ccache
+        run: bash tools/ci/apt-install.sh ccache
+      - name: Settings for ${{ matrix.job }}
+        env:
+          JOB: ${{ matrix.job }}
+        run: |
+          # The same gcc and clang settings as Build's linux job (build.yml): keep them equal or the objects do not match.
+          case "$JOB" in
+            gcc)   cc=gcc;   cxx=g++;     args="-DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS=-Werror" ;;
+            clang) cc=clang; cxx=clang++; args="-DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS=-Werror" ;;
+            *) echo "unknown job $JOB"; exit 1 ;;
+          esac
+          { echo "CC=$cc"; echo "CXX=$cxx"; echo "COOP_ARGS=$args"; } >> "$GITHUB_ENV"
+      - name: ccache week
+        id: ccache-week
+        run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+      - name: ccache
+        id: ccache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
+        with:
+          path: .ccache
+          key: ccache-${{ matrix.job }}-${{ hashFiles('CMakeLists.txt', 'cmake/**') }}-${{ steps.ccache-week.outputs.week }}
+          restore-keys: |
+            ccache-${{ matrix.job }}-${{ hashFiles('CMakeLists.txt', 'cmake/**') }}-
+            ccache-${{ matrix.job }}-
+      - name: Fetched libraries cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
+        with:
+          path: .deps
+          key: deps-${{ hashFiles('cmake/enet.cmake', 'cmake/doctest.cmake', 'cmake/monocypher.cmake') }}
+      - name: Fetch libraries (ENet, doctest, Monocypher) at their pinned commits
+        run: |
+          fetch() {  # name, url, cmake file with the GIT_TAG commit
+            local dir=".deps/$1" rev
+            rev=$(sed -n 's/.*GIT_TAG *\([0-9a-f]\{40\}\).*/\1/p' "$3")
+            [ -n "$rev" ] || { echo "no GIT_TAG commit in $3"; exit 1; }
+            if [ -f "$dir.rev" ] && [ "$(cat "$dir.rev")" = "$rev" ]; then return; fi
+            rm -rf "$dir"; git init -q "$dir"
+            git -C "$dir" fetch -q --depth 1 "$2" "$rev"
+            git -C "$dir" checkout -q FETCH_HEAD
+            echo "$rev" > "$dir.rev"
+          }
+          fetch enet https://github.com/lsalzman/enet.git cmake/enet.cmake
+          fetch doctest https://github.com/doctest/doctest.git cmake/doctest.cmake
+          fetch monocypher https://github.com/LoupVaillant/Monocypher.git cmake/monocypher.cmake
+      - name: Configure
+        run: >
+          cmake -S . -B build -DCOOP_BUILD_TESTS=ON $COOP_ARGS
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          -DFETCHCONTENT_SOURCE_DIR_ENET="$GITHUB_WORKSPACE/.deps/enet"
+          -DFETCHCONTENT_SOURCE_DIR_DOCTEST="$GITHUB_WORKSPACE/.deps/doctest"
+          -DFETCHCONTENT_SOURCE_DIR_MONOCYPHER="$GITHUB_WORKSPACE/.deps/monocypher"
+      - name: Build
+        run: cmake --build build --parallel "$CMAKE_BUILD_PARALLEL_LEVEL"
+      # The hook module, strict, as Build's gcc job compiles it (g++-13).
+      - name: Compile the hook code (the Hookshot module)
+        if: matrix.job == 'gcc'
+        run: |
+          command -v g++-13 >/dev/null || bash tools/ci/apt-install.sh g++-13
+          cmake -S . -B build-hook -DCMAKE_C_COMPILER=gcc-13 -DCMAKE_CXX_COMPILER=g++-13 -DCMAKE_BUILD_TYPE=Release -DCOOP_BUILD_HOOKSHOT=ON -DCOOP_BUILD_TESTS=OFF -DCOOP_HOOK_STRICT=ON \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DFETCHCONTENT_SOURCE_DIR_ENET="$GITHUB_WORKSPACE/.deps/enet" \
+            -DFETCHCONTENT_SOURCE_DIR_MONOCYPHER="$GITHUB_WORKSPACE/.deps/monocypher"
+          cmake --build build-hook --target hookshot_coop --parallel "$CMAKE_BUILD_PARALLEL_LEVEL"
+      - name: ccache stats
+        run: ccache --show-stats
+      - name: ccache save
+        if: ${{ !cancelled() && steps.ccache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
+        with:
+          path: .ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}

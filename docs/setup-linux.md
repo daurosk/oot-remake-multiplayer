@@ -17,11 +17,16 @@ playing together (same server, same version) is not yet proven. Please report wh
 
 ## Steps
 
-1. Download `Squadala-<version>-linux.zip` and unzip it to a folder of your own, such as `~/Squadala`.
+1. Download `Squadala-<version>-linux.zip` and unzip it to a folder of your own, such as `~/Squadala`. (Not the
+   `squadala-builder-...` files on the same page: the kit downloads those itself, and started by hand one is plain
+   Longshot, with no Multiplayer tab.)
 2. Open a terminal in that folder and type `bash start-squadala.sh`. (Typing `bash` first works even when the unzip
    tool dropped the file's "executable" mark.)
-3. The first time it asks for your game: drag your `.nup` into the terminal and press Enter. (It finds it by itself
-   when it is in Downloads, Desktop, Documents or your home folder.) Then it builds the game, once.
+3. The first time it looks for your game's `.nup` by itself (from 0.14.1: Downloads, Desktop, Documents, your home
+   folder, beside the kit, your emulators' game folders, and SD cards and drives under /run/media, /media and /mnt, two
+   folders deep, for about 10 seconds; only this game in the right version counts) and says `Found your game file: ...`.
+   Two different copies: it lists them, Enter takes number 1. None found: it asks you to drag your `.nup` into the
+   terminal and press Enter. Then it builds the game, once.
 4. The game starts. **Host** or **Join** in the game's menu (the Multiplayer tab). Host gives you an invite code for
    your friends (it is also put on your clipboard); Join takes a room name or an address and the password.
 
@@ -64,13 +69,50 @@ building the older game described on the rest of this page. **Your Longshot is o
   file is put back). The downloaded program is kept as long as it is whole.
 - The **puppet pack** (how you see the other players' Link) is made from your game file before the build, into your Squadala
   profile's `mods/coop-puppet` (1 to 4 minutes; with the Character Select mod about 20 minutes the first time, its voices
-  need `numpy` for python3). It is made again when the pack tool or the Character Select characters change, or with
+  need `numpy`). It is made with Longshot's builder Python (downloaded once, about 95 MB; it has the `zstandard` package
+  the pack tool needs), or with your python3 when it has `zstandard`. It is made again when the pack tool or the Character Select characters change, or with
   `bash start-squadala.sh --pack`, which makes it and builds the game with it, without starting the game. It is also
-  made again when a file in it is missing. Without python3 the other players show as their names without a Link. Each
+  made again when a file in it is missing. Without the pack the title has no **Multiplayer** row (press **−** on the title,
+  **View** on a Steam Deck, for the Multiplayer tab) and the other players show as their names without a Link. Each
   start switches it on if it is not on yet; if you switch it off in the Mods tab it stays off.
   `--game <your .nup>` names the game file. `--dlss` and `--fsr4` do nothing there yet.
+- **A new game file** (from 0.14.1): put a new `.nup` beside the one Squadala uses (or in the kit folder, or the folder
+  the kit is in) and the next start from a terminal asks once: `Found another game file: <path> (<size>, <date>). Use
+  it?` Type **y** and Enter to build from it from then on; Enter alone keeps yours, and that file is not asked about
+  again. Only a newer file of this game in the right version is offered; a start without a terminal (Game Mode, the
+  menu entry) never asks. `bash start-squadala.sh --choose-game` lists the `.nup` files found on this PC (or takes
+  one you drag in) and builds from the one you choose; `--game <your .nup>` names one directly. Longshot's build
+  cache knows a `.nup` by the file itself (its size and its table of contents' SHA-256), not its name or place, so nothing built from the old file is reused for a different one.
 - To remove it: delete the kit folder, `~/.local/share/applications/oot-coop.desktop` and `~/.local/share/squadala`
   (keep `squadala/profile/saves` if you want your saves).
+
+## Local co-op on one PC
+
+2 to 4 players on this PC, a game window and a controller each: `bash start-squadala-local-coop.sh` or the menu entry
+**Squadala Local Co-op** (Longshot 4 kits). It shows your last setup: Enter starts it, `c` changes it (players, layout,
+a monitor per player, names and tunic colours, Save as); from the menu entry the same as kdialog or zenity dialogs.
+In a game started alone, Multiplayer > Local co-op > Start the games opens the others, joined to it.
+Steam Deck: Desktop Mode, and start Steam first so the controllers work. See
+[local-coop.md](local-coop.md#on-linux-and-steam-deck).
+
+## Voice chat
+
+Proximity voice chat works as on Windows ([voice.md](voice.md)): turn it on in the game's co-op settings (Proximity
+voice chat), open mic or push to talk (hold **V**; on a non-US keyboard, the key in V's place). It records through
+SDL from the system's sound server (PipeWire, PulseAudio or ALSA), so the microphone must be one the system itself
+can record from:
+
+- Check it shows in your sound settings (KDE: System Settings > Audio; GNOME: Settings > Sound > Input) with its level
+  moving when you speak, and is not muted. `wpctl status` (PipeWire) or `pactl list short sources` lists it too.
+- Steam as a Flatpak: Squadala started from Steam runs inside Steam's sandbox, which needs the sound server's socket
+  (on by default). If the log says `coop: voice: the microphone did not start`, give it back with
+  `flatpak override --user --socket=pulseaudio com.valvesoftware.Steam` and start Steam again.
+- On speakers, use headphones or push to talk: open mic would send the others' voices back as an echo.
+- Steam Deck push to talk: in Game Mode, press the Steam button > **Controller settings** > **Edit layout** >
+  **Back grips**, and set **L4** (or another back grip) to the keyboard key **V**. Hold it to talk (Voice mode: Push to
+  talk). A pad button the game gets works too: `LICHII_COOP_VOICE_PAD=L3` in the kit's `coop-options.ini`
+  ([voice.md](voice.md#for-players)).
+- Local co-op on one PC: only game 1 has voice (one microphone; the others' voices heard once).
 
 ## If something goes wrong
 
@@ -85,6 +127,9 @@ The terminal says what happened and what to do. Common ones:
 | "too old (glibc ...)" | Your Linux is older than 2022: update it. |
 | "Missing on this PC: curl" | Install it (`sudo apt install curl`, `sudo dnf install curl`, `sudo pacman -S curl`). |
 | The download or build stopped | Start again: it goes on from where it stopped. |
+| The game looks like plain Longshot: no Multiplayer tab, no Host or Join | That game was not started by the kit. Start `start-squadala.sh` (or the **Squadala** entry in your menu or in Steam), not Longshot, its launcher or its Steam entry, and not a `squadala-builder-...` file (release pages up to 0.14.0 list them; from 0.14.1 they sit on a separate "not for players" release; the kit says so when it finds one in Downloads, Desktop, Documents or your home folder; delete it). Co-op lives only in `~/.local/share/squadala`. |
+| The title shows only New Game (or Continue) and Options: no **Multiplayer** row | The puppet pack (it adds that row) was not made. Kits up to 0.14.0 made it with your python3, which on SteamOS and most Linux systems has no `zstandard` package, so it failed. Update to 0.14.1 or newer (it uses Longshot's builder Python), or install `zstandard` (`pip install --user zstandard`, or your distro's `python3-zstandard`) and run `bash start-squadala.sh --pack` from a terminal. Until then press **−** on the title (**View** on a Steam Deck) for the Multiplayer tab. |
+| "This game had no co-op" or "Co-op did not load" | The kit checks each game's log after it closes. Send `bash start-squadala.sh --logs` with a problem report. |
 | "The co-op game's files are not from one build" | A file of the built game is not the one Longshot put there (the message names it). Nothing was changed and the game is not started. `bash start-squadala.sh --rebuild` takes the wrong files out and builds the game again (5 to 60 minutes); saves and settings stay. A game without `.longshot_installed.json` (an older Longshot) is not checked. |
 | "This kit is a test kit (data/hold-game.txt)" | Only test kits have `data/hold-game.txt`; players never need it. The kit then never builds its game for other patches or another Longshot release than the game was built from. Put `data/longshot` (PIN, LINUX.txt, patches) of the build the game came from back, or delete `data/hold-game.txt` to build it again on purpose. |
 
@@ -109,21 +154,29 @@ Longshot has **AMD FSR 4** and **AMD FSR 4 Native AA** only in a game built with
 
 ## Going back to an older version
 
-`bash revert.sh` in the kit folder puts back the version the kit had before its last update. Every update keeps the version it replaces in `previous/` (the last two; only the kit's own files).
+`bash Tools/revert.sh` in the kit folder (`bash revert.sh` in a kit with the older flat folder, below) puts back the version the kit had before its last update. Every update keeps the version it replaces in `previous/` (the last two; only the kit's own files). Going back to a version with the flat folder puts the folder back the way that version had it.
 
 - **Every player in a session needs the same version** (the versions do not talk to each other): tell your friends to go back too.
-- Your saves, settings, `data/coop-options.ini` and the built game are kept, and so is the version you left: `bash scripts/update.sh` goes forward again.
+- Your saves, settings, `data/coop-options.ini` and the built game are kept, and so is the version you left: `bash scripts/update.sh` (in the tidy folder `bash "Squadala files/scripts/update.sh"`) goes forward again.
 - The next start updates the game for that version (a few minutes when only co-op's patches differ; built again when it is on another Longshot).
 - Starting the kit does not update straight back: it asks again only when a release newer than the one you left comes out.
-- Any older release by its tag: `bash scripts/update.sh --version v0.11.0` (SHA-256 checked, as an update is).
+- Any older release by its tag: `bash scripts/update.sh --version v0.11.0` (tidy folder: `bash "Squadala files/scripts/update.sh" --version v0.11.0`) (SHA-256 checked, as an update is).
 
 ## What is where
+
+A newer kit has a tidy folder, like the Windows kit: four things at the top.
 
 | Path | What |
 |---|---|
 | `start-squadala.sh` | The one file you start. |
-| `README.txt` | The short version of this page. |
-| `revert.sh` | Back to the version before the last update (above); `previous/` holds the versions kept for it. |
+| `collect-logs.sh` | Packs the logs into one zip to send with a problem report. |
+| `Tools/` | `README.txt` (the short version of this page), `revert.sh` (above), Uninstall/Reinstall Character Select. |
+| `Squadala files/` | Everything else: the kit's `scripts/`, `data/`, `VERSION.txt`, `MANIFEST.txt` and `previous/` (the paths below are inside it). |
+
+An older kit (flat folder) has everything at the top: `start-squadala.sh`, `README.txt`, `revert.sh`, the Character Select scripts, `scripts/`, `data/`. Updating it to a tidy kit moves your files into `Squadala files/` for you (saves, settings, `data/coop-options.ini`, the built game, logs and any file of your own the kit did not put there stay yours; a file of your own at the top stays at the top). The menu entry follows. If an update or start stops half-way, the next start finishes the move. Unzipping a new kit over an old folder is fine too: the next start tidies it.
+
+| Path (in `Squadala files/`, or at the top of an older kit) | What |
+|---|---|
 | `scripts/` | The kit's scripts (start, build, update, logs). |
 | `data/game/` | The built game, your saves and settings (`logs/longshot_log.txt` is its log; before Longshot rc.4, `longshot_log.txt`). Kept by updates. |
 | `data/coop-options.ini` | Co-op's settings (the Multiplayer tab writes them). Updates keep your values. |

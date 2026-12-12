@@ -282,7 +282,15 @@ struct Teammate {
     // a nearby teammate (up, here, or here within kNearbyGraceUs) keeps a
     // downed or spectating player waiting.
     bool here = false;
+    // Heroes vs Villains (issue 423): they are a Villain. A Villain never counts as up (Standing): a spirit or a
+    // possessed enemy revives nobody, keeps nobody waiting, is never watched, never come up beside, and does not
+    // stop the wipe (docs/heroes-villains.md "Down but not out with Villains"). Off: every teammate is a Hero.
+    bool villain = false;
 };
+
+// Whether t counts as a teammate up for down but not out: a valid player, up, and not a Villain (issue 423). Every
+// count of "up" in the Machine (someone up, nearby, watch, beside, quiet, reviver) goes through this.
+bool Standing(const Teammate& t);
 
 // Whether `them` at `at` is near enough to `self` to revive, `slack` times
 // the reach.
@@ -312,6 +320,8 @@ struct Input {
     // game's own sign that our Link's death was real (out at once). Without it (the emulator, a Game Over
     // left on its screen) no life read for kGoneDeadUs after a death stands in.
     bool game_over = false;
+    // Heroes vs Villains: we are a Villain. A Villain is never down: Infection turned us while down.
+    bool villain = false;
 };
 
 enum class Event : std::uint8_t {

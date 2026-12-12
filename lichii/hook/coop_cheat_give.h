@@ -38,16 +38,20 @@ public:
     // Writes the component's word: now (`life`) or the most (`max`), in quarter hearts. False: no Link.
     virtual bool set_life(std::int32_t quarters) = 0;
     virtual bool set_max(std::int32_t quarters) = 0;
+    // Our Link's magic record (coop_magic_record.h): the game puts PlayerStatus.MP back to it every frame, so a flag
+    // write alone is undone within 2 frames (NEXT89: MP 240 did_not_stick, MPMax 240 stuck). False: no record found.
+    virtual bool set_mp(std::int32_t value) { (void)value; return false; }
 };
 
-enum class LinkWord { none, life, max };
-// Which word of our Link's Life component the flag `hash` mirrors (none: a flag the game keeps itself).
+enum class LinkWord { none, life, max, mp };
+// Which word of our Link's components the flag `hash` mirrors (none: a flag the game keeps itself).
 LinkWord LinkBacked(std::uint32_t hash);
 
 // A flag store whose writes of a component-backed flag (LinkBacked) go into our Link's component first, then into
 // the flag (its mirror, so a read in the same held call already sees the new value). No Link (`link` null, or its
-// write fails): the write fails and nothing is written, so the caller says NOT given / NOT set at once. Every other
-// flag goes to `flags` as it is.
+// write fails): the write fails and nothing is written, so the caller says NOT given / NOT set at once. PlayerStatus.MP
+// is the exception: with no Link or no magic record yet (a load) only the flag is written, which a Player made later
+// seeds its record from. Every other flag goes to `flags` as it is.
 class LinkBackedFlags final : public coop::host::FlagStore {
 public:
     LinkBackedFlags(coop::host::FlagStore& flags, LinkLife* link) : flags_(flags), link_(link) {}

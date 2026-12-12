@@ -9,7 +9,7 @@ keeps one window shot through the shared helper (offline/lib/screen-shot.ps1 via
 (SETUP-FAIL); with no lane pair the option pins the tree the test and the drop-in are built from.
 Runs only with --env BT_DROPIN=1 (needs_env: every other run deselects it, no rc pass carries it). No lane, no
 --expect-commit: the stock game is the one the official builder made at C:\\lsb\\<tag>\\game (proof-run.ps1 -BuildOnly;
-BT_DROPIN_ROOT changes C:\\lsb), <tag> = hookshot/PIN's tag (the Longshot release co-op ships on).
+BT_DROPIN_ROOT changes C:\\lsb), <tag> = hookshot/PIN-v4's tag (the Longshot release co-op ships on; hookshot/PIN only if PIN-v4 is absent).
 
 Steps (each value's source in the comment beside it):
 1. SETUP (< 30 s; SETUP-FAIL): the stock game folder, its longshot_version.txt version= == the PIN tag; hookshot/dropin/
@@ -42,7 +42,8 @@ import pair as P
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 DROPIN = os.path.join(REPO, "hookshot", "dropin")
-PIN = os.path.join(REPO, "hookshot", "PIN")
+PIN_V4 = os.path.join(REPO, "hookshot", "PIN-v4")   # the Longshot release co-op ships on (v4.1.0)
+PIN_OLD = os.path.join(REPO, "hookshot", "PIN")      # the old pin: used only when PIN-v4 is absent
 ROOT_ENV = "BT_DROPIN_ROOT"
 EXPECT_ENV = "BT_DROPIN_EXPECT"          # else --expect-commit: the sha THIS checkout must be at (no lane here, so it pins the tree)
 SETUP_ONLY_ENV = "BT_DROPIN_SETUP_ONLY"   # =1: steps 1-2 only (no game start), ends NO-REF: the preflight's real set-up run
@@ -57,12 +58,25 @@ WM_CLOSE = 0x0010
 PID_LINE = re.compile(r"^\S+ \[pid (\d+)\] (dropin: .*)$", re.M)   # dropin.c dlog: "HH:MM:SS.mmm [pid N] dropin: ..."
 
 
-def pin_tag():
-    with open(PIN, encoding="utf-8") as f:
+def pin_file(v4=None, old=None):
+    """The pin file this run follows: hookshot/PIN-v4, and only if it is absent hookshot/PIN."""
+    v4 = PIN_V4 if v4 is None else v4
+    old = PIN_OLD if old is None else old
+    if os.path.isfile(v4):
+        return v4
+    if os.path.isfile(old):
+        return old
+    raise P.SetupFail("neither %s nor %s exists" % (v4, old))
+
+
+def pin_tag(path=None):
+    path = path or pin_file()
+    with open(path, encoding="utf-8") as f:
         for line in f:
-            if line.startswith("tag="):
-                return line.split("=", 1)[1].strip()
-    raise P.SetupFail("hookshot/PIN has no tag= line")
+            m = re.match(r"tag=(\S+)\s*$", line)
+            if m:
+                return m.group(1)
+    raise P.SetupFail("%s has no tag=<vX.Y.Z> line" % os.path.basename(path))
 
 
 def stamp_value(text, key):
@@ -128,6 +142,7 @@ def one_colour(path):
 @pytest.mark.row("v1 P0: co-op hook on a stock Longshot game (drop-in winmm.dll)")
 def test_dropin_stock_longshot(request):
     tag = pin_tag()
+    print("dropin: Longshot tag %s read from hookshot/%s" % (tag, os.path.basename(pin_file())))
     game = os.path.join(os.environ.get(ROOT_ENV) or DEFAULT_ROOT, tag, "game")
     bindir = os.path.join(game, "bin")
     exe = os.path.join(bindir, "longshot.exe")
@@ -157,7 +172,7 @@ def test_dropin_stock_longshot(request):
     with open(stamp, encoding="utf-8") as f:
         ver = stamp_value(f.read(), "version")
     if ver != tag:
-        raise P.SetupFail("%s says version=%s, hookshot/PIN says %s" % (stamp, ver, tag))
+        raise P.SetupFail("%s says version=%s, %s says %s" % (stamp, ver, os.path.basename(pin_file()), tag))
     if folder_processes(exe):
         raise P.SetupFail("a longshot.exe of %s is already running" % bindir)
     r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", os.path.join(DROPIN, "test.ps1")],

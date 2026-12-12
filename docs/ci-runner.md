@@ -6,7 +6,7 @@ GitHub's free queue holds our Build runs for hours, so our own runs use the owne
 (ubuntu row) and `linux` (gcc, clang, asan, tsan) while the repo variable `COOP_SELF_HOSTED_LINUX`
 is `on`.
 
-They take only daurosk's own push to `main`, `integrate-*`, `release-*` or a tag, and daurosk's
+They take only daurosk's own push to `main`, `dev`, `integrate-*`, `release-*` or a tag, and daurosk's
 manual runs (workflow_dispatch: only people with write access can start one). Pull requests,
 forks included, always run on GitHub. Stays on GitHub: `windows` and `python-tools` on Windows,
 `linux-longshot` (built on Ubuntu 22.04 for its glibc 2.35 baseline; the WSL distro is 24.04),
@@ -84,7 +84,7 @@ code someone else wrote and sent. Two layers:
    runner runs `C:\ProgramData\oot-ci\job-started.ps1` (from
    `tools/ci-runner/job-started.ps1`). It fails the job unless it is a `push` to
    `daurosk/oot-remake-multiplayer` by `daurosk` (`GITHUB_ACTOR` and
-   `GITHUB_TRIGGERING_ACTOR`), on `main`, an `integrate-*` branch or a tag. It
+   `GITHUB_TRIGGERING_ACTOR`), on `main`, `dev`, an `integrate-*` branch or a tag. It
    also refuses every job while any guarded folder (below) is open to the runner
    user. It has no switches: no environment variable changes what it checks
    (the checks live in `job-check.ps1`, which the tests load on their own). The

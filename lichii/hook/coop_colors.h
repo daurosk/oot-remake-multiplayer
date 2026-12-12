@@ -308,40 +308,4 @@ private:
     std::set<std::uint64_t> shown_;  // bodies given the look last frame
 };
 
-// design-enemy-sync phase 5, N5: where the frozen (ice arrow), burning (fire arrow, Din's Fire) and shocked looks
-// live is not known (not at model + 0x20, + 0x90 or + 0x94: those are the hurt, damage and stun looks above), so they
-// are synced nowhere yet. This probe finds them from the owner's next game log: when an enemy's AS slot 0 starts a
-// command whose name says one of those looks (Kind: "Freeze" as the design names it, and the burn / shock words),
-// it logs the actor's model words + kFrom to + kTo three times: at the start, kLaterUs in, and when slot 0 leaves
-// that command (the look gone again). The words that differ between the dumps are the look's fields; phase 5 then
-// reads and writes them like StunLooks (wire component 32). Once per actor name and command, at most kMaxDumps
-// lines a session. A log line only: nothing is written into the game.
-class LookProbe {
-public:
-    static constexpr std::uint64_t kFrom = 0x20;
-    static constexpr std::uint64_t kTo = 0x130;
-    static constexpr std::uint64_t kLaterUs = 300'000;
-    static constexpr std::size_t kMaxDumps = 48;
-    // The look a slot-0 command's name says ("freeze", "burn" or "shock"); nullopt for any other command.
-    static std::optional<std::string_view> Kind(std::string_view command);
-    // Each walk, for each shared actor seen (`name`: the game's actor name, `command`: its slot 0's now, "" none).
-    // Returns the lines to log (none mostly).
-    std::vector<std::string> Note(CoopPuppet::Guest& guest, std::uint64_t actor, std::string_view name,
-                                  std::string_view command, std::uint64_t now_us);
-    std::size_t Dumps() const { return dumps_; }
-
-private:
-    struct Watch {
-        std::string name;
-        std::string command;
-        std::uint64_t since_us = 0;
-        bool later_done = false;
-    };
-    std::optional<std::string> Dump(CoopPuppet::Guest& guest, std::uint64_t actor, const Watch& w,
-                                    std::string_view when);
-    std::map<std::uint64_t, Watch> watching_;               // actors in a probed command now
-    std::map<std::string, bool, std::less<>> done_;         // "name/command" already probed this session
-    std::size_t dumps_ = 0;
-};
-
 }  // namespace CoopColors

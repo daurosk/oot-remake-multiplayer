@@ -9,7 +9,7 @@ $OotCiSystemDirs = @('Windows', 'Program Files', 'Program Files (x86)', 'Program
 $OotCiProfileSkip = @('Default', 'Default User', 'All Users', 'desktop.ini')
 
 # True only for a push by daurosk to daurosk/oot-remake-multiplayer on main,
-# integrate-* or a tag. $Env holds the GITHUB_* values.
+# dev, integrate-* or a tag. $Env holds the GITHUB_* values.
 function Test-OotCiJob {
     param([hashtable]$Env)
     $ref = [string]$Env['GITHUB_REF']
@@ -17,7 +17,7 @@ function Test-OotCiJob {
         ([string]$Env['GITHUB_REPOSITORY'] -ceq 'daurosk/oot-remake-multiplayer') -and
         ([string]$Env['GITHUB_ACTOR'] -ceq 'daurosk') -and
         ([string]$Env['GITHUB_TRIGGERING_ACTOR'] -ceq 'daurosk') -and
-        (($ref -ceq 'refs/heads/main') -or ($ref -clike 'refs/heads/integrate-?*') -or ($ref -clike 'refs/tags/?*'))
+        (($ref -ceq 'refs/heads/main') -or ($ref -ceq 'refs/heads/dev') -or ($ref -clike 'refs/heads/integrate-?*') -or ($ref -clike 'refs/tags/?*'))
 }
 
 # The folders that must be closed to oot-ci: every non-system top-level folder of

@@ -421,9 +421,11 @@ bool Mapping::add(std::uint32_t lease, std::uint32_t timeout_ms) {
   auto reply = raw ? parse_http_reply(*raw) : std::nullopt;
   if (!reply) {
     say("the router did not answer the request to forward UDP port " + port);
+    failure_ = Failure::kRefused;
     return false;
   }
   if (reply->status == 200) {
+    failure_ = Failure::kNone;
     lease_ = lease;
     opened_ms_ = steady_ms();
     return true;
@@ -434,10 +436,12 @@ bool Mapping::add(std::uint32_t lease, std::uint32_t timeout_ms) {
     return add(0, timeout_ms);
   }
   if (error == 718) {
-    say("the router already forwards UDP port " + port +
-        " to another device (or to an old address of this PC). Remove that forward in the router's "
-        "page, or use another port");
+    // (a problem line, "could not", so a problem report carries it: the host's own fix, in the router's page)
+    say("could not forward UDP port " + port + ": the router already forwards it to another device (or to an old "
+        "address of this PC). Remove that forward in the router's page, or use another port");
+    failure_ = Failure::kPortTaken;
   } else {
+    failure_ = Failure::kRefused;
     say("the router refused to forward UDP port " + port + " (HTTP " + std::to_string(reply->status) +
         (error != 0 ? ", UPnP error " + std::to_string(error) : std::string()) + ")");
   }
@@ -502,6 +506,7 @@ bool Mapping::open() {
     }
   }
   if (locations.empty()) {
+    failure_ = Failure::kNoRouter;
     say("no router answered (UPnP is off on the router, or this PC is not on its network). "
         "Forward the port by hand, or use a VPN or a relay (docs/play-online.md)");
     return false;
@@ -542,6 +547,7 @@ bool Mapping::open() {
     }
     return true;
   }
+  failure_ = Failure::kNoRouter;
   say("a router answered but has no port forwarding service this server can use. Forward the port by "
       "hand, or use a VPN or a relay (docs/play-online.md)");
   service_.reset();

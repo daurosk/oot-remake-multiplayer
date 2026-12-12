@@ -67,6 +67,12 @@ constexpr bool SwitchOn(const char* env_value, bool tab_on, bool built = kBuilt)
     }
     return tab_on;
 }
+// Heroes vs Villains (docs/heroes-villains.md "Steps (B)", fix-hv-forms): the mode owns its forms. A possession's
+// form (CoopEnemyFormsGame::StartFor, asked by the Villain's take) runs from the ask to its end whatever the switch
+// says; only the player's own forms (the left stick press, the strip) go by it. Without kBuilt: no form at all.
+constexpr bool FormRuns(bool switch_on, bool possession, bool built = kBuilt) {
+    return built && (switch_on || possession);
+}
 // The Mods tab's value as the module last read it (start, a change, the host's value coming or going): any thread.
 // False until the module sets it (the emulator's own runs, a test: off unless the variable says "1").
 void SetTabSwitch(bool on) noexcept;
@@ -83,6 +89,7 @@ inline constexpr std::int32_t kDisappear = 96;
 inline constexpr std::int32_t kBasicAttack = 112;
 inline constexpr std::int32_t kInterruptSmallHit = 134;
 inline constexpr std::int32_t kInterruptDie = 141;
+inline constexpr std::int32_t kInterruptDrown = 157;  // (asked of a body in deep water: Kind::drowns)
 }  // namespace verb
 
 // The attention ActionType values (see the top). The ones that send a form back to Link (owner: doors, ladders and
@@ -134,6 +141,14 @@ inline constexpr std::array<Form, kKinds.size()> kForms = [] {
 // The form actor to make for `enemy`, only when the installed pack has it (coop_puppet.json "forms"); none: the
 // player stays plain Link (an old pack, a pack made with forms off, a kind with no form).
 std::optional<std::string_view> FormActorFor(std::string_view enemy, const std::set<std::string>& pack_forms);
+// Heroes vs Villains (docs/heroes-villains.md "One team"): the Villain variant of a form actor, the form with the
+// enemy's own affiliation (tools/puppet_pack/enemy_forms.py villain_name): "CoopForm_Stalchild" ->
+// "CoopFormVillain_Stalchild". A name that is not a form's comes back as it is.
+inline std::string VillainActor(std::string_view form_actor) {
+    constexpr std::string_view kForm = "CoopForm_";
+    if (!form_actor.starts_with(kForm)) return std::string(form_actor);
+    return "CoopFormVillain_" + std::string(form_actor.substr(kForm.size()));
+}
 // The pack's "forms" list from the manifest text (coop_puppet.json); none or not a list of names: empty.
 std::set<std::string> PackFormsIn(std::string_view manifest);
 
@@ -668,6 +683,18 @@ enum class Leave : std::uint8_t {
     form_dead,    // design-form-damage D1: the form's own life ran out and its death ended (Link down, as any killing hit)
 };
 std::string_view LeaveName(Leave l);
+// design-form-damage D1: a form that died owes Link's lethal loss, but not a Heroes vs Villains possession's (the
+// Villain is not hurt: docs/heroes-villains.md step 5; the taken enemy dies in its place).
+constexpr bool OwesLethalLoss(Leave l, bool possession) {
+    return l == Leave::form_dead && !possession;
+}
+// Heroes vs Villains: the player's own end of a possession (the forms button, a strip pick) waits while a hit on the
+// form is under 3 s old (`until`: the hit's time + 3 s). An end the game asks (EndForm: a gone enemy, the server) is
+// never held.
+inline constexpr std::uint64_t kPossessNoLeaveMs = 3000;  // (the server's HeroesVillains::kLeaveHitUs)
+constexpr bool PressHeld(bool possession, bool asked_end, std::uint64_t now_ms, std::uint64_t until_ms) {
+    return possession && !asked_end && now_ms < until_ms;
+}
 struct World {
     bool toggle = false;
     std::optional<std::int32_t> link_life;
@@ -723,10 +750,15 @@ struct StartWorld {
     // design-fix-496 F3 (row 497): Link's lethal loss is owed (a form left with form_dead and LethalLoss has not given
     // it yet): a form now would hide Link and the loss would land whenever that form ends. Refused as `dead`.
     bool dying = false;
+    // fix-form-held-pack-0141 (row 576): the module holds every create of the chosen kind's actor this run
+    // (CoopPuppet::CreateHeld: a randomizer seed's size table being checked or made again, another mod's size table, an
+    // actor table without the pack's rows: coop_rando.h HoldPack). The form would never be made (Link frozen kMakeMs,
+    // then Leave::not_made): no swap starts, and the chat says why (CoopEnemyFormsGame::TakeHeldRefusal).
+    bool pack_held = false;
 };
 enum class NoStart : std::uint8_t {
     none, switch_off, not_in_pack, not_killed, event, menu, in_air, adult, dead, carrying, carried, held, stunned,
-    downed
+    downed, pack_held
 };
 NoStart CanStart(const StartWorld& w);
 std::string_view NoStartName(NoStart n);

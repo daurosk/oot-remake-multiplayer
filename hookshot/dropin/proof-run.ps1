@@ -7,17 +7,29 @@
 # GAME STARTS moved to the bridge pytest test tools/autotest/ingame/test_dropin_longshot.py (worker rule 2026-11-26:
 # every in-game run is a pytest test): this script now runs ONLY with -SetupOnly or -BuildOnly (the official tools and the
 # stock build); without either it stops at once as SETUP-FAIL.
-# Usage: powershell -ExecutionPolicy Bypass -File hookshot\dropin\proof-run.ps1 -Expect <sha of this checkout> [-Versions v3.1.1,v3.2.0] [-Display \\.\DISPLAY2] [-SetupOnly] [-BuildOnly] [-ShortRoot C:\lsb]
+# Usage: powershell -ExecutionPolicy Bypass -File hookshot\dropin\proof-run.ps1 -Expect <sha of this checkout> [-Versions v4.1.0 (default: tag= of hookshot\PIN-v4)] [-Display \\.\DISPLAY2] [-SetupOnly] [-BuildOnly] [-ShortRoot C:\lsb]
 # -SetupOnly: the setup proof and the official setup's --check only (installs the tools, checks the game file): no build, no game.
 # -BuildOnly: also the stock build and the offline symbol check (selftest) of its exe; no game start, nothing dropped in.
 # -Expect <sha>: this checkout's HEAD must start with it and have no uncommitted tracked changes, else SETUP-FAIL (a queued run
 #  runs exactly the reviewed commit; same check as tools\switch_mod\run-crossplay.ps1).
 param([Parameter(Mandatory = $true)][ValidatePattern('^[0-9a-fA-F]{7,40}$')][string]$Expect,
-    [string[]]$Versions = @('v3.1.1', 'v3.2.0'), [string]$Display = '', [int]$Jobs = 0, [switch]$SetupOnly, [switch]$BuildOnly, [string]$ShortRoot = '', [switch]$FullSpeed)
+    [string[]]$Versions = @(), [string]$Display = '', [int]$Jobs = 0, [switch]$SetupOnly, [switch]$BuildOnly, [string]$ShortRoot = '', [switch]$FullSpeed)
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $root = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $here))        # ...\OOT REMAKE
 $coord = Join-Path $root 'coord-multiplayer'
+# No -Versions: the Longshot tag co-op ships on = tag= of hookshot\PIN-v4 (hookshot\PIN only if PIN-v4 is absent); said in the output.
+if (-not $Versions -or $Versions.Count -eq 0) {
+    $hs = Join-Path (Split-Path -Parent (Split-Path -Parent $here)) 'hookshot'
+    $pinFile = if (Test-Path -LiteralPath (Join-Path $hs 'PIN-v4')) { Join-Path $hs 'PIN-v4' } else { Join-Path $hs 'PIN' }
+    $pinTag = $null
+    if (Test-Path -LiteralPath $pinFile) {
+        foreach ($l in Get-Content -LiteralPath $pinFile) { if ($l -match '^tag=(v[0-9][0-9A-Za-z.\-]*)\s*$') { $pinTag = $Matches[1]; break } }
+    }
+    if (-not $pinTag) { Write-Output "SETUP-FAIL no tag=vX.Y.Z line in $pinFile (or the file is missing): pass -Versions"; exit 2 }
+    Write-Output "proof-run: Longshot tag $pinTag read from hookshot\$(Split-Path -Leaf $pinFile)"
+    $Versions = @($pinTag)
+}
 $stockRoot = Join-Path $root 'dropin-stock'                                         # the official zips: dropin-stock\<tag>\dl, unzipped to \builder
 # Everything the official setup and build WRITE goes under a short root (<short>\<tag>\home, \game, \work): under
 # dropin-stock the setup's portable home made a 262-character path (measured 2026-11-26 on the v3.2.0 install: ...\builder\

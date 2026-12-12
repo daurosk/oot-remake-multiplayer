@@ -1,6 +1,7 @@
 // Tests for the test-input script parser and stepper
 // (lichii/hook/coop_testinput.cpp). No emulator code.
 #include <doctest/doctest.h>
+#include "coop_test_paths.hpp"
 
 #include <algorithm>
 #include <array>

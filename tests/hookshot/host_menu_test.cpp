@@ -12,6 +12,7 @@
 #include <cstring>
 #include <functional>
 #include <memory>
+#include <new>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -25,7 +26,9 @@
 #include "coop/protocol/difficulty.hpp"
 #include "coop/protocol/join_password.hpp"
 #include "coop_host_menu.h"
+#include "coop_off_frame.h"
 #include "coop_title_menu.h"
+#include "host_service.hpp"
 #include "nat_codes.hpp"
 #include "nat_net.hpp"
 #include "relay.hpp"
@@ -559,13 +562,14 @@ TEST_CASE("host menu: Host takes up to 16 players by default, as coop_server") {
 }
 
 // HosCoopHostOptions::difficulty (the lobby's, picked as it was made) as the server's start choice.
-TEST_CASE("host menu: the lobby's difficulty from the host options, automatic for an older caller") {
+TEST_CASE("host menu: the lobby's difficulty from the host options, scaled for an older caller") {
     using coop::protocol::DifficultyPreset;
     CHECK(CoopHostMenu::HostDifficulty(0, 0, 0, 0) == coop::protocol::DifficultyChoice{});   // (older caller: 0)
     CHECK(CoopHostMenu::HostDifficulty(9, 100, 100, 100) == coop::protocol::DifficultyChoice{});
     const auto easy = CoopHostMenu::HostDifficulty(1, 0, 0, 0);
-    CHECK_FALSE(easy.auto_scale);
+    CHECK(easy.auto_scale);   // (scaled unless the host turned it off)
     CHECK(easy.preset == DifficultyPreset::easy);
+    CHECK_FALSE(CoopHostMenu::HostDifficulty(3, 0, 0, 0, true).auto_scale);
     CHECK(CoopHostMenu::HostDifficulty(2, 0, 0, 0).preset == DifficultyPreset::normal);
     CHECK(CoopHostMenu::HostDifficulty(3, 0, 0, 0).preset == DifficultyPreset::hard);
     const auto custom = CoopHostMenu::HostDifficulty(4, 150, 900, 100);
@@ -759,6 +763,28 @@ TEST_CASE("host menu: every game's memory line is due once a minute, the first a
   CHECK(CoopHostMenu::kGameMemoryLineMs == 60'000);
 }
 
+TEST_CASE("host menu: the PC's free commit reads a number (issue #242)") {
+  const auto free_mb = CoopHostMenu::CommitFreeMb();
+  REQUIRE(free_mb.has_value());   // Windows: GlobalMemoryStatusEx; Linux: /proc/meminfo
+  CHECK(*free_mb > 0);
+}
+
+TEST_CASE("host menu: an allocation failure in the memory line's job ends the job, not the game (issue #242)") {
+  // The once-a-minute memory line (and #242's low-memory warning) runs in a CoopOffFrame::Slot job: a std::bad_alloc
+  // near the commit limit is caught there; the next minute's job starts as usual.
+  CoopOffFrame::Slot slot;
+  std::atomic<int> ran{0};
+  REQUIRE(slot.Start([&ran] {
+    ++ran;
+    throw std::bad_alloc();
+  }));
+  for (int i = 0; i < 500 && slot.Busy(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  CHECK_FALSE(slot.Busy());
+  REQUIRE(slot.Start([&ran] { ++ran; }));
+  for (int i = 0; i < 500 && slot.Busy(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  CHECK(ran.load() == 2);
+}
+
 TEST_CASE("host menu: the autotest's in-game host reads PORT:PASSWORD and nothing else (row 260)") {
   const auto ok = CoopHostMenu::ParseTestHost("27520:autotest-pass");
   REQUIRE(ok.has_value());
@@ -777,4 +803,81 @@ TEST_CASE("host menu: the autotest's in-game host reads PORT:PASSWORD and nothin
   CHECK_FALSE(CoopHostMenu::ParseTestHost("27520:two words"));
   CHECK_FALSE(CoopHostMenu::ParseTestHost("27520:" + std::string(65, 'p')));
   CHECK(std::string(CoopHostMenu::kTestHostEnv) == "LICHII_COOP_TEST_HOST");
+}
+
+// Rows 608/610: Stop hosting / Leave in the Multiplayer menu froze the game 201 ms: Leave joined the host thread,
+// which serves 200 ms after our own client's goodbye, on the game's thread under CoopPause's g_mutex. LeaveSoon only
+// asks; the next start's thread waits for the old one, so the port is never bound twice.
+TEST_CASE("host menu: LeaveSoon returns at once, and Host right after starts only once the old goodbye is out") {
+    EnetLife enet;
+    Game game;
+    std::atomic<int> disconnects_at_second_connect{-1};
+    CoopHostMenu::Hooks h = game.hooks();
+    h.connect = [&](const Target& t) {
+        std::lock_guard lock(game.mutex);
+        game.asked = t;
+        if (++game.connects == 2) disconnects_at_second_connect = game.disconnects.load();
+        return true;
+    };
+    CoopHostMenu::Menu menu(std::move(h));
+    HosCoopHostOptions o = host_options();
+    REQUIRE(menu.HostStart(&o) == 1);
+    REQUIRE(wait_for([&] { return status_of(menu).state == HOS_COOP_HOSTING && game.target().has_value(); }, 3000));
+
+    using clock = std::chrono::steady_clock;
+    const auto ms_since = [](clock::time_point t) {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(clock::now() - t).count();
+    };
+    const auto left = clock::now();
+    menu.LeaveSoon();
+    CHECK(ms_since(left) < 20);
+    CHECK(status_of(menu).state == HOS_COOP_IDLE);
+
+    const auto again = clock::now();
+    REQUIRE(menu.HostStart(&o) == 1);  // the same port
+    CHECK(ms_since(again) < 20);
+    REQUIRE(wait_for([&] {
+        std::lock_guard lock(game.mutex);
+        return game.connects == 2;
+    }, 3000));
+    CHECK(ms_since(left) >= 150);                  // the old session served its goodbye first
+    CHECK(disconnects_at_second_connect == 1);     // and its disconnect came before this connect, once
+    REQUIRE(wait_for([&] { return status_of(menu).state == HOS_COOP_HOSTING; }, 3000));
+    CHECK(status_of(menu).port == o.port);         // bound: the old server was closed first
+
+    menu.LeaveSoon();
+    menu.LeaveSoon();  // twice is fine
+    menu.Leave();      // waits for the end
+    CHECK(game.disconnects == 2);
+    CHECK(status_of(menu).state == HOS_COOP_IDLE);
+}
+
+TEST_CASE("host menu: a Host stopped before the old session ended never starts") {
+    EnetLife enet;
+    Game game;
+    CoopHostMenu::Menu menu(game.hooks());
+    HosCoopHostOptions o = host_options();
+    REQUIRE(menu.HostStart(&o) == 1);
+    REQUIRE(wait_for([&] { return status_of(menu).state == HOS_COOP_HOSTING && game.target().has_value(); }, 3000));
+    menu.LeaveSoon();
+    REQUIRE(menu.HostStart(&o) == 1);
+    menu.LeaveSoon();   // (the old one is still saying goodbye)
+    CHECK(status_of(menu).state == HOS_COOP_IDLE);
+    menu.Leave();
+    CHECK(game.connects == 1);
+    CHECK(game.disconnects == 1);
+    CHECK(status_of(menu).state == HOS_COOP_IDLE);
+}
+
+TEST_CASE("host menu: the server's problem as the menu's number: a port the router forwards already is its own") {
+    using coop::server::HostProblem;
+    using CoopHostMenu::ProblemOf;
+    CHECK(ProblemOf(HostProblem::kNone) == HOS_COOP_PROBLEM_NONE);
+    CHECK(ProblemOf(HostProblem::kNoPassword) == HOS_COOP_PROBLEM_NO_PASSWORD);
+    CHECK(ProblemOf(HostProblem::kPortTaken) == HOS_COOP_PROBLEM_PORT_TAKEN);
+    CHECK(ProblemOf(HostProblem::kUpnp) == HOS_COOP_PROBLEM_UPNP_REFUSED);
+    CHECK(ProblemOf(HostProblem::kUpnpPortTaken) == HOS_COOP_PROBLEM_UPNP_PORT_TAKEN);
+    CHECK(ProblemOf(HostProblem::kRelay) == HOS_COOP_PROBLEM_RELAY_FAILED);
+    CHECK(ProblemOf(HostProblem::kNoInvite) == HOS_COOP_PROBLEM_NO_INVITE_CODE);
+    CHECK(ProblemOf(HostProblem::kSymmetric) == HOS_COOP_PROBLEM_SYMMETRIC_NAT);
 }

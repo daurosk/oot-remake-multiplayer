@@ -46,6 +46,10 @@ typedef struct HosCoopVoiceApi {
        silence until it is back (no other microphone stands in for it). */
     int (*mic_list)(char *names, int name_size, int max);
     void (*mic_choose)(const char *name);
+    /* (patches-v4 0044) Push to talk's key on Linux, where the module cannot read the game's keys itself: 1 while the
+       Windows virtual key vk is held and the game's window has the focus, any thread. NULL on Windows (the module reads
+       the key there, its own window checked). */
+    int (*key_held)(unsigned vk);
 } HosCoopVoiceApi;
 
 /* The module's optional exports (extern "C"). attach: any thread, once; 1 = render me. */

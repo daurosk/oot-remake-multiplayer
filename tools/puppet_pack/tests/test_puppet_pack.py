@@ -5848,6 +5848,34 @@ class DumpCheckTest(unittest.TestCase):
         code, out = self.run_main("--romfs", os.path.join(self.user, "dump"))
         self.assertEqual(code, 0)
 
+    def test_exe_given_as_game_is_no_folder(self):
+        # report Sammy-Sama 12-10 (0.14.0): longshot.exe went to check_romfs as a folder ("No folder ...longshot.exe",
+        # "Delete the folder ...longshot.exe"); a file that is no .nup is said as one, with what the game file is
+        exe = os.path.join(self.dir, "LongshotLauncher-data", "builds", "v3.0.0-rc.3", "longshot.exe")
+        os.makedirs(os.path.dirname(exe))
+        with open(exe, "wb") as f:
+            f.write(b"MZ\x90\x00")
+        problems = dumpcheck.check_romfs(exe)
+        self.assertEqual([p.code for p in problems], ["not-nup"])
+        self.assertIn("Longshot's own program", str(problems[0]))
+        self.assertIn(".nup your dumper wrote", str(problems[0]))
+        self.assertNotIn("folder", problems[0].message)
+        self.assertNotIn("Delete", str(problems[0]))
+        code, out = self.run_main("--romfs", exe)
+        self.assertEqual(code, 1)
+        self.assertIn("not your game file", out)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = build.main(["--romfs", exe, "--mod-dir", os.path.join(self.dir, "mod")])
+        self.assertEqual(code, 1)
+        self.assertIn("Longshot's own program", err.getvalue())
+        self.assertNotIn("No folder", err.getvalue())
+
+    def test_nothing_at_path_says_no_delete(self):
+        problems = dumpcheck.check_romfs(os.path.join(self.dir, "gone"))
+        self.assertEqual([p.code for p in problems], ["missing"])
+        self.assertNotIn("Delete", str(problems[0]))
+
     def test_build_main_refuses_bad_dump(self):
         os.makedirs(os.path.join(self.romfs, "Pack"))
         err = io.StringIO()

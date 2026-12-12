@@ -69,6 +69,7 @@ add_executable(coop_tests
   lichii/navi_state_test.cpp
   lichii/navi_override_test.cpp
   lichii/navi_pos_test.cpp
+  lichii/owner_fix_revert_proof_test.cpp
   lichii/navi_probe_test.cpp
   lichii/map_refresh_test.cpp
   lichii/life_gauge_test.cpp
@@ -104,10 +105,12 @@ add_executable(coop_tests
   lichii/shop_sale_test.cpp
   lichii/chests_test.cpp
   lichii/colors_test.cpp
+  lichii/status_test.cpp
   lichii/dungeon_test.cpp
   lichii/platforms_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_platforms.cpp
   lichii/counters_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_counters.cpp
   lichii/actor_events_test.cpp
+  lichii/mem_probe_test.cpp
   lichii/quest_test.cpp
   lichii/story_test.cpp
   lichii/carpenters_test.cpp
@@ -129,6 +132,8 @@ add_executable(coop_tests
   lichii/testinput_test.cpp
   lichii/time_test.cpp
   lichii/every_test.cpp
+  lichii/frame_top_test.cpp
+  lichii/seen_test.cpp
   lichii/digest_test.cpp
   lichii/log_quiet_test.cpp
   lichii/hud_test.cpp
@@ -156,7 +161,10 @@ add_executable(coop_tests
   lichii/boss_shooter_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_boss_shooter.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_boss_shooter_table.cpp
   lichii/shooter_probe_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_shooter_probe.cpp
   lichii/boss_scenes_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_boss_scenes.cpp
+  lichii/boss_watch_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_boss_watch.cpp
   lichii/teleport_test.cpp
+  lichii/heroes_villains_test.cpp
+  lichii/hv_possess_test.cpp
   lichii/emote_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_emote.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_emote_body.cpp
   lichii/hallway_test.cpp
   lichii/pivot_test.cpp
@@ -249,6 +257,9 @@ add_executable(coop_tests
   ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_race_mode.cpp
   lichii/switch_stand_mode_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_switch_stand_mode.cpp
   lichii/pause_world_mode_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_pause_world_mode.cpp
+  lichii/hv_mode_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_hv_mode.cpp
+  lichii/hv_side_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_hv_side.cpp
+  lichii/hv_spirit_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_hv_spirit.cpp
   lichii/pack_notice_test.cpp
   lichii/chat_log_test.cpp
   lichii/name_privacy_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_name_privacy.cpp
@@ -278,6 +289,7 @@ target_sources(coop_tests PRIVATE hookshot/module_test.cpp hookshot/draw_test.cp
   hookshot/ui_heap_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_ui_heap.cpp
   hookshot/pause_world_module_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_pause_world_module.cpp
   hookshot/event_run_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_event_run.cpp
+  hookshot/owner_fix_revert_proof_test.cpp
   hookshot/chatbox_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_chatbox.cpp
   hookshot/players_open_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_players_open.cpp
   hookshot/cheats_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_cheats_panel.cpp
@@ -299,6 +311,7 @@ target_sources(coop_tests PRIVATE hookshot/module_test.cpp hookshot/draw_test.cp
   ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_mod_library.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_mods.cpp
   hookshot/mod_plugins_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_mod_plugins.cpp
   hookshot/mod_screens_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_mod_screens.cpp
+  hookshot/screen_watch_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_screen_watch.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_mod_guard.cpp
   hookshot/rando_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_rando.cpp
   hookshot/seed_gate_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_seed_gate.cpp
@@ -329,6 +342,7 @@ target_sources(coop_tests PRIVATE hookshot/module_test.cpp hookshot/draw_test.cp
   hookshot/frame_cost_test.cpp
   hookshot/text_fit_test.cpp
   hookshot/list_pages_test.cpp
+  hookshot/tab_layout_test.cpp
   hookshot/chat_history_test.cpp
   hookshot/menu_nav_test.cpp
   hookshot/local_start_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_local_start.cpp
@@ -344,6 +358,7 @@ target_sources(coop_tests PRIVATE hookshot/module_test.cpp hookshot/draw_test.cp
   hookshot/auto_rejoin_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_auto_rejoin.cpp
   hookshot/lan_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_lan.cpp
   hookshot/off_frame_test.cpp
+  hookshot/clipboard_jobs_test.cpp
   hookshot/playtest_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_playtest_core.cpp
   hookshot/talk_text_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_talk_text.cpp
   hookshot/browse_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_browse.cpp
@@ -354,6 +369,9 @@ target_include_directories(coop_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../hoo
 if(NOT WIN32)   # the module's Linux clipboard (wl-copy, xclip, xsel), tried with stand-in tools
   target_sources(coop_tests PRIVATE hookshot/clipboard_posix_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_clipboard_posix.cpp)
+  # local co-op started from the game on Linux (design-linux-local-coop phase 4): port, /proc seats, Launch
+  target_sources(coop_tests PRIVATE hookshot/local_start_os_test.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_local_start_os.cpp)
   target_link_libraries(coop_tests PRIVATE ${CMAKE_DL_LIBS})   # (coop_host_sym.cpp's dlsym, as the module's)
 endif()
 if(WIN32)   # the Squadala window's pipe DACL (coop_ui_ipc_os.cpp)
@@ -369,8 +387,29 @@ add_subdirectory(server)
 # The test tool runs a server and two clients for 3 s and loses nothing.
 add_test(NAME coop_test_two_clients COMMAND coop_test --clients 2 --seconds 3 --port 0 --report-every 0)
 
-# Where the test data files are (source paths are trimmed out of __FILE__, cmake/trim_paths.cmake).
-target_compile_definitions(coop_tests PRIVATE COOP_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+# The ExeFS module's join (switch/net), built for this PC as the module builds it, joins this build's coop_server at
+# the CURRENT kProtocolVersion (net_host.py reads it from messages.hpp): with host options set, as the session's host
+# next to a coop_test player (seed gate: its empty MOD_LIST), and one protocol behind (refused, no crash). Fails the day
+# a protocol bump changes HELLO, WELCOME or MOD_LIST without switch/net following. Needs clang and Python (fetches the
+# ENet + Monocypher pins of cmake/*.cmake once); left out where either is missing or when cross-compiling.
+find_package(Python3 COMPONENTS Interpreter QUIET)
+find_program(COOP_EXEFS_CLANG NAMES clang HINTS "$ENV{ProgramFiles}/LLVM/bin")
+if(Python3_Interpreter_FOUND AND COOP_EXEFS_CLANG AND NOT CMAKE_CROSSCOMPILING)
+  get_filename_component(coop_exefs_llvm "${COOP_EXEFS_CLANG}" DIRECTORY)
+  add_test(NAME exefs_join_current_protocol
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/switch_mod/net_host.py"
+      --llvm "${coop_exefs_llvm}" --out "${CMAKE_CURRENT_BINARY_DIR}/switch-net-host"
+      --server $<TARGET_FILE:coop_server> --client $<TARGET_FILE:coop_test>)
+  set_tests_properties(exefs_join_current_protocol PROPERTIES TIMEOUT 300 LABELS exefs)
+endif()
+
+# Where the test data files are (source paths are trimmed out of __FILE__, cmake/trim_paths.cmake). No absolute path
+# is compiled in (a compile definition holding one is served from the shared sccache to other worktrees with the first
+# worktree's path, tools/dev/dev-build.ps1): coop_test_paths.cpp reads them from this file beside the program.
+target_sources(coop_tests PRIVATE coop_test_paths.cpp)
+target_include_directories(coop_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+file(GENERATE OUTPUT "$<TARGET_FILE_DIR:coop_tests>/coop_test_paths.txt" CONTENT
+  "${CMAKE_CURRENT_SOURCE_DIR}\n$<TARGET_FILE:coop_sample_mod>\n${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/samples/hello-mod/mod.json\n")
 # The drawn debug panels (F7, F8; hookshot/src/coop_debug_panels.h) are tested, so the tests build them in.
 target_compile_definitions(coop_tests PRIVATE COOP_DEBUG_PANELS)
 
@@ -378,6 +417,4 @@ target_compile_definitions(coop_tests PRIVATE COOP_DEBUG_PANELS)
 add_library(coop_sample_mod MODULE ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/samples/hello-mod/hello_mod.c)
 target_include_directories(coop_sample_mod PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src)
 set_target_properties(coop_sample_mod PROPERTIES PREFIX "" OUTPUT_NAME hello_mod C_VISIBILITY_PRESET hidden)
-add_dependencies(coop_tests coop_sample_mod)
-target_compile_definitions(coop_tests PRIVATE COOP_SAMPLE_MOD="$<TARGET_FILE:coop_sample_mod>"
-  COOP_SAMPLE_MOD_JSON="${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/samples/hello-mod/mod.json")
+add_dependencies(coop_tests coop_sample_mod)   # (its path: line 2 of coop_test_paths.txt, above)

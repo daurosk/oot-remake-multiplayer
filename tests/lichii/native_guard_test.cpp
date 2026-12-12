@@ -472,3 +472,61 @@ TEST_CASE("native guard: row 521 seat case (patch-v4 0030): seat body words per 
     CHECK_FALSE(CoopNativeGuard::IsSeatBody(0x1059000000));
     for (std::size_t i = 0; i < CoopNativeGuard::kSeatSlots * CoopNativeGuard::kSeatBodySlots; ++i) CHECK(w[i] == 0);
 }
+
+TEST_CASE("row 548: a listed copy's PreAbyss (its own void-out judge) is answered as taken, nothing else") {
+    CHECK(CoopNativeGuard::kPreAbyssVerb == 156);  // coop_dbno_body.h:199 verb::kPreAbyss
+    CHECK(CoopNativeGuard::CopySkipsVerb(156));
+    for (const std::int32_t v : {33, 32, 84, 159, 141, 114, 46, 40}) CHECK_FALSE(CoopNativeGuard::CopySkipsVerb(v));
+    CoopNativeGuard::ClearAll();
+    // No listed table: no BSA.
+    CHECK_FALSE(CoopNativeGuard::SetBsa(2, 0xb5a000, 0xb5a111));
+    CHECK(CoopNativeGuard::CopyOfBsa(0xb5a000) == 0);
+    REQUIRE(CoopNativeGuard::Set(2, 0x1234560, 0x7777770));
+    CHECK_FALSE(CoopNativeGuard::SetBsa(2, 0xb5a111, 0xb5a111));  // our Link's BSA: never
+    CHECK_FALSE(CoopNativeGuard::SetBsa(2, 0, 0xb5a111));
+    CHECK_FALSE(CoopNativeGuard::SetBsa(0, 0xb5a000, 0xb5a111));
+    CHECK_FALSE(CoopNativeGuard::SetBsa(17, 0xb5a000, 0xb5a111));
+    CHECK(CoopNativeGuard::SetBsa(2, 0xb5a000, 0xb5a111));
+    CHECK(CoopNativeGuard::CopyOfBsa(0xb5a000) == 2);
+    CHECK(CoopNativeGuard::CopyOfBsa(0xb5a111) == 0);
+    CHECK(CoopNativeGuard::CopyOfBsa(0) == 0);
+    // Cleared with the table.
+    CoopNativeGuard::Clear(2);
+    CHECK(CoopNativeGuard::CopyOfBsa(0xb5a000) == 0);
+    REQUIRE(CoopNativeGuard::Set(2, 0x1234560, 0x7777770));
+    CHECK(CoopNativeGuard::CopyOfBsa(0xb5a000) == 0);  // a re-listed table needs its BSA again
+    REQUIRE(CoopNativeGuard::SetBsa(2, 0xb5a000, 0xb5a111));
+    CHECK_FALSE(CoopNativeGuard::Set(2, 0, 0x7777770));
+    CHECK(CoopNativeGuard::CopyOfBsa(0xb5a000) == 0);
+    REQUIRE(CoopNativeGuard::Set(2, 0x1234560, 0x7777770));
+    REQUIRE(CoopNativeGuard::SetBsa(2, 0xb5a000, 0xb5a111));
+    CoopNativeGuard::ClearAll();
+    CHECK(CoopNativeGuard::CopyOfBsa(0xb5a000) == 0);
+    // The skip's lines: first, then every 600th (with the refusals).
+    CoopNativeGuard::TakeRefusedLines();
+    for (int i = 0; i < 600; ++i) CoopNativeGuard::NoteCopyVerbSkipped(3);
+    CoopNativeGuard::NoteCopyVerbSkipped(0);
+    const std::vector<std::string> lines = CoopNativeGuard::TakeRefusedLines();
+    REQUIRE(lines.size() == 2);
+    CHECK(lines[0] == "P3's copy's own PreAbyss (the game's void-out reaction) not taken: its player's game judges its "
+                      "fall (1 time)");
+    CHECK(lines[1].find("(600 times)") != std::string::npos);
+}
+
+TEST_CASE("native guard: design-fix-coop-sfx-dropout: the refused event asks per window, the most asked named") {
+    CoopNativeGuard::TakeRefusedWindow();  // (earlier tests' refusals)
+    for (int i = 0; i < 5; ++i) CoopNativeGuard::NoteRefused(2, "DmF_SY_FallDown_windowtest");
+    CoopNativeGuard::NoteRefused(3, "Talk_windowtest");
+    CoopNativeGuard::NoteRefused(3, "Talk_windowtest");
+    auto w = CoopNativeGuard::TakeRefusedWindow();
+    CHECK(w.first == 7);
+    CHECK(w.second == "DmF_SY_FallDown_windowtest");
+    w = CoopNativeGuard::TakeRefusedWindow();
+    CHECK(w.first == 0);
+    CHECK(w.second.empty());
+    CoopNativeGuard::NoteRefused(4, "");
+    w = CoopNativeGuard::TakeRefusedWindow();
+    CHECK(w.first == 1);
+    CHECK(w.second == "(no name)");
+    CoopNativeGuard::TakeRefusedLines();
+}

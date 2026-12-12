@@ -200,7 +200,6 @@ bool ProcessRuns(unsigned long pid) {
 }
 
 // OOTRR is stopped when the game closes, or after this long (it takes about a minute).
-constexpr std::chrono::minutes kOotrrLimit{10};
 std::atomic<bool> g_stop_ootrr{false};
 
 // The draw table a mod gets: the parts of Hookshot's it may use.
@@ -397,21 +396,20 @@ void Start() {
     // Longshot 4: Squadala home, two folders above the module home (<version>\squadala; design-v4-kit-mods P2). v3 (the
     // module home is the game folder itself): none.
     if (!Profile().empty()) {
-        if (const std::filesystem::path home = CoopStartMerge::Home(rando.game_dir); home != rando.game_dir) {
-            rando.squadala_home = home.parent_path().parent_path();
-        }
+        // (api.game_dir is the module home <version>/squadala itself since patch-v4 0027: Home() of it is itself)
+        rando.squadala_home = CoopStartMerge::SquadalaHome(rando.game_dir);
         // Longshot 4: the player's game (profile.json "game", the .nup) is what ootrr build reads (design-v4-kit-mods-p2b);
         // there is no romfs folder. v3: none.
         rando.game_file = CoopProfileMods::GameFile(Profile());
     }
     rando.run = [](const std::filesystem::path& program, const std::vector<std::string>& args,
                    const std::filesystem::path& log) {
-        return CoopRando::RunProgram(program, args, log, kOotrrLimit, &g_stop_ootrr);
+        return CoopRando::RunProgram(program, args, log, CoopRando::kRunLimit, &g_stop_ootrr);
     };
     // Each preset tried once per OOTRR (#16) is one short `generate`: 90 s at most (a stop is not cached).
     rando.probe_run = [](const std::filesystem::path& program, const std::vector<std::string>& args,
                          const std::filesystem::path& log) {
-        return CoopRando::RunProgram(program, args, log, std::chrono::seconds(90), &g_stop_ootrr);
+        return CoopRando::RunProgram(program, args, log, CoopRando::kProbeLimit, &g_stop_ootrr);
     };
     // (chat goes to every player: the host's chat shows this guest's name with the line)
     rando.tell_others = [](const std::string& line) { return CoopHook::SendChat(line); };
@@ -663,7 +661,9 @@ bool AdoptSeed(const std::string& seed, const std::string& preset, const std::st
         if (problem != nullptr) *problem = "the mod loader is not running";
         return false;
     }
-    // Off first, then the values, then on: one build, of the host's seed (each Set runs the randomizer's check).
+    // Off first, then the values, then on: one build, of the host's seed (each Set runs the randomizer's check). A
+    // Yes is the player asking again: a build of this seed that failed earlier in this run is tried again (row 643).
+    g_rando->Retry();
     const char* folder = CoopRando::kFolder;
     const bool ok = g_loader->Set(folder, "on", "0", problem) && g_loader->Set(folder, "seed", seed, problem) &&
                     g_loader->Set(folder, "preset", preset.empty() ? "default" : preset, problem) &&
@@ -696,18 +696,23 @@ Adoption Adopting(const std::string& folder) {
         a.status = "the mod loader is not running";
         return a;
     }
-    a.status = g_rando->Status();
     if (g_rando->Building()) {
         a.building = true;
+        a.status = g_rando->Status();
         return a;
     }
     g_loader->Refresh();   // (a seed built just now: its folder in the rows)
     for (const CoopMods::Row& r : g_loader->Rows()) {
         if (CoopMods::NameSame(r.name, folder) && r.on) {
             a.ready = true;
-            break;
+            return a;
         }
     }
+    // Not there: why, from its build's end or the plan (row 643: never the last line said, which was AdoptSeed's own
+    // "the randomizer is off" step); a build the plan wants and no check started is started now.
+    const CoopRando::Rando::Outcome o = g_rando->For(folder);
+    a.building = o.building;
+    a.status = o.building ? g_rando->Status() : o.why;
     return a;
 }
 

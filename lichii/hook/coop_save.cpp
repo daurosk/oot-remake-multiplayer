@@ -109,6 +109,7 @@ bool g_race_now = false;   // the session is in race mode now (each OnFrame; Can
 // a game being played). A new session connected in that state chooses again (save::rejoined_in_game).
 bool g_ended = false;
 bool g_live = false;   // decided and the session not over (SessionLive)
+bool g_over_now = false;   // SwitchFrame's last answer: the session the choice was made for is over (row 620's log)
 // (Navi) Solo or multiplayer saves (ChooseSaveSet): the choice kept in coop-saves.ini, read once; put in force on the
 // first title's menu.
 bool g_mp_saves = false;
@@ -177,6 +178,8 @@ bool RemountLocked(const fs::path& dir);
 int FixSlotsLocked(const fs::path& dir);
 save::WriteResult WriteSlotTo(const fs::path& dir, const save::SaveSlot& slot, bool played_from = true);
 void PendingFrame();
+std::string ResyncHeldLocked();   // (below, by Resync: why the Resync row is held off)
+bool SaveComingLocked();          // (below: a transfer of the host's save is on its way)
 void AskAtTitle();
 
 // Another player in this game's session (not this game): with them, a new host keeps the group's save (row 273).
@@ -300,6 +303,7 @@ void SwitchFrame(coop::net::Client& client) {
             over = false;
         }
         g_live = g_decided && !over;   // (decided below in this frame: on from the next one)
+        g_over_now = over;
     }
     // Race mode (coop/protocol/race.hpp): each player plays their own save. The host's setting can come a moment
     // after the guest chose to wait for the host's save: that wait ends, and the game stays on its own folder.
@@ -434,6 +438,7 @@ void AskAtTitle() {
     const fs::path own = save::is_coop_dir(g_dir) ? save::own_dir_of(g_dir) : g_dir;
     g_guest = save::GuestSession{};
     g_lines = save::GuestNotices{g_in_game};   // (the file played now was loaded before this ask: never "too early")
+    g_lines.quiet_wait();   // (each caller says the save is coming: kJoinedPlaying, kTitleAsked, Resync's line)
     g_own_race = false;
     g_use = true;
     g_pending = save::coop_dir_of(own);
@@ -668,6 +673,21 @@ bool AskOwnAutoSave() {
     g_test_save_ask = true;
     g_save_request_due.store(true, std::memory_order_release);
     return true;
+}
+
+void EndSaveRoundCooldown() {
+    std::lock_guard lock(g_mutex);
+    g_planner.end_round_cooldown(fs::file_time_type::clock::now());
+}
+
+void NoteSaveTaken() {
+    std::lock_guard lock(g_mutex);
+    g_planner.extend_round();
+}
+
+void NoteSaveOff() {
+    std::lock_guard lock(g_mutex);
+    g_planner.end_round_off();
 }
 
 bool HostSaveComing() {
@@ -983,14 +1003,21 @@ std::optional<bool> LoadedSlotSamePlay() {
     return same;
 }
 
-void RequestResync() {
+bool RequestResync() {
     std::lock_guard lock(g_mutex);
-    g_resync = true;
+    g_resync = true;   // (taken or not, the next OnFrame says how it goes in the chat)
+    // (not taken while the save is already on its way: the chat says so, no "Asked the host" note)
+    return ResyncHeldLocked().empty() && !SaveComingLocked();
 }
 
 bool CanResync() {
     std::lock_guard lock(g_mutex);
-    return g_guest_live && g_root && g_remount && !(g_own_race && g_race_now);
+    return ResyncHeldLocked().empty();
+}
+
+std::string ResyncHeld() {
+    std::lock_guard lock(g_mutex);
+    return ResyncHeldLocked();
 }
 
 void NoteGameSaveLoad(bool start) {
@@ -1253,7 +1280,17 @@ void TitleResync(bool connected_guest) {
     Say(std::string(save::GuestNotices::kTitleAsked));
 }
 
-void Resync(bool connected_guest) {
+// Under g_mutex: why the Resync row is held off now ("" it is not): the same lines the press says in the chat.
+std::string ResyncHeldLocked() {
+    if (!g_root || !g_remount || g_dir.empty()) {
+        return "Resync from host: this game cannot switch its save folder (see the log).";
+    }
+    if (!g_guest_live) return "Resync from host: only a guest in a session can ask for the host's save.";
+    if (g_own_race && g_race_now) return std::string(save::GuestNotices::kRaceOwn);
+    return {};
+}
+
+void Resync(bool connected_guest, const coop::net::Client& client) {
     if (connected_guest && g_own_race && g_race_now) {   // (row 378b: the ask would be given up the next frame)
         LOG_INFO(Core, "coop: save: resync from host: refused (race mode: this guest keeps its own saves)");
         Say(std::string(save::GuestNotices::kRaceOwn));
@@ -1261,7 +1298,11 @@ void Resync(bool connected_guest) {
     }
     switch (save::resync_check(connected_guest, g_root && g_remount && !g_dir.empty(), SaveComingLocked())) {
     case save::ResyncCheck::not_guest:
-        LOG_INFO(Core, "coop: save: resync from host: refused (not a guest in a session)");
+        // (row 620: the inputs, so a report names the case: a reconnect, a host migration, a choice not made yet)
+        LOG_INFO(Core, "coop: save: resync from host: refused (not a guest in a session: state {}, player {}, host "
+                       "player {}, hosts {}, live {}, decided {}, over {}, ended {}, in game {}, this client {})",
+                 static_cast<int>(client.state()), client.player_number(), client.host_number(), client.is_host(),
+                 g_live, g_decided, g_over_now, g_ended, g_in_game, &client == g_decided_client);
         Say("Resync from host: only a guest in a session can ask for the host's save.");
         return;
     case save::ResyncCheck::no_switch:
@@ -1314,7 +1355,7 @@ void OnFrame(coop::net::Client& client, bool host_reset, bool host_kept) {
     const bool connected = client.state() == coop::net::State::connected && client.host_number() != 0;
     g_race_now = client.race();
     g_guest_live = connected && !client.is_host() && g_live;
-    if (std::exchange(g_resync, false)) Resync(g_guest_live);
+    if (std::exchange(g_resync, false)) Resync(g_guest_live, client);
     if (std::exchange(g_title_ask, false)) TitleResync(g_guest_live);
     if (!connected) {
         g_outbox.clear();
@@ -1341,6 +1382,7 @@ void OnFrame(coop::net::Client& client, bool host_reset, bool host_kept) {
             if (client.send(proto::Message{proto::SaveAsk{}})) {
                 g_guest.asked = true;
                 g_guest.asked_us = now;
+                g_lines.on_asked(now);   // (the first ask starts kWaiting's clock)
                 ++g_guest.asks;
                 LOG_INFO(Core, "coop: save: asked the host (player {}) for its save{}", client.host_number(),
                          again ? fmt::format(" again ({} in {} s; ask {} of {})",
@@ -1355,6 +1397,8 @@ void OnFrame(coop::net::Client& client, bool host_reset, bool host_kept) {
             LOG_WARNING(Core, "coop: save: the host's save did not come after {} asks; playing on without it",
                         g_guest.asks);
         }
+        // row 600/620: once, the host's round may wait on its game's own save (a talk or a cutscene)
+        if (want && g_guest.asked && !g_guest.gave_up) Say(g_lines.on_wait(now));
         return;
     }
     if (host_reset || host_kept) {
@@ -1386,13 +1430,42 @@ void OnFrame(coop::net::Client& client, bool host_reset, bool host_kept) {
         const auto sends = g_planner.due(newest, CoopEvery::NowUs());
         if (round && !g_planner.round_open() && !sends.empty() && !sends.front().no_save &&
             sends.front().reason == proto::SaveReason::join) {
-            if (sends.front().fresh) {
-                LOG_INFO(Core, "coop: save: our game saved after the ask: the guests get the game as it is now");
-            } else {
-                LOG_WARNING(Core, "coop: save: our game did not save within {} s of the ask (it refused: a cutscene, "
-                                  "a boss room, just saved at a door, or a state it does not save in): sending our "
-                                  "last save on disk, not the game as it is now",
+            const auto waited_s = g_planner.last_round_waited_us() / 1'000'000;
+            switch (g_planner.last_round_ended()) {
+            case save::Planner::RoundEnd::cooled:
+                // row 583: the game's cooldown after its own save outlasts the wait: that save is (nearly) the game now
+                if (sends.front().fresh) {
+                    LOG_INFO(Core, "coop: save: our game is in its cooldown after its own save (at most {} s ago): "
+                                   "the guests get that save at once, the game as it is now",
+                             save::Planner::kRecentSaveUs / 1'000'000);
+                } else {
+                    LOG_WARNING(Core, "coop: save: our game is in its autosave cooldown for longer than the wait and "
+                                      "its last save is more than {} s old: sending our last save on disk at once, "
+                                      "not the game as it is now",
+                                save::Planner::kRecentSaveUs / 1'000'000);
+                }
+                break;
+            case save::Planner::RoundEnd::saved:
+                LOG_INFO(Core, "coop: save: our game saved after the ask ({} s): the guests get the game as it is now",
+                         waited_s);
+                break;
+            case save::Planner::RoundEnd::off:
+                LOG_WARNING(Core, "coop: save: our game's autosave is off (its own setting): sending our last save on "
+                                  "disk at once, not the game as it is now");
+                break;
+            case save::Planner::RoundEnd::cap:
+                // row 600/620: the game took the ask, or only its player state refused (a talk or a cutscene)
+                LOG_WARNING(Core, "coop: save: our game did not save within {} s of the ask (it took the ask or was in "
+                                  "a talk or a cutscene the whole wait): sending our last save on disk, not the game "
+                                  "as it is now",
+                            save::Planner::kFreshSaveCapUs / 1'000'000);
+                break;
+            case save::Planner::RoundEnd::limit:
+                LOG_WARNING(Core, "coop: save: our game did not save within {} s of the ask (it refused: a boss room, "
+                                  "just saved at a door, or its own off bits): sending our last save on disk, not the "
+                                  "game as it is now",
                             save::Planner::kFreshSaveUs / 1'000'000);
+                break;
             }
         }
         for (const auto& send : sends) {

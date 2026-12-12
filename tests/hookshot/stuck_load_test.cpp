@@ -29,10 +29,10 @@ struct Run {
     }
 };
 
-const Sample kTitle{true, false, false};
-const Sample kLoading{false, true, false};
-const Sample kPlay{false, false, true};
-const Sample kNoLink{false, false, false};   // a cutscene without Link, a movie, the staff roll
+const Sample kTitle{true, false, false, false};
+const Sample kLoading{false, true, false, false};
+const Sample kPlay{false, false, true, false};
+const Sample kNoLink{false, false, false, false};   // a cutscene without Link, a movie, the staff roll
 
 }  // namespace
 
@@ -212,4 +212,128 @@ TEST_CASE("stuck load: a clock that goes back adds nothing") {
     CHECK(w.Frame(kLoading, 6'000) == Step::none);
     CHECK(w.Frame(kLoading, 1'000) == Step::none);
     CHECK(w.LoadMs() == 0);
+}
+
+// fix-stuck-load-0141 (rows 537-554): New Game's load plays the opening's movie (154 s) with the load flag on.
+namespace {
+const Sample kOpeningLoad{false, true, false, true};   // the game took its request for the opening this sample
+const Sample kOpeningAsked{false, false, false, true};  // the request just before the load
+}  // namespace
+
+TEST_CASE("stuck load: a new file's opening (its movie inside New Game's load) is not stuck") {
+    Run r;
+    r.For(5'000, kTitle);
+    r.For(kFrame, kOpeningLoad);
+    r.For(156'000, kLoading);   // (akira-20261201, kortez-0132: the load ended a second after the 154 s movie)
+    r.For(10'000, kPlay);
+    CHECK(r.stuck == 0);
+    CHECK(r.ended == 0);
+    CHECK(r.unclear == 0);
+}
+
+TEST_CASE("stuck load: the opening's request just before its load counts for that load") {
+    Run r;
+    r.For(5'000, kTitle);
+    r.For(kFrame, kOpeningAsked);
+    r.For(kStuckMs + 60'000, kLoading);
+    CHECK(r.stuck == 0);
+    CHECK(r.w.LimitMs() == kStuckMs + kOpeningMs);
+}
+
+TEST_CASE("stuck load: an opening's load that never ends is still stuck, after the movie's time on top") {
+    Run r;
+    r.For(5'000, kTitle);
+    r.For(kFrame, kOpeningLoad);
+    r.For(kStuckMs + kOpeningMs - 2 * kFrame, kLoading);
+    CHECK(r.stuck == 0);
+    r.For(60'000, kLoading);
+    CHECK(r.stuck == 1);
+    CHECK(r.w.Opening());
+}
+
+TEST_CASE("stuck load: once Link is in the world (or the title is up) the next load has the plain limit") {
+    Run r;
+    r.For(5'000, kTitle);
+    r.For(kFrame, kOpeningLoad);
+    r.For(30'000, kLoading);
+    r.For(10'000, kPlay);
+    CHECK_FALSE(r.w.Opening());
+    r.For(kStuckMs + 1'000, kLoading);
+    CHECK(r.stuck == 1);
+
+    Run t;
+    t.For(5'000, kTitle);
+    t.For(kFrame, kOpeningAsked);
+    t.For(5'000, kTitle);   // (back to the title before the load: a later load is no opening)
+    t.For(kStuckMs + 1'000, kLoading);
+    CHECK(t.stuck == 1);
+}
+
+namespace {
+// Runs a window of `frames` (1/60 s) frames from `from`; counts the lines.
+struct Lines {
+    WindowLog log;
+    int opening = 0, warn = 0;
+    void For(std::uint64_t from, std::uint64_t to, bool is_opening) {
+        for (std::uint64_t f = from; f < to; ++f) {
+            switch (log.Frame(f, is_opening)) {
+            case WindowLine::opening: ++opening; break;
+            case WindowLine::warn: ++warn; break;
+            case WindowLine::none: break;
+            }
+        }
+    }
+};
+}  // namespace
+
+TEST_CASE("load window line: a window that is no opening warns every minute, as before (rows 106/107)") {
+    Lines l;
+    l.For(1, 4 * kLongWindowFrames + 1, false);
+    CHECK(l.warn == 4);
+    CHECK(l.opening == 0);
+    l.log.Frame(0, false);   // (the window closed: the next one counts from 0 again)
+    l.For(1, kLongWindowFrames + 1, false);
+    CHECK(l.warn == 5);
+}
+
+TEST_CASE("load window line: a new file's opening (rows 557/621: 240 s) is one info line, no warning") {
+    Lines l;
+    l.For(1, 240 * 60 + 1, true);
+    CHECK(l.opening == 1);
+    CHECK(l.warn == 0);
+    l.log.Frame(0, false);   // Link in the world: the window ends; the next window is plain again
+    l.For(1, kLongWindowFrames + 1, false);
+    CHECK(l.warn == 1);
+}
+
+TEST_CASE("load window line: a slow opening (300 s, past the old 280 s) is still one info line, no warning") {
+    Lines l;   // (review note 2: the allowance ends when the opening ends, not after a fixed time)
+    l.For(1, 300 * 60 + 1, true);
+    CHECK(l.opening == 1);
+    CHECK(l.warn == 0);
+    l.For(300 * 60 + 1, 600 * 60 + 1, true);   // (a very slow reader: ten minutes)
+    CHECK(l.warn == 0);
+}
+
+TEST_CASE("load window line: the settle after the opening never warns, a window stuck a minute after it does") {
+    Lines l;
+    l.For(1, 179 * 60 + 30, true);   // the opening ends half a second before a minute mark
+    l.For(179 * 60 + 30, 179 * 60 + 30 + 150, false);   // Link read: the flags' settle (2.5 s) crosses 180 s
+    CHECK(l.warn == 0);
+    CHECK(l.opening == 1);
+    l.For(179 * 60 + 30 + 150, 179 * 60 + 30 + kLongWindowFrames + 1, false);   // still open a minute after the opening
+    CHECK(l.warn == 1);
+    l.log.Frame(0, false);   // the window closed: a later stuck load after the opening warns as any window
+    l.For(1, 2 * kLongWindowFrames + 1, false);
+    CHECK(l.warn == 3);
+    CHECK(l.opening == 1);
+}
+
+TEST_CASE("load window line: minutes at the title before the opening warn as before, the opening then does not") {
+    Lines l;
+    l.For(1, 3 * kLongWindowFrames + 1, false);   // three minutes at the title / file select first: warned as before
+    CHECK(l.warn == 3);
+    l.For(3 * kLongWindowFrames + 1, 3 * kLongWindowFrames + 300 * 60, true);
+    CHECK(l.warn == 3);
+    CHECK(l.opening == 1);
 }

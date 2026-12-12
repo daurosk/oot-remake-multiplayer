@@ -95,7 +95,9 @@ struct Cave {
     Asker asker;
     bool present = true;
     bool sticks = true;
+    bool takes_zero = true;  // issue 194: the set-bool writes the node's value byte, 0 too (false: a 0 is not taken)
     int executes = 0;
+    int zero_executes = 0;
     int mallocs = 0;
     std::uint64_t malloc_size = 0;
     // Row 165: performers (name -> address) and the game's AS play: slot 0 then shows the name it was given, unless
@@ -152,7 +154,9 @@ struct Cave {
             } else if (call->function == kMain + ls::kExecute) {
                 ++executes;
                 const int plug = Asker::PlugOf(g.Get<std::uint32_t>(kBlock + ls::kNodeKey));
-                if (plug >= 0 && sticks) g.Put<std::uint8_t>(asker.ValueAt(plug), 1);
+                const auto value = g.Get<std::uint8_t>(kBlock + ls::kValueByte);
+                if (value == 0) ++zero_executes;
+                if (plug >= 0 && sticks && (value != 0 || takes_zero)) g.Put<std::uint8_t>(asker.ValueAt(plug), value);
             }
             call = s.Step(g, true, result, kMain, now_ms);
         }
@@ -568,6 +572,84 @@ TEST_CASE("event result: issue 194: an event of ours longer than kTryMs does not
     for (int f = 0; f < 20; ++f) cave.Frame(s, now += 16);
     CHECK(s.Applied().contains(kLadder));
     CHECK(Noted(s.TakeNotes(), "behind an event of ours"));
+}
+
+namespace {
+const std::string kLifts = "InsideTheDekuTree_Gimmick_RoomD_PlatformUp";
+// The room D lifts' result set once this visit (EventBool 1, our asker still here).
+void LiftsSet(Cave& cave, CoopEventResult::Setter& s, std::uint64_t& now) {
+    cave.asker.Build(cave.g);
+    s.Visit(kDeku);
+    REQUIRE(s.Want(kLifts, kDeku));
+    for (int f = 0; f < 20 && !s.Applied().contains(kLifts); ++f) cave.Frame(s, now += 16);
+    REQUIRE(s.Applied().contains(kLifts));
+    REQUIRE(cave.Value(0) == 1);
+    s.TakeNotes();
+}
+}  // namespace
+
+TEST_CASE("event result: issue 194: a later press re-pulses a result set this visit: EventBool 0 then 1") {
+    // fix-194-asker-repulse: lifts = ORPulse(asker.EventBool, AND(flag, plate)); our asker survived our set, so a later
+    // press of another player moves our lifts only through a new rising edge of EventBool.
+    Cave cave;
+    CoopEventResult::Setter s(cave.Finder());
+    CHECK_FALSE(s.Repulse(kLifts, kDeku));  // not set this visit: the first press's played flag sets it
+    std::uint64_t now = 1000;
+    LiftsSet(cave, s, now);
+    const int before = cave.executes;
+    const auto played = [](const std::string&) { return true; };  // our game has the played flag by now
+    REQUIRE(s.Repulse(kLifts, kDeku));
+    CHECK(s.Repulse(kLifts, kDeku));  // asked twice at once: one re-pulse
+    std::vector<std::uint8_t> seen;
+    for (int f = 0; f < 30; ++f) {
+        s.Visit(kDeku, played);  // never dropped for the played flag
+        cave.Frame(s, now += 16);
+        if (seen.empty() || seen.back() != cave.Value(0)) seen.push_back(cave.Value(0));
+    }
+    CHECK(seen == std::vector<std::uint8_t>{0, 1});  // a falling edge, then one rise
+    CHECK(cave.executes == before + 2);              // one set of 0, one of 1
+    CHECK(cave.zero_executes == 1);
+    const auto notes = s.TakeNotes();
+    CHECK(Noted(notes, "re-pulse for another player's later press"));
+    CHECK(Noted(notes, "re-pulse: our asker's EventBool is 0"));
+    CHECK(Noted(notes, "re-pulse: set (EventBool)"));
+    CHECK(s.Applied().contains(kLifts));
+    // The next press re-pulses again; a new visit (the room loads again) has nothing to re-pulse.
+    CHECK(s.Repulse(kLifts, kDeku));
+    for (int f = 0; f < 30; ++f) cave.Frame(s, now += 16);
+    CHECK(cave.executes == before + 4);
+    s.Visit("KokiriForest");
+    s.Visit(kDeku);
+    CHECK_FALSE(s.Repulse(kLifts, kDeku));
+}
+
+TEST_CASE("event result: issue 194: a re-pulse whose 0 or 1 is not taken ends with a probe line, the result stands") {
+    {
+        Cave cave;
+        CoopEventResult::Setter s(cave.Finder());
+        std::uint64_t now = 1000;
+        LiftsSet(cave, s, now);
+        cave.takes_zero = false;  // the set-bool of 0 does not change the plug
+        REQUIRE(s.Repulse(kLifts, kDeku));
+        for (int f = 0; f < 300; ++f) cave.Frame(s, now += 16);  // past kTryMs
+        const auto notes = s.TakeNotes();
+        CHECK(Noted(notes, "re-pulse: not done (no 0"));
+        CHECK(s.Applied().contains(kLifts));  // the first set stands, nothing given up
+        CHECK(s.Repulse(kLifts, kDeku));      // and the next press tries again
+    }
+    {
+        Cave cave;
+        CoopEventResult::Setter s(cave.Finder());
+        std::uint64_t now = 1000;
+        LiftsSet(cave, s, now);
+        REQUIRE(s.Repulse(kLifts, kDeku));
+        for (int f = 0; f < 4; ++f) cave.Frame(s, now += 16);  // the 0 is in
+        REQUIRE(cave.Value(0) == 0);
+        cave.sticks = false;  // the asker's own AI writes 0 back at once
+        for (int f = 0; f < 300; ++f) cave.Frame(s, now += 16);
+        CHECK(Noted(s.TakeNotes(), "re-pulse: not done (no 1 after the 0"));
+        CHECK(s.Applied().contains(kLifts));
+    }
 }
 
 TEST_CASE("event result: a wanted event is dropped once our game played it or we left its scene") {

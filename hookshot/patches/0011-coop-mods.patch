@@ -40,7 +40,7 @@ host/mods.c then runs the kit's tools/puppet_pack/merge_tables.py itself
 (--in-game) before it finds the size tables and indexes the mods; also at a
 start without the kit's marker (longshot.exe by hand). The script and the
 Python come from the kit's own layout above the game's folder only. Hidden,
-at most 180 s, its lines in the log; it never stops the start. Not for the
+at most 600 s, its lines in the log; it never stops the start. Not for the
 Original game. Switch: OOT_COOP_START_MERGE (1 on, 0 off; default
 HOS_COOP_MODS_START_MERGE_DEFAULT in hos_coop_mods.h).
 ---
@@ -296,7 +296,7 @@ index 00000000..4511be2c
 +#define HOS_COOP_MODS_RESTART_ENV "OOT_COOP_RESTART"
 +#define HOS_COOP_MODS_START_MERGE_ENV "OOT_COOP_START_MERGE"
 +#define HOS_COOP_MODS_START_MERGE_DEFAULT 1      /* (on, row 345: a Restart now after a seed lost the co-op menus) */
-+#define HOS_COOP_MODS_START_MERGE_MS 180000UL    /* the merge's time limit: then it is ended and the game starts */
++#define HOS_COOP_MODS_START_MERGE_MS 600000UL    /* the merge's time limit: then it is ended and the game starts */
 +#define HOS_COOP_MODS_START_MERGE_OUT "coop-start-merge.txt"   /* beside the game: what the merge said (then logged) */
 +#define HOS_COOP_MODS_KIT_UP 5                   /* how many folders above the game's the kit is looked for */
 +#ifdef _WIN32

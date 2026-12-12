@@ -184,7 +184,8 @@ def save_script(calls_files, out_path, what, scene, start, expect, keep_reads=Fa
 
 # --- data files -----------------------------------------------------------------------------------------------------
 
-DATA_KEYS = {"kit", "title", "scene", "positions", "routes", "menu_paths", "stuck_spots", "notes"}
+DATA_KEYS = {"kit", "title", "scene", "positions", "routes", "menu_paths", "stuck_spots", "exits", "notes"}
+EXIT_KEYS = {"at", "yaw", "to_scene", "to_start", "note"}
 POSITION_KEYS = {"x", "y", "z", "yaw", "note"}
 
 
@@ -301,6 +302,27 @@ def check_data(path):
             probs += _text(s.get("note"), w + ".note")
             if "fix" in s:
                 probs += _text(s["fix"], w + ".fix")
+        out += ["%s: %s" % (name, p) for p in probs]
+    exits = d.get("exits", {})
+    if not isinstance(exits, dict):
+        out.append("%s: exits should be an object" % name)
+        exits = {}
+    for k, e in exits.items():
+        w = "exits.%s" % k
+        probs = _name(k, "exits")
+        if not isinstance(e, dict):
+            probs.append("%s: should be an object" % w)
+        else:
+            probs += ["%s: no key %s (it has %s)" % (w, x, ", ".join(sorted(EXIT_KEYS))) for x in sorted(set(e) - EXIT_KEYS)]
+            if e.get("at") not in pos:
+                probs.append("%s.at: %r is not one of this file's positions" % (w, e.get("at")))
+            probs += _num(e.get("yaw"), w + ".yaw", -180, 360)
+            if not isinstance(e.get("to_scene"), str) or not SCENE.match(e.get("to_scene", "")):
+                probs.append("%s.to_scene: one map name (letters, digits, underscore)" % w)
+            if "to_start" in e and (not isinstance(e["to_start"], str) or not SCENE.match(e["to_start"])):
+                probs.append("%s.to_start: one start point name (letters, digits, underscore)" % w)
+            if "note" in e:
+                probs += _text(e["note"], w + ".note")
         out += ["%s: %s" % (name, p) for p in probs]
     notes = d.get("notes", [])
     if not isinstance(notes, list):

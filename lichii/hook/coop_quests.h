@@ -46,7 +46,19 @@ struct Quest {
     // NotReady, and only Complete is ever written. The steps before it stay
     // each game's own.
     bool complete_only = false;
+    // Fight and warp steps (RSDB IsMiniGame / IsBossBattle) each game keeps:
+    // a game at one reads as the last step below it that is not one, and is
+    // not written to (busy, tried again) until its own fight moves it on.
+    // Never written to another game. Empty: every step is shared.
+    std::vector<const char*> own{};
 };
+
+// The step `rank` of `quest` reads as: itself, or for one of its own (fight)
+// steps the last step below it that is not one.
+std::int32_t Shown(const Quest& quest, std::int32_t rank);
+
+// `rank` is one of `quest`'s own (fight) steps.
+bool OwnStep(const Quest& quest, std::int32_t rank);
 
 // Every shared quest, sorted by hash.
 std::span<const Quest> Quests();

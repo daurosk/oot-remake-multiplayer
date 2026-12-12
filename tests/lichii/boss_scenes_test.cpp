@@ -241,10 +241,22 @@ TEST_CASE("boss scenes: the death plays in the area, outside only a chat line") 
     CHECK_FALSE(out.play);
     REQUIRE(out.chat.size() == 1);
     CHECK(out.chat[0].text == "beat Queen Gohma");
-    // B's game takes it (our ask), then it ends: done, B sends nothing (A started it).
+    // B's game takes it (our ask), then it ends: done. bsc-scenes-ledger: B says its own end too (the server's
+    // ledger counts who played the death), though A started it.
     b.Tick(At(kInRoom, 2, true), Took("Dm_Deku_BossOut"), 100'200'000);
-    CHECK(b.Tick(At(kInRoom, 2, false), {}, 120'000'000).send.empty());
+    CHECK(b.OutroRan(kGohma));
+    CHECK_FALSE(b.IntroRan(kGohma));
+    out = b.Tick(At(kInRoom, 2, false), {}, 110'000'000);
+    REQUIRE(out.send.size() == 1);
+    CHECK(out.send[0].kind == proto::BossSceneKind::outro_end);
     CHECK(b.phase(kGohma) == Phase::done);
+    CHECK_FALSE(c.OutroRan(kGohma));  // outside the area: it never ran
+    // B's end reaches A while A's own death still plays: A's is not cut short.
+    proto::BossScene b_end = out.send[0];
+    b_end.player_number = 2;
+    a.Receive(b_end);
+    a.Tick(At(kInRoom, 1, true), {}, 110'100'000);
+    CHECK(a.phase(kGohma) == Phase::outro);
     out = a.Tick(At(kInRoom, 1, false), {}, 120'000'000);
     REQUIRE(out.send.size() == 1);
     CHECK(out.send[0].kind == proto::BossSceneKind::outro_end);

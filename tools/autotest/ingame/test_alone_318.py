@@ -15,7 +15,6 @@ Test names avoid the word 'dbno': tests/test_ingame_dbno_crawl.py selects its ro
 import contextlib
 import os
 import sys
-import time
 
 import pytest
 
@@ -145,14 +144,14 @@ def test_downed_teammate_leaves_goes_to_the_entrance(pair):
     with restored(pair):
         with pair.setup():
             set_up(pair, LONG_BLEED_S)
-        t_down = time.monotonic()   # taken BEFORE the hits: the wall seconds below are at least the clock's
+        t_down = pair.wall.now()     # taken BEFORE the hits: the wall seconds below are at least the clock's
         crawl.down(pair)       # A beside (same place): downed as before (event 0, A says 'P2 is down')
         pair.never_log("B", crawl.event(EV_ALONE))
         apart(pair)
         # Downed only with someone nearby (B #171 07:4x): once A is gone (kNearbyGraceUs 1 s, coop_dbno.h) B goes to
         # the entrance, long before its LONG_BLEED_S wall-clock bleed-out could end.
         pair.expect_log("B", crawl.event(EV_ALONE), max_frames=EARLY_FRAMES)
-        took = time.monotonic() - t_down
+        took = pair.wall.now() - t_down
         pair.notes.append("down began -> event 8: %.1f s wall (bleed-out %d s)" % (took, LONG_BLEED_S))
         assert took < LONG_BLEED_S, "event 8 came %.1f s after the down: not before the %d s bleed-out" % (
             took, LONG_BLEED_S)
@@ -170,13 +169,13 @@ def test_watched_teammate_leaves_and_the_spectator_goes_to_the_entrance(pair):
             set_up(pair)
         crawl.down(pair)
         pair.expect_log("B", crawl.event(crawl.EV_BLED_OUT), max_frames=BLEED_S * 30 + 900)
-        t0 = time.monotonic()       # the bled_out sighting: from here B may go beside A after SPECTATE_BACK_S
+        t0 = pair.wall.now()         # the bled_out sighting: from here B may go beside A after SPECTATE_BACK_S
         pair.expect_log("A", r"coop: dbno: P2 is spectating", max_frames=300)
         # At once: the respawn beside A waits kQuietUs + kSpectateMinUs (3 s each, coop_dbno.h); A leaves before it.
         # (review-tests-153-7: B's Machine runs on the real clock; a lane warp slower than that lets B go beside A
         # before A is away: then the run proves nothing, NO-REF, never a FAIL on BESIDE.)
         apart(pair)
-        took = time.monotonic() - t0
+        took = pair.wall.now() - t0
         pair.notes.append("bled_out seen -> A in play away: %.1f s" % took)
         if pair.log["B"].find(BESIDE) and took > SPECTATE_BACK_S:
             pair.unproven("A's warp took %.1f s (> %d s: kQuietUs + kSpectateMinUs), B went beside A first" % (

@@ -5,12 +5,14 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <functional>
 #include <memory>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <enet/enet.h>
@@ -43,7 +45,18 @@ struct EnetLife {
 struct SimClock {
   std::uint64_t ms = 100'000;  // ENet reads a time of 0 as "not set"
   void step() { ++ms; }
-  void enet() const { enet_time_set(static_cast<enet_uint32>(ms)); }
+  // ENet's clock runs on by the real time inside each call, and ENet stamps what it sends late in the call (its
+  // flush). Set back to `ms` at the next call, it took every answer that came sooner than that as older than its
+  // send and threw it away (protocol.c enet_protocol_handle_acknowledge: serviceTime < receivedSentTime); on a slow
+  // runner (asan, ctest -j) that was every ack, until ENet timed the peers out (Build full 42dea6a39: small path,
+  // other_drops 1 for all three joiners). So ENet's clock is `ms` plus all it ran on inside its calls so far
+  // (after() each call), and never goes back; the games' own clock (us()) stays the stepped `ms`.
+  std::uint64_t enet_ahead = 0;
+  void enet() const { enet_time_set(static_cast<enet_uint32>(ms + enet_ahead)); }
+  void after() {
+    const std::uint64_t seen = enet_time_get();
+    if (seen > ms + enet_ahead) enet_ahead = seen - ms;
+  }
   std::function<std::uint64_t()> us() const {
     return [this] { return ms * 1000u; };
   }
@@ -181,6 +194,8 @@ struct Joiner {
   int small_path_drops = 0;
   int other_drops = 0;
   int dropped_at_switch = -1;  // path.dropped when the small-path drop came
+  // What each other drop was (reason, sim time, the link just before), for the failure message.
+  std::string other_why;
 };
 
 }  // namespace
@@ -203,18 +218,26 @@ TEST_CASE("small path: games behind 1200-, 576- and 900-byte paths stay connecte
   // 1100-byte ones do not; it must switch once all the same.
   joiners.push_back(std::make_unique<Joiner>(server.port(), 900, "Ruto", clock));
 
+  std::string host_why;  // the host's own drops, for the failure message
   auto round = [&] {
     clock.step();
     clock.enet();
     server.service(0);
+    clock.after();
     clock.enet();
     host.service(0);
-    while (host.next_event()) {
+    clock.after();
+    while (auto e = host.next_event()) {
+      if (e->kind == EventKind::disconnected) {
+        host_why += "[host drop reason=" + std::to_string(static_cast<int>(e->drop_reason)) + " at=" + std::to_string(clock.ms) +
+                    " quiet=" + std::to_string(e->link.quiet_ms) + "] ";
+      }
     }
     for (auto& j : joiners) {
       j->path.service();
       clock.enet();
       j->client.service(0);
+      clock.after();
       j->path.service();
       while (auto e = j->client.next_event()) {
         if (e->kind != EventKind::disconnected) continue;
@@ -223,6 +246,12 @@ TEST_CASE("small path: games behind 1200-, 576- and 900-byte paths stay connecte
           j->dropped_at_switch = j->path.dropped;
         } else {
           ++j->other_drops;
+          j->other_why += "[drop reason=" + std::to_string(static_cast<int>(e->drop_reason)) +
+                          " at=" + std::to_string(clock.ms) + " quiet=" + std::to_string(e->link.quiet_ms) +
+                          " rtt=" + std::to_string(e->link.round_trip_ms) + " loss=" + std::to_string(e->link.loss_percent) +
+                          " mtu=" + std::to_string(e->link.mtu) + " out=" + std::to_string(e->link.outgoing_bytes) +
+                          " wait=" + std::to_string(e->link.waiting_bytes) + " lost=" + std::to_string(j->path.lost) +
+                          " dropped=" + std::to_string(j->path.dropped) + "] ";
         }
       }
     }
@@ -296,6 +325,8 @@ TEST_CASE("small path: games behind 1200-, 576- and 900-byte paths stay connecte
 
   for (auto& j : joiners) {
     CAPTURE(j->client.link().mtu);
+    CAPTURE(j->other_why);
+    CAPTURE(host_why);
     CHECK(j->other_drops == 0);
     CHECK(j->client.state() == State::connected);
     // Still in step with the host at the end.
@@ -328,11 +359,14 @@ TEST_CASE("small path: the server tells a remembered address again when it conne
       clock.step();
       clock.enet();
       server.service(0);
+      clock.after();
       clock.enet();
       host.service(0);
+      clock.after();
       if (path != nullptr) path->service();
       clock.enet();
       if (&c != &host) c.service(0);
+      clock.after();
       if (path != nullptr) path->service();
       if (done()) return true;
     }
@@ -391,11 +425,14 @@ TEST_CASE("small path: a loopback game sent away is not remembered (relay guests
       clock.step();
       clock.enet();
       server.service(0);
+      clock.after();
       clock.enet();
       host.service(0);
+      clock.after();
       if (path != nullptr) path->service();
       clock.enet();
       if (&c != &host) c.service(0);
+      clock.after();
       if (path != nullptr) path->service();
       if (done()) return true;
     }
@@ -449,17 +486,25 @@ TEST_CASE("small path: plain loss and short outages on a line that carries full 
     return t >= 3250 || loss(random);
   };
 
+  std::string host_why;  // the host's own drops, for the failure message
   auto round = [&] {
     clock.step();
     clock.enet();
     server.service(0);
+    clock.after();
     clock.enet();
     host.service(0);
-    while (host.next_event()) {
+    clock.after();
+    while (auto e = host.next_event()) {
+      if (e->kind == EventKind::disconnected) {
+        host_why += "[host drop reason=" + std::to_string(static_cast<int>(e->drop_reason)) + " at=" + std::to_string(clock.ms) +
+                    " quiet=" + std::to_string(e->link.quiet_ms) + "] ";
+      }
     }
     joiner.path.service();
     clock.enet();
     joiner.client.service(0);
+    clock.after();
     joiner.path.service();
     while (auto e = joiner.client.next_event()) {
       if (e->kind != EventKind::disconnected) continue;
@@ -513,4 +558,51 @@ TEST_CASE("small path: plain loss and short outages on a line that carries full 
   CHECK(joiner.client.state() == State::connected);
   CHECK(joiner.client.find_flag(400) == proto::FlagEntry{400, 0, proto::FlagKind::int32,
                                                          static_cast<std::uint32_t>(value - 1)});
+}
+
+TEST_CASE("stepped clock: a call that runs long never sets ENet's clock back, so the answers to what it sent count") {
+  // Build full 42dea6a39 (asan): a slow call stamped its sends a few ms past the stepped clock, the next round set
+  // ENet back, and every ack that came sooner was thrown away until ENet timed the peers out. Here each round's
+  // client call goes on 3 ms after its first part (as a call does on a slow runner) and sends then; ENet gives up on
+  // a send not acknowledged in 0.5 s.
+  EnetLife enet;
+  SimClock clock;
+  clock.enet();
+  coop::server::EnetServer server(server_options(clock));
+  REQUIRE(server.start());
+  ClientConfig config = config_to(server.port(), "Link", clock);
+  config.timeout_ms = 500;
+  Client client(config);
+  REQUIRE(client.start());
+  int drops = 0;
+  bool slow = false;
+  std::int32_t value = 1;
+  auto round = [&] {
+    clock.step();
+    clock.enet();
+    server.service(0);
+    clock.after();
+    clock.enet();
+    client.service(0);
+    clock.after();
+    if (slow) {  // (the same call, run on: no enet() in between)
+      std::this_thread::sleep_for(std::chrono::milliseconds(3));
+      (void)client.set_flags(flags_from(1, 10, value++));  // (refused once dropped: the checks below say so)
+      client.service(0);
+      clock.after();
+    }
+    while (auto e = client.next_event()) {
+      if (e->kind == EventKind::disconnected) ++drops;
+    }
+  };
+  for (int i = 0; i < 3000 && !client.is_host(); ++i) round();
+  REQUIRE(client.is_host());
+  slow = true;
+  const auto start = clock.ms;
+  const auto enet_start = clock.ms + clock.enet_ahead;
+  for (int i = 0; i < 700; ++i) round();
+  CHECK(clock.since(start) == 700);  // (the games' clock: one step a round, whatever the call took)
+  CHECK(clock.ms + clock.enet_ahead - enet_start > 700);  // (ENet's: ran on in the slow calls too)
+  CHECK(drops == 0);
+  CHECK(client.state() == State::connected);
 }

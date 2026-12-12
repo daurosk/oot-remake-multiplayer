@@ -177,6 +177,12 @@ struct Kind {
     // The most the head is turned off the body's facing in a frame, degrees (CoopFormDrive::Step); 0 = the default
     // CoopFormDrive::kTurnDegPerFrame (no kind's own in-range angle is read yet).
     float turn_deg = 0.0f;
+    // The kind's action root has an InterruptDrown (157) move. Its InterruptSeqParam's IsDrownWhenInWater has the
+    // game ask that move of a body in water deeper than DrownWaterDepth (1.6 m for most enemies). Of the 20 rows only
+    // the Stalchild's root has the move; on the others (the Moblin, Wolfos, Stalfos, Dinolfos, Freezard, Iron
+    // Knuckles, Lizalfos) the ask sat in the slot with nothing to play and the game refused every Walk under it, so
+    // the form stood still in a stream. OnRequest answers that ask as a stray when false (LeftToGame).
+    bool drowns = false;
     constexpr bool Hides() const { return sink != 0; }
     constexpr std::size_t PoseCount() const {
         std::size_t n = 0;
@@ -195,7 +201,7 @@ inline constexpr std::array<Kind, 20> kKinds{{
     {.enemy = "Enemy_Stalchild", .actor = "CoopForm_Stalchild", .age = Age::child, .walk = 1, .run = 0,
      .attack = {.verb = 112}, .sink = 96, .rise = 95,
      .places = false, .reach_m = 2.0f, .camera_radius_m = 2.3f, .appear = 95,
-     .attack_frames = 54, .a_frames = 72, .r_frames = 0},
+     .attack_frames = 54, .a_frames = 72, .r_frames = 0, .drowns = true},
     {.enemy = "Enemy_Moblin", .actor = "CoopForm_Moblin", .age = Age::any, .walk = 1, .run = 0,
      .attack = {.verb = 116}, .special = {.verb = 118},
      .poses = {{{.ask = {.verb = 72}}}},

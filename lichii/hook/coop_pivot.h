@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -47,7 +48,8 @@ inline constexpr std::string_view kGrabInput = "ForceControl";
 //   body to that direction's matrix (QueryCapstanCalcTargetDirIndexMtx) and the floor writes its DirIndex to kFlag.
 //   CurrentDirIndex is set from kFlag only when the floor is made. So after a turn we drove, the floor's AI still
 //   counted from its old direction: our player's next push snapped the floor to old +-1 (a jump) and wrote that
-//   wrong direction to every game. The Mover now sets both keys, with the game's own setter, when our turn ends.
+//   wrong direction to every game. The Mover now sets both keys, with the game's own setter, when our turn ends,
+//   in the Capstan module graph's own board (FindAiKey below; not the actor's blackboard, which has neither key).
 inline constexpr std::array<std::string_view, 2> kDirKeys{"CurrentDirIndex", "MovedDirIndex"};
 inline constexpr std::string_view kRotateStateKey = "CurrentRotateState";
 inline constexpr std::string_view kCanRiddenKey = "CanRidden";
@@ -71,17 +73,97 @@ std::string_view ActionName(std::int64_t type);
 inline constexpr int kNoGrabNear = -2;
 int GrabPick(const std::vector<std::int64_t>& types, std::optional<std::uint32_t> action);
 
-// One key of an actor's blackboard (coop_brain_state.h addr: the game's layout): its name's slot (what the game's
-// setter takes as x1) and its value's address.
-struct BoardKey {
-    std::uint64_t name_slot = 0;
-    std::uint64_t value_at = 0;
-};
+// fix-pivot-dir-keys (row 651: 7x "CurrentDirIndex, MovedDirIndex not found in its blackboard", and every grab note
+// "nothing"): these keys are NOT in the actor's blackboard ([[[actor + 0x270]] + 0x10], coop_brain_state.h). That one
+// holds only the keys of the actor's BlackboardParamTables (the floor's pack: GrabObject_MoveState,
+// InitialDirIndexGameDataPath, IsSuccessSetSaddleOffset). CurrentDirIndex, MovedDirIndex and CurrentRotateState are
+// AI/Capstan.module.ainb's own blackboard params and CanRidden the root .ainb's: each AI graph keeps its own board.
+// Read from main (build e0f3ccfaf50065ae):
+// - ExecuteBlackboardSetS32's update main+0x2642e20 picks its board by [node + 0x50]: 1 the actor's (the old path,
+//   main+0x2642f14), 3 the AS's, 0 the graph's own [[node + 8] + 0x20] (main+0x2642e98): the game's s32 name lookup
+//   is its vtable +0x2e8 (board, &name) -> index or -1 (main+0x2642ee0), its setter vtable +0x70 (board, w1 index,
+//   w2 value) (main+0x2642eac). ExecuteBlackboardSetBool (main+0x7ac318) the same with +0x88.
+// - The board's class (vtable main+0x4c26718, found by the bool setter main+0x37a83d0 that SetBool checks for): its s32
+//   lookup main+0x37a7ca0 reads its AINB file [board + 0x110]: name table [file + 0x30] (u16 count +0x08 and first
+//   +0x0a for the s32 group, +0x20 / +0x22 for the bools; entries of 8 bytes from +0x38, name = the low 22 bits, an
+//   offset into the string pool of the file's bytes [file + 0x10] at s32 [bytes + 0x24]). Its s32 setter main+0xc5610:
+//   a key bound elsewhere (16-byte entries [board + 0x98], count [board + 0x90]: s8 +0 or s16 +2 not negative) is
+//   forwarded; else, with [board + 0x118] 0, the value is [[board + 0x28] + 4 i] (count [board + 0x20]). The bools:
+//   binds [board + 0xc8] / [board + 0xc0], values [[board + 0x58] + i] (count [board + 0x50]) (main+0x37a83d0).
+// - From the actor: the AI component [[actor + 0x270] + 0x188] (the actor's update main+0x2c23918); its runners
+//   [ai + 0x1b0] -> {u32 count, entries at +8}; an entry's runner [entry + 0x18] (main+0x2c239a0, 0x2dcb8c0); its state
+//   [[runner + 0x20]] (main+0xc20e8) lists its graph's nodes at [state + 0x98] (16 bytes each, s32 count
+//   [state + 0x90], main+0xc217c); a node's graph is [node + 8]; a graph's nodes [graph + 0x68] (u32 count +0x60,
+//   main+0xc9a38). A module's graph: the calling node's +0x28 is the module's state (main+0xc8430), and the module
+//   graph's +0xa8 is that calling node (Element_ModuleIF_Child, main+0xc8414 / 0x74e150), checked both ways.
+namespace ai {
+inline constexpr std::uint64_t kActorComponents = 0x270;
+inline constexpr std::uint64_t kComponentAi = 0x188;
+inline constexpr std::uint64_t kAiRunners = 0x1b0;
+inline constexpr std::uint64_t kRunnersEntries = 0x8;
+inline constexpr std::uint64_t kEntryRunner = 0x18;
+inline constexpr std::uint64_t kRunnerState = 0x20;
+inline constexpr std::uint64_t kStateCount = 0x90;
+inline constexpr std::uint64_t kStateNodes = 0x98;
+inline constexpr std::uint64_t kStateNodeSize = 0x10;
+inline constexpr std::uint64_t kNodeGraph = 0x8;
+inline constexpr std::uint64_t kNodeModuleState = 0x28;
+inline constexpr std::uint64_t kGraphFile = 0x10;
+inline constexpr std::uint64_t kGraphBoard = 0x20;
+inline constexpr std::uint64_t kGraphNodeCount = 0x60;
+inline constexpr std::uint64_t kGraphNodes = 0x68;
+inline constexpr std::uint64_t kGraphCaller = 0xa8;
+inline constexpr std::uint64_t kFileBytes = 0x10;
+inline constexpr std::uint64_t kFileNames = 0x30;
+inline constexpr std::uint64_t kBytesName = 0x08;     // u32: the file's own name in the pool ("Capstan.module")
+inline constexpr std::uint64_t kBytesStrings = 0x24;  // s32: the string pool
+inline constexpr std::uint64_t kNamesS32 = 0x08;
+inline constexpr std::uint64_t kNamesBool = 0x20;
+inline constexpr std::uint64_t kNamesEntries = 0x38;
+inline constexpr std::uint32_t kNameMask = 0x3fffff;
+inline constexpr std::uint64_t kBoardFile = 0x110;
+inline constexpr std::uint64_t kBoardS32Count = 0x20;
+inline constexpr std::uint64_t kBoardS32Values = 0x28;
+inline constexpr std::uint64_t kBoardBoolCount = 0x50;
+inline constexpr std::uint64_t kBoardBoolValues = 0x58;
+inline constexpr std::uint64_t kBoardS32BindCount = 0x90;
+inline constexpr std::uint64_t kBoardS32Binds = 0x98;
+inline constexpr std::uint64_t kBoardBoolBindCount = 0xc0;
+inline constexpr std::uint64_t kBoardBoolBinds = 0xc8;
+inline constexpr std::uint64_t kBoardBindSize = 0x10;
+inline constexpr std::uint64_t kBoardShared = 0x118;
+inline constexpr std::uint64_t kVtS32Set = 0x70;
+inline constexpr std::size_t kMaxGraphs = 32;   // the floor has a root, a post-calc root and a few modules
+inline constexpr std::uint32_t kMaxNodes = 4096;
+inline constexpr std::int32_t kMaxStateNodes = 256;
+inline constexpr std::uint32_t kMaxRunners = 16;
+}  // namespace ai
+
 using ReadFn = std::function<bool(std::uint64_t address, void* out, std::size_t size)>;
-// The actor's blackboard, [[[actor + 0x270]] + 0x10]; 0 when none (0 or -1).
-std::uint64_t BlackboardOf(const ReadFn& read, std::uint64_t actor);
-// The key `name` in its s32 group (is_s32) or its bool group; none when not there or a read fails.
-std::optional<BoardKey> FindKey(const ReadFn& read, std::uint64_t blackboard, std::string_view name, bool is_s32);
+// One AI graph of an actor: its own board and its AINB file's name.
+struct AiGraph {
+    std::uint64_t graph = 0;
+    std::uint64_t board = 0;
+    std::string file;
+};
+// Every AI graph of `actor` (its runners' graphs and, through each module call, the module's), at most ai::kMaxGraphs;
+// none when a read fails.
+std::vector<AiGraph> AiGraphsOf(const ReadFn& read, std::uint64_t actor);
+// The index of the key `name` in `board`'s s32 (is_s32) or bool group, by the game's own lookup (whole name); none
+// when the board does not name it or a read fails.
+std::optional<std::int32_t> BoardIndex(const ReadFn& read, std::uint64_t board, std::string_view name, bool is_s32);
+// The value the board keeps itself at `index`; none when the key is bound to another board or a read fails.
+std::optional<std::int32_t> BoardValue(const ReadFn& read, std::uint64_t board, std::int32_t index, bool is_s32);
+// A key found in one of the actor's AI graphs.
+struct AiKey {
+    std::uint64_t board = 0;
+    std::int32_t index = -1;
+    std::string file;
+};
+// The first of the actor's AI graphs whose board names `name`; none when no graph does.
+std::optional<AiKey> FindAiKey(const ReadFn& read, std::uint64_t actor, std::string_view name, bool is_s32);
+// The names of `graphs`' files, for a log line ("Obj_..._A_01.root, Capstan.module").
+std::string GraphFiles(const std::vector<AiGraph>& graphs);
 
 inline constexpr float kStepDeg = 45.0f;             // yaw = 45 x direction (st-pivot3: a push to yaw -45, flag 7)
 inline constexpr std::uint64_t kStepMs = 1400;        // one push's turn

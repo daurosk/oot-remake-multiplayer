@@ -76,6 +76,7 @@ struct Game {
     std::vector<proto::Message> send;
     std::vector<Create> creates;
     std::vector<Remove> removes;
+    std::map<std::uint64_t, Vec3> actors;  // the other actors on the list (given while a quiet kill waits)
 
     explicit Game(std::uint8_t number) : self(number) {}
 
@@ -84,6 +85,9 @@ struct Game {
         send.clear();
         creates.clear();
         removes.clear();
+        if (sync.Watching()) {
+            sync.Actors(actors);
+        }
         sync.Tick(kScene, self, now, seen, player, owned, made, send, creates, removes);
     }
     void Gone(std::uint64_t address) {
@@ -183,6 +187,150 @@ TEST_CASE("drops: a new scene asks, our game's drop is told once") {
     a.Tick();
     CHECK(a.send.empty());
     CHECK(a.sync.Live() == 1);
+}
+
+TEST_CASE("drops: our roll at a kill from before we came is deleted, not told (NEXT2-72)") {
+    // A returner's game kills its fresh copy of an enemy killed while it was away: that kill's drop was rolled
+    // in the killer's game long ago. The quiet kill comes before our first walk of the scene.
+    Game a(1);
+    a.actors[0x900] = {5.0f, 0.0f, 0.0f};  // the enemy's actor
+    a.sync.Quiet(0x900, {5.0f, 0.0f, 0.0f}, a.now);
+    a.Tick();  // the scene's first walk
+    a.Tick(1000);  // it dies
+    // Its end: the actor leaves the list and the game's roll comes in that walk.
+    a.actors.erase(0x900);
+    a.seen.push_back(Lying(0x2000, 5.5f, "Obj_DekuNut"));
+    a.Tick();
+    CHECK(Of<proto::DropSpawn>(a.send).empty());
+    CHECK(a.removes == std::vector<Remove>{{0x2000, "Obj_DekuNut"}});
+    CHECK(a.sync.Quieted() == 1);
+    CHECK(a.sync.Live() == 0);
+    a.Gone(0x2000);
+    a.Tick();
+    CHECK_FALSE(a.sync.Watching());
+    // Further away, or later: a roll of its own, told as before.
+    a.seen.push_back(Lying(0x3000, 12.0f));
+    a.Tick();
+    CHECK(Of<proto::DropSpawn>(a.send).size() == 1);
+    a.seen.push_back(Lying(0x4000, 5.0f));
+    a.Tick(7000);
+    CHECK(Of<proto::DropSpawn>(a.send).size() == 1);
+    CHECK(a.sync.Quieted() == 1);
+}
+
+TEST_CASE("drops: a quiet kill takes one drop only, another enemy killed beside it keeps its own (NEXT2-72)") {
+    Game a(1);
+    a.Tick();  // the scene's first walk
+    a.actors[0x900] = {5.0f, 0.0f, 0.0f};
+    a.sync.Quiet(0x900, {5.0f, 0.0f, 0.0f}, a.now);
+    a.Tick();
+    // The quiet kill's drop: two actors of one roll, in the walk its actor ends, both deleted.
+    a.actors.erase(0x900);
+    a.seen.push_back(Lying(0x2000, 5.5f, "Obj_DekuNut"));
+    a.seen.push_back(Lying(0x2100, 4.6f, "Obj_DekuNut"));
+    a.Tick(500);
+    CHECK(Of<proto::DropSpawn>(a.send).empty());
+    CHECK(a.sync.Quieted() == 2);
+    // Another enemy killed beside it right after (within 3 m): its drop is told.
+    a.seen.push_back(Lying(0x3000, 5.2f, kHeart));
+    a.Tick();
+    CHECK(Of<proto::DropSpawn>(a.send).size() == 1);
+    CHECK(a.sync.Quieted() == 2);
+}
+
+TEST_CASE("drops: a quiet kill that rolled nothing leaves a pot's drop beside it alone (review PR 406)") {
+    Game a(1);
+    a.Tick();
+    a.actors[0x900] = {5.0f, 0.0f, 0.0f};  // the enemy
+    a.actors[0x950] = {6.0f, 0.0f, 0.0f};  // a pot beside it
+    a.sync.Quiet(0x900, {5.0f, 0.0f, 0.0f}, a.now);
+    a.Tick();
+    a.actors.erase(0x900);  // its end, with no roll
+    a.Tick();
+    a.Tick(CoopDrops::Sync::kQuietAfterUs / kMs + 100);
+    CHECK_FALSE(a.sync.Watching());  // ended long before the 6 s
+    // A second later Link breaks the pot: its drop is the pot's, told.
+    a.actors.erase(0x950);
+    a.seen.push_back(Lying(0x2000, 5.8f));
+    a.Tick(1000);
+    CHECK(Of<proto::DropSpawn>(a.send).size() == 1);
+    CHECK(a.removes.empty());
+    CHECK(a.sync.Quieted() == 0);
+}
+
+TEST_CASE("drops: a pot that breaks as the quiet kill ends keeps its drop, the enemy's goes (review PR 406)") {
+    Game a(1);
+    a.Tick();
+    a.actors[0x900] = {5.0f, 0.0f, 0.0f};  // the enemy
+    a.actors[0x950] = {7.5f, 0.0f, 0.0f};  // a pot 2.5 m from it
+    a.sync.Quiet(0x900, {5.0f, 0.0f, 0.0f}, a.now);
+    a.Tick();
+    // Both end in one walk, each with its roll at its own place.
+    a.actors.clear();
+    a.seen.push_back(Lying(0x2000, 5.2f, "Obj_DekuNut"));
+    a.seen.push_back(Lying(0x2100, 7.4f));
+    a.Tick();
+    CHECK(a.removes == std::vector<Remove>{{0x2000, "Obj_DekuNut"}});
+    CHECK(Of<proto::DropSpawn>(a.send).size() == 1);
+    CHECK(Of<proto::DropSpawn>(a.send)[0].actor == kGreen);
+    CHECK(a.sync.Quieted() == 1);
+}
+
+TEST_CASE("drops: a roll beside a quiet kill still dying waits for its end (NEXT2-72)") {
+    Game a(1);
+    a.Tick();
+    a.actors[0x900] = {5.0f, 0.0f, 0.0f};
+    a.sync.Quiet(0x900, {5.0f, 0.0f, 0.0f}, a.now);
+    a.Tick();
+    // The roll is listed a walk before the actor leaves: held, not told, not deleted.
+    a.actors[0x900] = {5.5f, 0.0f, 0.0f};  // it moved while dying
+    a.seen.push_back(Lying(0x2000, 6.0f, "Obj_DekuNut"));
+    a.Tick();
+    CHECK(Of<proto::DropSpawn>(a.send).empty());
+    CHECK(a.removes.empty());
+    a.actors.erase(0x900);
+    a.Tick();
+    CHECK(a.removes == std::vector<Remove>{{0x2000, "Obj_DekuNut"}});
+    CHECK(a.sync.Quieted() == 1);
+}
+
+TEST_CASE("drops: a roll beside a quiet kill that does not end is told after the hold (NEXT2-72)") {
+    Game a(1);
+    a.Tick();
+    a.actors[0x900] = {5.0f, 0.0f, 0.0f};
+    a.sync.Quiet(0x900, {5.0f, 0.0f, 0.0f}, a.now);
+    a.Tick();
+    a.seen.push_back(Lying(0x2000, 6.0f));  // grass cut beside it (the grass does not leave the list)
+    a.Tick();
+    CHECK(Of<proto::DropSpawn>(a.send).empty());
+    a.Tick(CoopDrops::Sync::kQuietHoldUs / kMs + 33);
+    CHECK(Of<proto::DropSpawn>(a.send).size() == 1);
+    CHECK(a.sync.Quieted() == 0);
+}
+
+TEST_CASE("drops: two quiet kills ending in one walk each take only their own roll (NEXT2-72)") {
+    Game a(1);
+    a.Tick();
+    a.actors[0x900] = {5.0f, 0.0f, 0.0f};  // two enemies 2 m apart, both killed before we came
+    a.actors[0x901] = {7.0f, 0.0f, 0.0f};
+    a.sync.Quiet(0x900, {5.0f, 0.0f, 0.0f}, a.now);
+    a.sync.Quiet(0x901, {7.0f, 0.0f, 0.0f}, a.now);
+    a.Tick();
+    a.actors.clear();  // both end in one walk, each with its roll at its own place
+    a.seen.push_back(Lying(0x2000, 5.2f, "Obj_DekuNut"));
+    a.seen.push_back(Lying(0x2100, 7.1f));
+    a.Tick();
+    CHECK(Of<proto::DropSpawn>(a.send).empty());
+    CHECK(a.removes.size() == 2);
+    CHECK(a.sync.Quieted() == 2);
+    // A pot broken beside them a second later keeps its drop.
+    a.Gone(0x2000);
+    a.Gone(0x2100);
+    a.Tick(1000);
+    a.seen.push_back(Lying(0x3000, 6.0f));
+    a.Tick();
+    CHECK(Of<proto::DropSpawn>(a.send).size() == 1);
+    CHECK(a.sync.Quieted() == 2);
 }
 
 TEST_CASE("drops: a drop beside something we own is told as its owner's") {
@@ -747,15 +895,108 @@ TEST_CASE("drops: taken while its copy is being made: the late copy is not our r
     CHECK(b.removes.empty());
 }
 
-TEST_CASE("drops: a create that never comes is given up") {
+TEST_CASE("drops: a create the director gave up is away (copy-giveup-retry P2)") {
     Game b(2);
     b.Tick();
     b.sync.Receive(Told(1, 7, 5.0f, b.now));
     b.Tick();
     b.Tick(600);
     REQUIRE(b.creates.size() == 1);
-    b.Tick(CoopDrops::Sync::kCreateWaitUs / kMs + 100);
+    b.sync.SetGivenUp({b.creates[0].key});
+    b.Tick(100);
     CHECK(b.creates.empty());
+    CHECK(b.sync.Live() == 0);
+}
+
+// design-copy-giveup-retry-0141 phase 2: the director asks again after a failed create; the drop waits for it.
+TEST_CASE("drops: a create the director retries for 8 s is not away, and is live once made (copy-giveup-retry P2)") {
+    Game b(2);
+    b.Tick();
+    b.sync.Receive(Told(1, 7, 5.0f, b.now));
+    b.Tick();
+    b.Tick(600);
+    REQUIRE(b.creates.size() == 1);
+    const std::uint64_t key = b.creates[0].key;
+    for (int i = 0; i < 80; ++i) {
+        b.Tick(100);
+        REQUIRE(b.creates.size() == 1);  // still asked: the director's retry
+    }
+    CHECK(b.sync.Live() == 1);
+    b.made[key] = 0x7000;
+    b.seen = {Lying(0x7000, 5.0f)};
+    b.Tick();
+    CHECK(b.sync.IdOf(0x7000) == Id(1, 7));
+}
+
+TEST_CASE("drops: a drop told during our load is asked once our Link is in the world (row 583)") {
+    Game b(2);
+    b.player.reset();  // loading: no Link on the list
+    b.Tick();
+    b.sync.Receive(Told(1, 7, 5.0f, b.now, kGreen, proto::drop_spawn::again));
+    for (int i = 0; i < 100; ++i) {  // a long load: walks without our Link
+        b.Tick(100);
+        CHECK(b.creates.empty());
+    }
+    b.Tick(60'000);  // and a gap with no walk at all
+    CHECK(b.creates.empty());
+    CHECK(b.sync.Live() == 1);
+    b.player = Vec3{100.0f, 0.0f, 0.0f};
+    b.Tick();
+    REQUIRE(b.creates.size() == 1);
+    const std::uint64_t key = b.creates[0].key;
+    b.made[key] = 0x7000;
+    b.seen = {Lying(0x7000, 5.0f)};
+    b.Tick();
+    CHECK(b.sync.IdOf(0x7000) == Id(1, 7));
+}
+
+TEST_CASE("drops: a create asked just before a load is not given up over the load (row 583)") {
+    Game b(2);
+    b.Tick();
+    b.sync.Receive(Told(1, 7, 5.0f, b.now));
+    b.Tick();
+    b.Tick(600);
+    REQUIRE(b.creates.size() == 1);
+    const std::uint64_t key = b.creates[0].key;
+    b.player.reset();
+    for (int i = 0; i < 100; ++i) {
+        b.Tick(100);
+    }
+    b.Tick(30'000);  // no walk for 30 s
+    b.player = Vec3{100.0f, 0.0f, 0.0f};
+    b.Tick();
+    REQUIRE(b.creates.size() == 1);  // still asked
+    CHECK(b.creates[0].key == key);
+    b.made[key] = 0x7000;
+    b.seen = {Lying(0x7000, 5.0f)};
+    b.Tick();
+    CHECK(b.sync.IdOf(0x7000) == Id(1, 7));
+}
+
+TEST_CASE("drops: a create the director gave up leaves a ghost: its late actor is not our roll") {
+    Game b(2);
+    b.Tick();
+    b.sync.Receive(Told(1, 7, 5.0f, b.now));
+    b.Tick();
+    b.Tick(600);
+    REQUIRE(b.creates.size() == 1);
+    for (int i = 0; i < 55; ++i) {
+        b.Tick(100);
+    }
+    REQUIRE(b.creates.size() == 1);  // no clock of ours: still asked after 5.5 s of play
+    b.sync.SetGivenUp({b.creates[0].key});
+    b.Tick(100);
+    CHECK(b.creates.empty());
+    CHECK(b.sync.Live() == 0);
+    bool noted = false;
+    for (const auto& n : b.sync.TakeNotes()) {
+        noted = noted || n.find("could not be made here") != std::string::npos;
+    }
+    CHECK(noted);
+    b.seen = {Lying(0x7000, 5.0f)};  // the director's actor came late: a ghost (it deletes it), never told
+    b.Tick();
+    b.Tick();
+    CHECK(Of<proto::DropSpawn>(b.send).empty());
     CHECK(b.sync.Live() == 0);
 }
 

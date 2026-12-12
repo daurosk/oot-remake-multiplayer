@@ -4,6 +4,7 @@
 #include <array>
 #include <cerrno>
 #include <charconv>
+#include <chrono>
 #include <cstring>
 #include <fstream>
 #include <iterator>
@@ -235,7 +236,21 @@ std::vector<Planner::Send> Planner::due(std::optional<Time> newest, std::uint64_
   bool fresh = false;
   if (round_) {
     fresh = *newest > round_->since;
-    if (!fresh && now_us - round_->start_us < kFreshSaveUs) return out;
+    const bool cooled = round_->cooled.has_value();
+    if (!fresh && cooled) {   // (row 583: the save that started the game's cooldown, if it is that recent)
+      fresh = *newest >= *round_->cooled - std::chrono::microseconds(kRecentSaveUs);
+    }
+    const std::uint64_t waited = now_us - round_->start_us;
+    if (!fresh && !cooled && !round_->off) {
+      if (waited < kFreshSaveUs) return out;
+      if (round_->will_save && waited < kFreshSaveCapUs) return out;   // (row 600/620: the game saves soon)
+    }
+    last_round_end_ = cooled          ? RoundEnd::cooled
+                      : fresh         ? RoundEnd::saved
+                      : round_->off   ? RoundEnd::off
+                      : round_->will_save ? RoundEnd::cap
+                                      : RoundEnd::limit;
+    last_round_waited_us_ = waited;
     round_.reset();
   }
   // Asks are answered at once with the newest save on disk, also while the send after a load waits.
@@ -258,7 +273,14 @@ std::string GuestNotices::on_part(std::uint32_t transfer_id, std::size_t count) 
 
 std::string GuestNotices::on_ready(bool in_game) {
   loading_ = false;
+  over_ = true;
   return std::string(in_game ? kSuccessPlaying : kSuccessTitle);
+}
+
+std::string GuestNotices::on_wait(std::uint64_t now_us) {
+  if (!asked_ || said_wait_ || started_ || over_ || now_us - first_ask_us_ < kWaitingUs) return {};
+  said_wait_ = true;
+  return std::string(kWaiting);
 }
 
 std::string GuestNotices::on_in_game(bool in_game) {
@@ -271,6 +293,7 @@ std::string GuestNotices::on_in_game(bool in_game) {
 
 std::string GuestNotices::on_gave_up() {
   loading_ = false;
+  over_ = true;
   return std::string(kGaveUp);
 }
 
@@ -332,8 +355,10 @@ std::optional<fs::path> newest_slot(const fs::path& game_dir) {
 }
 
 ResyncCheck resync_check(bool connected_guest, bool can_switch, bool coming) {
-  if (!connected_guest) return ResyncCheck::not_guest;
+  // (row 620: a game whose folder cannot switch never decides a session (g_live stays off), so it is not a live
+  // guest either: the true answer is that its folder cannot switch, said first)
   if (!can_switch) return ResyncCheck::no_switch;
+  if (!connected_guest) return ResyncCheck::not_guest;
   if (coming) return ResyncCheck::coming;
   return ResyncCheck::go;
 }

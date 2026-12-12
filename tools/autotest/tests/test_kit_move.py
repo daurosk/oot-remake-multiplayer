@@ -718,6 +718,9 @@ class Angles(unittest.TestCase):
         self.assertEqual(km.ammo_of({"inventory": {"PouchData.Item_Arrow.StockNum": 9}}, "Item_Arrow"), 9)
         self.assertEqual(km.ammo_of({"inventory": {"x": 1}}, "Item_Arrow"), 0)
         self.assertIsNone(km.ammo_of({}, "Item_Arrow"))
+        bow_ammo = km.ITEMS["bow"][1]  # (the save's pouch holds Item_Arrow_Normal)
+        self.assertEqual(km.ammo_of({"inventory": {"PouchData.Item_Arrow_Normal.StockNum": 30}}, bow_ammo), 30)
+        self.assertEqual(km.ammo_of({"inventory": {"Item_Arrow_Normal": 30}}, bow_ammo), 30)
         self.assertIsNone(km.ammo_of({"inventory": {"x": 1}}, None))
 
 

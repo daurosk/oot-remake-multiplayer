@@ -11,6 +11,7 @@
 #include <cstring>
 #include <deque>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <utility>
@@ -268,6 +269,67 @@ std::optional<std::string> SdlPaste() {
     return out;
 }
 
+std::atomic<SdlCopyFn> g_sdl_copy_test{nullptr};   // (SetSdlCopyForTest)
+
+// SDL's SDL_SetClipboardText: SDL2's gives 0 when it took the text (int), SDL3's true (bool). Nothing without SDL.
+// Only on SDL's thread (SDL wants the window's thread for its clipboard).
+std::optional<bool> SdlCopy(const std::string& text) {
+    if (const SdlCopyFn fn = g_sdl_copy_test.load(std::memory_order_acquire)) {
+        return fn(text);
+    }
+    void* const set = GameSdl("SDL_SetClipboardText");
+    if (set == nullptr) {
+        return std::nullopt;
+    }
+    switch (GameSdlMajor()) {
+    case 3:
+        return reinterpret_cast<bool (*)(const char*)>(set)(text.c_str());
+    case 2:
+        return reinterpret_cast<int (*)(const char*)>(set)(text.c_str()) == 0;
+    default:
+        return std::nullopt;
+    }
+}
+
+// Whether SDL's thread could copy at all (the game has SDL with SDL_SetClipboardText): else a copy no tool took fails
+// at once instead of waiting for SdlTurn.
+bool SdlCanCopy() {
+    return g_sdl_copy_test.load(std::memory_order_acquire) != nullptr || GameSdl("SDL_SetClipboardText") != nullptr;
+}
+
+constexpr const char* kWaySdl = "SDL's clipboard";
+constexpr const char* kWayTool = "a clipboard tool";
+
+// The copies no tool took, kept for SDL's thread (SdlTurn), and the results SDL gave (or a wait that ran out), by
+// ticket. Tickets of copies SDL took at once (CopyLater on SDL's thread) have kOwnTicket set: never a job's.
+struct ForSdl {
+    std::uint64_t ticket = 0;
+    std::string text;
+    std::chrono::steady_clock::time_point until;
+    bool keep = false;
+    bool busy = false;   // (SdlTurn is copying it now, outside the lock: Take waits for its result)
+};
+constexpr std::uint64_t kOwnTicket = std::uint64_t{1} << 63;
+std::mutex g_sdl_mutex;
+std::deque<ForSdl> g_for_sdl;
+std::map<std::uint64_t, Done> g_sdl_done;
+std::uint64_t g_own_last = 0;
+std::uint64_t g_copy_seq = 0;   // one more for each CopyLater (a kept copy is only the newest)
+
+// (g_sdl_mutex) The kept copies past kSdlWaitMs, or (`all`: a newer copy was asked) every one: failed.
+void DropKept(std::chrono::steady_clock::time_point now, bool all = true) {
+    for (auto it = g_for_sdl.begin(); it != g_for_sdl.end();) {
+        if (all || it->until <= now) {
+            if (it->keep) {
+                g_sdl_done[it->ticket] = Done{};
+            }
+            it = g_for_sdl.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
 // Trailing line ends dropped, at most kMax bytes (what Paste gives).
 std::optional<std::string> Trimmed(std::optional<std::string> got) {
     if (!got) {
@@ -283,116 +345,66 @@ std::optional<std::string> Trimmed(std::optional<std::string> got) {
     return out;
 }
 
-// The clipboard's own thread (CopyLater, PasteLater): started with the first job; at unload it is told to stop
-// and waited for (at most one tool's 2 s), so it never runs code that is gone. Jobs still queued then are dropped.
-class Worker {
-public:
-    std::uint64_t Add(bool copy, std::string text, bool keep) {
-        std::lock_guard lock(mutex_);
-        const std::uint64_t ticket = ++last_;
-        jobs_.push_back(Job{ticket, copy, keep, std::move(text)});
-        if (!thread_.joinable()) {
-            thread_ = std::thread([this] { Work(); });
-        }
-        wake_.notify_one();
-        return ticket;
-    }
-
-    std::optional<Done> Take(std::uint64_t ticket) {
-        std::lock_guard lock(mutex_);
-        const auto it = done_.find(ticket);
-        if (it == done_.end()) {
-            return std::nullopt;
-        }
-        Done d = std::move(it->second);
-        done_.erase(it);
-        return d;
-    }
-
-    ~Worker() {
-        {
-            std::lock_guard lock(mutex_);
-            stop_ = true;
-        }
-        wake_.notify_one();
-        if (thread_.joinable()) {
-            thread_.join();
-        }
-    }
-
-private:
-    struct Job {
-        std::uint64_t ticket = 0;
-        bool copy = false;
-        bool keep = false;
-        std::string text;
-    };
-
-    void Work() {
-        for (;;) {
-            Job job;
-            {
-                std::unique_lock lock(mutex_);
-                wake_.wait(lock, [this] { return stop_ || !jobs_.empty(); });
-                if (stop_) {
-                    return;
-                }
-                job = std::move(jobs_.front());
-                jobs_.pop_front();
-            }
-            Done d;
-            if (job.copy) {
-                d.ok = Run(true, job.text, nullptr) == Ran::kOk;
-            } else {
-                d.text = Trimmed(ToolPaste());
-                d.ok = d.text.has_value();
-            }
-            if (job.keep) {
-                std::lock_guard lock(mutex_);
-                done_[job.ticket] = std::move(d);
-            }
-        }
-    }
-
-    std::mutex mutex_;
-    std::condition_variable wake_;
-    std::deque<Job> jobs_;
-    std::map<std::uint64_t, Done> done_;
-    std::uint64_t last_ = 0;
-    bool stop_ = false;
-    std::thread thread_;
-};
-
-Worker& TheWorker() {
-    static Worker worker;
+// The clipboard's own thread (CopyLater, PasteLater): coop_clipboard_jobs.h; at unload it is told to stop and waited
+// for (at most one tool's 2 s), so it never runs code that is gone. Jobs still queued then are dropped.
+Jobs& TheWorker() {
+    static Jobs worker;
     return worker;
 }
 
 }  // namespace
 
 bool Copy(const std::string& text) {
+    if (t_sdl_thread && SdlCopy(text) == true) {
+        return true;
+    }
     return Run(true, text, nullptr) == Ran::kOk;
 }
 
-void* GameSdl(const char* name) {
-    // (NOLOAD: only the library the game has loaded, found by its soname; kept once found)
+namespace {
+// The game's SDL library (NOLOAD: only the one the game has loaded, found by its soname; kept once found) and which
+// it is (3 or 2).
+struct Sdl {
+    void* lib = nullptr;
+    int major = 0;
+};
+Sdl TheSdl() {
     static std::atomic<void*> lib{nullptr};
+    static std::atomic<int> major{0};
     void* h = lib.load(std::memory_order_acquire);
     if (h == nullptr) {
+        int m = 3;
         h = dlopen("libSDL3.so.0", RTLD_NOW | RTLD_NOLOAD);
         if (h == nullptr) {
+            m = 2;
             h = dlopen("libSDL2-2.0.so.0", RTLD_NOW | RTLD_NOLOAD);
         }
         if (h == nullptr) {
-            return nullptr;
+            return {};
         }
+        int none = 0;
+        major.compare_exchange_strong(none, m, std::memory_order_acq_rel);   // (before the library: read after it)
         void* expected = nullptr;
         if (!lib.compare_exchange_strong(expected, h, std::memory_order_acq_rel)) {
             dlclose(h);   // (another thread kept one first)
             h = expected;
         }
     }
-    return dlsym(h, name);
+    return {h, major.load(std::memory_order_acquire)};
+}
+}  // namespace
+
+void* GameSdl(const char* name) {
+    const Sdl sdl = TheSdl();
+    return sdl.lib != nullptr ? dlsym(sdl.lib, name) : nullptr;
+}
+
+int GameSdlMajor() {
+    return TheSdl().major;
+}
+
+void SetSdlCopyForTest(SdlCopyFn fn) {
+    g_sdl_copy_test.store(fn, std::memory_order_release);
 }
 
 OnSdlThread::OnSdlThread() : was_(t_sdl_thread) {
@@ -417,11 +429,88 @@ std::optional<std::string> Paste() {
 }
 
 std::uint64_t CopyLater(std::string text, bool keep) {
-    return TheWorker().Add(true, std::move(text), keep);
+    const bool on_sdl = t_sdl_thread;
+    if (on_sdl && SdlCopy(text) == true) {   // (SDL's thread: SDL's clipboard at once, no tool run)
+        std::lock_guard lock(g_sdl_mutex);
+        ++g_copy_seq;
+        DropKept(std::chrono::steady_clock::now());   // (an older kept code never goes over this one)
+        const std::uint64_t ticket = kOwnTicket | ++g_own_last;
+        if (keep) {
+            Done d;
+            d.ok = true;
+            d.way = kWaySdl;
+            g_sdl_done[ticket] = d;
+        }
+        return ticket;
+    }
+    // (SDL already tried on its thread: not again; elsewhere SDL is asked only once no tool took it)
+    const bool sdl_later = !on_sdl && SdlCanCopy();
+    // (under g_sdl_mutex until the ticket is known: the job reads it only under g_sdl_mutex, when it keeps the text)
+    std::lock_guard lock(g_sdl_mutex);
+    const std::uint64_t seq = ++g_copy_seq;
+    DropKept(std::chrono::steady_clock::now());
+    auto ticket = std::make_shared<std::uint64_t>(0);
+    *ticket = TheWorker().Add(
+        [text = std::move(text), keep, sdl_later, seq, ticket]() mutable {
+            Done d;
+            d.ok = Run(true, text, nullptr) == Ran::kOk;
+            d.way = d.ok ? kWayTool : "";
+            if (!d.ok && sdl_later) {
+                std::lock_guard kept(g_sdl_mutex);
+                if (seq == g_copy_seq) {   // (no newer copy was asked meanwhile: else this one just failed)
+                    // (Take answers for this ticket from now on: the job's own Done is dropped there)
+                    g_for_sdl.push_back(ForSdl{*ticket, std::move(text),
+                                               std::chrono::steady_clock::now() + std::chrono::milliseconds(kSdlWaitMs),
+                                               keep});
+                }
+            }
+            return d;
+        },
+        keep);
+    return *ticket;
+}
+
+void SdlTurn() {
+    if (!t_sdl_thread) {
+        return;
+    }
+    std::vector<std::pair<std::uint64_t, std::string>> now;
+    {
+        std::lock_guard lock(g_sdl_mutex);
+        if (g_for_sdl.empty()) {
+            return;
+        }
+        DropKept(std::chrono::steady_clock::now(), false);
+        for (ForSdl& k : g_for_sdl) {   // (they stay listed, busy: a Take meanwhile waits, never the job's failed Done)
+            k.busy = true;
+            now.emplace_back(k.ticket, k.text);
+        }
+    }
+    for (const auto& [ticket, text] : now) {   // (outside the lock: SDL's call may take a moment)
+        const bool ok = SdlCopy(text) == true;
+        std::lock_guard lock(g_sdl_mutex);
+        const auto it = std::find_if(g_for_sdl.begin(), g_for_sdl.end(),
+                                     [t = ticket](const ForSdl& k) { return k.ticket == t; });
+        if (it == g_for_sdl.end()) {
+            continue;   // (a newer copy dropped it meanwhile: DropKept gave it its failed Done)
+        }
+        if (it->keep) {
+            Done d;
+            d.ok = ok;
+            d.way = ok ? kWaySdl : "";
+            g_sdl_done[ticket] = d;
+        }
+        g_for_sdl.erase(it);
+    }
 }
 
 std::uint64_t PasteLater() {
-    return TheWorker().Add(false, {}, true);
+    return TheWorker().Add([] {
+        Done d;
+        d.text = Trimmed(ToolPaste());
+        d.ok = d.text.has_value();
+        return d;
+    });
 }
 
 std::optional<std::string> PasteNow() {
@@ -436,7 +525,29 @@ std::optional<std::string> PasteNow() {
 }
 
 std::optional<Done> Take(std::uint64_t ticket) {
-    return TheWorker().Take(ticket);
+    std::lock_guard lock(g_sdl_mutex);
+    if (const auto it = g_sdl_done.find(ticket); it != g_sdl_done.end()) {
+        Done d = it->second;
+        g_sdl_done.erase(it);
+        if ((ticket & kOwnTicket) == 0) {
+            TheWorker().Forget(ticket);   // (the job's own Done: dropped now, or when it is stored later)
+        }
+        return d;
+    }
+    if ((ticket & kOwnTicket) != 0) {
+        return std::nullopt;
+    }
+    std::optional<Done> d = TheWorker().Take(ticket);   // (a job's Done is stored after it kept its text, if it did)
+    const auto kept = std::find_if(g_for_sdl.begin(), g_for_sdl.end(),
+                                   [ticket](const ForSdl& k) { return k.ticket == ticket; });
+    if (kept == g_for_sdl.end()) {
+        return d;
+    }
+    if (!kept->busy && kept->until <= std::chrono::steady_clock::now()) {   // (no SDL turn came in time)
+        g_for_sdl.erase(kept);
+        return Done{};
+    }
+    return std::nullopt;   // (waits for SdlTurn; the job's own Done, taken now, is dropped)
 }
 
 }  // namespace CoopClipboard

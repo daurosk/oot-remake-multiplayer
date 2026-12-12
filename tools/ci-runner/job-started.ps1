@@ -7,7 +7,7 @@
 #
 # It has no switches: nothing in the environment changes what it checks.
 #  1. The job must be a push by daurosk to daurosk/oot-remake-multiplayer on main,
-#     integrate-* or a tag (GITHUB_* come from GitHub's job message).
+#     dev, integrate-* or a tag (GITHUB_* come from GitHub's job message).
 #  2. Every guarded folder (other profiles, every non-system top-level folder)
 #     must be closed to oot-ci. A folder made after the install is open until
 #     tools\ci-runner\deny.ps1 is run again, and until then no job runs.
@@ -19,7 +19,7 @@ try {
     foreach ($n in $names) { $seen[$n] = [Environment]::GetEnvironmentVariable($n) }
     $line = ($names | ForEach-Object { "$_=$($seen[$_])" }) -join ' '
     if (-not (Test-OotCiJob -Env $seen)) {
-        "oot-ci hook: REFUSED, this runner only takes pushes by daurosk to main, integrate-* or tags ($line)"
+        "oot-ci hook: REFUSED, this runner only takes pushes by daurosk to main, dev, integrate-* or tags ($line)"
         exit 1
     }
     $skip = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'runner-dirs.txt')

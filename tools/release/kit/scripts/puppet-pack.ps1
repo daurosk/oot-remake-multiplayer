@@ -224,14 +224,16 @@ function Read-SquadalaNewLines([string]$Path, [long]$Pos, [switch]$All) {
 # Update-/Wait-SquadalaPackMake, or $null when there is nothing to wait for (the line why was said). $Force: made even
 # when the pack in place is up to date (make-puppet-pack.cmd).
 function Start-SquadalaPackMake([string]$Kit, [string]$SqHome, [string]$ProfileDir, [string]$Game, [switch]$Force) {
+    $script:SquadalaPackWhy = ''
     $p = Get-SquadalaPackPaths $SqHome $ProfileDir
     $toolDir = Join-Path $Kit 'tools\puppet_pack'
     $tool = Join-Path $toolDir 'build.py'
-    if (-not (Test-Path -LiteralPath $tool)) { Write-Host "  No puppet pack: this kit has no pack tool ($tool)." -ForegroundColor Yellow; return $null }
+    if (-not (Test-Path -LiteralPath $tool)) { Write-Host "  No puppet pack: this kit has no pack tool ($tool)." -ForegroundColor Yellow; $script:SquadalaPackWhy = 'this kit has no pack tool (tools\puppet_pack\build.py)'; return $null }
     New-Item -ItemType Directory -Force -Path $p.State | Out-Null
     $lock = Enter-SquadalaPackLock $SqHome
     if (-not $lock) {
         Write-Host '  The puppet pack is being made in another window (another Squadala kit, or make-puppet-pack): this one goes on with the pack in place; that window puts the new one in.' -ForegroundColor Yellow
+        $script:SquadalaPackWhy = 'the pack was being made in another window (its lock was held)'
         return $null
     }
     $handed = $false
@@ -239,7 +241,7 @@ function Start-SquadalaPackMake([string]$Kit, [string]$SqHome, [string]$ProfileD
     $stopped = Stop-SquadalaPackLeftover $p $Kit
     if ($stopped) { Write-Host $stopped }
     # (a whole pack still waiting, a game running or a held file: it goes in at the next start; none made over it)
-    if (Test-SquadalaPackReady $p) { return $null }
+    if (Test-SquadalaPackReady $p) { $script:SquadalaPackWhy = 'a made pack waits in _coop-puppet.new (a Squadala game was running)'; return $null }
     $manifest = Join-Path $p.Mod 'coop_puppet.json'
     if (-not $Force -and -not (Test-KitPuppetPackStale $manifest $toolDir)) {
         Write-Host '  puppet pack: up to date (made again only when the pack tool, the Character Select characters or a pack file change)'
@@ -252,6 +254,7 @@ function Start-SquadalaPackMake([string]$Kit, [string]$SqHome, [string]$ProfileD
         if (Test-SquadalaGameRunning) {
             if (Get-KitPuppetPackKept $Kit $p.Mod $toolDir $p.Variants) {
                 Write-Host '  Puppet pack: the one made before for these characters goes back in at the next start with no Squadala game running (one runs now and uses the pack in place).'
+                $script:SquadalaPackWhy = 'a Squadala game was running: the kept pack goes back in at the next start'
                 return $null
             }
         } else {
@@ -261,11 +264,13 @@ function Start-SquadalaPackMake([string]$Kit, [string]$SqHome, [string]$ProfileD
     }
     if (-not $Game -or -not (Test-Path -LiteralPath $Game)) {
         Write-Host '  No puppet pack this time (no game file to make it from): the other players show as names only.' -ForegroundColor Yellow
+        $script:SquadalaPackWhy = 'no game file to make it from'
         return $null
     }
     $python = Get-SquadalaPackPython $Kit $SqHome
     if (-not $python) {
         Write-Host '  No puppet pack this time (no Python for the pack tool): the other players show as names only. The next start tries again.' -ForegroundColor Yellow
+        $script:SquadalaPackWhy = 'no Python for the pack tool (its download failed?)'
         return $null
     }
     # (the voices the 0.13 kit made are kept: its cache moves to Squadala home once, row 490's ~20 min not paid again)
@@ -330,6 +335,7 @@ function Complete-SquadalaPackMake($M) {
         [System.IO.File]::WriteAllText($p.Note, ('ready{1}{0}{1}' -f $p.New, [char]10))
         $M.Ok = $true; $ready = $true
         Write-Host '  Puppet pack: made. A game is running (it uses the pack from before), so the new one is put in place at the next start.' -ForegroundColor Green
+        $script:SquadalaPackWhy = 'made while a Squadala game was running: it goes in at the next start'
     } elseif ($code -eq 0 -and (Test-Path -LiteralPath (Join-Path $p.New 'coop_puppet.json'))) {
         $M.Ok = Install-SquadalaPackNew $M.Kit $p
         if ($M.Ok) { Write-Host '  Puppet pack: made.' -ForegroundColor Green }
@@ -339,15 +345,46 @@ function Complete-SquadalaPackMake($M) {
             $ready = $true
             $how = if (Test-Path -LiteralPath (Join-Path $p.Mod 'coop_puppet.json')) { 'this start plays with the pack from before' } else { 'this start plays without one' }
             Write-Host "  The puppet pack was made but could not be put in place yet (a file in $($p.Mod) is held open): $how, and the new one goes in at the next start." -ForegroundColor Yellow
+            $script:SquadalaPackWhy = 'made, but a file in mods\coop-puppet was held open: it goes in at the next start'
         }
     } else {
         [void](Remove-KitFolderRetry $p.New 10)
         $had = Test-Path -LiteralPath (Join-Path $p.Mod 'coop_puppet.json')
         $how = if ($had) { 'the one from before stays, so the game starts with it' } else { 'the game starts, and the other players show as names only until it is made' }
         Write-Host "  The puppet pack could not be made (code $code; the lines above say why): $how. Every start tries again." -ForegroundColor Yellow
+        $script:SquadalaPackWhy = "the make failed (code $code)$(Get-SquadalaPackLastError $p.Err)"
     }
     if (-not $ready) { Remove-Item -LiteralPath $p.Note -Force -ErrorAction SilentlyContinue }
     Exit-SquadalaPackLock $M.Lock
+}
+
+# fix-v4-pack-missing-0141: why this start has no pack (Start-/Complete-SquadalaPackMake set it with the line they say),
+# handed to the game as SQUADALA_PACK_WHY (Set-SquadalaPackWhyEnv): the module's "no puppet pack at ..." line says it,
+# so a problem report names the cause (the kit's window lines are in no report).
+$script:SquadalaPackWhy = ''
+
+# The last line the pack tool wrote to make.err, as '; it said: <line>' (at most 160 characters), or ''.
+function Get-SquadalaPackLastError([string]$Err) {
+    try {
+        $last = @(Get-Content -LiteralPath $Err -Tail 20 -ErrorAction Stop | Where-Object { "$_".Trim() }) | Select-Object -Last 1
+        if (-not $last) { return '' }
+        $last = "$last".Trim()
+        if ($last.Length -gt 160) { $last = $last.Substring(0, 160) + '...' }
+        return "; it said: $last"
+    } catch { return '' }
+}
+
+# SQUADALA_PACK_WHY for the game this start runs (local co-op's games too: they inherit it): set only when the profile
+# has no whole pack (no mods\coop-puppet\coop_puppet.json), else removed (a pack in place says nothing). Never throws.
+function Set-SquadalaPackWhyEnv([string]$ProfileDir) {
+    try {
+        if ($ProfileDir -and (Test-Path -LiteralPath (Join-Path $ProfileDir 'mods\coop-puppet\coop_puppet.json') -PathType Leaf)) {
+            Remove-Item -LiteralPath 'Env:SQUADALA_PACK_WHY' -ErrorAction SilentlyContinue
+            return
+        }
+        $why = if ($script:SquadalaPackWhy) { $script:SquadalaPackWhy } else { 'no pack in place after the pack step (none made this start)' }
+        $env:SQUADALA_PACK_WHY = $why
+    } catch { }
 }
 
 # Waits for a make to end, its lines and the pack's line every 10 s on the way. $true when a new pack is in place.
@@ -372,8 +409,18 @@ if ($Squadala) {
     if (-not $pj) { Write-Host 'Squadala is not set up yet: start "Start Squadala.bat" (it makes the puppet pack too).'; exit 1 }
     if (Test-SquadalaGameRunning) { Write-Host 'Squadala is running: close the game first (it reads the pack when it starts).'; exit 1 }
     $game = if ($given) { $given } else { Get-SquadalaProfileGame $profileDir $pj }
+    if ($game -and (Test-Path -LiteralPath $game -PathType Leaf) -and -not (Test-SquadalaNupFile $game)) {
+        Write-Host (Get-SquadalaNotNupWords $game) -ForegroundColor Yellow
+        Write-Host $(if ($given) { 'Give that .nup instead.' } else { 'Start "Start Squadala.bat": it asks for your .nup and keeps it, then make the pack again.' }) -ForegroundColor Yellow
+        exit 1
+    }
     # (a stored path is checked before it is used: the start asks for a moved file and stores it, longshot-install.ps1
     # Resolve-SquadalaGame)
+    if (-not $given -and (-not $game -or -not (Test-Path -LiteralPath $game))) {
+        # (owner 12-10, 0.14.1: looked for on the PC first, and the one found is stored as the start stores it)
+        $f = Find-SquadalaGameOnPc $kit $sq $game
+        if ($f) { $game = $f; $w = Set-SquadalaProfileGame $profileDir $game; if ($w) { Write-Host $w -ForegroundColor Yellow } }
+    }
     if (-not $game -or -not (Test-Path -LiteralPath $game)) {
         Write-Host "Your game file is not at $(if ($game) { $game } else { 'the place Squadala knows' }) any more: start ""Start Squadala.bat"" (it asks for the file and keeps its new place), then make the pack again." -ForegroundColor Yellow
         exit 1
@@ -452,6 +499,19 @@ if (-not $Romfs) {
         $Romfs = $r.Romfs
         Write-Host "Found the game files: $Romfs"
     } else {
+        # (owner 12-10, 0.14.1: the PC's usual places before the question, kit-paths.ps1 Find-KitGameNupAnswer)
+        $nupCheck = {
+            param($p)
+            $ErrorActionPreference = 'Continue'
+            $o = @(& $exe @pre -I $check --user-dir $user --romfs $p 2>&1 | ForEach-Object { "$_" })
+            if ($LASTEXITCODE -eq 0) { return $true }
+            return [string](($o | Where-Object { $_ -match '^\s*-\s' }) -join ' ')
+        }
+        $found = ''
+        try { $found = Find-KitGameNupAnswer '' $kit $nupCheck } catch { }
+        if ($found) { $Romfs = $found }
+    }
+    if (-not $Romfs) {
         Write-Host ''
         Write-Host "Type (or drag in here) your game's .nup file, or the folder of a RomFS dump (the one that holds Pack, Model, AS, RSDB and System); press Enter to stop."
         $answer = Read-Host 'Game .nup or romfs folder'

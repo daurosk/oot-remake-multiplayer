@@ -7,8 +7,8 @@ are computed in layout units from the pack's places (pause_menu.py) and the co-o
 coop_pause_tab.h, read from the source), then mapped to each window both ways a picture can be shown there (fitted with
 bars, or stretched). The game's own sizes used here are checked against its files in GameFilesTest (COOP_TEST_ROMFS).
 
-The panels: the list's card (the System page's controller card, P_BG_00 / P_Base_00, moved down by the module onto the
-list) and the buttons' column panel (P_CoopColumn_00, the System page's P_SystemBg_00), with the strip's header band
+The panels: the list's card (the frame's PANEL, tab_layout.py's table: the System page's paper picture P_BG_00 at its
+native size; since native-tabs P1 nothing moves it at run time) and the buttons' column panel (P_CoopColumn_00, the System page's P_SystemBg_00), with the strip's header band
 (P_MenuHeader_00) over it. The Mods tab shows its list on the card, and its title and help in the column (since owner6
 the column panel shows behind them on the Mods tab too: CoopPauseTab::ColumnPanelShown).
 """
@@ -20,7 +20,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 
-from puppet_pack import pause_menu as pm, sarc, ui_pack  # noqa: E402
+from puppet_pack import pause_menu as pm, sarc, tab_layout, ui_pack  # noqa: E402
 
 SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "hookshot", "src")
 
@@ -54,9 +54,10 @@ def rect(cx, cy, w, h):
 
 
 def panels():
-    picture_y = _const("coop_pause_tab_module.cpp", "kPictureY") - _const("coop_pause_tab_module.cpp", "kCardDrop")
+    # (the card: the frame's PANEL, tab_layout.py's table, which coop_tab_layout_table.h holds for the module; nothing
+    # moves it at run time since native-tabs P1)
     return {
-        "card": rect(pm.ROW_X, picture_y + CARD_Y, *CARD),
+        "card": rect(*tab_layout.PANEL),
         "column": (COLUMN_X - pm.COLUMN_WIDTH / 2.0, COLUMN_BOTTOM, COLUMN_X + pm.COLUMN_WIDTH / 2.0, pm.COLUMN_TOP),
         # (the column with the header band over it: the title's band, under the strip's tabs)
         "column+header": (COLUMN_X - pm.COLUMN_WIDTH / 2.0, COLUMN_BOTTOM, COLUMN_X + pm.COLUMN_WIDTH / 2.0, HEADER_TOP),
@@ -66,16 +67,13 @@ def panels():
 def elements():
     """name -> (rect, the panel it stands on) of everything the Mods tab shows, in layout units."""
     out = {}
-    for i in range(pm.ROWS):   # (the list's rows, the heading's moved to the foot: the same eight places)
-        out["list row %d" % i] = (rect(pm.ROW_X, pm.ROW_TOP + pm.ROW_STEP * i, *pm.ROW_SIZE), "card")
-    # The ZL / ZR icons (the list's pages): beside the heading, which stands at the foot (row 365: head_drop)
-    drop = _const("coop_pause_tab_module.cpp", "kCardDrop")
-    picture = (pm.ROW_X, _const("coop_pause_tab_module.cpp", "kPictureY") - drop)
-    head_drop = pm.ROW_STEP * (pm.ROWS - 1)
-    key_x, key_y = _const("coop_pause_tab_module.cpp", "kKeyX"), _const("coop_pause_tab_module.cpp", "kKeyY")
-    y = picture[1] + BASIC_Y + ZL_Y + key_y + drop + head_drop + KEY_ICON_UP
-    out["ZL icon"] = (rect(picture[0] - ZL_X - key_x + KEY_ICON_IN, y, *KEY_ICON), "card")
-    out["ZR icon"] = (rect(picture[0] + ZL_X + key_x - KEY_ICON_IN, y, *KEY_ICON), "card")
+    for i, slot in enumerate(tab_layout.SLOTS):   # (the page's seven slots; the 7th is FOOT on a paged page)
+        out["list row %d" % i] = (rect(*slot), "card")
+    out["note"] = (rect(*tab_layout.NOTE), "card")
+    out["foot line"] = (rect(*tab_layout.FOOT_LINE), "card")
+    # The ZL / ZR icons (the list's pages): at FOOT's two ends (the frame's own key parts, design P1)
+    out["ZL icon"] = (rect(*tab_layout.KEY_ICONS[0]), "card")
+    out["ZR icon"] = (rect(*tab_layout.KEY_ICONS[1]), "card")
     # The page's title over the column: its underline (the widest pane) and its stack of shown panes
     out["title"] = (rect(BUTTON_X, pm.TITLE_Y, pm.TITLE_LINE * pm.TITLE_SCALE, pm.TITLE_STACK * pm.TITLE_SCALE),
                     "column+header")
@@ -147,7 +145,7 @@ class GameFilesTest(unittest.TestCase):
             return snail_uiedit.Editor(snail_layout.Layout(common[name + ".buil"]))
 
         page = snail_uiedit.Editor(snail_layout.Layout(
-            pm.with_column(pm._system_layout(common[pm.SYSTEM_LAYOUT]), common[pm.PAGES_LAYOUT], log=lambda *_: None)))
+            pm.frame_layout(common[pm.SYSTEM_LAYOUT], common[pm.PAGES_LAYOUT], common[pm.CARD_LAYOUT])))
         col = page.pane(pm.COLUMN)
         self.assertEqual((col.pos[0], col.pos[1] - col.size[1] / 2.0, col.size[0]),
                          (COLUMN_X, COLUMN_BOTTOM, pm.COLUMN_WIDTH))

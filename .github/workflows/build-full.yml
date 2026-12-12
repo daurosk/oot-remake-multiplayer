@@ -1,0 +1,49 @@
+name: Build full
+
+# A run started with input sha builds that commit, but the run list's head_sha stays the branch head. The run name
+# marks it, so tools/ci_dedup.py never takes it as the proof of the head's code tree. ('' = GitHub's default name.)
+run-name: ${{ inputs.sha && format('Build full of {0}', inputs.sha) || '' }}
+
+# DEV TIERS (build.yml header; design-ci-queue-seconds-0141 3.2, owner yes 1 via coordinator 12-10): the long legs of a
+# dev commit (linux gcc, asan, tsan; python-tools ubuntu 3.10 and windows 3.10 / 3.12) leave the per-push Build and run
+# here, by workflow_call of build.yml with tier=full (scope runs first; windows, windows-kit, windows-hook and the
+# linux-longshot jobs are skipped: the FAST Build of the same push runs them).
+# Queue: a push has ONE group per ref and cancel-in-progress false: one Build full runs, only the LATEST pending dev
+# commit waits (GitHub drops older PENDING runs; a running run is never cancelled). A manual run has its own group per
+# commit (input sha, else the branch head), so a release candidate's full run is never replaced by a push.
+on:
+  push:
+    branches:
+      - dev
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
+      - ".github/ISSUE_TEMPLATE/**"
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "Commit to build (default: the head of the branch the run is started on)"
+        required: false
+        default: ''
+      full_run:
+        description: "Build and test even when a Build full on the same code tree is green or running (default: point at that run)"
+        type: boolean
+        required: false
+        default: false
+
+# build.yml's scope job reads the run list (actions: read; tools/ci_dedup.py); a called job gets at most these.
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ${{ github.event_name == 'workflow_dispatch' && format('build-full-sha-{0}', inputs.sha || github.sha) || format('build-full-{0}', github.ref) }}
+  cancel-in-progress: false
+
+jobs:
+  full:
+    uses: ./.github/workflows/build.yml
+    with:
+      tier: full
+      sha: ${{ inputs.sha || '' }}
+      full_run: ${{ inputs.full_run == true }}

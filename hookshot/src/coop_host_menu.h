@@ -26,6 +26,9 @@
 namespace coop::protocol {
 struct DifficultyChoice;
 }
+namespace coop::server {
+enum class HostProblem;   // (host_service.hpp)
+}
 
 namespace CoopHostMenu {
 
@@ -71,11 +74,16 @@ struct Hooks {
 // or with 0 the server's own default (coop::server::kDefaultMaxPlayers, as coop_server without --max-players).
 std::uint8_t HostMaxPlayers(std::uint8_t asked);
 
+// The server's problem as the menu's number (HOS_COOP_PROBLEM_*): the router's port forward already taken (UPnP error
+// 718) has its own, as its fix is not "turn on UPnP".
+int ProblemOf(coop::server::HostProblem p);
+
 // The server's start difficulty from HosCoopHostOptions::difficulty and its custom values (life, damage, enemies):
-// 0 or a code past custom automatic; custom values kept within the sliders' ends. (Declared with the protocol type
+// 0 or a code past custom is Normal, scaled; custom values kept within the sliders' ends. (Declared with the protocol type
 // incomplete: coop/protocol/difficulty.hpp's std::min would meet windows.h's macro in coop_hookshot.cpp.)
 coop::protocol::DifficultyChoice HostDifficulty(std::uint8_t code, std::uint16_t life, std::uint16_t damage,
-                                                std::uint16_t enemies);
+                                                std::uint16_t enemies, bool no_scale = false,
+                                                std::uint16_t boss_life = 0, std::uint16_t boss_damage = 0);
 
 class Menu {
 public:
@@ -94,7 +102,14 @@ public:
     // need it, players already in stay in; the invite code is made again. 1: taken (the host thread sets it at its
     // next round; the status' password and message say when); 0: not hosting or not a password (message says why).
     int SetPassword(const char* password);
+    // Stops what start/join began and waits until its thread ended (its goodbye out, its server closed): the game's
+    // exit, the module's hos_coop_leave, tests. Safe when idle; twice is fine.
     void Leave();
+    // Row 608/610: the same stop, asked at once, without the wait. The game's threads (the Multiplayer menu's presses
+    // under CoopPause's g_mutex) call this: the session's thread still says goodbye (our own client's disconnect,
+    // then 200 ms of serving so it goes out) on its own, and the next HostStart or Join's thread waits for it before
+    // it binds or connects. The status is idle at once.
+    void LeaveSoon();
     void Status(HosCoopStatus* out) const;
 
     // For tests and the log: the state as HOS_COOP_*.
@@ -115,6 +130,8 @@ private:
         // (HosCoopHostOptions::difficulty and its custom values, as given: the server's start choice, RunHost)
         std::uint8_t difficulty = 0;
         std::uint16_t difficulty_life = 100, difficulty_damage = 100, difficulty_enemies = 100;
+        bool difficulty_no_scale = false;
+        std::uint16_t difficulty_boss_life = 0, difficulty_boss_damage = 0;
     };
     struct JoinJob {
         std::string name, password;
@@ -129,23 +146,30 @@ private:
         std::uint16_t relay_port = 0;
     };
     bool Busy(const char* what);
-    void StopThread();  // with calls_ held
+    void StopThread();  // with calls_ held: asks the running session to stop; its thread goes to retired_
+    void Reap();        // with calls_ held: waits for retired_ (the old session's end)
+    // With calls_ held and status_ set to the start's: runs `run` on thread_ once retired_ ended.
+    void Launch(std::function<void(const std::atomic<bool>&)> run);
+    void Settle(std::uint64_t session);   // a stopped session's thread ended: idle again, unless a newer one started
     void Fail(const std::string& why, int problem);
     void Say(const std::string& text) const;
-    void RunHost(HostJob job);
-    void RunJoin(JoinJob job);
-    void RunRelayJoin(RelayJoinJob job);
+    void RunHost(HostJob job, const std::atomic<bool>& stop);
+    void RunJoin(JoinJob job, const std::atomic<bool>& stop);
+    void RunRelayJoin(RelayJoinJob job, const std::atomic<bool>& stop);
     // The direct way first (issue 261): the relay passes this game's answer code to the host, whose address comes
     // back only when the host took it; then the join helper's way through both routers. True: joined that way and
     // served until Leave (or stopped). False: no direct way, the caller goes through the relay as before.
     // `relay_host` / `relay_port`: the relay as ENet keeps it.
-    bool TryRelayDirect(const RelayJoinJob& job, std::uint32_t relay_host, std::uint16_t relay_port);
+    bool TryRelayDirect(const RelayJoinJob& job, std::uint32_t relay_host, std::uint16_t relay_port,
+                        const std::atomic<bool>& stop);
     std::vector<coop::server::nat::Addr> StunServers() const;
     std::string NameOr(const char* given) const;
 
     Hooks hooks_;
     std::thread thread_;
-    std::atomic<bool> stop_{false};
+    std::thread retired_;   // a stopped session's thread, still ending (LeaveSoon); the next Launch's thread joins it
+    std::shared_ptr<std::atomic<bool>> stop_;   // (under mutex_) the running session's own stop: an ending one keeps its
+    std::uint64_t session_ = 0;                 // (under mutex_) counts starts, so an ended session's Settle knows
     std::atomic<bool> loopback_next_{false};   // (LoopbackNextHost)
     bool direct_connected_ = false;  // a plain address: the client only, no thread
     std::mutex calls_;  // one start, join or leave at a time (the menu and the game's exit)
@@ -176,6 +200,9 @@ std::string ProcessMemoryText();
 // "all N heaps: allocated X MB, committed Y MB; outside the heaps Z MB". SLOW: it walks every heap and the game
 // hitches while it runs, so only with OOT_COOP_MEMORY_HEAPS=1 (MemoryHeapsOn), for a memory hunt. Windows only.
 std::string ProcessHeapsText();
+// Issue #242: the PC's free commit in MB, what is left before the commit limit (Windows: the page file's free part,
+// GlobalMemoryStatusEx; Linux: MemAvailable + SwapFree). Nothing when it cannot be read. Cheap (no walk).
+std::optional<std::uint64_t> CommitFreeMb();
 inline constexpr const char* kMemoryHeapsEnv = "OOT_COOP_MEMORY_HEAPS";
 // True when the environment has OOT_COOP_MEMORY_HEAPS=1 (read once).
 bool MemoryHeapsOn();

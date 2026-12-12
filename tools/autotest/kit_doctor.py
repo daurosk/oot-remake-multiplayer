@@ -19,6 +19,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, HERE)
+import hookshot  # noqa: E402  (v4_install: a Longshot 4 home)
 import lanes  # noqa: E402
 import playtest_client as pc  # noqa: E402
 
@@ -97,6 +98,13 @@ def check_game(r, tag, folder, dll_hint=""):
     if not folder or not os.path.isdir(folder):
         r.fail(name, "no folder %s (lanes.py setup builds a lane's pair from two game folders)" % folder)
         return None
+    v4 = hookshot.v4_install(folder)
+    if v4:   # (a Longshot 4 home: Longshot.exe and the module in its version folder, hookshot.py v4_install)
+        if not os.path.isfile(os.path.join(v4["version"], "squadala", DLL)):
+            r.fail(name, "no %s in %s: the co-op module is not installed%s" % (DLL, os.path.join(v4["version"], "squadala"), dll_hint))
+        else:
+            r.ok(name, "Longshot 4 home: Longshot.exe and %s found" % DLL)
+        return v4["program"]
     exe = hs.find_exe(folder)
     if not exe:
         r.fail(name, "%s has no longshot.exe (in bin/ or the folder itself)" % folder)

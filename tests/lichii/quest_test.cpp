@@ -249,7 +249,7 @@ TEST_CASE("quest: SageOfWater's and SageOfSpirit's Enums and steps are the game'
     REQUIRE(w.steps.size() == std::size(water));
     for (std::size_t i = 0; i < w.steps.size(); ++i) CHECK_MESSAGE(w.steps[i] == Hash(water[i]), water[i]);
     CHECK(w.steps[w.floor] == Hash("Step07"));
-    CHECK(w.steps[w.live_floor] == Hash("Step07_1"));
+    CHECK(w.steps[w.live_floor] == Hash("Step00"));  // shared since fix-quests-sage-sync
     REQUIRE(w.rules.size() == 1);
     CHECK(w.rules[0].flag == Hash("WaterTemple_DarkLink_Death"));
     CHECK(w.rules[0].step == Hash("Step07_1"));
@@ -264,7 +264,7 @@ TEST_CASE("quest: SageOfWater's and SageOfSpirit's Enums and steps are the game'
     REQUIRE(s.steps.size() == std::size(spirit));
     for (std::size_t i = 0; i < s.steps.size(); ++i) CHECK_MESSAGE(s.steps[i] == Hash(spirit[i]), spirit[i]);
     CHECK(s.steps[s.floor] == Hash("Step07"));
-    CHECK(s.steps[s.live_floor] == Hash("Step08_01"));
+    CHECK(s.steps[s.live_floor] == Hash("Step01"));
     REQUIRE(s.rules.size() == 2);  // the Iron Knuckle, and the carpenters (row 150)
     CHECK(s.rules[0].flag == Hash("Enemy_MiddleBoss_IronKnuckle_Nabooru_BossDefeat"));
     CHECK(s.rules[0].step == Hash("Step08_01"));
@@ -297,7 +297,10 @@ TEST_CASE("quest: Dark Link beaten in A's game moves B's SageOfWater to Step07_1
     early.bools[death] = true;
     early.Frame();
     CHECK(early.enums[w.hash] == Hash("Step06"));
-    CHECK_FALSE(CoopQuest::LiveWant(w, early.value).has_value());
+    // The manager follows our own step from Step00 on (fix-quests-sage-sync): Step06, not Dark Link's step.
+    const auto early_want = CoopQuest::LiveWant(w, early.value);
+    REQUIRE(early_want.has_value());
+    CHECK(early_want->step == Hash("Step06"));
     early.enums[w.hash] = Hash("Step07");  // B's own Ruto scene
     early.Frame();
     CHECK(early.enums[w.hash] == Hash("Step07_1"));

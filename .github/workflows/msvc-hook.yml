@@ -12,15 +12,19 @@ name: MSVC module
 # Runs:
 # - from Build (`windows-hook`, workflow_call) on a push to main or integrate-*, a pull request into main, a pull
 #   request from a fork, and a manual run whose scope is full;
-# - on its own on a push to a work branch that touches a file the module compiles (the paths below). Build does not
+# - on its own on a push to a work branch (not fix-*: dev-speed-5) that touches a file the module compiles (the paths below). Build does not
 #   run on work-branch pushes (MERGE FIRST), so this compile is the only CI a hook change gets before its batch.
 on:
   workflow_call:
   push:
     branches-ignore:
       - main
+      - dev
       - "integrate-*"
       - "release-*"
+      # fix-* (dev-speed-5): a fix branch is proven by the local gate (tools/dev/gate.ps1, shipping cl 19.44) and by
+      # the integrate Build after its merge (windows-hook); its pushes start only Content guard.
+      - "fix-*"
     paths:
       - "hookshot/src/**"
       - "hookshot/compat/**"
@@ -39,12 +43,12 @@ permissions:
 
 jobs:
   msvc-module:
-    # Build's rule (build.yml `concurrency`): a newer run on a work branch cancels the older one; main, integrate-*,
+    # Build's rule (build.yml `concurrency`): a newer run on a work branch cancels the older one; main, dev, integrate-*,
     # release-* and tags keep every commit's run (the commit is in the group). In a call from Build, github.workflow
     # and github.event_name are Build's, so its group never meets this workflow's own push runs.
     concurrency:
-      group: msvc-hook-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/integrate-') || startsWith(github.ref, 'refs/heads/release-') || startsWith(github.ref, 'refs/tags/')) && format('-{0}', github.sha) || '' }}
-      cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/integrate-') && !startsWith(github.ref, 'refs/heads/release-') && !startsWith(github.ref, 'refs/tags/') }}
+      group: msvc-hook-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/integrate-') || startsWith(github.ref, 'refs/heads/release-') || startsWith(github.ref, 'refs/tags/')) && format('-{0}', github.sha) || '' }}
+      cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/dev' && !startsWith(github.ref, 'refs/heads/integrate-') && !startsWith(github.ref, 'refs/heads/release-') && !startsWith(github.ref, 'refs/tags/') }}
     # windows-2022 has Visual Studio 2022 (toolset 14.44); windows-latest is Visual Studio 18 (14.52), not what ships.
     runs-on: windows-2022
     timeout-minutes: 45

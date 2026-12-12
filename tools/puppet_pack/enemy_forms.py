@@ -1059,6 +1059,60 @@ def foe_name(form_name):
     return "CoopFormFoe_" + form_name[len(prefix):]
 
 
+# Heroes and Villains (docs/heroes-villains.md, "One team"): the Villain, `CoopFormVillain_<X>`, a third variant per kind. It
+# is the form itself (its driver, verbs, anchor-facing ActorParam, own SensorHitRef with IsThroughSameAffiliation false, so
+# a Hero's PvP strike still lands) with the enemy's own AffiliationRef and AttentionSenderRef kept back as the Foe keeps
+# them: the real enemies treat it as one of their own and the player's lock-on and Navi pick the body.
+VILLAIN_KEEP_COMPONENTS = ("AffiliationRef", "AttentionSenderRef")  # the enemy's own
+FOE_REFUSED = ()  # kinds with no Foe, so no Villain; none today (Like Like has a Foe that swings no attack, FOE_ATTACK_OFF)
+
+
+def villain_name(form_name):
+    """CoopForm_<X> -> CoopFormVillain_<X>."""
+    prefix = "CoopForm_"
+    if not form_name.startswith(prefix):
+        raise FormError(f"{form_name} is not a form actor name")
+    return "CoopFormVillain_" + form_name[len(prefix):]
+
+
+def make_villain_variant(files, form_name, members, source, flatten, ref_to_member, actor_param_path):
+    """(name, {member path: bytes}) of the Villain of form `form_name` from the form's own pack `files` (build_form's
+    answer) and the enemy `source`'s pack `members`: the same files, its ActorParam under the Villain's name with the
+    enemy's own VILLAIN_KEEP_COMPONENTS (one the enemy has none of is left out). FormError for a FOE_REFUSED kind."""
+    name = villain_name(form_name)
+    if source in FOE_REFUSED:
+        raise FormError(f"{source} has no Foe, so no Villain")
+    form_ap = actor_param_path(form_name)
+    if form_ap not in files:
+        raise FormError(f"{form_name} has no ActorParam")
+    comps = dict((byml.loads(files[form_ap]) or {}).get("Components") or {})
+    enemy = dict(flatten(members, source))
+    for key in VILLAIN_KEEP_COMPONENTS:
+        if enemy.get(key):
+            comps[key] = enemy[key]
+        else:
+            comps.pop(key, None)
+    out = {k: v for k, v in files.items() if k != form_ap}
+    out[actor_param_path(name)] = byml.dumps({"Components": comps})
+    check_villain(out, name, members, source, flatten, actor_param_path, ref_to_member)
+    return name, out
+
+
+def check_villain(files, name, members, source, flatten, actor_param_path, ref_to_member):
+    """Raise FormError unless the Villain `files` has the enemy's own AffiliationRef and AttentionSenderRef (as the
+    enemy `source` of `members` has them) and its SensorHitRef is its form's own with IsThroughSameAffiliation false."""
+    comps = (byml.loads(files[actor_param_path(name)]) or {}).get("Components") or {}
+    enemy = dict(flatten(members, source))
+    for key in VILLAIN_KEEP_COMPONENTS:
+        if comps.get(key) != (enemy.get(key) or None):
+            raise FormError(f"{name}'s {key} is not the enemy's")
+    hit = ref_to_member(comps.get("SensorHitRef"))
+    if hit == ref_to_member(enemy.get("SensorHitRef")) or hit not in files:
+        raise FormError(f"{name}'s SensorHitRef is not its form's own ({hit})")
+    if byml.loads(files[hit]).get("IsThroughSameAffiliation") is not False:
+        raise FormError(f"{name}'s SensorHitParam passes through its own affiliation")
+
+
 def foe_attack_off(source):
     """The reason the Foe of enemy `source` swings no attack (FOE_ATTACK_OFF), else None."""
     return dict(FOE_ATTACK_OFF).get(source)

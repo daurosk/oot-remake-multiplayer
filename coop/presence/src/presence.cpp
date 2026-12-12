@@ -174,6 +174,7 @@ SampleResult Player::add(const protocol::PlayerSample& in) {
   s.position = *in.position;
   s.velocity = in.velocity;
   s.rotation = rotation;
+  s.guard_state = in.guard_state;
   const auto at = std::upper_bound(
       samples_.begin(), samples_.end(), t,
       [](const protocol::SampleTime& key, const Sample& x) { return earlier(key, x.time); });

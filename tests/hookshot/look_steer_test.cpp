@@ -10,6 +10,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "coop_look_view.h"
 
@@ -172,7 +173,7 @@ TEST_CASE("look steer: the camera's angles before the first turn are put back wh
     CHECK(back2->yaw == doctest::Approx(12.0f));
 }
 
-TEST_CASE("look steer: a camera that does not turn is given up, put back, and left alone until the page is left") {
+TEST_CASE("look steer: a camera that does not turn is given up, put back, tried again later, and anew at the next opening") {
     Steer steer;
     Camera cam;
     cam.frozen = true;
@@ -209,7 +210,97 @@ TEST_CASE("look steer: the camera's update is wanted only while the page is aske
         Frame(steer, cam, Direction{40.0, 30.0});
     }
     REQUIRE(steer.phase() == Steer::Phase::lost);
+    CHECK(steer.WantsCamera(true));   // (a try still to come needs the camera's calls)
+    // Every try spent: given up on for good this opening.
+    for (int f = 0; f < 2000; ++f) {
+        Frame(steer, cam, Direction{40.0, 30.0});
+    }
+    REQUIRE(steer.phase() == Steer::Phase::lost);
     CHECK_FALSE(steer.WantsCamera(true));
+    // Left and opened again: wanted again.
+    steer.Command(cam.angles, 3, false);
+    steer.Want(Direction{40.0, 30.0});
+    CHECK(steer.WantsCamera(true));
+}
+
+TEST_CASE("look steer: given up for want of a view (a load), it starts again when a view comes back, page still open "
+          "(row 537)") {
+    Steer steer;
+    Camera cam;
+    steer.Want(Direction{40.0, 30.0});
+    // The camera hook runs, the view hook does not (a long load): given up.
+    for (int f = 0; f < Steer::kProbeWait + 2; ++f) {
+        cam.Take(steer.Command(cam.angles, 4, true));
+    }
+    REQUIRE(steer.phase() == Steer::Phase::lost);
+    // Still no view: still lost, and the camera's calls still wanted.
+    for (int f = 0; f < 100; ++f) {
+        cam.Take(steer.Command(cam.angles, 4, true));
+    }
+    CHECK(steer.phase() == Steer::Phase::lost);
+    CHECK(steer.WantsCamera(true));
+    // The view hook again (the load over): the probe starts again, then the camera is driven.
+    steer.Observe(cam.Eye(), cam.target);
+    for (int f = 0; f < 60; ++f) {
+        Frame(steer, cam, Direction{40.0, 30.0}, true, 4);
+    }
+    CHECK(steer.Driving());
+    const auto seen = Seen(cam);
+    REQUIRE(seen);
+    CHECK(std::fabs(Wrap(seen->yaw - 40.0)) < 0.5);
+    // The reason is said once.
+    int said = 0;
+    while (auto n = steer.TakeNote()) {
+        said += n->find("no view seen") != std::string::npos ? 1 : 0;
+    }
+    CHECK(said == 1);
+}
+
+TEST_CASE("look steer: a camera that did not follow is tried again after kRetryCalls, doubled, kRetries times") {
+    Steer steer;
+    Camera cam;
+    cam.frozen = true;
+    int lost_at = -1, tries = 0;
+    Steer::Phase was = Steer::Phase::idle;
+    std::vector<int> waits;
+    for (int f = 0; f < 3000; ++f) {
+        Frame(steer, cam, Direction{40.0, 30.0});
+        const auto now = steer.phase();
+        if (now == Steer::Phase::lost && was != Steer::Phase::lost) {
+            lost_at = f;
+        }
+        if (was == Steer::Phase::lost && now != Steer::Phase::lost) {
+            waits.push_back(f - lost_at);
+            ++tries;
+        }
+        was = now;
+        if (f == 100) {
+            cam.frozen = tries < 1;   // (the first try still frozen: a second wait follows)
+        }
+    }
+    REQUIRE(tries >= 1);
+    CHECK(waits[0] == Steer::kRetryCalls);
+    // Unfrozen after the first try: the camera follows on the next.
+    CHECK(steer.Driving());
+}
+
+TEST_CASE("look steer: with every try spent, the log says the camera is left alone, and the gate line says so") {
+    Steer steer;
+    Camera cam;
+    cam.frozen = true;
+    for (int f = 0; f < 2000; ++f) {
+        Frame(steer, cam, Direction{40.0, 30.0});
+    }
+    REQUIRE(steer.phase() == Steer::Phase::lost);
+    std::vector<std::string> notes;
+    while (auto n = steer.TakeNote()) {
+        notes.push_back(*n);
+    }
+    const auto has = [&](const char* s) {
+        return std::any_of(notes.begin(), notes.end(), [&](const std::string& n) { return n.find(s) != std::string::npos; });
+    };
+    CHECK(has("tried again in 60 camera calls"));
+    CHECK(has("no tries left"));
 }
 
 TEST_CASE("look steer: the probe puts the camera back after it gave up on a turn it could not read") {

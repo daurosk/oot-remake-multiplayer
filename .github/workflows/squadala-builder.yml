@@ -9,11 +9,16 @@
 #   - on Windows: the kit's own zstd.exe (PIN-v4's zstd-windows-x64) and scripts/longshot-delta.ps1 turn the real stock
 #     program, made windowed as Longshot's fetch installs it, into ours (tools/release/tests/longshot_delta_test.ps1);
 #   - on Linux: the Linux kit's own fetch (scripts/longshot-install.sh) turns the real stock program into ours;
-#   - on a v* tag: the files uploaded to that tag's GitHub release (made by the coordinator; never published here),
-#     only when that release has none: the kits carry the list of the files published with it, and a second build's
+#   - on a v* tag: the files uploaded to the release builders-<version> (a prerelease, never latest, made here when the
+#     coordinator's publish has not made it; the v* release itself holds only the kits), only when that release has none: the kits carry the list of the files published with it, and a second build's
 #     bytes need not be the same, so a release's file is never replaced (a set that does not match its list fails).
 # It runs by hand (workflow_dispatch: the branch tier for a patches-v4/PIN-v4/kit change), on a push to a
-# squadala-builder/* branch, and on v* tags.
+# squadala-builder/* branch, and on v* tags. A run on dev, main or integrate-* saves the builder caches (Rust
+# downloads, cargo target folders, the packager) that every later run on that branch restores; tags never restore them.
+# SCOPE (row dev-speed-9): job scope runs tools/ci_scope.py; a manual run on a work branch whose diff (vs its merge-base
+# with the newest integrate-*) touches no builder input (ci_scope.BUILDER_INPUTS) builds nothing and says so in its
+# summary. Tags, pushes to squadala-builder/*, manual runs on main / integrate-* / release-* and input full_run=true
+# always build.
 name: Squadala builder
 
 on:
@@ -23,6 +28,11 @@ on:
         description: "Squadala version the builder files are named for (default: dev-<commit>)"
         required: false
         default: ""
+      full_run:
+        description: "Build even when no builder input (PIN-v4, patches-v4, mods/, tools/release, tools/hookshot) changed"
+        type: boolean
+        required: false
+        default: false
   push:
     tags: ["v*"]
     # a test run of a branch before the workflow is on main (workflow_dispatch needs it there): push the sha to
@@ -37,8 +47,36 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  scope:
+    runs-on: ubuntu-24.04
+    outputs:
+      builder: ${{ steps.scope.outputs.builder }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - id: scope
+        name: Did a builder input change?
+        env:
+          FULL_RUN: ${{ inputs.full_run && 'true' || 'false' }}
+        run: |
+          set -eu
+          if [ "$GITHUB_REF_TYPE" = tag ] || [ "$FULL_RUN" = true ]; then
+            echo "builder=true" >> "$GITHUB_OUTPUT"
+            echo "builder: builds (tag or full_run)" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # (no summary from ci_scope.py itself: its python-only note is about Build's C++ jobs)
+          GITHUB_STEP_SUMMARY= python3 tools/ci_scope.py --event "$GITHUB_EVENT_NAME" --ref "$GITHUB_REF" > scope.txt 2> scope.err
+          cat scope.txt scope.err
+          sed 's/^scope: /builder scope: /' scope.err >> "$GITHUB_STEP_SUMMARY"
+          grep '^builder=' scope.txt >> "$GITHUB_OUTPUT"
+
   build:
     name: build (${{ matrix.platform }})
+    needs: scope
+    if: needs.scope.outputs.builder == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     strategy:
@@ -60,12 +98,56 @@ jobs:
           case "$v" in *[!A-Za-z0-9._-]*|"") echo "::error::version '$v' is not [A-Za-z0-9._-]"; exit 1;; esac
           lstag=$(sed -n 's/^tag=//p' hookshot/PIN-v4)
           echo "SQ_VERSION=$v" >> "$GITHUB_ENV"
-          echo "SQ_RELEASE_URL=https://github.com/${GITHUB_REPOSITORY}/releases/download/$tag" >> "$GITHUB_ENV"
+          # The builder files live on their own release, builders-<version> (a prerelease, never latest), not on v<version>:
+          # a player on the v<version> page sees only the kits (row tooling-release-builders-hidden-0141). The kit reads this
+          # url from its squadala-builders.json; lists up to 0.14.0 name the v-tag release, whose files stay where they are.
+          echo "SQ_RELEASE_URL=https://github.com/${GITHUB_REPOSITORY}/releases/download/builders-$v" >> "$GITHUB_ENV"
           echo "LONGSHOT_VERSION=$lstag-squadala-$v" >> "$GITHUB_ENV"
           echo "LS_COMMIT=$(sed -n 's/^commit=//p' hookshot/PIN-v4)" >> "$GITHUB_ENV"
           sudo mkdir -p "$W" && sudo chown "$(id -u):$(id -g)" "$W"
           mkdir -p "$W/out" "$W/bin"
-          echo "Squadala $v; builder version $lstag-squadala-$v; files for $tag"
+          echo "Squadala $v ($tag); builder version $lstag-squadala-$v; files for release builders-$v"
+
+      # Builder caches (design-dev-speed row 8; PATCH TRAIN unchanged): the pinned Rust's and the crates' downloads
+      # (checked by SHA-256 on every use), the cargo target folders (program + packager, and the game's Rust) and the
+      # packager itself, keyed by PIN-v4 and patches-v4. Saved by a run on dev, main or integrate-* only (row
+      # dev-speed-9: integrate-* until dev exists); tags restore nothing, so a release is always built from scratch (Longshot's own rule for its releases). Crates.io crates are fingerprinted by
+      # version, so a patches-v4 change recompiles only Longshot's own crates. The target folders fall back only to an
+      # entry of the same PIN-v4 (key pin-src, restore-key pin-): a new pin starts clean, so no old rustc's output piles up.
+      - name: Builder cache keys
+        id: sqb
+        run: |
+          set -eu
+          echo "pin=${{ hashFiles('hookshot/PIN-v4') }}" >> "$GITHUB_OUTPUT"
+          echo "src=${{ hashFiles('hookshot/PIN-v4', 'hookshot/patches-v4/**', 'tools/squadala_ui_mod.py', 'mods/squadala-ui/**') }}" >> "$GITHUB_OUTPUT"
+      - name: Builder cache, downloads
+        id: sqb-dl
+        if: github.ref_type != 'tag'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
+        with:
+          path: |
+            ${{ env.W }}/rust
+            ${{ env.W }}/tools-cache
+          key: sqb-dl-${{ matrix.platform }}-${{ steps.sqb.outputs.pin }}
+          restore-keys: sqb-dl-${{ matrix.platform }}-
+      - name: Builder cache, cargo target folders
+        id: sqb-target
+        if: github.ref_type != 'tag'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
+        with:
+          path: |
+            ${{ env.W }}/rust-work/target
+            ${{ env.W }}/rust-game-work/target
+          key: sqb-target-${{ matrix.platform }}-${{ steps.sqb.outputs.pin }}-${{ steps.sqb.outputs.src }}
+          restore-keys: |
+            sqb-target-${{ matrix.platform }}-${{ steps.sqb.outputs.pin }}-
+      - name: Builder cache, packager
+        id: sqb-packager
+        if: github.ref_type != 'tag'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
+        with:
+          path: ${{ env.W }}/bin/longshot-packager
+          key: sqb-packager-${{ matrix.platform }}-${{ steps.sqb.outputs.pin }}-${{ steps.sqb.outputs.src }}
 
       - name: zstd from source (PIN-v4 zstd-pack; the runner's own is another version, whose keys reuse nothing)
         run: |
@@ -115,7 +197,8 @@ jobs:
       - name: Patch-v4 0026's shared cache writes on the patched source
         run: python3 -I -B tools/hookshot/zs_shared_test.py "$W/longshot" --cc gcc
 
-      - name: longshot-packager (Longshot's scripts/longshot_builder.py)
+      - name: longshot-packager (Longshot's scripts/longshot_builder.py; a cached one with the same key is kept)
+        if: steps.sqb-packager.outputs.cache-hit != 'true'
         run: |
           set -eu
           cd "$W/longshot"
@@ -228,6 +311,33 @@ jobs:
           echo "made $SQUADALA_PROGRAM by $SQUADALA_VIA"
           [ "$SQUADALA_VIA" = delta ]
 
+      # (dev, main and integrate-* only, after a good build, each cache once per key; the target folders without cargo's
+      # incremental files. integrate-* is today's integration branch: a cache saved there is read by later runs on it)
+      - name: Builder cache save, downloads
+        if: ${{ success() && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/integrate-')) && steps.sqb-dl.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
+        with:
+          path: |
+            ${{ env.W }}/rust
+            ${{ env.W }}/tools-cache
+          key: sqb-dl-${{ matrix.platform }}-${{ steps.sqb.outputs.pin }}
+      - name: Builder cache save, cargo target folders
+        if: ${{ success() && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/integrate-')) && steps.sqb-target.outputs.cache-hit != 'true' }}
+        run: find "$W/rust-work/target" "$W/rust-game-work/target" -maxdepth 4 -type d -name incremental -prune -exec rm -rf {} + || true
+      - if: ${{ success() && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/integrate-')) && steps.sqb-target.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
+        with:
+          path: |
+            ${{ env.W }}/rust-work/target
+            ${{ env.W }}/rust-game-work/target
+          key: sqb-target-${{ matrix.platform }}-${{ steps.sqb.outputs.pin }}-${{ steps.sqb.outputs.src }}
+      - name: Builder cache save, packager
+        if: ${{ success() && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/integrate-')) && steps.sqb-packager.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
+        with:
+          path: ${{ env.W }}/bin/longshot-packager
+          key: sqb-packager-${{ matrix.platform }}-${{ steps.sqb.outputs.pin }}-${{ steps.sqb.outputs.src }}
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: squadala-builder-${{ matrix.platform }}
@@ -327,22 +437,37 @@ jobs:
         with:
           name: squadala-builders
           path: files
-      - name: Upload if the release has no builder files (the release must exist; a draft is fine)
+      # The release the list's url names: builders-<version> (made here as a prerelease that is never latest when the
+      # coordinator's publish has not made it yet), or the tag's own release for a list that still names it (up to 0.14.0).
+      - name: Upload if the builders release has no builder files
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets > release-assets.json
+          v="${GITHUB_REF_NAME#v}"
+          rel=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["url"].rstrip("/").rsplit("/", 1)[1])' files/squadala-builders.json)
+          case "$rel" in "builders-$v"|"$GITHUB_REF_NAME") ;; *) echo "::error::the list's url names release '$rel', not builders-$v"; exit 1;; esac
+          echo "builder files go to release $rel"
+          if [ "$rel" != "$GITHUB_REF_NAME" ] && ! gh release view "$rel" --repo "$GITHUB_REPOSITORY" --json name > /dev/null; then
+            {
+              echo "Squadala $v downloads these files by itself when it starts. They are not for players: started by hand, a builder is plain Longshot without co-op."
+              echo
+              echo "To play, download Squadala-$GITHUB_REF_NAME-windows.zip or Squadala-$GITHUB_REF_NAME-linux.zip from https://github.com/$GITHUB_REPOSITORY/releases/tag/$GITHUB_REF_NAME"
+            } > builders-notes.md
+            gh release create "$rel" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "Squadala $v: files the kit downloads (not for players)" --notes-file builders-notes.md
+          fi
+          gh release view "$rel" --repo "$GITHUB_REPOSITORY" --json assets > release-assets.json
           if grep -q '"name":"squadala-builders.json"' release-assets.json; then
-            gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern squadala-builders.json --dir released
+            gh release download "$rel" --repo "$GITHUB_REPOSITORY" --pattern squadala-builders.json --dir released
           fi
           action=$(python3 -I tools/release/squadala_builder.py release-action --assets release-assets.json \
             --list released/squadala-builders.json)
           if [ "$action" = keep ]; then
-            echo "::notice::$GITHUB_REF_NAME already has its builder files (they match its list): nothing uploaded"
+            echo "::notice::$rel already has its builder files (they match its list): nothing uploaded"
             exit 0
           fi
           [ "$action" = upload ]
           ls -l files
           # (no --clobber: a file that appeared meanwhile stops the upload)
-          gh release upload "$GITHUB_REF_NAME" files/* --repo "$GITHUB_REPOSITORY"
+          gh release upload "$rel" files/* --repo "$GITHUB_REPOSITORY"

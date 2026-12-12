@@ -1526,3 +1526,26 @@ TEST_CASE("native ui: chat-box-340: H: the last lines again, in place of what wa
     CHECK(b->speaker == "Ruto");
     CHECK(talk.TakeDropped() == 0);
 }
+
+TEST_CASE("native ui: host-approval-unanswered P2: the held banner's order is down but not out, a knock, the strip") {
+    using CoopNativeUi::HeldSource;
+    using CoopNativeUi::PickHeld;
+    CHECK(PickHeld(false, false, false) == HeldSource::kNone);   // (Solo, nothing held: the banner is let go)
+    CHECK(PickHeld(true, true, true) == HeldSource::kDbno);
+    CHECK(PickHeld(false, true, true) == HeldSource::kKnock);    // (review: the open strip no longer hides a knock)
+    CHECK(PickHeld(false, false, true) == HeldSource::kStrip);   // (answered: the strip comes back)
+    CHECK(PickHeld(true, false, false) == HeldSource::kDbno);
+    CHECK(PickHeld(false, true, false) == HeldSource::kKnock);
+}
+
+TEST_CASE("native ui: host-approval-unanswered P2: a knock is held, let go a few seconds each half minute, held again") {
+    using namespace CoopNativeUi;
+    const std::uint64_t t0 = 1000000;
+    CHECK(KnockHoldOn(t0, t0));
+    CHECK(KnockHoldOn(t0, t0 + kKnockHoldMs - 1));
+    CHECK_FALSE(KnockHoldOn(t0, t0 + kKnockHoldMs));                 // (chat that waited shows)
+    CHECK_FALSE(KnockHoldOn(t0, t0 + kKnockHoldMs + kKnockFreeMs - 1));
+    CHECK(KnockHoldOn(t0, t0 + kKnockHoldMs + kKnockFreeMs));          // (held again)
+    CHECK(KnockHoldOn(t0, t0 - 5));                                    // (a clock read before the start: held)
+    CHECK(kKnockFreeMs < 20000);   // (shorter than kStaleMs: no waiting chat line goes stale in a free spell)
+}

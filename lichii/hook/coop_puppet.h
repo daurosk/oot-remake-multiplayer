@@ -42,6 +42,7 @@
 #include "coop_link_sound.h"
 #include "coop_puppet_flame.h"
 #include "coop_puppet_sound.h"
+#include "coop_seen.h"
 
 namespace coop::protocol {
 struct Equipment;
@@ -324,6 +325,7 @@ static_assert(kSetMatrix < kMainTextEnd);
 inline constexpr std::size_t kGearCount = 13;
 inline constexpr std::size_t kGearHead = 2;  // the mask
 inline constexpr std::size_t kGearArmor = 3;  // the tunic (Armor_Adult_Goron, Armor_Adult_Zora, ...)
+inline constexpr std::size_t kGearBoots = 4;
 inline constexpr std::size_t kGearHeld = 5;  // index of the held item
 inline constexpr std::size_t kGearHand = 6;  // the gauntlets
 inline constexpr std::size_t kGearSubWeapon = 7;
@@ -415,7 +417,7 @@ void SetFairyOf(FairyOf of);
 // A puppet's memory block, from the game's malloc, kept for the whole run.
 
 namespace block {
-inline constexpr std::uint64_t kSize = 0xb88;  // (0xab0 to 0xb88: kWalkRequest; 0xaa0 to 0xab0: kThrowFlyDir; 0xa90 to 0xaa0: kNativeStill) to 0x778: coop_puppet_flame.h's key and handle; then kDress; 0x880 to 0x980: coop_link_sound.h's effect cells (row 310: the Link's, then its held pieces'); then kNativeLook; 0x990 to 0xa10: her Navi's effect cells (row 316); 0xa10 to 0xa60: her Navi's red (CoopLinkSound::block::kNaviRed*); 0xa60 to 0xa80: the third-game hold's link and name (kThirdLink, kThirdName)
+inline constexpr std::uint64_t kSize = 0xbe0;  // (0xb88 to 0xbe0: CoopPuppetSound::block::kLong*, design-ocarina-songs-heard; 0xab0 to 0xb88: kWalkRequest; 0xaa0 to 0xab0: kThrowFlyDir; 0xa90 to 0xaa0: kNativeStill) to 0x778: coop_puppet_flame.h's key and handle; then kDress; 0x880 to 0x980: coop_link_sound.h's effect cells (row 310: the Link's, then its held pieces'); then kNativeLook; 0x990 to 0xa10: her Navi's effect cells (row 316); 0xa10 to 0xa60: her Navi's red (CoopLinkSound::block::kNaviRed*); 0xa60 to 0xa80: the third-game hold's link and name (kThirdLink, kThirdName)
 // Character Select's colours on the puppet (coop_char_colours.h: names and arguments of its calls).
 inline constexpr std::uint64_t kDress = 0x780;      // CoopCharColours::kCellBytes
 // Row 11 looks: a real Player's texture copier's argument (CoopNativeLook::kCellBytes).
@@ -851,6 +853,12 @@ struct Target {
     // LINK_SOUNDs received since the last frame, near enough to hear
     // (coop_link_sound.h): the director takes each one once.
     std::vector<CoopLinkSound::Sound> sounds;
+    // design-ocarina-songs-heard: OCARINA_SOUNDs received since the last frame (the player's own slot plays them),
+    // whether a start may begin (shown, within CoopLinkSound::kHearDistance) and whether sounding ones stop
+    // (hidden, or past CoopPuppetSound::kLongKillDistance).
+    std::vector<CoopPuppetSound::LongEvent> ocarina_sounds;
+    bool ocarina_heard = false;
+    bool ocarina_silence = false;
     // design-nayru-puppet: the player is heard this frame by the Planner's rule (shown and InHearing), whether a key
     // came or not: the Director then carries their held Link effects to whichever of their bodies is shown.
     bool effects_heard = false;
@@ -1173,10 +1181,36 @@ public:
     // Planner shows the plain copies again (a carried Link plays Link's own Eaten, as 0.13.0 rc2). One log line.
     void SetCarryActors(std::vector<std::string> actors) { carry_actors_ = std::move(actors); }
     bool CarryOff() const { return carry_off_.load(); }
+    // fix-fairy-no-pack-0142: the pack's look copies (`<actor>_Look<k>`, LookItemName: the fairies' Dm_Npc_Navi copies)
+    // the game keeps refusing (kRefusedTunicFallback in a row) while none was ever made: the copies are not in the
+    // actor table it reads (no pack where it reads it, an older pack). LookCopiesOff() then stays true for the session
+    // and whoever names the actor (CoopFairy::FairyActorFor) asks for the game's own actor instead. One log line.
+    bool LookCopiesOff() const { return look_off_.load(); }
+    static bool IsLookCopy(std::string_view name) {
+        const auto at = name.rfind("_Look");
+        if (at == std::string_view::npos || at + 5 == name.size()) return false;
+        return name.find_first_not_of("0123456789", at + 5) == std::string_view::npos;
+    }
+    // A pack's own actor (the puppets CoopPuppet_*, the real Players CoopNative_*, their _Pvp twins, the look copies
+    // and `_Blade<n>` copies): one the game cannot make when the pack is not where it reads it.
+    static bool IsPackActor(std::string_view name) {
+        return name.rfind("CoopPuppet_", 0) == 0 || name.rfind("CoopNative_", 0) == 0 || IsLookCopy(name) ||
+               name.find("_Blade") != std::string_view::npos;
+    }
+    // fix-fairy-no-pack-0142: the known reason a pack actor's create is refused (CoopPackDir::PackMissingWhy: no pack
+    // where the game reads it), said in place of the guess; "" none known. Any thread.
+    void SetRefusedWhy(std::string why) {
+        std::lock_guard lock(tunic_mutex_);
+        refused_why_ = std::move(why);
+    }
     static constexpr int kCarryTimeouts = 2;
     static_assert(coop::protocol::kMaxPlayers < 32, "LiveMask has one bit per player number");
     std::uint64_t Frames() const { return frames_; }
     void Note(const std::string& text) const { Say(text); }  // any thread
+    // A proof line (coop_seen.h), logged as "coop: seen: ..." (no "puppet:"). Any thread.
+    void Seen(const std::string& text) const {
+        if (log_) log_("coop: " + text);
+    }
 
     static constexpr int kMaxCallsPerFrame = 8;      // the cave allows 16
     static constexpr std::uint64_t kCreateTimeoutMs = 10000;
@@ -1350,7 +1384,9 @@ private:
         int refused = 0;                    // creates refused in a row
         std::string anim_name;        // played on it; "" none yet
         CoopOcarina::HandBind ocarina_hand;  // issue 152: Ocarina in hand while it plays
+        CoopOcarina::LookLine ocarina_look;  // design-ocarina-songs-heard phase 3: the "ocarina look" line
         std::string their_anim;              // their last AS command (debug log)
+        std::uint64_t seen_gear = 0;         // the tunic, boots and age last said in a seen line (0 none)
         std::uint32_t anim_serial = 0;
         std::string sample_name;     // the last sample's command and frame (FrameFollowed)
         float sample_frame = 0.0f;
@@ -1601,6 +1637,8 @@ private:
         std::optional<Vec3> body_last;      // the place last written
         std::optional<Vec3> body_parked;    // where the body was last parked (hidden); unset: shown
         CoopPuppetSound::State sound;       // the player's Ocarina on it (issue 152)
+        CoopPuppetSound::LongState long_sound;  // their songs played back (design-ocarina-songs-heard)
+        bool block_listed = false;          // its block is in CoopPuppetSound's list (a replay is never re-sent)
         CoopPuppetSound::StepsWatch steps_watch;  // row 510 F3: a real Player copy's footsteps line, once per copy
         CoopLinkSound::Player link_sound;   // the player's own sounds on it (issues 131, 152)
         // the player's own effects on it (row 310: spin charge, trail, Din's Fire), on its ELink user
@@ -1667,8 +1705,13 @@ private:
     enum class Pending {
         none, malloc, create, take, drop, remove, play, frame, sync, equip, unequip, hold, gravity,
         hold_check, move, sound, link_sound, link_effect, link_piece, link_navi, navi_red, stray, own_state, head_show, head_hair, flame, dress, as_var,
-        late_take, late_drop, carrier_pose, throw_kind, nayru, our_nayru
+        late_take, late_drop, carrier_pose, throw_kind, nayru, our_nayru, long_sound
     };
+    // design-ocarina-songs-heard: the player's long Ocarina sounds on their own slot (CoopPuppetSound::NextLong).
+    std::optional<Call> OcarinaLongCall(Slot& slot, const Target* t, Guest& guest, std::uint64_t now_ms);
+    // The slot's block in CoopPuppetSound's list before it plays an Ocarina sound (said once when all are in use).
+    void ListBlock(Slot& slot);
+    bool blocks_full_said_ = false;
     // A late create's next call (Slot::Late), if any is due; Finish of its take or drop.
     std::optional<Call> LateStep(Slot& slot, Guest& guest);
     void LateTaken(Slot& slot, Guest& guest, const Slot::Late& late, std::uint64_t actor, std::uint64_t now_ms);
@@ -1834,6 +1877,12 @@ private:
     Slot& SlotFor(std::uint8_t number);
     void Say(const std::string& text) const;
     void Status(Guest& guest, std::uint64_t now_ms);
+    // The player a slot's seen lines are for: 0 for the debug puppet and a fresh spare (no line).
+    static std::uint8_t SeenPlayer(const Slot& slot) {
+        return slot.number == 0 || slot.number >= kFreshBase ? 0 : PlayerOf(slot.number);
+    }
+    CoopSeen::Once seen_;  // the calc thread only: one seen line per event
+    void SeenGear(Slot& slot);  // after an equip or unequip
 
     Log log_;
     bool verbose_;
@@ -1900,6 +1949,10 @@ private:
     bool carry_made_ = false;                      // a carry twin was taken once: the game makes them
     std::map<std::string, int> carry_timeouts_;    // by actor name: create timeouts before one was made
     void CarryFails(const std::string& actor, const std::string& who, const std::string& why);
+    std::atomic<bool> look_off_{false};            // LookCopiesOff
+    bool look_made_ = false;                       // a look copy spawned once: the game makes them
+    std::string refused_why_;                      // SetRefusedWhy; guarded by tunic_mutex_
+    std::set<std::pair<unsigned, std::string>> refused_said_;  // (slot number, actor): its refusal line said
 
     mutable std::mutex input_mutex_;
     Input next_input_;  // guarded
@@ -2020,6 +2073,7 @@ struct Remote {
     std::optional<std::string> tunic_copy;
     CoopPuppetSound::Wanted ocarina;                 // as Target::ocarina
     std::vector<CoopLinkSound::Sound> sounds;        // received since the last TakeSounds (Publish); Collect: none
+    std::vector<CoopPuppetSound::LongEvent> ocarina_sounds;  // OCARINA_SOUND, the same way
     // The item copy painted in the player's gear colours
     // (CoopLookShare::CopyOf): their puppet wears it.
     std::optional<std::size_t> look_copy;
@@ -2028,6 +2082,9 @@ struct Remote {
     std::uint16_t character = 0;
     // ... and their Customize options there (CoopLookShare::CustomOf): 0 is none set.
     std::uint32_t custom = 0;
+    // Issue 86: their DBNO state is not up (SetDownedPlayers; Publish fills it). Their crawl is then DBNO's, shown;
+    // otherwise a crawl is a crawlspace and their copy is hidden (coop::host::visibility).
+    bool downed = false;
 };
 
 struct PlannerSettings {
@@ -2541,6 +2598,8 @@ std::vector<Director::DressView> DressTargets();
 // zero time: none. It only reads (poses, animations, gear, looks): any number of callers a frame (the
 // lift / ride / form / fairy / dbno / pvp glue) see the same list. The received sounds are not in it: TakeSounds.
 std::vector<Remote> Collect(coop::host::Session* session, std::uint64_t server_now_us);
+// Issue 86: the players whose DBNO state is not up (bit n: player n), from CoopDbno's frame. Any thread.
+void SetDownedPlayers(std::uint32_t bits);
 // Collect from a presence the caller holds (its lock taken); the same list.
 std::vector<Remote> CollectFrom(coop::presence::Presence& presence, std::uint64_t server_now_us);
 // Publish only (the one owner of the hand-out): moves each remote's received sounds (LINK_SOUND / LINK_EFFECT, kept
@@ -2586,6 +2645,9 @@ void OnEvent(const coop::net::Event& event);
 // none or are not known; and ours (SetOwnColor, from the settings). For the
 // co-op window's names (coop_window.cpp). Any thread.
 std::optional<std::uint32_t> PlayerColor(std::uint8_t number);
+// fix-donor-tunic-flash-0142: whether that player's PLAYER_EQUIP came since they (or we) joined: until then
+// PlayerColor knows nothing of them (unset is not yet "by player number"), so no colour of theirs is painted.
+bool EquipHeard(std::uint8_t number);
 // 0.11.9: the tunic copies given out (CoopColors::AssignTunicCopies, by the look worker): each player's puppet wears
 // its copy, the one the worker repaints in their exact colour. Any thread.
 void SetTunicCopies(std::map<std::uint8_t, std::string> copies);

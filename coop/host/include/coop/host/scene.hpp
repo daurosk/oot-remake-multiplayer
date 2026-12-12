@@ -60,12 +60,18 @@ inline bool in_cutscene(std::uint8_t status_flags) {
 // command in their main slot (PlayerSample field 7; docs/puppet.md, "Cases").
 // The names are the commands in AS/Player_Child and Player_Adult (romfs,
 // read 2026-11-09); that slot 0 plays them by these names is seen for
-// "Wait", "Walk", "Run" and "EvtWait", not yet for these.
+// "Wait", "Walk", "Run" and "EvtWait", not yet for these. The game that draws
+// a puppet logs "coop: seen: p<n> activity <name>" once per name (coop_seen.h),
+// and tools/seen_check.py lists the new names a player log proves.
 enum class Activity : std::uint8_t {
   none,
   riding,   // on a horse: "HorseMove", "HorseRide", "Evt_Horse_Talk_N", ...
   ocarina,  // playing the Ocarina freely: "DemoOcarina" (seen: the probe, ocarina-b 2026-11-12),
             // "OcarinaReadyStart", "Ocarina_Adult_B_lp", ...
+  crawling, // in the game's own crawl (issue 86): "Crouch" (Tunnel_Wait) and "CrouchLockOnMove" (Tunnel_St,
+            // Tunnel_Move_F), the AS/Player_Child.root.asb commands that play the Tunnel_* clips
+            // (lichii/hook/coop_dbno_body.cpp CrawlCommand). Not "CrouchLockOnMoveEnd": that is the get-up
+            // (Tunnel_Ed) at the way out, shown.
 };
 
 inline Activity activity_of(const std::optional<std::string_view>& anim) {
@@ -77,6 +83,7 @@ inline Activity activity_of(const std::optional<std::string_view>& anim) {
     return Activity::riding;
   }
   if (a.substr(0, 7) == "Ocarina") return Activity::ocarina;
+  if (a == "Crouch" || a == "CrouchLockOnMove") return Activity::crawling;
   // Played freely, the game's own command is "DemoOcarina" (slot 0, with DemoOcarinaFace and
   // DemoOcarinaFinger beside it; coop_ocarina_sound.h counts it the same way). Only a song being
   // taught, "DemoOcarinaMelodyGet...", is a cutscene.
@@ -94,7 +101,8 @@ inline bool local_event_hides(bool event_running, const std::optional<std::strin
 }
 
 enum class Visibility : std::uint8_t {
-  hide,  // other scene, scene unknown, or our cutscene: no puppet, no marker
+  hide,  // other scene, scene unknown, our cutscene, or in a crawlspace: no puppet (and no marker,
+         // but for the crawl: coop_hook.cpp's marker call gives no animation, so their tag stays over it)
   ride,  // same place, on a horse: draw and move as usual, with a copy of
          // their horse under the puppet (issue 199; lichii/hook/coop_ride.h)
   hold,  // same place, but their cutscene runs: animation frozen at the last
@@ -113,15 +121,23 @@ enum class Visibility : std::uint8_t {
 // - Their cutscene running: hold, since their animation is the event's, which
 //   the puppet may not have; their place is still followed (issue 194). Not while they play the Ocarina: then
 //   they stand and play, and show copies that.
+// - Issue 86: they crawl through a crawlspace (Activity::crawling) and are not downed (`remote_downed`: their
+//   DBNO state is not up): hide. Their real Player is given only their move stick and cannot crawl, and their
+//   look donor (or a character's puppet, which takes no pose) stood up or lay in the tunnel's walls, poking out
+//   of the hedge. Shown again at the way out (the get-up, CrouchLockOnMoveEnd, is shown). Checked before their
+//   cutscene bit, so a crawl the sender's game runs as an event is not held frozen at the mouth either. A downed
+//   player's crawl (the same commands, DBNO's lying pose and the game's crawl in the open) stays shown.
 inline Visibility visibility(const std::optional<std::string_view>& local_scene,
                              bool local_hides,
                              const std::optional<std::string_view>& remote_scene,
                              std::uint8_t remote_status_flags,
-                             const std::optional<std::string_view>& remote_anim = std::nullopt) {
+                             const std::optional<std::string_view>& remote_anim = std::nullopt,
+                             bool remote_downed = false) {
   if (!same_place(local_scene, remote_scene)) return Visibility::hide;
   if (local_hides) return Visibility::hide;
   const Activity theirs = activity_of(remote_anim);
   if (theirs == Activity::riding) return Visibility::ride;
+  if (theirs == Activity::crawling && !remote_downed) return Visibility::hide;
   if (in_cutscene(remote_status_flags) && theirs != Activity::ocarina) return Visibility::hold;
   return Visibility::show;
 }

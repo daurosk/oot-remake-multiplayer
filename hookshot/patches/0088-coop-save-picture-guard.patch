@@ -1,0 +1,112 @@
+From 2838a6855431fbb87c980a2a58db9be029e2bb7f Mon Sep 17 00:00:00 2001
+From: coop-fetch <coop-fetch@localhost>
+Date: Thu, 10 Dec 2026 22:00:00 -0900
+Subject: [PATCH] Co-op save picture guard: a save slot's picture with no
+ decode heap takes the game's no-picture path
+
+UISystemSaveLoadScreen's set-up (main+0x3404eb0, slot 93) makes each save
+slot's picture object; main+0x33cb610 creates the picture's decode heap in
+the screen's heap and stores it in [obj+0x240] without a check (0 when the
+screen's heap has no room). When the screen shows the slots' pictures
+(slot 70 -> slot 98), main+0x33cd200 decodes the JPEG (main+0x9ca090) with
+that heap; with 0 the decoder falls back to the thread's sead heap, which a
+ModuleSystemWorker thread does not have, and reads guest 0 (row 651).
+
+nx2/coop_save_picture_guard.py: Lifter.unless (patch 0023) at
+main+0x33cd260 (ldr x1, [x19, #0x240]): when [x19+0x240] is 0, go to
+main+0x33cd3bc, the game's own path when there is no picture (the same
+target as the cbz on the picture data just before). One log line each
+time (at most 8). Build e0f3ccfa only, words checked. Called from
+nx2/coop_hooks.py install().
+---
+ nx2/coop_hooks.py              |  2 ++
+ nx2/coop_save_picture_guard.py | 65 ++++++++++++++++++++++++++++++++++
+ 2 files changed, 67 insertions(+)
+ create mode 100644 nx2/coop_save_picture_guard.py
+
+diff --git a/nx2/coop_hooks.py b/nx2/coop_hooks.py
+index 636b7d237..c579b67d3 100644
+--- a/nx2/coop_hooks.py
++++ b/nx2/coop_hooks.py
+@@ -79,6 +79,8 @@ def install(lifter, img, build_id):
+     coop_loading_fade_keep.install(lifter, img, build_id)
+     import coop_charsel_screens_free   # (patch 0087: Character Select's closed menu let go before another screen is made)
+     coop_charsel_screens_free.install(lifter, img, build_id)
++    import coop_save_picture_guard   # (patch 0088: a save slot's picture with no decode heap takes the game's no-picture path)
++    coop_save_picture_guard.install(lifter, img, build_id)
+     import coop_cmdbuf_slot_guard   # (patch 0077: a draw job ends its own command buffer on the slot it started with)
+     coop_cmdbuf_slot_guard.install(lifter, img, build_id)
+     import coop_platform_lift   # (patch 0003: looping platforms' pause counters)
+diff --git a/nx2/coop_save_picture_guard.py b/nx2/coop_save_picture_guard.py
+new file mode 100644
+index 000000000..9b63aace0
+--- /dev/null
++++ b/nx2/coop_save_picture_guard.py
+@@ -0,0 +1,65 @@
++"""Co-op's guard for a save slot's picture the game could not make room for (oot-remake-multiplayer's patch 0088,
++its docs/hookshot.md "Save picture guard"; row 651).
++
++The save screen UISystemSaveLoadScreen (vtable main+0x4bef840) makes one picture object per save slot in its set-up
++(slot 93, main+0x3404eb0, x1 the screen's own heap): main+0x33cb610 creates the picture's decode heap
++"UISystemSaveLoadScreen" there (heap create main+0x9bf710 at main+0x33cb804) and stores the result in [obj+0x240]
++without a check; the create returns 0 when the screen's heap has no room. The picture data buffer [obj+0x250] is
++allocated after it and can still fit. On a state change (slot 70 -> slot 98 main+0x3405000 -> main+0x3405080) the
++screen shows the slots' pictures: main+0x33cd200 decodes [obj+0x250] with the JPEG decoder main+0x9ca090
++(nn::image::JpegDecoder) and passes [obj+0x240] as its heap. With 0 there the decoder falls back to the running
++thread's sead heap (nn::os::GetTlsValue -> thread, [thread+0x88]); a ModuleSystemWorker thread has none, so it reads
++guest 0 (row 651: guest lr main+0x9ca5a0, ModuleSystemWorker1, longshot.exe+0x10d78860 on v0.14.0).
++
++main+0x33cd200 already skips the decode when the picture's lookup fails (tbz at main+0x33cd254) or the data buffer is
++0 (cbz at main+0x33cd25c): both go to main+0x33cd3bc, the game's own "no picture" path. The guard: before
++main+0x33cd260 (ldr x1, [x19, #0x240]), when [x19+0x240] is 0, go to main+0x33cd3bc as well. Same sp and registers
++as the cbz path (x19, x21 and x23 are set before it). The slot shows no picture; a made heap runs as shipped.
++
++One log line each time (at most 8 a run). The words are checked and the build id; another game version leaves the
++guard out.
++"""
++
++MAIN = 0x80020000
++BUILD_ID = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348"
++SITE = 0x33cd260          # ldr x1, [x19, #0x240]: the picture's decode heap, or 0
++NO_PICTURE = 0x33cd3bc    # ldr x0, [x19, #0x48]: the game's own path when there is no picture to decode
++HEAP = 0x240              # [obj+0x240]: the decode heap made by main+0x33cb610 (main+0x33cb808)
++WORDS = ((0x33cd200, 0xd503237f),   # pacibsp: main+0x33cd200, the slot picture's decode
++         (0x33cd254, 0x36000b40),   # tbz w0, #0, main+0x33cd3bc: no picture found -> the no-picture path
++         (0x33cd258, 0xf9412a62),   # ldr x2, [x19, #0x250]: the picture data
++         (0x33cd25c, 0xb4000b02),   # cbz x2, main+0x33cd3bc: no data -> the no-picture path
++         (0x33cd260, 0xf9412261),   # ldr x1, [x19, #0x240]: the decode heap
++         (0x33cd278, 0x9757f386),   # bl main+0x9ca090: the JPEG decode
++         (0x33cd3bc, 0xf9402660),   # ldr x0, [x19, #0x48]: the no-picture path
++         (0x33cb808, 0xf9012260))   # str x0, [x19, #0x240]: the heap create's result, unchecked
++COND = "recomp_load64(c, c->x[19] + 0x%xULL) == 0" % HEAP
++TEXT = ("{ extern void hos_log(const char *fmt, ...); static volatile long said; "
++        "if (said++ < 8) hos_log(\"coop: screens: a save slot's picture is not decoded: its decode heap was not made \"\n"
++        "\"(no room in UISystemSaveLoadScreen's heap; picture %%#llx): the game's no-picture path taken \"\n"
++        "\"(nx2/coop_save_picture_guard.py)\", (unsigned long long)c->x[19]); "
++        "goto L_%08x; }   /* (nx2/coop_save_picture_guard.py) */") % (MAIN + NO_PICTURE)
++
++
++def install(lifter, img, build_id):
++    """The guard into lifter.unless (patch 0023); nothing when the build or a word differs. Returns 1 when it went in."""
++    if build_id != BUILD_ID:
++        print("co-op save picture guard: build %s is not %s: left out" % (build_id or "?", BUILD_ID))
++        return 0
++    for off, want in WORDS:
++        try:
++            have = img.word(MAIN + off)
++        except Exception:
++            have = None
++        if have != want:
++            print("co-op save picture guard: main+%#x holds %s, not %08x: left out" % (
++                off, "?" if have is None else "%08x" % have, want))
++            return 0
++    pc = MAIN + SITE
++    if pc in lifter.unless:
++        print("co-op save picture guard: main+%#x is guarded already: left out" % SITE)
++        return 0
++    lifter.unless[pc] = (COND, TEXT)
++    print("co-op save picture guard: at main+%#x (a slot picture with no decode heap takes main+%#x, the game's "
++          "no-picture path)" % (SITE, NO_PICTURE))
++    return 1
+-- 
+2.56.0.windows.4

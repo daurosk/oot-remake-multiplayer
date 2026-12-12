@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <mutex>
@@ -249,6 +250,37 @@ std::optional<OneTime> ParseOneTime(std::string_view text, std::string* why) {
         return fail(number, "no served line");
     }
     return out;
+}
+
+std::string MergeSaidOf(std::string_view text, std::string_view head, std::string_view needle, std::size_t most) {
+    std::vector<std::string_view> lines;
+    while (!text.empty()) {
+        const std::size_t nl = text.find('\n');
+        std::string_view line = text.substr(0, nl);
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        if (!line.empty()) lines.push_back(line);
+        if (nl == std::string_view::npos) break;
+        text.remove_prefix(nl + 1);
+    }
+    std::string out;
+    std::size_t taken = 0;
+    for (std::size_t i = 0; i + 1 < lines.size() && taken < most; ++i) {
+        const std::string_view l = lines[i];
+        if (l.substr(0, head.size()) != head || (!needle.empty() && l.find(needle) == std::string_view::npos)) continue;
+        out += (out.empty() ? "" : "; ") + std::string(l);
+        ++taken;
+    }
+    if (!lines.empty()) out += (out.empty() ? "the start merge's last word: " : "; the start merge's last word: ") +
+                               std::string(lines.back());
+    return out;
+}
+
+std::string StartMergeSaid(std::string_view head, std::string_view needle) {
+    const char* env = std::getenv(kStartMergeOutEnv);
+    if (env == nullptr || *env == '\0') return {};
+    const auto text = ReadBytes(PathOf(env));
+    if (!text) return std::string("the start merge left no ") + env;
+    return MergeSaidOf(*text, head, needle);
 }
 
 std::optional<OneTime> LoadOneTime(const std::string& file, std::string& note) {

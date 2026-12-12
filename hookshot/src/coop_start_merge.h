@@ -53,6 +53,12 @@ inline constexpr unsigned kLockWaitMs = 2000;                       // edit.rs W
 // else the game folder itself (a developer's game, v3).
 std::filesystem::path Home(const std::filesystem::path& game);
 
+// Squadala's own folder on Longshot 4 (the v4 start's tools/, e.g. tools/ootrr), two above the module home
+// <version>/squadala: from api.game_dir, which is that module home itself (patch-v4 0027), or a game folder
+// <version>/builds/<name>. Empty: no v4 layout (v3, a developer's game). fix-rc-mods-tab-0141: Home(game_dir) alone
+// gave the module home back unchanged, read as "v3", so the randomizer looked for OOTRR in <version>/squadala/tools.
+std::filesystem::path SquadalaHome(const std::filesystem::path& game);
+
 // Where Original game keeps a profile's saved list (kOriginalFile): <profile>/squadala, for the main profile and a local
 // co-op player's profileB-D alike (each its own list; the kit's Sync-KitV4OriginalGame uses the same folder).
 std::filesystem::path SavedHome(const std::filesystem::path& profile);

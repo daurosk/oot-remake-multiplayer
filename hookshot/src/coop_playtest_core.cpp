@@ -939,6 +939,33 @@ std::string BodyMember(const std::optional<CoopWorldSnapshot::Snapshot>& snapsho
     return ",\"body\":null";
 }
 
+std::string MotionMembers(std::optional<std::int32_t> main_verb, std::optional<bool> riding) {
+    const char* name = nullptr;
+    if (main_verb) {
+        switch (*main_verb) {  // coop_dbno_body.h verb:: and coop_lift_player.h verb:: (the game's ActionVerb enum)
+            case 1: name = "Walk"; break;
+            case kVerbWaterDive: name = "WaterDive"; break;
+            case 24: name = "Ride"; break;
+            case 32: name = "Land"; break;
+            case 33: name = "Fall"; break;
+            case 35: name = "Slide"; break;
+            case 40: name = "Wait"; break;
+            case 70: name = "Climb"; break;
+            case 71: name = "ClimbLadder"; break;
+            case kVerbSwim: name = "Swim"; break;
+            case 234: name = "Crawl"; break;
+            default: break;
+        }
+    }
+    std::string out = ",\"verb\":" + (main_verb ? std::to_string(*main_verb) : std::string("null"));
+    out += ",\"verb_name\":" + (name ? Quote(name) : std::string("null"));
+    out += ",\"swimming\":" + (main_verb ? std::string(*main_verb == kVerbSwim || *main_verb == kVerbWaterDive
+                                                             ? "true" : "false")
+                                          : std::string("null"));
+    out += ",\"riding\":" + (riding ? std::string(*riding ? "true" : "false") : std::string("null"));
+    return out;
+}
+
 namespace {
 bool SameName(std::string_view a, std::string_view b) {
     if (a.size() != b.size()) return false;

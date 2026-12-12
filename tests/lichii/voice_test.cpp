@@ -209,12 +209,82 @@ TEST_CASE("voice: the tip when voice chat is turned on names the mode and where 
     s.mode = coop::voice::Mode::off;
     CHECK(TurnedOnTip(s).empty());   // off: no tip
     s.mode = coop::voice::Mode::open_mic;
-    CHECK(TurnedOnTip(s) == "Voice chat on: open mic (change to push-to-talk in Settings)");
+    // (design-voice-linux P2: open mic's echo is the speakers' sound coming back, so the tip says headphones)
+    CHECK(TurnedOnTip(s) == "Voice chat on: open mic (on speakers use headphones, or push to talk in Settings)");
     s.mode = coop::voice::Mode::push_to_talk;
     CHECK(TurnedOnTip(s) == "Voice chat on: hold V to talk (change to open mic in Settings)");
     s.key = 0x14;   // Caps Lock: no letter to name
     CHECK(TurnedOnTip(s).find("hold the push-to-talk key") != std::string::npos);
     CHECK(KeyName('7') == "7");
+}
+
+TEST_CASE("voice: push to talk on a pad button too (design-voice-linux P3)") {
+    std::vector<std::string> errors;
+    CHECK(From({}, errors).pad == 0);   // the default: none (every pad button is also the game's)
+    CHECK(From({{"LICHII_COOP_VOICE_PAD", "none"}}, errors).pad == 0);
+    CHECK(From({{"LICHII_COOP_VOICE_PAD", "zl"}}, errors).pad == (1ull << 8));
+    CHECK(From({{"LICHII_COOP_VOICE_PAD", "R3"}}, errors).pad == (1ull << 5));
+    CHECK(From({{"LICHII_COOP_VOICE_PAD", "rstick"}}, errors).pad == (1ull << 5));
+    CHECK(From({{"LICHII_COOP_VOICE_PAD", "DDown"}}, errors).pad == (1ull << 15));
+    CHECK(errors.empty());
+    CHECK(From({{"LICHII_COOP_VOICE_PAD", "L4"}}, errors).pad == 0);   // the Deck's back grips: Steam Input's, not the game's
+    REQUIRE(errors.size() == 1);
+    CHECK(errors[0].find("LICHII_COOP_VOICE_PAD 'L4'") == 0);
+    CHECK(PadButtonName(1ull << 5) == "R3");
+    CHECK(PadButtonName(0).empty());
+
+    Settings ptt;
+    ptt.mode = coop::voice::Mode::push_to_talk;
+    // none set: the pad never counts, the key as before
+    CHECK_FALSE(PushToTalkHeld(ptt, false, ~std::uint64_t{0}));
+    CHECK(PushToTalkHeld(ptt, true, std::nullopt));
+    ptt.pad = 1ull << 8;   // ZL
+    CHECK(PushToTalkHeld(ptt, false, std::uint64_t{(1ull << 8) | 1ull}));   // the pad bit held: talking
+    CHECK_FALSE(PushToTalkHeld(ptt, false, std::uint64_t{1ull}));          // another button: not
+    CHECK_FALSE(PushToTalkHeld(ptt, false, std::nullopt));                 // no pad word from the game: key only
+    CHECK(PushToTalkHeld(ptt, true, std::nullopt));
+    CHECK(PushToTalkHeld(ptt, true, std::uint64_t{1ull << 8}));            // key and pad both
+    Settings open = ptt;
+    open.mode = coop::voice::Mode::open_mic;
+    CHECK_FALSE(PushToTalkHeld(open, true, std::uint64_t{1ull << 8}));     // open mic: the gate decides, no key
+    Settings off = ptt;
+    off.mode = coop::voice::Mode::off;
+    CHECK_FALSE(PushToTalkHeld(off, true, std::uint64_t{1ull << 8}));      // voice off: never
+    CHECK(TurnedOnTip(ptt) == "Voice chat on: hold V or ZL to talk (change to open mic in Settings)");
+}
+
+TEST_CASE("voice: local co-op on one PC: voice only in game 1 (design-voice-linux P2)") {
+    Settings open;
+    open.mode = coop::voice::Mode::open_mic;
+    CHECK(ForLocalSeat(open, 0).mode == coop::voice::Mode::open_mic);   // not a local seat: as set
+    CHECK(ForLocalSeat(open, 1).mode == coop::voice::Mode::open_mic);   // game 1: as set
+    for (int player = 2; player <= 9; ++player) {
+        const Settings seat = ForLocalSeat(open, player);
+        CHECK(seat.mode == coop::voice::Mode::off);           // games 2..N: off, whatever the file says
+        CHECK_FALSE(MicWanted(seat, true, true, true));       // never a microphone
+        CHECK(EngineSettings(seat, true).deafened);           // nobody heard (game 1 plays the voices)
+        CHECK(TurnedOnTip(seat).empty());                     // and no tip
+    }
+    Settings ptt = open;
+    ptt.mode = coop::voice::Mode::push_to_talk;
+    ptt.key = 'B';
+    const Settings seat = ForLocalSeat(ptt, 3);
+    CHECK(seat.key == 'B');                                   // only the mode changes
+    CHECK(seat.mode == coop::voice::Mode::off);
+}
+
+TEST_CASE("voice: the start's off line: a local seat says game 1 has voice, never the settings rows (review note 1a)") {
+    for (const int player : {0, 1}) {
+        const std::string line = OffAtStartLine(player);
+        CHECK(line.find("LICHII_COOP_VOICE=off or no line") != std::string::npos);
+        CHECK(line.find("turned on in the co-op settings") != std::string::npos);
+    }
+    for (int player = 2; player <= 9; ++player) {
+        const std::string line = OffAtStartLine(player);
+        CHECK(line.rfind("coop: voice: off: local seat, game 1 has voice", 0) == 0);
+        CHECK(line.find("player " + std::to_string(player)) != std::string::npos);
+        CHECK(line.find("until it is turned on") == std::string::npos);   // (turning it on there does nothing)
+    }
 }
 
 TEST_CASE("voice: the HUD icon: none while voice is off, muted wins, lit while talking, ours dim when quiet") {

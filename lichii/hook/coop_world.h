@@ -805,6 +805,7 @@ private:
         std::uint64_t gone_us = 0;  // when our copy went
         bool key = false;           // a lying key or token we took
         std::string count;          // its count, to give one back (may be empty)
+        std::uint8_t player = 0;    // who broke it (another game's break; 0: ours or not known)
     };
     struct Sample {
         std::uint64_t time_us = 0;
@@ -866,6 +867,10 @@ private:
         bool roller = false;               // IsRoller: rolls on its own
         std::uint32_t place_seen = 0;      // the rest place we last took (Remote::place_serial)
         std::optional<coop::protocol::Vec3> follow_from;  // where it rested before another game moved it
+        // The proof line of this follow (coop_seen.h): where and when it started, and whose move it is.
+        coop::protocol::Vec3 seen_from{};
+        std::uint64_t seen_from_us = 0;
+        std::uint8_t seen_player = 0;
         bool contested = false;            // row 166: our own move of it gave way to another game's (this follow)
         std::uint64_t at_it_noted_us = 0;  // our Link at it while it follows another's move: last noted (push diagnostics)
         std::uint64_t settle_us = 0;       // when we took it

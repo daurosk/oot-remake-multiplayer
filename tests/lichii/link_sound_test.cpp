@@ -106,6 +106,7 @@ void Reset() {
     SetFormBody(0, {});
     SetFormCopies({});
     TakeFormLines();
+    ResetSoundCounts();
 }
 
 struct Clean {  // the catcher is global: each test starts and ends with it empty
@@ -142,6 +143,14 @@ TEST_CASE("link sound: names the protocol refuses are not kept") {
     PutAsset(g, std::string(kNameMax, 'a'));
     CHECK(NameAt(kCell, g.AsRead()) == std::string(kNameMax, 'a'));
     CHECK(TakeCaught().empty());
+}
+
+TEST_CASE("link sound: the Lens of Truth is on or off by its sounds") {
+    CHECK(CoopLinkSound::LensFromSound("GlassTruth_On") == true);
+    CHECK(CoopLinkSound::LensFromSound("GlassTruth_MP_On") == true);
+    CHECK(CoopLinkSound::LensFromSound("GlassTruth_Off") == false);
+    CHECK(CoopLinkSound::LensFromSound("GlassTruth_MP_Off_UnEquip") == false);
+    CHECK_FALSE(CoopLinkSound::LensFromSound("HeartAlert").has_value());
 }
 
 TEST_CASE("link sound: the player's own system sounds (the low-health beep) are never sent (row 163)") {
@@ -1640,4 +1649,97 @@ TEST_CASE("link effect: fix-owner6-nayru-4: our own spell carried over a remake 
     g.Put<std::uint64_t>(kTParts + addr::kBodyPlayerPart, part2);
     g.Put<float>(part2 + addr::kNayruTimer, 900.0f);
     CHECK(OurNayruNext(gone, g, kTBase, kTActor, false, nullptr));
+}
+
+// design-fix-coop-sfx-dropout phase 1 (row 707): the sound count line.
+namespace {
+constexpr std::uint64_t kCopyUser = 0x30000;  // P2's real Player copy's sound user
+const TakeRefused kNoRefused = [] { return std::pair<std::uint64_t, std::string>{0, {}}; };
+}  // namespace
+
+TEST_CASE("sound count: our emits, our steps and a copy's own emits are counted, the line every 60 s") {
+    Clean clean;
+    FakeGuest g;
+    SetOurUser(kOurUser);
+    NoteCopyUser(2, kCopyUser, 1000);
+    CHECK(CopyListed());
+    CHECK_FALSE(SoundCountDue(1000, true, kNoRefused));  // the window starts
+    PutAsset(g, "FootStep");
+    OnEmit(kOurUser, kCell, g.AsRead());
+    PutAsset(g, "EquipmentNoise_FootStep");
+    OnEmit(kOurUser, kCell, g.AsRead());
+    PutAsset(g, "Pl_Voice_Attack_00");
+    OnEmit(kOurUser, kCell, g.AsRead());
+    PutAsset(g, "FootStep");
+    CHECK_FALSE(OnEmit(kCopyUser, kCell, g.AsRead()));  // a copy's: counted, never kept or sent
+    PutAsset(g, "Wait_Idle");
+    OnEmit(kCopyUser, kCell, g.AsRead());
+    OnEmit(kOurUser + 8, kCell, g.AsRead());  // neither ours nor a copy's: not counted
+    NoteCopyUser(2, kCopyUser, 1500);
+    CHECK_FALSE(SoundCountDue(1500 + 1000, true, kNoRefused));  // not due yet (and the copy is fresh)
+    CHECK(CopyListed());
+    const auto line = SoundCountDue(1000 + kSoundCountEveryMs, true, [] {
+        return std::pair<std::uint64_t, std::string>{7040, "DmF_SY_FallDown"};
+    });
+    REQUIRE(line);
+    CHECK(*line == "coop: sound count 60 s: ours 3 emits (steps 2), copies' own 2 (steps 1), relayed started 0 / "
+                   "still playing 0 / dropped 0; system-actor pauses kept 0 (SoundSystemActor 0, last event ''); "
+                   "copy event asks refused 7040 ('DmF_SY_FallDown')");
+    CHECK_FALSE(CopyListed());  // not listed again for kCopyUserStaleMs: gone
+    TakeCaught();
+}
+
+TEST_CASE("sound count: no copy listed, no count and no line (Solo, co-op idle)") {
+    Clean clean;
+    FakeGuest g;
+    SetOurUser(kOurUser);
+    PutAsset(g, "FootStep");
+    CHECK_FALSE(SoundCountDue(1000, true, kNoRefused));
+    CHECK(OnEmit(kOurUser, kCell, g.AsRead()));  // still kept and sent as always
+    NoteSystemPauseKept("SoundSystemActor", "DmF_SY_FallDown");
+    CHECK_FALSE(CopyListed());
+    CHECK_FALSE(SoundCountDue(1000 + kSoundCountEveryMs, true, kNoRefused));
+    CHECK_FALSE(SoundCountDue(1000 + 2 * kSoundCountEveryMs, true, kNoRefused));
+    // A copy listed later: the earlier emits and pauses were never counted.
+    NoteCopyUser(3, kCopyUser, 1000 + 2 * kSoundCountEveryMs + 10);
+    const auto line = SoundCountDue(1000 + 3 * kSoundCountEveryMs, true, kNoRefused);
+    REQUIRE(line);
+    CHECK(line->find("ours 0 emits (steps 0)") != std::string::npos);
+    CHECK(line->find("system-actor pauses kept 0 ") != std::string::npos);
+    // The copy gone the whole next window: no line.
+    CHECK_FALSE(SoundCountDue(1000 + 4 * kSoundCountEveryMs, true, kNoRefused));
+    TakeCaught();
+}
+
+TEST_CASE("sound count: system-actor pauses kept K (SoundSystemActor k, the event's name), n/a while World runs is off") {
+    Clean clean;
+    NoteCopyUser(2, kCopyUser, 1000);
+    CHECK_FALSE(SoundCountDue(1000, true, kNoRefused));
+    NoteSystemPauseKept("SoundSystemActor", "DmF_SY_FallDown");
+    NoteSystemPauseKept("SoundSystemActor", "");  // the lock was busy: the last name stays
+    NoteSystemPauseKept("MapSystemActor", "DmF_SY_FallDown");
+    NoteCopyUser(2, kCopyUser, 1000 + kSoundCountEveryMs);
+    auto line = SoundCountDue(1000 + kSoundCountEveryMs, true, kNoRefused);
+    REQUIRE(line);
+    CHECK(line->find("system-actor pauses kept 3 (SoundSystemActor 2, last event 'DmF_SY_FallDown')") !=
+          std::string::npos);
+    // World runs off: the event run's wrap returns before its branch, so a 0 is never shown as a count.
+    NoteCopyUser(2, kCopyUser, 1000 + 2 * kSoundCountEveryMs);
+    line = SoundCountDue(1000 + 2 * kSoundCountEveryMs, false, kNoRefused);
+    REQUIRE(line);
+    CHECK(line->find("; system-actor pauses: n/a (World runs off); copy event asks refused 0 ('')") !=
+          std::string::npos);
+}
+
+TEST_CASE("sound count: relayed sounds dropped as stale are counted by the queue") {
+    Heard h;
+    h.Push("FootStep", 1000);
+    h.Push("Pl_Voice_Attack_00", 1000 + kHeardStaleMs + 50);
+    const auto s = h.Pop(1000 + kHeardStaleMs + 100);
+    REQUIRE(s);
+    CHECK(s->name == "Pl_Voice_Attack_00");
+    CHECK(h.Dropped() == 1);
+    CHECK(StepName("FootStep"));
+    CHECK(StepName("EquipmentNoise_FootStep"));
+    CHECK_FALSE(StepName("Pl_Voice_Attack_00"));
 }

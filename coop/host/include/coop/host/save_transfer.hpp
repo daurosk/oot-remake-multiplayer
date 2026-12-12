@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
@@ -146,6 +147,35 @@ class Planner {
   // How long an ask waits for the save it asked the host's game for (well under the guest's re-ask,
   // kGuestReaskUs; the game writes a slot in about a second once it saves).
   static constexpr std::uint64_t kFreshSaveUs = 6'000'000;
+  // row 600/620: the round's wait past kFreshSaveUs while the host's game will save soon (extend_round: its gate
+  // took the ask, so it saves at the end of the talk or cutscene it is in; or only its player state refuses, which
+  // lasts while the event lasts). 25 s: the guest re-asks every kGuestReaskUs from its last ask, so its 2nd re-ask
+  // lands at about 30 s; a send at 25 s has its parts in before then (reask_due is false once parts came), and a
+  // re-ask at 15 s joins the open round (one send). Under the guest's give-up (kGuestMaxAsks x kGuestReaskUs).
+  static constexpr std::uint64_t kFreshSaveCapUs = 25'000'000;
+  // row 620: why the host's game refused its autosave, in the order its gate main+0xba72d0 tests (the log names
+  // the step; the hook acts on it): off_bits (mgr+0x158 bit 2 or 3), off (step 2: the game's Bool 0x7c138e1f set,
+  // not named here; it refuses for good), cooldown (step 3: the float mgr+0x15c above FLT_EPSILON), player (step 4:
+  // nothing else readable refuses, so a player state it does not save in, bits 0x48: lasts while the event lasts).
+  // An unreadable Bool counts as 0.
+  enum class Refusal : std::uint8_t { off_bits, off, cooldown, player };
+  static Refusal refusal(std::uint32_t off_bits, bool bool_set, float cooldown) {
+    if ((off_bits & 0xc) != 0) return Refusal::off_bits;
+    if (bool_set) return Refusal::off;
+    if (cooldown > std::numeric_limits<float>::epsilon()) return Refusal::cooldown;
+    return Refusal::player;
+  }
+  // row 583: the host game's autosave cooldown (its AutoSaveMgr's float +0x15c; the game counts it down in a unit
+  // not known here) read at two refusals: how long it still lasts, in microseconds, at the rate it fell between the
+  // reads. nullopt when it did not fall (the game paused, the same frame) or the reads are out of order.
+  static std::optional<std::uint64_t> cooldown_left_us(float before, std::uint64_t before_us, float now,
+                                                       std::uint64_t now_us) {
+    if (now_us <= before_us || !(before > now) || !(now > 0.0f)) return std::nullopt;
+    const double per_us = static_cast<double>(before - now) / static_cast<double>(now_us - before_us);
+    const double left = static_cast<double>(now) / per_us;
+    if (!(left < 1e15)) return std::nullopt;
+    return static_cast<std::uint64_t>(left);
+  }
   // A repeated ask within kReaskUs of the last one taken is ignored, so a
   // guest cannot make the host send its save over and over; after that it is
   // taken again (a guest whose ask or answer was lost asks again: GuestSession
@@ -162,7 +192,7 @@ class Planner {
     answered_[player] = now_us;
     asks_.insert(player);
     if (fresh_after && !round_) {
-      round_ = Round{*fresh_after, now_us, true};
+      round_ = Round{*fresh_after, now_us, true, std::nullopt};
     }
     return true;
   }
@@ -174,6 +204,31 @@ class Planner {
   }
   // An ask waits for the save of a round.
   bool round_open() const { return round_.has_value(); }
+  // row 583: the host's game refused the autosave for its cooldown after a save, and that cooldown outlasts the
+  // round (the hook measured how fast it counts down: cooldown_left_us). Waiting gives nothing, so the round ends at
+  // the next look (due) with the newest save on disk. That save is the game now (Send::fresh) when it was written
+  // within kRecentSaveUs of `now` (the folder's clock): the save that started the cooldown. Older, it goes as the
+  // save on disk (not fresh), still at once. No round open: nothing.
+  static constexpr std::uint64_t kRecentSaveUs = 30'000'000;
+  void end_round_cooldown(Time now) {
+    if (round_) round_->cooled = now;
+  }
+  // row 600/620: the host's game will save soon (its gate took the ask, or only its player state refuses): the
+  // round waits past kFreshSaveUs, up to kFreshSaveCapUs, for that save. No round open: nothing.
+  void extend_round() {
+    if (round_) round_->will_save = true;
+  }
+  // row 620: the game's own autosave-off Bool refuses (gate step 2): waiting gives nothing, so the round ends at
+  // the next look with the save on disk (fresh only when one was written after the ask). No round open: nothing.
+  void end_round_off() {
+    if (round_) round_->off = true;
+  }
+  // How the round due() closed last ended (the host's log says which): saved (a save written after the ask),
+  // limit (kFreshSaveUs, not extended), cap (kFreshSaveCapUs, extended), off (end_round_off), cooled
+  // (end_round_cooldown); and how long it waited, on on_ask's clock.
+  enum class RoundEnd : std::uint8_t { saved, limit, cap, off, cooled };
+  RoundEnd last_round_ended() const { return last_round_end_; }
+  std::uint64_t last_round_waited_us() const { return last_round_waited_us_; }
   // `slot_known`: the host knows the slot it loaded (PlayedSlot): that slot on disk is the save just loaded, so it
   // goes at once; otherwise the send waits for the game's next save (then the newest slot is the one played).
   void on_host_load(Time now, bool slot_known = false) {
@@ -215,7 +270,12 @@ class Planner {
     Time since;               // the folder's clock at the ask that opened it
     std::uint64_t start_us;   // on_ask's clock then
     bool request;             // take_save_request not taken yet
+    std::optional<Time> cooled = std::nullopt;   // end_round_cooldown: the folder's clock then
+    bool will_save = false;   // extend_round: wait up to kFreshSaveCapUs
+    bool off = false;         // end_round_off: send now
   };
+  RoundEnd last_round_end_ = RoundEnd::limit;
+  std::uint64_t last_round_waited_us_ = 0;
   std::optional<Round> round_;
   std::set<std::uint8_t> fresh_owed_;   // a fresh Send that could not go out (retry)
   std::set<std::uint8_t> asks_;
@@ -481,7 +541,8 @@ bool give_up_due(const GuestSession& s, std::uint64_t now_us);
 // same path as on joining (SAVE_ASK, asked again until it is whole, GuestNotices in the chat); the save is written
 // and switched to only on the title's menu (pending_step), so a press during a cutscene, a load or play never
 // touches the running game. Refused for the host, without a session, where the save folder cannot switch (the
-// emulator: its folder is fixed at the start), and while a transfer is still coming in.
+// emulator: its folder is fixed at the start; checked first: such a game never has a live session's choice), and
+// while a transfer is still coming in.
 enum class ResyncCheck : std::uint8_t { go, not_guest, no_switch, coming };
 ResyncCheck resync_check(bool connected_guest, bool can_switch, bool coming);
 // Back on the title (the player's Quit, Game Over's Quit Game, any return), a guest who played a file in this session
@@ -527,17 +588,45 @@ class GuestNotices {
   static constexpr std::string_view kTitleAsked = "The host's save is coming: load a save once the chat says Success.";
   // A guest of a session in race mode (it keeps its own saves; row 378b): no host's save is asked or waited for.
   static constexpr std::string_view kRaceOwn = "Race mode is on: you play your own save, not the host's.";
+  // row 600/620: the host's round waits for its game's own save past Planner::kFreshSaveUs while it is in a talk or
+  // a cutscene (up to Planner::kFreshSaveCapUs). Once, kWaitingUs after the first ask with no part in yet (on_wait).
+  // The guest cannot tell that wait from a round that was NOT extended (off bits, the 6 s limit with a slow first
+  // part, a host still loading whose Planner waits for its next save), so the words name no cause and are true for
+  // each (review note 3, review-build-save-ask-wait-0141).
+  static constexpr std::string_view kWaiting =
+      "Still waiting for the host's save: it comes once their game has saved and sent it.";
+  static constexpr std::uint64_t kWaitingUs = 7'000'000;
+  // The ask went out (the first one starts kWaiting's clock; a re-ask does not).
+  void on_asked(std::uint64_t now_us) {
+    if (asked_) return;
+    asked_ = true;
+    first_ask_us_ = now_us;
+  }
+  // Another line already says the save is coming (kJoinedPlaying, kTitleAsked, Resync from host): no kWaiting.
+  void quiet_wait() { said_wait_ = true; }
+  // Each frame while the guest waits: kWaiting once, kWaitingUs after the first ask, while no part came and the ask
+  // is not over (no save, failed, kept own, gave up, Success); else "".
+  std::string on_wait(std::uint64_t now_us);
   // A part of transfer `transfer_id` (of `count` parts) came: kLoading when it is a new transfer of a save, else "".
   // A "no save" answer is one part (pack_no_save: a few bytes); a save slot is about 170 KB, many parts.
   std::string on_part(std::uint32_t transfer_id, std::size_t count);
   // The host answered "no save", or the transfer ended without a save to play (damaged, not a slot, the write or
   // the folder switch failed): no Loading any more (the caller says what happened), no kTooEarly.
-  void on_no_save() { loading_ = false; }
-  void on_failed() { loading_ = false; }
+  void on_no_save() {
+    loading_ = false;
+    over_ = true;
+  }
+  void on_failed() {
+    loading_ = false;
+    over_ = true;
+  }
   // The save came whole but this guest keeps its own saves (race mode, LICHII_COOP_TEST_OWN_SAVE): nothing is
   // written, so no Success line; Loading is over, and a save loaded from now on is never kTooEarly (smoke-load-0130:
   // the rc11 smoke's B said kTooEarly after 'the host's save is in').
-  void on_kept_own() { loading_ = false; }
+  void on_kept_own() {
+    loading_ = false;
+    over_ = true;
+  }
   // The guest stopped asking (give_up_due): no Loading any more, no kTooEarly; kGaveUp.
   std::string on_gave_up();
   // The save is written and played from: kSuccessTitle when Link is not in the game, else kSuccessPlaying.
@@ -552,6 +641,10 @@ class GuestNotices {
   bool loading_ = false;
   bool said_early_ = false;
   bool was_in_game_ = false;
+  bool asked_ = false;          // on_asked
+  std::uint64_t first_ask_us_ = 0;
+  bool said_wait_ = false;      // kWaiting said (or quiet_wait)
+  bool over_ = false;           // the ask is over: no kWaiting any more
 };
 
 // The slot_NN folders of a co-op save folder taken away, so it holds nothing until the host's save comes (a guest

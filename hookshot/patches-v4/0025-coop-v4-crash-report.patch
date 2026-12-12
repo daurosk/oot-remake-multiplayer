@@ -13,7 +13,8 @@ files nothing with Longshot and never says it is a Longshot release (design-long
   (ISSUE_FORM, issue_url, IssueFields) removed; Report manually opens ISSUES (flow.rs); the window's words, the
   box after Report and the saved report's first lines say how to send it to co-op (facts.rs, names.rs, report.rs).
 - crash report.rs: the release label is forced false (facts::release could call our packaged build a release).
-- crash coop.rs: v3's host/hos_coop_crash.h rule in Rust; store.rs's two log readers (report lines, crash lines),
+- crash coop.rs: v3's host/hos_coop_crash.h rule in Rust (every leading tag and level word, a family holding
+  the word "coop"); store.rs's two log readers (report lines, crash lines),
   diag.rs's zip and build-driver bug_report.rs's copied logs skip co-op's lines; longshot_log.txt keeps them.
 - build-driver bug_report.rs: ISSUES = crash::names::ISSUES, no Longshot form link.
 - share.rs / pipeline_share.rs ISSUE_URL = co-op's page; game/mods/developer: Save my pipeline list hidden by an
@@ -265,7 +266,7 @@ new file mode 100644
 index 000000000..7d5c9f4c9
 --- /dev/null
 +++ b/builder/crates/crash/src/coop.rs
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,111 @@
 +//! (oot-remake-multiplayer's patch-v4 0025) Co-op's own log lines, kept out of everything that leaves the PC.
 +//!
 +//! The co-op module logs through hos_log (host/coop_bridge.c's bridge_log), so a run's log holds the server's address
@@ -274,8 +275,18 @@ index 000000000..7d5c9f4c9
 +//! /bugreport and collect-logs need it). Ported from v3's host/hos_coop_crash.h (patch 0027), rule for rule.
 +//!
 +//! A line as hos_log writes it (host/hos_thread.c hos_vlog): `[hos <thread>] [<level>] <text>`, the level tag only when
-+//! not info. The module's own level word (`warning: `, `error: `, `critical: `, hookshot/compat/common/logging.h) may
-+//! lead the text. Co-op's text begins with `coop:` (the module, the bridge) or `coop voice:` (the voice path).
++//! not info; a held line (patch-v4 0039) `[hos <thread>] [held] <text>`; the crash writer puts `[longshot pre-crash] `
++//! before a line. The module's own level word (`debug: `, `warning: `, `error: `, `critical: `,
++//! hookshot/compat/common/logging.h) may lead the text. (fix-crash-privacy-filter) The rule: every leading `[...]` tag
++//! skipped (any number, the pre-crash mark too), then every level word, then the text's family (the words before its
++//! first `:`, within FAMILY_MAX bytes) is co-op's when it holds the word `coop` (any case, a whole word): `coop:`,
++//! `coop voice:`, `fairy coop:`, `coop camera:` and any new co-op family alike (unknown words with `coop`: co-op's, the
++//! safe side). The module (lichii/hook/coop_log_quiet.h CoopFamily) also starts every line it writes with `coop: `.
++
++/// A family longer than this is no family (v3's HOS_COOP_CRASH_FAMILY_MAX).
++pub const FAMILY_MAX: usize = 32;
++
++const LEVELS: [&str; 4] = ["debug: ", "warning: ", "error: ", "critical: "];
 +
 +/// One `[...] ` at the start of `s`, when there is one, skipped (with the spaces after it).
 +fn skip_tag(s: &str) -> &str {
@@ -291,15 +302,35 @@ index 000000000..7d5c9f4c9
 +/// Whether `line` is one of co-op's own lines (its end of line or not), also as the crash writer drains it
 +/// (host/hos_thread.c's `[longshot pre-crash] ` before the line, store.rs RunLog::crash_lines).
 +pub fn private(line: &str) -> bool {
-+    let line = line.strip_prefix("[longshot pre-crash] ").unwrap_or(line);
-+    let mut p = skip_tag(skip_tag(line));
-+    for level in ["warning: ", "error: ", "critical: "] {
-+        if let Some(rest) = p.strip_prefix(level) {
-+            p = rest;
++    let mut p = line;
++    loop {
++        let q = skip_tag(p);
++        if q.len() == p.len() {
 +            break;
 +        }
++        p = q;
 +    }
-+    p.starts_with("coop:") || p.starts_with("coop voice:")
++    'more: loop {
++        for level in LEVELS {
++            if let Some(rest) = p.strip_prefix(level) {
++                p = rest;
++                continue 'more;
++            }
++        }
++        break;
++    }
++    let b = p.as_bytes();
++    let mut n = 0;
++    while n < FAMILY_MAX && n < b.len() && b[n] != b':' && b[n] != b'\n' {
++        n += 1;
++    }
++    if n >= b.len() || b[n] != b':' {
++        return false;
++    }
++    let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
++    (0..n.saturating_sub(3)).any(|i| {
++        b[i..i + 4].eq_ignore_ascii_case(b"coop") && (i == 0 || !word(b[i - 1])) && (i + 4 == n || !word(b[i + 4]))
++    })
 +}
 +
 +#[cfg(test)]
@@ -318,6 +349,14 @@ index 000000000..7d5c9f4c9
 +            "[hos Main] error: coop voice: dauro joined",
 +            "[longshot pre-crash] [hos Main] [error] warning: coop: server 203.0.113.5:9000 did not answer",
 +            "[longshot pre-crash] [hos coop] coop: lost the session",
++            "[longshot pre-crash] [hos Main] [held] coop: host: memory: 12 MB; server 203.0.113.5:9000",
++            "[longshot pre-crash] [hos Main] [held] [debug] debug: coop: player 2 'Saria' joined",
++            "[hos Main] debug: coop: chat: Mido: meet at the well",
++            "[hos Main] fairy coop: P2 fairy at 1 2 3",
++            "[hos Main] [held] fairy coop: puppet: P2 'Saria' steps: 5 frames",
++            "[hos Main] coop camera: node 0x1 flags 0 0",
++            "[hos Main] [a] [b] [c] [d] coop: invite code ABCD-1234",
++            "[hos Main] Coop Lobby: Saria",
 +        ] {
 +            assert!(private(line), "{line:?} is co-op's");
 +        }
@@ -329,6 +368,9 @@ index 000000000..7d5c9f4c9
 +            "[hos Main] [error] coopx: another word",
 +            "[longshot pre-crash] [hos Main] map: Kokiri Forest",
 +            "[hos Main] info: coop: info is not a level word the module writes",
++            "[longshot pre-crash] [hos Main] [error] CRASH: exception 0xc0000005 at longshot.exe+0x1a2b3c",
++            "[hos Main] [held] vk: status: 3.1 of 15.9 GB",
++            "[hos Main] coop and nothing after",
 +            "[hos Main",
 +            "",
 +        ] {

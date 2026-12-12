@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "coop/host/flags.hpp"
@@ -43,6 +44,7 @@ struct HeartView {
     bool seed_served = false;   // a randomizer seed is served (CoopModShare::HelloSeeds non-empty)
     bool mod_list = false;      // the one-time list's `served` is a mod's saved values list (not the game's own)
     bool list = false;          // a one-time list with heart lines
+    std::string list_why;       // !list: why there is none (the list's load note, the start merge's own lines)
     std::optional<std::int32_t> max_life;
     std::optional<std::int32_t> piece_count;
     Taken taken;
@@ -75,7 +77,9 @@ public:
     };
     // `seed_served`: nullopt while the mods are not hashed yet (waits, one log line). `list`: the session's one-time
     // list, null when none was read. Writes MaxLife into `game` (a LinkBackedFlags in the hook) on a raise.
-    Out Frame(coop::host::FlagStore& game, std::optional<bool> seed_served, const CoopPickups::OneTime* list);
+    // list_why: no list (or none with heart lines): why, for the refusal line (empty: the old advice).
+    Out Frame(coop::host::FlagStore& game, std::optional<bool> seed_served, const CoopPickups::OneTime* list,
+              std::string_view list_why = {});
 
 private:
     bool armed_ = false;

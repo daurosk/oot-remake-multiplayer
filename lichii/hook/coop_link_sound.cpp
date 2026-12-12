@@ -10,10 +10,12 @@
 #include <iterator>
 #include <mutex>
 #include <set>
+#include <tuple>
 #include <utility>
 
 #include "coop/protocol/messages.hpp"
 #include "coop_navi_state.h"  // fix-owner6-nayru: FindIndex, the xlink chain
+#include "coop_ocarina_sound.h"  // design-ocarina-songs-heard: the songs' catch
 #include "coop_puppet.h"
 #include "coop_spawn.h"  // design-nayru-puppet: CastFieldStandIn (Din's Fire is never repeated nor carried)
 
@@ -231,6 +233,35 @@ bool MissingDue(const Player& player, std::string_view name, std::uint64_t now_m
     return it != player.missing_ms.end() && (now_ms < it->second || now_ms - it->second >= kMissingRetryMs);
 }
 
+// design-fix-coop-sfx-dropout phase 1: the count line's counters (any thread: relaxed atomics) and the copy users.
+namespace {
+struct Counters {
+    std::atomic<std::uint64_t> ours{0}, ours_steps{0}, copies{0}, copy_steps{0};
+    std::atomic<std::uint64_t> relayed_started{0}, relayed_playing{0}, relayed_dropped{0};
+    std::atomic<std::uint64_t> kept{0}, kept_sound{0};
+};
+Counters g_count;
+std::mutex g_kept_event_mutex;  // tried only (the pause wrap never waits)
+std::string g_kept_event;       // under g_kept_event_mutex
+std::array<std::atomic<std::uint64_t>, kCopyUsersMax> g_copy_users{};
+std::array<std::atomic<std::uint64_t>, kCopyUsersMax> g_copy_ms{};
+std::atomic<bool> g_copy_any{false};   // some copy user listed now (the one read every emit makes)
+std::atomic<bool> g_copy_seen{false};  // some copy user listed in this window
+std::uint64_t g_window_ms = 0;         // the frame's thread only: the window's start, 0 none yet
+
+bool CopyUser(std::uint64_t user) {
+    for (const auto& u : g_copy_users) {
+        if (u.load(std::memory_order_relaxed) == user) return true;
+    }
+    return false;
+}
+
+// Bodies here that play what another game relays: the sound cells only (not the effect / Navi / piece ones).
+bool SoundCells(const Player& player) {
+    return std::string_view(player.cells.what) == "sound";
+}
+}  // namespace
+
 std::optional<CoopPuppet::Call> Emit(Player& player, CoopPuppet::Guest& guest, std::uint64_t main_base,
                                      std::uint64_t user, std::uint64_t block, std::uint64_t asset,
                                      std::size_t slot, std::uint64_t now_ms,
@@ -242,6 +273,9 @@ std::optional<CoopPuppet::Call> Emit(Player& player, CoopPuppet::Guest& guest, s
         return std::nullopt;
     }
     player.started[slot] = {player.name, now_ms};
+    if (SoundCells(player) && g_copy_any.load(std::memory_order_relaxed)) {
+        g_count.relayed_started.fetch_add(1, std::memory_order_relaxed);  // design-fix-coop-sfx-dropout: R
+    }
     CoopPuppet::Call c;
     c.function = main_base + addr::kEmit;
     c.x[0] = user;
@@ -255,10 +289,25 @@ std::optional<CoopPuppet::Call> Emit(Player& player, CoopPuppet::Guest& guest, s
     return c;
 }
 
+std::atomic<bool> g_lens{false};   // our Lens of Truth (LensFromSound)
+
 } // namespace
 
 void SetOurUser(std::uint64_t user) {
-    g_our_user.store(user, std::memory_order_relaxed);
+    if (g_our_user.exchange(user, std::memory_order_relaxed) != user) {
+        g_lens.store(false, std::memory_order_relaxed);
+    }
+}
+
+std::optional<bool> LensFromSound(std::string_view name) {
+    if (!name.starts_with("GlassTruth_")) return std::nullopt;
+    if (name.find("_Off") != std::string_view::npos) return false;
+    if (name.ends_with("_On")) return true;
+    return std::nullopt;
+}
+
+bool LensOn() {
+    return g_lens.load(std::memory_order_relaxed);
 }
 
 std::uint64_t OurUser() {
@@ -428,10 +477,27 @@ bool OnEmit(std::uint64_t user, std::uint64_t asset_cell, const Read& read) {
             piece = kNaviPiece;  // row 316: our own Navi's (her lock-on, talk)
         }
     }
+    // design-ocarina-songs-heard: while our Link's Ocarina session is open (one atomic read when it is not), every
+    // emit's name is looked at: a listed one on the game's own cell (not a puppet block's replay) goes out as
+    // OCARINA_SOUND (CoopOcarinaSound::Caught). The game's Ocarina user is not our Link's, so before the return below.
+    if (user != 0 && CoopOcarinaSound::SessionOpen()) {
+        if (const std::string heard = NameAt(asset_cell, read); !heard.empty()) {
+            CoopOcarinaSound::Caught(heard, user, CoopPuppetSound::InBlock(asset_cell), SteadyMs());
+        }
+    }
+    const bool counting = g_copy_any.load(std::memory_order_relaxed);  // design-fix-coop-sfx-dropout: a copy listed
+    if (counting && user != 0 && user != ours && CopyUser(user)) {
+        g_count.copies.fetch_add(1, std::memory_order_relaxed);  // a copy's own emit (its own action made it)
+        if (StepName(NameAt(asset_cell, read))) g_count.copy_steps.fetch_add(1, std::memory_order_relaxed);
+    }
     if (user == 0 || (!probe && user != ours && user != our_effects && piece == 0)) {
         return false;  // nearly every call: not our Link
     }
     std::string name = NameAt(asset_cell, read);
+    if (counting && user == ours) {
+        g_count.ours.fetch_add(1, std::memory_order_relaxed);
+        if (StepName(name)) g_count.ours_steps.fetch_add(1, std::memory_order_relaxed);
+    }
     std::lock_guard lock(CaughtMutex());
     if (probe) {
         auto& seen = ProbeSeen();
@@ -456,6 +522,11 @@ bool OnEmit(std::uint64_t user, std::uint64_t asset_cell, const Read& read) {
         CaughtEffects().push_back(EffectOut{std::move(name), false, piece});
         return true;
     }
+    if (user == ours) {
+        if (const auto lens = LensFromSound(name)) {
+            g_lens.store(*lens, std::memory_order_relaxed);
+        }
+    }
     if (user != ours || name.empty() || OwnOnly(name)) {
         return false;  // OwnOnly: only this player hears it (row 163)
     }
@@ -479,6 +550,103 @@ void SetProbe(bool on) {
 std::vector<std::string> TakeProbeLines() {
     std::lock_guard lock(CaughtMutex());
     return std::exchange(ProbeLines(), {});
+}
+
+// --- The sound count line (design-fix-coop-sfx-dropout phase 1) ---------------
+
+bool StepName(std::string_view name) {
+    return name.find("FootStep") != std::string_view::npos;
+}
+
+void NoteCopyUser(std::uint8_t number, std::uint64_t user, std::uint64_t now_ms) {
+    if (number == 0 || number > kCopyUsersMax) return;
+    g_copy_ms[number - 1].store(now_ms, std::memory_order_relaxed);  // (before the user: the stale test reads both)
+    g_copy_users[number - 1].store(user, std::memory_order_relaxed);
+    if (user != 0) {
+        g_copy_any.store(true, std::memory_order_relaxed);
+        g_copy_seen.store(true, std::memory_order_relaxed);
+    }
+}
+
+bool CopyListed() {
+    return g_copy_any.load(std::memory_order_relaxed);
+}
+
+void NoteSystemPauseKept(std::string_view actor, std::string_view event) {
+    if (!g_copy_any.load(std::memory_order_relaxed)) return;
+    g_count.kept.fetch_add(1, std::memory_order_relaxed);
+    if (actor == "SoundSystemActor") g_count.kept_sound.fetch_add(1, std::memory_order_relaxed);
+    if (event.empty()) return;
+    if (std::unique_lock lock(g_kept_event_mutex, std::try_to_lock); lock.owns_lock()) g_kept_event.assign(event);
+}
+
+std::string SoundCountLine(const SoundCounts& c) {
+    std::string line = "coop: sound count " + std::to_string(kSoundCountEveryMs / 1000) + " s: ours " +
+                       std::to_string(c.ours) + " emits (steps " + std::to_string(c.ours_steps) + "), copies' own " +
+                       std::to_string(c.copies) + " (steps " + std::to_string(c.copy_steps) + "), relayed started " +
+                       std::to_string(c.relayed_started) + " / still playing " + std::to_string(c.relayed_playing) +
+                       " / dropped " + std::to_string(c.relayed_dropped) + "; ";
+    if (c.world_runs) {
+        line += "system-actor pauses kept " + std::to_string(c.kept) + " (SoundSystemActor " +
+                std::to_string(c.kept_sound) + ", last event '" + c.kept_event + "')";
+    } else {
+        line += "system-actor pauses: n/a (World runs off)";  // the event run's wrap returns before its branch
+    }
+    return line + "; copy event asks refused " + std::to_string(c.refused) + " ('" + c.refused_event + "')";
+}
+
+std::optional<std::string> SoundCountDue(std::uint64_t now_ms, bool world_runs, const TakeRefused& take_refused) {
+    bool any = false;
+    for (std::size_t i = 0; i < kCopyUsersMax; ++i) {
+        if (g_copy_users[i].load(std::memory_order_relaxed) == 0) continue;
+        const std::uint64_t at = g_copy_ms[i].load(std::memory_order_relaxed);
+        if (now_ms >= at && now_ms - at >= kCopyUserStaleMs) {
+            g_copy_users[i].store(0, std::memory_order_relaxed);  // its copy gone (or no longer run by the game)
+        } else {
+            any = true;
+        }
+    }
+    g_copy_any.store(any, std::memory_order_relaxed);
+    if (g_window_ms == 0 || now_ms < g_window_ms) {
+        g_window_ms = now_ms != 0 ? now_ms : 1;
+        return std::nullopt;
+    }
+    if (now_ms - g_window_ms < kSoundCountEveryMs) return std::nullopt;
+    g_window_ms = now_ms;
+    SoundCounts c;
+    c.ours = g_count.ours.exchange(0, std::memory_order_relaxed);
+    c.ours_steps = g_count.ours_steps.exchange(0, std::memory_order_relaxed);
+    c.copies = g_count.copies.exchange(0, std::memory_order_relaxed);
+    c.copy_steps = g_count.copy_steps.exchange(0, std::memory_order_relaxed);
+    c.relayed_started = g_count.relayed_started.exchange(0, std::memory_order_relaxed);
+    c.relayed_playing = g_count.relayed_playing.exchange(0, std::memory_order_relaxed);
+    c.relayed_dropped = g_count.relayed_dropped.exchange(0, std::memory_order_relaxed);
+    c.kept = g_count.kept.exchange(0, std::memory_order_relaxed);
+    c.kept_sound = g_count.kept_sound.exchange(0, std::memory_order_relaxed);
+    c.world_runs = world_runs;
+    {
+        std::lock_guard lock(g_kept_event_mutex);
+        c.kept_event = std::exchange(g_kept_event, {});
+    }
+    if (take_refused) std::tie(c.refused, c.refused_event) = take_refused();
+    if (!g_copy_seen.exchange(any, std::memory_order_relaxed)) return std::nullopt;  // no copy this window: no line
+    return SoundCountLine(c);
+}
+
+void ResetSoundCounts() {
+    for (std::size_t i = 0; i < kCopyUsersMax; ++i) {
+        g_copy_users[i].store(0, std::memory_order_relaxed);
+        g_copy_ms[i].store(0, std::memory_order_relaxed);
+    }
+    g_copy_any.store(false, std::memory_order_relaxed);
+    g_copy_seen.store(false, std::memory_order_relaxed);
+    g_window_ms = 0;
+    for (auto* a : {&g_count.ours, &g_count.ours_steps, &g_count.copies, &g_count.copy_steps, &g_count.relayed_started,
+                    &g_count.relayed_playing, &g_count.relayed_dropped, &g_count.kept, &g_count.kept_sound}) {
+        a->store(0, std::memory_order_relaxed);
+    }
+    std::lock_guard lock(g_kept_event_mutex);
+    g_kept_event.clear();
 }
 
 // --- Form sounds (design-form-sound phase 1) ----------------------------------
@@ -713,6 +881,7 @@ std::optional<Sound> Heard::Pop(std::uint64_t now_ms) {
         if (now_ms < s.at_ms || now_ms - s.at_ms <= kHeardStaleMs) {
             return s;
         }
+        ++dropped_;
     }
     return std::nullopt;
 }
@@ -755,6 +924,17 @@ std::optional<CoopPuppet::Call> Next(Player& player, Budget& budget, CoopPuppet:
     if (player.pending != Player::Step::none) {
         return std::nullopt;
     }
+    // design-fix-coop-sfx-dropout: D, the relayed sounds Pop dropped as stale (kHeardStaleMs) in this call.
+    struct DropCount {
+        const Player& p;
+        const std::uint64_t before;
+        ~DropCount() {
+            const std::uint64_t now = p.heard.Dropped();
+            if (now > before && SoundCells(p) && g_copy_any.load(std::memory_order_relaxed)) {
+                g_count.relayed_dropped.fetch_add(now - before, std::memory_order_relaxed);
+            }
+        }
+    } drop_count{player, player.heard.Dropped()};
     if (LinkEffectCells(player)) player.who = who;
     if (actor != player.actor || user != player.user) {
         // Made again (or its user changed): the assets found belong to the old user.
@@ -844,6 +1024,9 @@ std::optional<CoopPuppet::Call> Next(Player& player, Budget& budget, CoopPuppet:
     const auto known = player.assets.find(sound->name);
     if (known != player.assets.end() && AlreadyPlaying(playing(), sound->name)) {
         ReportEffect(player, who, say, sound->name, "not started (this body already plays it)");
+        if (SoundCells(player) && g_copy_any.load(std::memory_order_relaxed)) {
+            g_count.relayed_playing.fetch_add(1, std::memory_order_relaxed);  // design-fix-coop-sfx-dropout: P
+        }
         return std::nullopt;  // its own animation started it: not twice
     }
     if (!budget.Take(now_ms)) {
@@ -1500,6 +1683,8 @@ void NaviRedDropped(NaviRed&) {
 #include "common/logging.h"
 #include "coop/host/session.hpp"
 #include "coop/net/client.hpp"
+#include "coop_native_guard.h"       // design-fix-coop-sfx-dropout: the copies' refused event asks
+#include "coop_pause_world_mode.h"   // design-fix-coop-sfx-dropout: World runs in force (the kept count's n/a)
 
 namespace CoopLinkSound {
 
@@ -1512,6 +1697,20 @@ void Frame(coop::host::Session* session, std::uint64_t now_ms) {
     }
     for (const auto& line : TakeFormLines()) {  // design-form-sound: what our form body and the copies emit
         LOG_INFO(Core, "{}", line);
+    }
+    // design-fix-coop-sfx-dropout phase 1: the count line while co-op is live (a copy listed in the window).
+    static bool live = false;  // the frame's thread only
+    if (session != nullptr) {
+        // A session's start: the copies' refusals noted before it (an earlier session's last partial window) are
+        // not this session's A.
+        if (!std::exchange(live, true)) CoopNativeGuard::TakeRefusedWindow();
+        if (const auto line = SoundCountDue(now_ms, CoopPauseWorldMode::InForce(), [] {
+                return CoopNativeGuard::TakeRefusedWindow();
+            })) {
+            LOG_INFO(Core, "{}", *line);
+        }
+    } else if (std::exchange(live, false)) {
+        ResetSoundCounts();  // a session's end: the next one starts its own window
     }
     std::vector<std::string> names = TakeCaught();
     std::vector<EffectOut> effects = TakeCaughtEffects();

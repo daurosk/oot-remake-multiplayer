@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <doctest/doctest.h>
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <map>
 #include <string>
 #include <vector>
 
+#include "coop/protocol/messages.hpp"
 #include "coop_ocarina.h"
+#include "coop_pose.h"
 
 namespace {
 
@@ -313,4 +317,114 @@ TEST_CASE("ocarina hand: a new Ocarina block at the same puppet address is not w
     const auto before = m.words;
     CHECK(hand.Step(m.Reader(), Writer(m), kLink, false).empty());
     CHECK(m.words == before);
+}
+
+TEST_CASE("ocarina look: the bone groups come from the skeleton's names and parents") {
+    // 0 Root, 1 Spine, 2 Arm_R, 3 Hand_R, 4 Weapon_R, 5 Item_R (below the weapon bone), 6 Thumb, 7 Thumb_Tip,
+    // 8 Index, 9 Head, 10 Face_Root, 11 Mouth_Root, 12 Lip (below the mouth), 13 Eyelid_L, 14 Hair.
+    const std::vector<std::string> names{"Root",  "Spine", "Arm_R", "Hand_R",    "Weapon_R",   "Item_R", "Thumb", "Thumb_Tip",
+                                         "Index", "Head",  "Face_Root", "Mouth_Root", "Lip", "Eyelid_L", "Hair"};
+    const std::vector<int> parents{-1, 0, 1, 2, 3, 4, 3, 6, 3, 1, 9, 10, 11, 9, 9};
+    const auto g = CoopOcarina::GroupBones(names, parents);
+    using CoopOcarina::kGroupFace, CoopOcarina::kGroupFinger, CoopOcarina::kGroupHand;
+    REQUIRE(g.kind.size() == names.size());
+    CHECK(g.hand == 5);  // Weapon_R and every bone above it
+    for (const int k : {0, 1, 2, 3, 4}) CHECK(g.kind[k] == kGroupHand);
+    CHECK(g.kind[5] == 0);  // the weapon's own branch is no finger
+    CHECK(g.finger == 3);
+    for (const int k : {6, 7, 8}) CHECK(g.kind[k] == kGroupFinger);
+    CHECK(g.face == 4);
+    for (const int k : {10, 11, 12, 13}) CHECK(g.kind[k] == kGroupFace);
+    CHECK(g.kind[9] == 0);
+    CHECK(g.kind[14] == 0);
+    // No Weapon_R (a skeleton of another shape): no hand chain, no fingers; a parent out of order is none.
+    const auto none = CoopOcarina::GroupBones({"Root", "Face_Root", "Jaw"}, {-1, 5, 1});
+    CHECK(none.hand == 0);
+    CHECK(none.finger == 0);
+    CHECK(none.face == 2);
+}
+
+TEST_CASE("ocarina look: the line text") {
+    CoopOcarina::LookFacts f;
+    f.hand = "to the hand";
+    f.armor8 = "Item_Ocarina_Fairy";
+    f.slot4 = "Ocarina_Child_Face";
+    f.slot5 = "";
+    f.named = true;
+    f.bones = 61;
+    f.hand_chain = 9;
+    f.finger = 0;
+    f.face = 3;
+    f.hand_total = 12;
+    f.finger_total = 15;
+    f.face_total = 20;
+    CHECK(CoopOcarina::LookText(2, f) ==
+          "P2 ocarina look: hand to the hand, armor8 'Item_Ocarina_Fairy', slot4 'Ocarina_Child_Face' slot5 '', pose "
+          "bones this second 61 (hand chain 9, finger 0, face 3); the skeleton has hand chain 12, finger 15, face 20");
+    f.named = false;
+    f.hand = "not moved: bind 0x0 bone 0x0 name 0x0";
+    CHECK(CoopOcarina::LookText(1, f) ==
+          "P1 ocarina look: hand not moved: bind 0x0 bone 0x0 name 0x0, armor8 'Item_Ocarina_Fairy', slot4 "
+          "'Ocarina_Child_Face' slot5 '', pose bones this second 61 (the skeleton's bone names were not read: no groups)");
+}
+
+TEST_CASE("ocarina look: once per session, 1.5 s into the play, again after 12 s without playing") {
+    using L = CoopOcarina::LookLine;
+    L l;
+    CHECK_FALSE(l.Due(false, 0));
+    CHECK_FALSE(l.Due(true, 1000));
+    CHECK_FALSE(l.Due(true, 1000 + L::kAfterMs - 1));
+    CHECK(l.Due(true, 1000 + L::kAfterMs));
+    CHECK_FALSE(l.Due(true, 4000));  // once
+    CHECK_FALSE(l.Due(false, 5000));
+    CHECK_FALSE(l.Due(true, 6000));  // the same session (a second song inside the tail)
+    CHECK_FALSE(l.Due(true, 9000));
+    CHECK_FALSE(l.Due(false, 9100));
+    CHECK_FALSE(l.Due(false, 9000 + L::kQuietMs));  // the session ends
+    CHECK_FALSE(l.Due(true, 30000));
+    CHECK(l.Due(true, 30000 + L::kAfterMs));
+    // The hand field: held, the bind's refusal, or none tried.
+    L h;
+    CHECK(h.HandText(true) == "to the hand");
+    CHECK(h.HandText(false) == "not moved: no Ocarina bind found on the puppet");
+    h.Hand("ocarina back on the belt");
+    CHECK(h.HandText(false) == "not moved: no Ocarina bind found on the puppet");
+    h.Hand("ocarina not moved: bind 0x3a000 bone 0x2101330000 name 0x0");
+    CHECK(h.HandText(false) == "not moved: bind 0x3a000 bone 0x2101330000 name 0x0");
+}
+
+TEST_CASE("ocarina look: the armor link's actor and the AS slots' commands are read") {
+    const Memory p = Puppet();
+    std::vector<std::string> worn;
+    for (std::uint32_t i = 0; i < CoopOcarina::HoldProbe::kArmorLinkCount; ++i) {
+        const auto name = CoopOcarina::ArmorLinkName(p.Reader(), kLink, i);
+        if (!name.empty()) worn.push_back(name);
+    }
+    CHECK(std::find(worn.begin(), worn.end(), "Item_Ocarina_Fairy") != worn.end());
+    CHECK(CoopOcarina::ArmorLinkName(p.Reader(), kLink, CoopOcarina::HoldProbe::kArmorLinkCount).empty());
+    CHECK(CoopOcarina::ArmorLinkName(p.Reader(), 0, 8).empty());
+    const Memory m = Link("Ocarina_Child_A_lp", "Wait");
+    CHECK(CoopOcarina::AsSlotCommands(m.Reader(), kActor) == std::vector<std::string>{"Ocarina_Child_A_lp", "Wait"});
+    CHECK(CoopOcarina::AsSlotCommands(Memory{}.Reader(), kActor).empty());
+}
+
+TEST_CASE("ocarina look: the bones a player's poses carried in the last second") {
+    CoopPose::ResetForTests();
+    coop::protocol::PlayerPose m;
+    m.player_number = 2;
+    m.skeleton = 0x1234;
+    for (const std::uint16_t b : {7, 3, 40}) {
+        m.bones.push_back(coop::protocol::PoseBone{b, 0, std::array<std::int16_t, 4>{0, 0, 0, 32767}, std::nullopt,
+                                                   std::nullopt});
+    }
+    CoopPose::Receive(m, 1000);
+    m.bones.resize(1);
+    m.bones[0].bone = 9;
+    CoopPose::Receive(m, 1800);
+    CHECK(CoopPose::BonesHeard(2, 0x1234, 0) == std::vector<std::uint16_t>{3, 7, 9, 40});
+    CHECK(CoopPose::BonesHeard(2, 0x1234, 1500) == std::vector<std::uint16_t>{9});
+    CHECK(CoopPose::BonesHeard(2, 0x9999, 0).empty());  // another skeleton
+    CHECK(CoopPose::BonesHeard(3, 0x1234, 0).empty());  // another player
+    CoopPose::ResetForTests();
+    CHECK(CoopPose::BonesHeard(2, 0x1234, 0).empty());
 }

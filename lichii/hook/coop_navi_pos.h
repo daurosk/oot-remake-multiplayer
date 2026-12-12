@@ -628,6 +628,22 @@ bool EnterStray(Read&& read, Write&& write, std::uint64_t slot, std::uint32_t ow
     return EnterParked(read, write, slot, one, home_root, held);
 }
 
+// test-owner-fix-revert-proof-0141: the wrap's phase 0 (coop_hookshot.cpp HOS_COOP_WRAP_NAVI_POS) in its order, moved
+// here unchanged so a unit test holds it: our own form first (owner8 form control P2, fix-navi-form-choppy-0141), then
+// a parked body (fix-owner5c-u4, fix-navi-swap-0140), then another player's drawn body (design-fix-494 option C), then
+// a stray Player body (fix-navi-form-choppy-0141 round 2). The first that stores answers. `link_place` and `own_id`
+// are read only when their step is reached, as the wrap read them.
+enum class Entered { none, own_form, parked, body, stray };
+template <class Read, class Write, class LinkPlaceFn, class OwnIdFn>
+Entered EnterFirst(Read&& read, Write&& write, std::uint64_t slot, const std::optional<OwnFormPlace>& own_form,
+                   const Bodies& parked, const Bodies& bodies, LinkPlaceFn&& link_place, OwnIdFn&& own_id, Held& held) {
+    if (EnterOwnForm(read, write, slot, own_form, held)) return Entered::own_form;
+    if (EnterParked(read, write, slot, parked, HomeRoot(own_form, link_place()), held)) return Entered::parked;
+    if (Enter(read, write, slot, bodies, held)) return Entered::body;
+    if (EnterStray(read, write, slot, own_id(), HomeRoot(own_form, link_place()), held)) return Entered::stray;
+    return Entered::none;
+}
+
 // --- fix-navi-swap-0140-2: Navi's OWN pick skips another player's body our ZL lock does not hold ---
 //
 // Owner 0140-13: "I switched to an npc and Navi ... didn't fly to another target, this happens while in a form too".

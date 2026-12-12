@@ -1118,3 +1118,26 @@ TEST_CASE("fairy: row 482, nobody held: nothing changes (solo, co-op idle)") {
     CHECK(out.targets[0].position[2] == doctest::Approx(4.6f));
     CHECK(f.Follow(Input{}, 1100).targets.empty());
 }
+
+TEST_CASE("fairy (fix-fairy-no-pack-0142): copies the game will not make: the game's own fairy, said once per player") {
+    Settings s = Still();
+    s.look_copies = 8;
+    s.look_neutral = 9;
+    bool off = false;
+    s.copies_off = [&off] { return off; };
+    CHECK(CoopFairy::FairyActorFor(s, 3) == "Dm_Npc_Navi_Look3");
+    off = true;
+    CHECK(CoopFairy::FairyActorFor(s, 3) == "Dm_Npc_Navi");
+    CHECK(CoopFairy::FairyActorFor(s, std::nullopt) == "Dm_Npc_Navi");
+    off = false;
+    std::vector<std::string> log;
+    Follower f(s, {}, [&log](const std::string& line) { log.push_back(line); });
+    CHECK(f.Follow(Puppets(2, {0, 0, 0}), 0).targets.at(0).actor == "Dm_Npc_Navi_Look9");
+    off = true;
+    for (std::uint64_t t = 100; t < 2000; t += 100) {
+        CHECK(f.Follow(Puppets(2, {0, 0, 0}), t).targets.at(0).actor == "Dm_Npc_Navi");
+    }
+    int said = 0;
+    for (const auto& line : log) said += line.find("P2's fairy is the game's own Dm_Npc_Navi") != std::string::npos;
+    CHECK(said == 1);
+}

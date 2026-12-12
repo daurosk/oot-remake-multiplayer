@@ -49,6 +49,7 @@ class FakeGame:
         self.strike_seq_in_reply = True
         self.loading, self.queue_full = False, False
         self.stale = False      # Longshot's Link snapshot is old (held on a title, a pause, a load): Link members null
+        self.screen = None      # the state's `screen` member when a test sets one
         self.event = False      # an event runs: the module's warp (with an entrance) is taken only then
         self.no_teleport = {"BossStage"}   # maps Longshot's teleport list does not have
         self.via = None
@@ -116,7 +117,8 @@ class FakeGame:
                 "age": None, "event": None, "loading": None, "prompt": None} if self.stale else {
             "pos": [round(v, 4) for v in self.pos], "facing": round(self.facing, 2), "camera": self.camera, "life": 12, "max_life": 12,
             "rupees": self.rupees, "age": "child", "event": self.event, "loading": self.loading, "prompt": self.prompt}
-        return {"scene": self.scene, "room": None, **link, "equips": {}, "inventory": dict(self.items),
+        extra = {"screen": self.screen} if self.screen else {}
+        return {"scene": self.scene, "room": None, **link, **extra, "equips": {}, "inventory": dict(self.items),
                 "coop": {"state": "connected", "players": 2}, "snapshot_present": self.frame - (500 if self.stale else 0),
                 "snapshot_stale": self.stale,
                 "not_ready": "the Link sample is older than the frame" if self.stale else None,
@@ -340,13 +342,26 @@ class WalkTo(unittest.TestCase):
         self.assertFalse(r["arrived"])
         self.assertEqual(r["reason"], "scene changed")
 
-    def test_times_out_against_a_wall(self):
+    def test_stops_blocked_against_a_wall_and_says_by_what(self):
         game = FakeGame()
         game.wall_x = 1.0
-        r = self.walk(game, 5.0, 0.0, max_frames=200)
+        r = self.walk(game, 5.0, 0.0, max_frames=600)
         self.assertFalse(r["arrived"])
-        self.assertEqual(r["reason"], "timed out")
-        self.assertEqual(r["frames"], 200)
+        self.assertTrue(r["reason"].startswith("blocked: no nearer"), r["reason"])
+        self.assertLessEqual(r["frames"], (pc.BLOCK_PUSHES + 2) * 8)   # not the whole 600 frames into the wall
+        self.assertEqual(r["blocked"]["by"], "wall")
+
+    def test_blocked_reason_reads_the_prompt_the_heights_and_the_actors_ahead(self):
+        st = {"pos": [0.0, 10.0, 0.0], "prompt": None, "world": {"actors": []}}
+        self.assertEqual(pc.blocked_reason(dict(st, prompt="Dive"), (0, 5))["by"], "water")
+        self.assertEqual(pc.blocked_reason(st, (0, 5), target_y=12.0)["by"], "ledge")
+        self.assertEqual(pc.blocked_reason(dict(st, prompt="Climb"), (0, 5))["by"], "ledge")
+        ahead = {"actors": [{"id": 9, "name": "Obj_WoodFence_A_01", "kind": "other", "pos": [0.2, 10.0, 1.5]},
+                            {"id": 8, "name": "Obj_Kakariko_Door_A_09", "kind": "door", "pos": [0.0, 10.0, -1.5]}]}
+        b = pc.blocked_reason(dict(st, world=ahead), (0, 5))
+        self.assertEqual((b["by"], b["id"]), ("fence", 9))   # the door is behind Link: not in the way
+        self.assertEqual(pc.blocked_reason(dict(st, world=ahead), (0, -5))["by"], "door")
+        self.assertEqual(pc.blocked_reason(st, (0, 5))["by"], "wall")
 
 
 class PlayerServer(unittest.TestCase):
@@ -382,9 +397,9 @@ class PlayerServer(unittest.TestCase):
             sys.stdin, sys.stdout = stdin, stdout
         self.assertEqual(out[0]["result"]["serverInfo"]["name"], "oot-p2")
         self.assertEqual([t["name"] for t in out[1]["result"]["tools"]],
-                         ["get_state", "get_world", "look", "wait_until", "go_to", "record_route", "fight", "get_actor", "walk_to", "press", "step", "step_until", "warp", "flag", "flag_read", "setup", "preset", "save_point", "load_point", "give", "kill", "hit", "hurt", "place", "wear",
+                         ["get_state", "get_world", "look", "wait_until", "go_to", "record_route", "fight", "get_actor", "walk_to", "press", "boot", "type_text", "play_song", "step", "step_until", "warp", "flag", "flag_read", "setup", "preset", "save_point", "load_point", "give", "kill", "hit", "hurt", "place", "wear",
                           "dress", "assign", "chat", "menu", "go_to_actor", "face", "attack", "use_item", "talk", "get_text", "open",
-                          "interact", "shoot", "climb", "push", "jump", "checkpoint",
+                          "interact", "shoot", "climb", "push", "jump", "swim", "dive", "mount", "ride", "dismount", "checkpoint",
                           "desync_check", "pause", "resume", "log", "check_logs", "session_status", "screenshot"])
         self.assertEqual(json.loads(out[2]["result"]["content"][0]["text"])["frame"], 1005)
         self.assertTrue(out[3]["result"]["isError"])          # the session tools are not a game's tools
@@ -578,7 +593,9 @@ class PlayerServer(unittest.TestCase):
 
     def test_preset_applies_a_named_start_and_a_wrong_name_lists_the_right_ones(self):
         r = self.call("p1", "preset", name="deku-before-gohma")
-        self.assertEqual([s["call"] for s in r["steps"][-2:]], [["warp", "InsideTheDekuTree", "Entrance"],
+        self.assertEqual([s["call"] for s in r["steps"][-4:]], [["warp", "InsideTheDekuTree", "Entrance"],
+                                                                ["wear", "weapon", "Weapon_Sword_Kokiri"],
+                                                                ["wear", "shield", "Weapon_Shield_Deku"],
                                                                 ["place", -12.0, 48.5, 66.5]])
         self.assertEqual(self.games["p1"].pos, [-12.0, 48.5, 66.5])   # the corridor before Gohma's door
         self.assertEqual(self.games["p1"].flags["Gohma_DefeatBoss"], 0)

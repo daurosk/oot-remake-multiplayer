@@ -51,7 +51,19 @@ namespace coop::protocol {
 // A protocol 20 server's check_group refuses the bit as bad_value and drops the whole message with every entry in it
 // (no group link, no boss fight lock, the parts do not follow), so mixed versions are refused at HELLO. HORSE_HIT
 // (575) and LIFT_PLACE's throw mark (its heading now used) came in the same release and ride on this bump.
-inline constexpr std::uint16_t kProtocolVersion = 21;
+// 22 (0.14.1): object component 32 part_orders (design-boss-part-targets S4: a root's orders per part). A protocol 21
+// server keeps the decoded state, which has no 32, as an object's last state and re-encodes what it relays, so the
+// orders would never reach the other games, a new owner (HANDOVER_STATE) or a player who comes later; mixed versions
+// are refused at HELLO. Component 33 is kept for ocarina-songs-p1, which rides on this bump.
+// 23 (#363, on top of 0.14.1's 22): DIFFICULTY's scaled byte and Custom level, BOSS_DIFFICULTY (481).
+// 24 (on top of #363's 23): Heroes vs Villains (SIDE_PICK 580 to ROUND_STATE 584, docs/heroes-villains.md). An older
+// game would skip POSSESS_STATE and keep showing, and fighting, an enemy a Villain has taken, and an older server would
+// not keep sides apart in PvP, so mixed versions are refused at HELLO.
+// 25 (0.14.1, on top of 24; two changes on one bump): design-boss-part-targets 6a, object_state::parts_join (bit 6,
+// an older server relays it but never joins a root's parts); clock-gate, TIME_OF_DAY flag bit 1, held (the host's
+// clock gate holds its clock; a protocol 24 game or server refuses the bit as bad_value and drops the word, so a guest
+// would run its clock away from a held host's). Mixed versions are refused at HELLO.
+inline constexpr std::uint16_t kProtocolVersion = 25;
 // A public game (anyone joins without typing a password) lists itself on the relay's room list with this bit
 // on top of kProtocolVersion; the relay repeats the version as given. A listing without it is a private game
 // (or an older kit's): the joiner asks for the host's password and never tries the public one on it.
@@ -178,6 +190,8 @@ enum class MessageType : std::uint16_t {
   sign_cut = 80,   // 80 to 84: signs (docs/world.md, "Signs")
   flag_reset = 135,  // 135 to 139: the host's save load (docs/protocol.md, "Saves")
   ocarina_note = 140,  // 140 to 144: the other players' Ocarina (docs/protocol.md, "Ocarina")
+  ocarina_sound = 141,
+  ocarina_bend = 142,
   flag_origin = 150,  // 150 to 154: who made a shared change (docs/protocol.md, "Who did it")
   join_challenge = 191,  // 191 to 195: the join password (docs/protocol.md, "Join password")
   join_proof = 192,
@@ -200,6 +214,7 @@ enum class MessageType : std::uint16_t {
   dbno_revive = 472,
   dbno_threat = 473,
   difficulty = 480,  // 480 to 489: difficulty (docs/protocol.md, "Difficulty")
+  boss_difficulty = 481,
   voice_frame = 420,  // 420 to 424: proximity voice chat (docs/protocol.md, "Voice")
   mod_list = 490,  // 490 to 499: mods (docs/protocol.md, "Mods")
   mod_settings = 491,
@@ -238,6 +253,13 @@ enum class MessageType : std::uint16_t {
   form_moves = 571,
   kill_credit = 572,
   horse_hit = 575,  // 575 to 579: hits on another player's Epona (docs/protocol.md, "Horse hits")
+  side_pick = 580,  // 580 to 589: Heroes vs Villains (docs/heroes-villains.md, protocol 24; 586, 587, 589 kept)
+  side_state = 581,
+  possess_ask = 582,
+  possess_state = 583,
+  round_state = 584,
+  side_set = 585,
+  hv_score = 588,
   emote = 615,  // 615 to 619: emotes and pings (docs/protocol.md, "Emotes")
   player_name = 630,  // 630 to 634: names (docs/protocol.md, "Changing the name")
 };
@@ -255,6 +277,7 @@ enum class SampleComponent : std::uint16_t {
   as_ints = 9,  // row 324: AsVars::ints, s32 each (older builds skip it as unknown)
   as_move = 10,  // row 380: AsVars::move, u8 count + f32 each + u32 bits (older builds skip it as unknown)
   shield_state = 11,  // fix-twinrova-0140: u32, the Link's Mirror Shield state (older builds skip it as unknown)
+  guard_state = 12,  // build-pvp-shield-block-p1: u8, the Link's guard (kGuardState* bits; older builds skip it as unknown)
 };
 
 // PLAYER_EQUIP component ids. 1 to 8 are the game's equipped actor names
@@ -748,6 +771,11 @@ struct AsVars {
   bool operator==(const AsVars&) const = default;
 };
 
+// PLAYER_SAMPLE component 12's bits (build-pvp-shield-block-p1).
+inline constexpr std::uint8_t kGuardStateGuarding = 1u << 0;  // the game's guard bit (EquipmentUser +0x13a0 bit 5)
+inline constexpr std::uint8_t kGuardStateLockOn = 1u << 1;    // Z-targeting (a lock-on AS): the guard's narrower angle
+inline constexpr std::uint8_t kGuardStateBits = kGuardStateGuarding | kGuardStateLockOn;
+
 struct PlayerSample {
   std::uint8_t player_number = kPlayerSelf;  // 0 from a client, 1 to 16 relayed
   SampleTime time;
@@ -761,6 +789,10 @@ struct PlayerSample {
   // fix-twinrova-0140 (component 11, no bump): the sender's Link's Mirror Shield state, as the game's main+0x3062350
   // returns it (coop/host/mirror_shield.hpp; 0 with no shield). Nothing: an older sender or a failed read.
   std::optional<std::uint32_t> shield_state;
+  // build-pvp-shield-block-p1 (component 12, no bump): the sender's Link's guard as its game has it, kGuardState* bits
+  // (bit 0 the game's guard bit, EquipmentUser +0x13a0 bit 5; bit 1 the Z-target stance). Other bits: never written, dropped on read.
+  // Nothing: an older sender or a failed read.
+  std::optional<std::uint8_t> guard_state;
   bool operator==(const PlayerSample&) const = default;
 };
 
@@ -1139,6 +1171,9 @@ enum class ObjectComponent : std::uint16_t {
   shots = 29,   // Twinrova hand-over: the owner's boss's bullets awake now (BossShots below)
   shooter = 30,  // rows 222, 286: the calls a boss part's Shooter took on its owner's game (BossShooterCalls below)
   look = 31,     // row 344: how the owner's game draws its model now (ObjectLook below)
+  // design-boss-part-targets S4 (0.14.1): a group root's orders to each of its parts, in the root's samples
+  // (BossPartOrders below). The first id over 31: read_object_state's seen mask is 64 bits wide.
+  part_orders = 32,
 };
 
 struct ObjectLife {
@@ -1163,6 +1198,11 @@ inline constexpr std::uint8_t attacking = 1u << 4;
 // The sender reads attacks (the bit above means something): set on every sample of an enemy whose BSA it reads.
 // Turns only for enemies whose owner sets it, so an older owner's boss keeps its one owner.
 inline constexpr std::uint8_t attack_read = 1u << 5;
+// design-boss-part-targets 6a (protocol 25): on a group root's samples, its owner's game has a joined order out to
+// its parts (Bongo Bongo's two-hand order, the clap: both hands must run in one game). The server then gives every
+// own part of that root (object_group::own_owner) to the root's owner and holds the parts' rotation until the bit is
+// gone and no part is mid-attack (server/boss_parts.hpp). An older server ignores the bit (no join).
+inline constexpr std::uint8_t parts_join = 1u << 6;
 }  // namespace object_state
 
 // Issue 150 (protocol 10): one more AS slot of the owner's actor than slot 0
@@ -1268,6 +1308,24 @@ struct BossOrders {
   std::uint32_t seq = 0;  // the newest order's seq
   std::vector<BossOrder> recent;
   bool operator==(const BossOrders&) const = default;
+};
+
+// Component 32 (design-boss-part-targets S4, 0.14.1): the orders a group root's game gave each of its parts, sent in
+// the ROOT's samples. The deciding game is the root's owner's, also for a part with a player of its own
+// (object_group::own_owner), so a part's game takes them from the root's samples, not from the part's. `to` is the
+// part's place in the root's fixed part-name list (lichii/hook/coop_objects_sync.h OrdersPartIndex), each at most
+// once, and `orders` is as component 23 (same seqs: the root owner's own count for that part). Protocol 22: a game
+// skips 32 by its length, but a protocol 21 server re-encodes the samples it relays and keeps without 32, so mixed
+// versions are refused at HELLO. Ganondorf's floor tiles never ride here (his tiles entry stays in component 23).
+inline constexpr std::size_t kMaxBossPartOrders = 8;
+struct BossPartOrder {
+  std::uint8_t to = 0;
+  BossOrders orders;
+  bool operator==(const BossPartOrder&) const = default;
+};
+struct BossPartOrders {
+  std::vector<BossPartOrder> parts;  // at most kMaxBossPartOrders, each `to` once
+  bool operator==(const BossPartOrders&) const = default;
 };
 
 // Component 24 (row 222 part 2, protocol 17: an older reader skips it by its length, but a protocol 16 server keeps
@@ -1439,6 +1497,7 @@ struct ObjectState {
   std::optional<BossShots> shots;                   // Twinrova hand-over: its owner's shots (component 29, no bump)
   std::optional<BossShooterCalls> shooter;          // rows 222, 286: its Shooter's calls (component 30)
   std::optional<ObjectLook> look;                   // row 344: its model's stun look (component 31)
+  std::optional<BossPartOrders> part_orders;        // design-boss-part-targets S4: a root's orders per part (32)
   bool operator==(const ObjectState&) const = default;
 };
 // The server's keep rule for components 25-28: each of s's keyed lists merged onto kept's (MergeKeyed); a list s
@@ -1657,6 +1716,9 @@ struct PlayerPose {
 inline constexpr std::uint32_t kSecondsPerDay = 86'400;
 namespace time_of_day {
 inline constexpr std::uint8_t jump = 1u << 0;
+// clock-gate (protocol 25): the host's word only. The game's clock gate holds the host's clock (docs/time.md "Clock
+// gate"): it stands for good, not for a time change or a room. Every guest holds its own clock to it.
+inline constexpr std::uint8_t held = 1u << 1;
 }  // namespace time_of_day
 
 // OCARINA_NOTE (issue 152): a note the sender's Link starts or stops on the
@@ -1669,6 +1731,45 @@ struct OcarinaNote {
   std::uint8_t player_number = kPlayerSelf;  // 0 from a client, 1 to 16 relayed
   std::uint8_t note = 0;                     // 0 to kOcarinaNotes
   bool operator==(const OcarinaNote&) const = default;
+};
+
+// OCARINA_SOUND (141, design-ocarina-songs-heard): a long Ocarina sound the
+// sender's own game started (a song played back, later the "song correct"
+// jingle), caught in the emit wrap, never guessed. `id`: the module's fixed
+// table (coop_ocarina_sound.h kOcarinaSounds), never a note: 32 to 43 the
+// twelve song playbacks, 48 to 63 kept for the jingle. `what`: 1 start, 2
+// stop (it left the sender's user), 3 stop all (id 0: the sender's session
+// closed). `seq` goes up by one per message (wraps). An older game skips
+// the type (unknown_type): nothing is heard there, nothing breaks.
+inline constexpr std::uint8_t kOcarinaSoundFirst = 32;
+inline constexpr std::uint8_t kOcarinaSoundLast = 63;
+namespace ocarina_sound {
+inline constexpr std::uint8_t start = 1;
+inline constexpr std::uint8_t stop = 2;
+inline constexpr std::uint8_t stop_all = 3;
+}  // namespace ocarina_sound
+struct OcarinaSound {
+  std::uint8_t player_number = kPlayerSelf;  // 0 from a client, 1 to 16 relayed
+  std::uint8_t id = 0;                       // kOcarinaSoundFirst..Last; 0 with stop_all
+  std::uint8_t what = ocarina_sound::start;
+  std::uint8_t seq = 0;
+  bool operator==(const OcarinaSound&) const = default;
+};
+
+// OCARINA_BEND (142, design-ocarina-songs-heard phase 4): the pitch bend and
+// vibrato of the note the sender's Link holds, read from the sender's own game
+// (OcarinaMgr bytes +0x238 / +0x239, 128 = rest, which the game takes from the
+// stick), never from the pad. `pitch` = byte 0x238 - 128 (the game's bend is
+// pitch / 128, +/- 2 semitones); `vibrato` = max(0, byte 0x239 - 128), 0 to
+// kOcarinaVibratoMost (its depth is vibrato / 128, +/- 12.5 cents). Sent only
+// on change, at most 15 a second, and 0/0 at note end; every OCARINA_NOTE puts
+// the receiver back at rest. An older game skips the type (unknown_type).
+inline constexpr std::uint8_t kOcarinaVibratoMost = 127;
+struct OcarinaBend {
+  std::uint8_t player_number = kPlayerSelf;  // 0 from a client, 1 to 16 relayed
+  std::int8_t pitch = 0;
+  std::uint8_t vibrato = 0;                  // 0 to kOcarinaVibratoMost
+  bool operator==(const OcarinaBend&) const = default;
 };
 
 // LINK_SOUND (500, issues 131 and 152): a sound the game itself started on the
@@ -2016,16 +2117,29 @@ struct PartyWaitMode {
 // DIFFICULTY (protocol 11): how hard the enemies are in this session
 // (difficulty.hpp). From the server to each player when it joins and to
 // everyone whenever the values in force change: `values` are in force, and
-// `set_by` is 0 while nobody has chosen (the automatic scaler), else the
-// host who chose. From a player: the host's choice (`set_by` 0; `values` are
-// the sliders, read only with the custom preset); the server ignores it from
-// anyone but the host and answers with what is in force.
+// `set_by` is 0 while nobody has chosen, else the host who chose. From a
+// player: the host's choice (`set_by` 0; `custom` holds the sliders, read
+// only with the custom level; `values` are not read); the server ignores it
+// from anyone but the host and answers with what is in force.
 struct Difficulty {
   std::uint8_t set_by = 0;  // 0 nobody, else a player
-  bool auto_scale = true;   // the values follow the number of players
-  DifficultyPreset preset = DifficultyPreset::normal;  // when not automatic
-  DifficultyValues values;  // each within its slider's ends
+  bool auto_scale = true;   // the level is multiplied by the player-count factor
+  DifficultyPreset preset = DifficultyPreset::normal;  // the level
+  DifficultyValues values;  // in force, each within its ends
+  DifficultyValues custom{};  // the host's Custom level, chosen or not
   bool operator==(const Difficulty&) const = default;
+};
+
+// BOSS_DIFFICULTY (protocol 22): a boss fight's values, fixed from the players
+// in the boss room when the boss took its first hit. From the server to a
+// player in that room: `players` counted (1 to 16) and the boss values to use
+// instead of DIFFICULTY's; `players` 0: DIFFICULTY's again. From a player
+// (all else at its default): a boss took a hit in its game.
+struct BossDifficulty {
+  std::uint8_t players = 0;
+  std::uint16_t boss_hp_pct = 100;
+  std::uint16_t boss_damage_pct = 100;
+  bool operator==(const BossDifficulty&) const = default;
 };
 
 // PVP_HIT: the sender's attack reached another player's Link on the sender's
@@ -2726,6 +2840,140 @@ struct KillCredit {
   bool operator==(const KillCredit&) const = default;
 };
 
+// Heroes vs Villains (docs/heroes-villains.md). Sides: 0 Hero, 1 Villain.
+enum class HvSide : std::uint8_t { hero = 0, villain = 1 };
+inline constexpr std::uint8_t kHvSideOther = 2;  // SIDE_PICK only: the side the player is not on
+
+// SIDE_PICK (580): a player asks for a side (the Side row or /side): 0 Hero, 1 Villain, kHvSideOther. Channel 0,
+// client only, never relayed; the server answers with SIDE_STATE.
+struct SidePick {
+  std::uint8_t side = 0;
+  bool operator==(const SidePick&) const = default;
+};
+
+// Why a player is on the side SIDE_STATE gives.
+enum class SideReason : std::uint8_t {
+  taken = 0,          // asked for, or joined as a Hero
+  villains_full = 1,  // asked for Villain past the host's number: still a Hero
+  mode_off = 2,       // the mode is off: everyone a Hero
+  downed = 3,         // a downed Hero asked: switches once up
+  lowered = 4,        // the host lowered the number: the newest Villains became Heroes
+  round_running = 5,  // asked while a round runs: switches when it ends
+  host_picks = 6,     // asked while the host assigns the sides: refused
+  infected = 7,       // Infection: a Hero taken out in a round, a Villain until it ends
+};
+
+struct ScoreEntry {
+  std::uint8_t player = 1;     // 1 to kMaxPlayers
+  std::uint8_t banished = 0;   // enemies a Villain was in that this player beat
+  std::uint8_t taken_out = 0;  // times this player was taken out as a Hero
+  bool operator==(const ScoreEntry&) const = default;
+};
+
+// HV_SCORE (588): a round's score, from the server to all after its end. Only the players with something to count.
+struct HvScore {
+  std::vector<ScoreEntry> players;
+  bool operator==(const HvScore&) const = default;
+};
+
+// SIDE_SET (585): the host puts a player on a side (hv_sides "host"; /side <name> hero|villain, the host's player
+// rows). Channel 0, from the host only, never relayed; the server answers with SIDE_STATE.
+struct SideSet {
+  std::uint8_t player = 1;  // whom: 1 to kMaxPlayers
+  std::uint8_t side = 0;    // 0 Hero, 1 Villain, kHvSideOther
+  bool operator==(const SideSet&) const = default;
+};
+
+struct SideEntry {
+  std::uint8_t player = 1;  // 1 to kMaxPlayers
+  HvSide side = HvSide::hero;
+  SideReason reason = SideReason::taken;
+  bool operator==(const SideEntry&) const = default;
+};
+
+// SIDE_STATE (581): every player's side, the session's truth. Server only, channel 0, to all on each change and to a
+// player at join. At most kMaxPlayers entries, each player once.
+struct SideState {
+  std::vector<SideEntry> players;
+  bool operator==(const SideState&) const = default;
+};
+
+// POSSESS_ASK (582): a Villain's spirit touched an enemy and asks to take it. `kind` its actor name (1 to 64), `at` its
+// place (finite), `life` its Life at the take. Client only, channel 0; the server answers with POSSESS_STATE.
+struct PossessAsk {
+  std::uint8_t player_number = kPlayerSelf;
+  ObjectId id;
+  std::string kind;
+  Vec3 at{};
+  std::uint16_t life = 0;
+  bool operator==(const PossessAsk&) const = default;
+};
+
+enum class PossessStatus : std::uint8_t { released = 0, possessed = 1, died = 2, refused = 3 };
+
+// Why a take was refused or a possession released (0 when neither).
+enum class PossessReason : std::uint8_t {
+  none = 0,
+  not_villain = 1,
+  mode_off = 2,
+  cooldown = 3,
+  kind = 4,
+  boss_or_group = 5,
+  taken = 6,
+  dead_or_gone = 7,
+  range = 8,
+  event_or_boss_room = 9,
+  leash = 10,  // released: too far from the take place
+  lives_spent = 11,  // refused: the Villain has no life left
+  near_hero = 12,    // refused: the enemy is too near a Hero (hv_near_m)
+  engaged = 13,      // refused: the enemy is in a fight or has noticed a Hero
+  // Released, from the Villain's game: the game made it leave (a door, a loading zone, a ladder, a crawl, a talk,
+  // deep water, a void out, an event). Taken at once, even just after a hit; `none` is the Villain's own press.
+  forced = 14,
+};
+inline constexpr std::uint8_t kMaxPossessReason = 14;
+
+// POSSESS_STATE (583): a possession began, ended or was refused. `player_number` is the Villain. From the server to
+// all on a take (possessed) and to the asker on a refusal; from the Villain's game on a release or a death (killer: the
+// Hero, 1 to kMaxPlayers; else 0), relayed to all. `epoch` the object's owner epoch after the take. `cooldown_tenths`
+// the Villain's wait before the next take. `revealed` (possessed only): a hit has landed between this Villain and a
+// Hero, either way; the server sends the state again when it first does. Channel 0.
+struct PossessState {
+  std::uint8_t player_number = kPlayerSelf;
+  ObjectId id;
+  std::uint16_t epoch = 0;
+  PossessStatus status = PossessStatus::released;
+  PossessReason reason = PossessReason::none;
+  std::uint8_t killer = 0;
+  std::uint16_t cooldown_tenths = 0;
+  bool revealed = false;
+  bool operator==(const PossessState&) const = default;
+};
+
+enum class RoundPhase : std::uint8_t { none = 0, running = 1, ended = 2 };
+enum class RoundWinner : std::uint8_t { none = 0, heroes = 1, villains = 2 };
+enum class RoundGoal : std::uint8_t { survive = 0, banish = 1 };
+inline constexpr std::uint16_t kMaxRoundSeconds = 3600;
+inline constexpr std::uint8_t kRoundUnlimited = 255;  // RoundEntry::left: no limit
+
+struct RoundEntry {
+  std::uint8_t player = 1;               // 1 to kMaxPlayers
+  std::uint8_t left = kRoundUnlimited;   // Hero respawns or Villain lives left
+  bool operator==(const RoundEntry&) const = default;
+};
+
+// ROUND_STATE (584): the round. From the server to all on start, each count change, the end and every 10 s while it
+// runs, and to a player at join. From a client (the host only; the server refuses others): phase running starts a
+// round, none stops it; the rest is not read. Channel 0, never relayed as sent.
+struct RoundState {
+  RoundPhase phase = RoundPhase::none;
+  RoundWinner winner = RoundWinner::none;
+  RoundGoal goal = RoundGoal::survive;
+  std::uint16_t seconds_left = 0;  // 0 to kMaxRoundSeconds
+  std::vector<RoundEntry> players;
+  bool operator==(const RoundState&) const = default;
+};
+
 // Split screen (docs/protocol.md, "Local players"): the extra players of one
 // game, seats 1 to kMaxLocalSeats (seat 0 is the connection's own player).
 inline constexpr std::uint8_t kMaxLocalSeats = 3;
@@ -2781,13 +3029,15 @@ using Message = std::variant<Hello, Welcome, Refused, PlayerJoined, PlayerLeft,
                              JoinChallenge, JoinProof, SaveAsk, SavePart, PlayerLife,
                              PvpMode, PvpHit, PvpHurt, FishLure, RejoinToken, RejoinClaim, DungeonEvent, PlayerRide,
                              OcarinaNote, PlatformClock, PlatformCounter,
-                             DbnoMode, DbnoStatus, DbnoRevive, DbnoThreat, Difficulty, VoiceFrame,
+                             DbnoMode, DbnoStatus, DbnoRevive, DbnoThreat, Difficulty, BossDifficulty, VoiceFrame,
                              ModList, ModSettings, ModData, LobbyAction, LobbyMutes, LobbyResult,
                              LocalJoin, LocalJoined, LocalLeave, LocalSample, LocalMessage, LinkSound, LinkEffect,
                              BossScene, BossHeart, PlayerLook, SwitchState, JoinKnock, JoinAllow,
                              BombTake, BombAnswer, BombShare, LiftAsk, LiftAnswer, LiftPlace,
                              LiftShare, PvpStrike, PvpResult, PvpNative, BossAlive, Emote, PartyWaitMode, NaviSample, NaviState,
-                             PlayerInput, PlayerForm, FormMoves, KillCredit, HorseHit, PlayerName>;
+                             PlayerInput, PlayerForm, FormMoves, KillCredit, HorseHit, PlayerName,
+                             OcarinaSound, SidePick, SideState, PossessAsk, PossessState, RoundState, SideSet, HvScore,
+                             OcarinaBend>;
 
 MessageType type_of(const Message& message);
 

@@ -3,7 +3,7 @@
 # /opt/squadala-ci/hooks; each runner's .env points ACTIONS_RUNNER_HOOK_JOB_STARTED at it. The runner runs it as
 # squadala-ci before any step of every job; a non-zero exit fails the job, so nothing from the checkout runs.
 # No switches: nothing in the job's environment changes what it checks (the guard limits below are constants).
-#  1. Only a push by daurosk to daurosk/oot-remake-multiplayer on main, integrate-*, release-* or a tag, or a manual
+#  1. Only a push by daurosk to daurosk/oot-remake-multiplayer on main, dev, integrate-*, release-* or a tag, or a manual
 #     run (workflow_dispatch: only people with write access can start one) by daurosk. pull_request never.
 #  2. Disk guard: C: (which holds this distro's disk) must have >= 60 GB free, else the job is refused.
 #  3. Memory guard: waits while a lane game or offline-queue job runs (lane locks / TEST-TURN LANE lines, read by
@@ -25,11 +25,11 @@ ok=0
 if [ "$repo" = "daurosk/oot-remake-multiplayer" ] && [ "$actor" = "daurosk" ] && [ "$tactor" = "daurosk" ]; then
     case "$ev" in
         workflow_dispatch) case "$ref" in refs/heads/?*|refs/tags/?*) ok=1 ;; esac ;;
-        push) case "$ref" in refs/heads/main|refs/heads/integrate-?*|refs/heads/release-?*|refs/tags/?*) ok=1 ;; esac ;;
+        push) case "$ref" in refs/heads/main|refs/heads/dev|refs/heads/integrate-?*|refs/heads/release-?*|refs/tags/?*) ok=1 ;; esac ;;
     esac
 fi
 if [ "$ok" != 1 ]; then
-    say "REFUSED, this runner only takes pushes by daurosk to main, integrate-*, release-* or tags, and daurosk's manual runs ($line)"
+    say "REFUSED, this runner only takes pushes by daurosk to main, dev, integrate-*, release-* or tags, and daurosk's manual runs ($line)"
     exit 1
 fi
 

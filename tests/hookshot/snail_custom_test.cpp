@@ -177,17 +177,45 @@ TEST_CASE("snail customize: a place with nothing is given a space, never an empt
     CHECK(PaneText("Eye Colour") == "Eye Colour");
 }
 
-TEST_CASE("snail customize: his option past a page's parts does nothing") {
+TEST_CASE("snail customize: his marker does not move into a place with no option, that press is not given to him") {
     Driver d;
     d.Open(Look{}, 0);
     d.Pad(kY), d.Pad(kY), d.Pad(kY), d.Pad(kY);   // (the Boots and gauntlets page, 5th since look-link-cs: two parts)
     REQUIRE(d.Shown().labels[1] == "Gauntlets");
-    d.Pad(kDown), d.Pad(kDown);                  // (his third option: past the page's two)
-    REQUIRE(d.Focus() == 2);
+    CHECK(d.Pad(kDown) == kDown);
+    std::uint64_t his = d.Pad(kDown);             // (his third place: past the page's two)
+    CHECK(his == 0);
+    CHECK(d.Focus() == 1);
+    std::uint64_t kept = 0;
+    CHECK(GameKeys(kDown, kDown, his, false, &kept) == 0);
+    CHECK(GameKeys(kDown, 0, 0, false, &kept) == 0);   // (held: still kept from him)
+    CHECK(GameKeys(0, 0, 0, false, &kept) == 0);
+    CHECK(d.Pad(kRight) == 0);                    // (his right column is empty here)
+    CHECK(d.Focus() == 1);
+    CHECK(d.MarkShown());
+    // A held direction kept back at one press and given at its repeat reaches him.
+    kept = kUp;
+    CHECK(GameKeys(kUp, kUp, kUp, false, &kept) == kUp);
+}
+
+TEST_CASE("snail customize: a page with fewer options than the marker's place hides the marker until it is on one") {
+    Driver d;
+    d.Open(Look{}, 0);
+    d.Pad(kRight), d.Pad(kDown), d.Pad(kDown);    // (the first page's sixth)
+    REQUIRE(d.Focus() == 5);
+    CHECK(d.MarkShown());
+    d.Pad(kY), d.Pad(kY), d.Pad(kY), d.Pad(kY);   // (the two-part page)
+    CHECK_FALSE(d.MarkShown());
     d.Pad(kZR);
     d.Pad(kA);
     CHECK_FALSE(d.TakeChange());
     CHECK_FALSE(d.Editing());
+    // From an empty place every move is his, so the way back is never closed.
+    CHECK(d.Pad(kLeft) == kLeft);
+    CHECK(d.Pad(kUp) == kUp);
+    CHECK(d.Pad(kUp) == kUp);
+    CHECK(d.Focus() == 0);
+    CHECK(d.MarkShown());
 }
 
 TEST_CASE("snail customize: his screen's texts in the game's language, as co-op's own pages (zh: no English left)") {

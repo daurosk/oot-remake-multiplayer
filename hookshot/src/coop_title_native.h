@@ -67,8 +67,25 @@ struct Look {
 // never selects them). The hint: "ZL Page 2/3 ZR" (the game's button letters) with more than one page, else the selected row's help.
 // A help longer than the line (kHintLetters, kHintBytes with the page in front) shows a part at a time, turned by
 // `pager` at `now_ms` (CoopPauseTab::HelpPager); no pager: its first part.
+// icons: the title shows the pack's footer keys (ZL and ZR among them): the page is "Page 2/3", the keys not in words.
 Look LookFor(const CoopPauseMenu::View& v, int top, int buttons = kButtons, CoopPauseTab::HelpPager* pager = nullptr,
-             std::uint64_t now_ms = 0);
+             std::uint64_t now_ms = 0, bool icons = false);
+// native-tabs P6: the pages' footer keys, the game's own guide-key parts the pack puts in the title (title_menu.py KEYS,
+// in this order, stored hidden): a mask of the ones a page shows. A and B on every page, Y (Refresh) on Join's list of
+// games, ZL and ZR when the page has more than one page; typing a field: A and B only.
+inline constexpr int kKeyCount = 5;
+inline constexpr std::array<const char*, kKeyCount> kKeyParts{"Pa_CoopKeyB_00", "Pa_CoopKeyA_00", "Pa_CoopKeyY_00",
+                                                              "Pa_CoopKeyZR_00", "Pa_CoopKeyZL_00"};
+inline constexpr unsigned kKeyB = 1u << 0, kKeyA = 1u << 1, kKeyY = 1u << 2, kKeyZR = 1u << 3, kKeyZL = 1u << 4;
+unsigned KeysFor(const Look& l, bool list, bool typing);
+// The shown keys closed up (ntr-p6b): 'own' is each key's place as the pack put it (kKeyParts order, right to left);
+// the shown keys take the first places in that order, so a hidden key (Y off the list, ZL/ZR on one page) leaves no
+// gap. A hidden key keeps its own place.
+std::array<float, kKeyCount> KeyXs(unsigned keys, const std::array<float, kKeyCount>& own);
+// A row's help in the player's language for the hint (LookFor). icons: the footer shows the keys, so the key words a
+// help ends in ("   B: Back   Y: Refresh") are left off; the same parts off the translated line, which keeps the en
+// line's "   " parts (English when it does not).
+std::string HintHelp(const std::string& help, bool icons);
 // The most buttons a page uses by default (the rows and Back): a rejoin row, eight games, Enter a code or address and
 // Back. With the hint line under them the column still fits the title's screen once raised (ColumnRaise).
 inline constexpr int kListButtons = 11;

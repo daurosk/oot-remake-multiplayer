@@ -39,6 +39,9 @@ struct Backend {
     coop::voice::CodecFactory codecs;
     std::function<std::uint64_t()> now_us;          // the mixer's clock
     std::function<bool(std::uint32_t vk)> key_down;  // a key held in the game's window
+    // Player 1's pad buttons as the game gets them now (Switch NpadButton bits; Hookshot: HosCoopApi::pad_buttons);
+    // nullopt (or empty) when this game hands the module none: LICHII_COOP_VOICE_PAD is then not read (key only).
+    std::function<std::optional<std::uint64_t>()> pad_buttons;
     // The voice's own microphone (a game whose patch 0009 has them; empty
     // when not): the microphones there now by their names (none opened),
     // and the one the voice records from ("": the game's, Longshot's Insert
@@ -61,6 +64,7 @@ struct Settings {
     // Frame: can_send needs the session), never solo or co-op idle; the host's mute still holds.
     coop::voice::Mode mode = coop::voice::Mode::off;
     std::uint32_t key = 0x56;   // push to talk: a Windows virtual-key code ('V')
+    std::uint64_t pad = 0;      // push to talk on a pad button too (LICHII_COOP_VOICE_PAD; NpadButton bit): 0 none, the default
     float volume = 1.0f;        // the others' voices, 0 to 2
     float range_m = 30.0f;      // heard up to here (the server sends a little further)
     bool muted = false;         // our microphone
@@ -74,7 +78,8 @@ struct Settings {
 // when voice is turned on; ptt, or an older file's on, 1, yes: push to talk), LICHII_COOP_VOICE_KEY (a virtual-key code, decimal or 0x hex, or one
 // letter or digit), LICHII_COOP_VOICE_VOLUME (0 to 200, percent),
 // LICHII_COOP_VOICE_RANGE (metres, 5 to 100), LICHII_COOP_VOICE_MIC (a
-// microphone's name, MicName), LICHII_COOP_VOICE_TEST (log, tone). `env` gives a variable's value, empty when unset. Anything it
+// microphone's name, MicName), LICHII_COOP_VOICE_PAD (none, the default, or one pad button: PadButtonOf),
+// LICHII_COOP_VOICE_TEST (log, tone). `env` gives a variable's value, empty when unset. Anything it
 // cannot read stays at the default and is named in `errors`.
 Settings SettingsFrom(const std::function<std::string(const char*)>& env,
                       std::vector<std::string>& errors);
@@ -139,9 +144,27 @@ struct SilenceWatch {
 // The push-to-talk key as the player reads it: "V", "7", else "the
 // push-to-talk key".
 std::string KeyName(std::uint32_t vk);
+// LICHII_COOP_VOICE_PAD's buttons (design-voice-linux P3; any case): A B X Y L R ZL ZR PLUS MINUS L3 R3 (LCLICK,
+// RCLICK, LSTICK, RSTICK) DUP DDOWN DLEFT DRIGHT, as their Switch NpadButton bit; "none", "off", "0" or "": 0;
+// anything else: nullopt. Every pad button is also the game's: none is the default (owner question 1).
+std::optional<std::uint64_t> PadButtonOf(std::string_view name);
+// A pad bit's name as PadButtonOf takes it ("ZL", "L3"); "" for 0 or more than one bit.
+std::string PadButtonName(std::uint64_t bit);
+// Push to talk held now: push-to-talk mode, and the key held (key_held) or s.pad set and held in `pad_now` (the
+// pad's buttons now; nullopt: not read). Any other mode: false.
+bool PushToTalkHeld(const Settings& s, bool key_held, std::optional<std::uint64_t> pad_now);
 // The chat's tip when voice chat is turned on (once a run): "Voice chat on:
-// open mic (change to push-to-talk in Settings)"; "" when off.
+// open mic (on speakers use headphones, or push to talk in Settings)" (design-voice-linux P2: open mic's echo is
+// the speakers' sound coming back); "" when off.
 std::string TurnedOnTip(const Settings& s);
+// Local co-op with one game per player on this PC (design-voice-linux P2, owner question 3: voice only in game 1):
+// player 2 to 9's game has voice off for the run, whatever the kit's coop-options.ini or the settings rows say, so
+// this PC's one microphone is opened by game 1 alone and a remote voice is heard once, not once per game. player 0
+// or 1: s as it is.
+Settings ForLocalSeat(Settings s, int player);
+// The start's line while voice is off (SetBackend): a local seat (player 2 to 9, ForLocalSeat) says game 1 has voice,
+// since turning it on in the co-op settings changes nothing in that game; else the generic off line.
+std::string OffAtStartLine(int local_seat);
 
 // The voice icon by a name in the player HUD (docs/voice.md, "Who is
 // talking"). Voice off here: none for anyone (nothing is heard or sent).
@@ -210,6 +233,9 @@ bool Enabled();
 void SetEnabled(bool on);
 // The Voice mode row (and On/Off together): off, open mic or push to talk.
 void SetMode(coop::voice::Mode mode);
+// This game is player `player` (2 to 9) of this PC's local co-op (CoopLocalStart::LocalSeat): voice off for the
+// run (ForLocalSeat), said once in the log; every later Set/SetEnabled/SetMode keeps it off. 0 or 1: nothing.
+void SetLocalSeat(int player);
 // The settings screen's Microphone row: the microphones there now by their
 // names (MicName; none opened), or none at all when this game cannot choose
 // one for the voice (an older patch 0009: Longshot's Insert menu chooses).

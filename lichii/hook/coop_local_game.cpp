@@ -10,6 +10,7 @@
 
 #include "coop_native_player.h"
 #include "coop_player_input.h"
+#include "coop_seen.h"
 
 namespace CoopLocalGame {
 
@@ -45,6 +46,8 @@ bool Game::TakePad(int player, int slot) {
     e.serial = pad->serial;
     e.pad = pad->name;
     e.lost = false;
+    pad_proof_[Index(player)].Pick();   // (a new pick: its proof line again)
+    pad_redirected_[Index(player)].store(false, std::memory_order_relaxed);
     e.known.clear();
     for (const Pad& p : deps_.pads()) e.known.push_back(p.serial);
     Say("player " + std::to_string(player + 1) + " plays with \"" + pad->name + "\" (Npad No." +
@@ -229,8 +232,20 @@ void Game::See(const Facts& facts) {
         }
     }
     // A scene change deletes and makes the Players again: the wraps follow the new actor.
-    for (int k = 1; k <= CoopLocalInput::kMostExtra; k++)
-        players_.Set(k, extra_[Index(k)].wanted ? ActorOf(k) : 0);
+    for (int k = 1; k <= CoopLocalInput::kMostExtra; k++) {
+        const std::uint64_t actor = extra_[Index(k)].wanted ? ActorOf(k) : 0;
+        players_.Set(k, actor);
+        // The proof that pad k drives player k (no seats: nothing read, nothing said).
+        PadProof& proof = pad_proof_[Index(k)];
+        if (proof.Actor(facts.game ? actor : 0)) pad_redirected_[Index(k)].store(false, std::memory_order_relaxed);
+        if (actor == 0 || !facts.game) continue;
+        CoopPuppet::Vec3 at{};
+        const bool read = deps_.read(actor + CoopPuppet::addr::kActorPosition, at.data(), sizeof at);
+        if (proof.Saw(read ? std::optional<CoopPuppet::Vec3>(at) : std::nullopt,
+                      pad_redirected_[Index(k)].load(std::memory_order_relaxed)) &&
+            deps_.log)
+            deps_.log(CoopSeen::LocalPad(k + 1, static_cast<int>(CoopLocalInput::ControllerFor(k))));
+    }
 }
 
 void Game::AddTargets(CoopPuppet::Input& input) const {
@@ -273,6 +288,16 @@ void Game::SayNoController(int player) const {
             std::to_string(CoopLocalInput::ControllerFor(player)) + ", so that Link gets no input");
 }
 
+void Game::PadRead(int player) const {
+    if (player < 1 || player > CoopLocalInput::kMostExtra) return;
+    std::atomic<bool>& redirected = pad_redirected_[Index(player)];
+    if (redirected.load(std::memory_order_relaxed) || !deps_.main_base) return;   // (once: then no reads)
+    std::uint64_t manager = 0;
+    deps_.read(deps_.main_base() + CoopLocalInput::addr::kControllerManager, &manager, 8);
+    // (the pad site gives a missing controller's Player a still pad: that is not its pad)
+    if (HasController(manager, CoopLocalInput::ControllerFor(player))) redirected.store(true, std::memory_order_relaxed);
+}
+
 int Game::Wrap(std::uint32_t id, int phase, std::uint64_t* x) const {
     thread_local CoopLocalInput::Thread thread;
     thread_local bool held_off = false;   // (wrap 18: this call was answered "input off")
@@ -301,6 +326,7 @@ int Game::Wrap(std::uint32_t id, int phase, std::uint64_t* x) const {
     const auto has = [&](std::uint32_t index) { return HasController(manager, index); };
     if (const auto index = thread.ControllerGet(static_cast<std::uint32_t>(x[1]), has)) {
         x[1] = (x[1] & ~0xffffffffull) | *index;
+        pad_redirected_[Index(thread.Reading())].store(true, std::memory_order_relaxed);   // (the pad proof)
     } else if (static_cast<std::uint32_t>(x[1]) == 0) {
         SayNoController(thread.Reading());   // (wrap 18 keeps such a Player's reads from running)
     }
@@ -406,6 +432,7 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x) {
 int PadOf(std::uint64_t actor) {
     Game* game = Installed();
     const int player = game ? game->Players().Of(actor) : 0;
+    if (player > 0) game->PadRead(player);
     return player > 0 ? static_cast<int>(CoopLocalInput::ControllerFor(player)) : 0;
 }
 

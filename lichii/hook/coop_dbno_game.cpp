@@ -12,6 +12,7 @@
 #include "coop_dbno_game.h"
 #include "coop/protocol/scene_place.hpp"
 #include "coop_hallway.h"
+#include "coop_hv_side_game.h"
 
 #include <array>
 #include <atomic>
@@ -339,6 +340,15 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
     if (connected) {
         remotes = CoopPuppet::Collect(session, server_now_us);
     }
+    std::uint32_t downed_bits = 0;  // issue 86: CoopPuppet::SetDownedPlayers
+    // Issue 423: each player's Heroes vs Villains side, read before our lock (the side book has its own). A Villain is
+    // in the team as one who never counts as up (CoopDbno::Standing), and is no fallen player to revive.
+    std::array<bool, proto::kMaxPlayers + 1> villain_of{};
+    for (const auto& r : remotes) {
+        if (r.number <= proto::kMaxPlayers) {
+            villain_of[r.number] = CoopHvSideGame::SideOf(r.number) == proto::HvSide::villain;
+        }
+    }
     {
         std::lock_guard lock(g.mutex);
         for (const auto& r : remotes) {
@@ -348,6 +358,7 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
             Teammate t;
             t.number = r.number;
             t.state = g.roster.StateOf(r.number);
+            if (t.state != State::up && r.number < 32) downed_bits |= 1u << r.number;
             t.in_game = r.scene.has_value() && !r.scene->empty() && (r.status & proto::status::loading) == 0;
             t.loading = (r.status & proto::status::loading) != 0;
             t.status = r.status;
@@ -358,12 +369,15 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
                 t.threat = th->enemy_near ? Threat::enemy : Threat::clear;
             }
             t.here = reading.has_value() && ShownHere(scene, reading->position, t);
+            t.villain = r.number <= proto::kMaxPlayers && villain_of[r.number];
+            const bool villain = t.villain;
             team.push_back(std::move(t));
-            if (g.roster.Downed(r.number)) {
+            if (!villain && g.roster.Downed(r.number)) {
                 fallen.push_back(Fallen{r.number, r.scene, r.position});
             }
         }
     }
+    CoopPuppet::SetDownedPlayers(downed_bits);
 
     for (const auto& h : holds) {
         g.machine.Hold(h.from, h.holding, now_us);
@@ -384,6 +398,7 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
     // Link neither gets up (mode looks off) nor counts as alone.
     in.connected = connected && heard;
     in.guard_live = GuardLive();
+    in.villain = CoopHvSideGame::MySide() == proto::HvSide::villain;
     in.lethal = g.guard.TakeLethal();
     in.life = reading ? CoopObjects::OurLinkLife() : std::nullopt;
     if (const auto hearts = CoopObjects::OurLife()) {
@@ -545,8 +560,9 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
     const bool event = reading && coop::host::event_blocks_revive(reading->event_running.value_or(false),
                                                                   reading->event_whose);
     // Row 317: not while our Link carries a player (the director left a copy to the game's lifter).
+    // Issue 423: a Villain revives nobody (docs/heroes-villains.md "Down but not out with Villains").
     const bool able = connected && rules.on && out.state == State::up && reading.has_value() && !event &&
-                      CoopPuppet::GameHolds() == 0;
+                      CoopPuppet::GameHolds() == 0 && !in.villain;
     const Reviver::Out rev =
         g.reviver.Frame(now_us, able, g.revive_button.load(), in.position, scene, fallen);
     g.pad_mode.store(out.state == State::downed       ? PadMode::downed
@@ -744,6 +760,10 @@ void SetOurComponents(std::uint64_t bsa, std::uint64_t emitter, bool adult, std:
     TheGlue().adult.store(adult, std::memory_order_release);
     TheGlue().bsa.store(bsa, std::memory_order_release);
     TheGlue().emitter.store(emitter, std::memory_order_release);
+}
+
+std::uint64_t OurBsaNow() {
+    return TheGlue().bsa.load(std::memory_order_acquire);
 }
 
 std::optional<std::int32_t> TakeLifeWrite() {

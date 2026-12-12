@@ -3,6 +3,11 @@
 #include <doctest/doctest.h>
 
 #include "coop_lan.h"
+#include "coop_version_names.h"
+
+#include <string>
+
+#include "coop/protocol/messages.hpp"
 
 using namespace CoopLan;
 
@@ -80,8 +85,25 @@ TEST_CASE("lan: a game's row says its players, full, or another version, and onl
     CHECK(RowText(h, 14) == "Saria's game (full)");
     CHECK_FALSE(Joinable(h, 14));
     h.game.players = 1;
-    CHECK(RowText(h, 13) == "Saria's game (other version)");
+    CHECK(RowText(h, 13) == "Saria's game (newer version)");   // (a game newer than this kit)
     CHECK_FALSE(Joinable(h, 13));
+    h.game.protocol = 20;   // (fix-join-rows-blocked: an older one says which release it runs)
+    CHECK(RowText(h, 21) == "Saria's game (runs 0.13.7)");
+    CHECK_FALSE(Joinable(h, 21));
+}
+
+TEST_CASE("lan: every past protocol's release is named, and a game of another version says it (fix-join-rows-blocked)") {
+    // A protocol bump must name the release that had the one before it (CoopVersionNames::ReleaseOf).
+    REQUIRE(CoopVersionNames::ReleaseOf(coop::protocol::kProtocolVersion - 1) != nullptr);
+    CHECK(CoopVersionNames::ReleaseOf(coop::protocol::kProtocolVersion) == nullptr);   // (this kit's: never shown)
+    CHECK(std::string(CoopVersionNames::ReleaseOf(21)) == "0.14.0");
+    CHECK(std::string(CoopVersionNames::ReleaseOf(16)) == "0.11.12");
+    CHECK(CoopVersionNames::Value(20, 21) == "Runs 0.13.7");
+    CHECK(CoopVersionNames::Value(22, 21) == "Newer version");
+    CHECK(CoopVersionNames::Value(3, 21) == "Older version");
+    CHECK(CoopVersionNames::Why(22, 21).find("Update yours") != std::string::npos);
+    CHECK(CoopVersionNames::Why(16, 21).find("0.11.12") != std::string::npos);
+    CHECK(CoopVersionNames::Cell(20, 21) == " (runs 0.13.7)");
 }
 
 TEST_CASE("lan: a game on this PC heard at 127.0.0.1 and at its network address is one row") {

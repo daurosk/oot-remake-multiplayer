@@ -196,7 +196,7 @@ struct Glue {
     std::optional<std::pair<std::string, std::string>> want_map;
     int map_frames_left = 0;   // frames a map change that could not start (an event or a load) is kept for
     bool map_retry = false;    // want_map is ArrivalWatch's retry (its starter emptied), not the play-test warp
-    std::optional<bool> respawn_moved;
+    MoveResult respawn_moved;
     // Any thread -> the hook's chat box.
     std::vector<std::string> lines;
     // Present thread only.
@@ -311,7 +311,7 @@ bool OnChat(std::string_view text, coop::host::Session& session) {
     return true;
 }
 
-bool Beside(std::uint8_t number, std::string name) {
+bool Beside(std::uint8_t number, std::string name, Asker asker) {
     Glue& g = TheGlue();
     std::lock_guard lock(g.mutex);
     if (!g.on || number == 0) {
@@ -319,7 +319,7 @@ bool Beside(std::uint8_t number, std::string name) {
     }
     g.want = std::make_pair(number, std::move(name));
     g.want_beside = true;
-    g.respawn_moved.reset();
+    g.respawn_moved.Ask(asker);
     return true;
 }
 
@@ -339,7 +339,7 @@ bool ToEntrance() {
     // A place move in our own scene (Frame); the map change event only as its fallback, and only with by_event
     // (#197: no event of ours may carry it, and a request left for a talk would load later, at a bad moment).
     g.want_entrance = true;
-    g.respawn_moved.reset();
+    g.respawn_moved.Ask(Asker::dbno);
     return true;
 }
 
@@ -378,10 +378,10 @@ bool WantsSoloFrame() {
     return g.events_open || g.underway || g.entrance_until_us != 0;
 }
 
-std::optional<bool> TakeRespawnMove() {
+std::optional<bool> TakeRespawnMove(Asker asker) {
     Glue& g = TheGlue();
     std::lock_guard lock(g.mutex);
-    return std::exchange(g.respawn_moved, std::nullopt);
+    return g.respawn_moved.Take(asker);
 }
 
 void OnEvent(const coop::net::Event& event, coop::net::Client& client) {
@@ -551,20 +551,25 @@ void Frame(Core::System& system, std::uint64_t main_base, const std::optional<co
         // (respawn-289: no load, no arrival event that can stay black); the map change event only when the move
         // cannot be asked.
         const auto plan = PlanEntranceRespawn(local);
+        // (row 289: a boss room runs inside its dungeon's scene, so the line says when our boss fight ran;
+        // tools/seen_check.py keys on it)
+        const char* const boss = local.fighting ? " in our boss fight" : "";
         const auto start = plan ? std::optional<std::string>(plan->start) : std::nullopt;
         bool placed = false;
         if (plan && plan->place && main_base != 0 && !local.loading_banc && !local.event && !LoadReserved(local)) {
             placed = CoopBoss::MoveLink(system, main_base,
                                         CoopBoss::Vec{plan->place->x, plan->place->y, plan->place->z});
-            LOG_INFO(Core, "coop: teleport: respawn at the entrance {} of {}: place move to {:.1f} {:.1f} {:.1f}: {}",
-                     plan->start, plan->scene, plan->place->x, plan->place->y, plan->place->z,
+            LOG_INFO(Core, "coop: teleport: respawn at the entrance {} of {}{}: place move to {:.1f} {:.1f} {:.1f}: {}",
+                     plan->start, plan->scene, boss, plan->place->x, plan->place->y, plan->place->z,
                      placed ? "asked" : "NOT asked (LICHII_COOP_BOSS=0?): the map change event instead");
         }
         // (row 329: nor in the gap between the game's own map change event and its load: LoadReserved)
         if (placed) {
             respawn_moved = true;
-        } else if (!start || !g.by_event || main_base == 0 || local.loading_banc || local.event ||
+        } else if (!start || !g.by_event || main_base == 0 || local.loading_banc || local.event || local.menu ||
                    LoadReserved(local)) {
+            // (review-pr-412: under a game menu the map change event is refused while the world runs under it, and
+            // in solo it waits for the menu: not asked, so the respawn says failed and falls back, never a false done)
             respawn_moved = false;
             LOG_INFO(Core, "coop: teleport: respawn at the entrance: not asked ({})",
                      !start                ? "no start point known here"
@@ -572,6 +577,7 @@ void Frame(Core::System& system, std::uint64_t main_base, const std::optional<co
                      : main_base == 0      ? "no game"
                      : local.loading_banc  ? "a load runs"
                      : local.event         ? "an event runs"
+                     : local.menu          ? "a game menu is in front"
                                            : "a scene load is reserved");
         } else {
             Trip::Actions entrance;
@@ -581,7 +587,7 @@ void Frame(Core::System& system, std::uint64_t main_base, const std::optional<co
             all.push_back(std::move(entrance));
             g.entrance_until_us = now + Glue::kEntranceOpenUs;
             respawn_moved = true;
-            LOG_INFO(Core, "coop: teleport: respawn at the entrance {} of {}", *start, *local.scene);
+            LOG_INFO(Core, "coop: teleport: respawn at the entrance {} of {}{}", *start, *local.scene, boss);
         }
     }
     if (want_map) {
@@ -787,7 +793,7 @@ void Frame(Core::System& system, std::uint64_t main_base, const std::optional<co
         }
     }
     if (respawn_moved) {
-        g.respawn_moved = respawn_moved;
+        g.respawn_moved.Done(*respawn_moved);
     }
 }
 

@@ -363,9 +363,16 @@ std::string OutsideTellLine(std::string_view mod);
 std::wstring CommandLine(const std::filesystem::path& program, const std::vector<std::string>& args);
 
 // Runs a program with no window to its end, its output appended to `log_file`; its exit code, -1 when it could not
-// start, kStopped when it ran longer than `limit` or `stop` turned true (it is then ended) (Rando::Hooks::run).
+// start, kStopped when `stop` turned true (the game closes: not a failure, the seed is made again at the next start),
+// kTimedOut when it ran longer than `limit` (a failure); either way it is then ended (Rando::Hooks::run).
 // Windows and Linux.
 inline constexpr int kStopped = -2;
+inline constexpr int kTimedOut = -3;
+// OOTRR's time limits (coop_mods_runtime.cpp): a generate or build, and one preset's try (#16).
+inline constexpr std::chrono::minutes kRunLimit{10};
+inline constexpr std::chrono::seconds kProbeLimit{90};
+// What a failed run's code says: "exit N", "ran longer than 10 minutes" (kTimedOut), "did not start" (-1).
+std::string ExitText(int code, std::chrono::seconds limit = kRunLimit);
 int RunProgram(const std::filesystem::path& program, const std::vector<std::string>& args,
                const std::filesystem::path& log_file, std::chrono::milliseconds limit, const std::atomic<bool>* stop);
 
@@ -418,7 +425,7 @@ std::string SeeLogLine(const std::string& head);
 // character.
 std::string ChatSafe(std::string line, std::size_t max_chars = 100);
 // Whether a probe's run means OOTRR refused the preset: a real exit code above 0 with something said. A stop, a
-// timeout, a program that did not start (kStopped, -1) or a silent exit are not known: never cached as refused.
+// timeout, a program that did not start (kStopped, kTimedOut, -1) or a silent exit are not known: never cached as refused.
 bool PresetRefused(int code, std::string_view output);
 // At most the last `max_bytes` of a file (OOTRR's output can be long): empty when it cannot be read.
 inline constexpr std::size_t kTailBytes = 64 * 1024;
@@ -437,6 +444,8 @@ std::string NoSeedLine(std::string_view seed, std::string_view why);
 // What the tab and the chat say when the randomizer is switched (by the player, or the host's switch reaching a guest).
 // A seed plays only after a restart, and only from a new save (a save from before has the items of the plain game).
 std::string SwitchLine(bool on);
+// The switch's note (the Mods tab's "Restart needed") when the seed it wants failed to build in this run: the reason.
+std::string NoSeedNote(std::string_view why);
 // The chat line once the seed is ready to play (built, or switched on): reset now, naming the menu rows that do it (the
 // Mods tab's Reset game, Longshot's Gameplay Restart: both go through the kit's start file, rows 472 + 473). Said again when this game joins
 // a host and every kRepeat until the restart.
@@ -494,6 +503,19 @@ public:
     // Whether a build runs now, and the last line said (for the tab).
     bool Building() const;
     std::string Status() const;
+    // Seed gate (CoopModsRuntime::AdoptSeed, row 643): the player asks for a seed again (Yes on the offer): a folder
+    // whose build failed earlier in this run is built again (Check passes over last_failed_ silently otherwise), and
+    // the switch lines are said again.
+    void Retry();
+    // How `folder` (the seed a Yes asked for) stands, from its build's own end or the plan now, never from the last
+    // line said (Status: row 643 showed AdoptSeed's own "the randomizer is off" step): `building` (a build runs, or one
+    // the plan wants is started now), else `why` it is not there: its last build's failure line, the game's close, or
+    // what the settings plan instead. The caller looks at the rows for the folder switched on first.
+    struct Outcome {
+        bool building = false;
+        std::string why;
+    };
+    Outcome For(const std::string& folder);
     // Looks at the settings again: after the host's values came or went (a host without the randomizer changes no
     // value of ours, so no setting call comes).
     void Recheck() {
@@ -529,6 +551,10 @@ public:
     bool LayoutsMissing() const { return layouts_out_.load(); }
     // LayoutsLine into the chat again (the page was asked for). Any thread.
     void SayLayouts();
+    // fix-form-held-pack-0141 (row 576): a form swap was refused because the pack is held (HoldPack): the line that
+    // says why into the chat again (RowsLine, OutsideLine, the restart still due). Nothing while the seed is only being
+    // checked (no line yet: the hold ends with that check or its RefreshLine). Any thread.
+    void SayHeld();
     // The host's MOD_SETTINGS value for the hand-put seed this run plays (kHandSeedKey), once its files are hashed (the
     // first call starts that, off the caller's thread); nullopt meanwhile and when none. Cheap: called every frame.
     std::optional<std::string> HandValue();
@@ -564,6 +590,9 @@ private:
     bool building_ = false;    // a worker runs (mutex_)
     bool again_ = false;       // the settings changed while it ran (mutex_)
     std::string last_failed_;  // the folder whose build failed last (mutex_)
+    std::string failed_why_;   // the line its failure said (mutex_; For)
+    std::string switch_failed_;  // Switch: the last plan's "not switched" line, empty when every switch took (mutex_)
+    bool stopped_ = false;     // an OOTRR run was ended by the game's close: nothing more is built in this run (mutex_)
     std::string status_;
     bool on_now_ = false;      // the switch as the game started (mutex_)
     bool on_said_ = false;     // the switch as last said (mutex_)

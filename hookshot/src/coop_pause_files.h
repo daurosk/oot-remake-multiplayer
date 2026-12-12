@@ -64,7 +64,8 @@ inline constexpr std::size_t kMaxClipboardChars = 32 * 1024;
 
 // The clipboard's text (at most kMaxClipboardChars): nothing when it could not be read (another program held it on
 // Windows; no wl-paste, xclip or xsel on Linux: CoopClipboard, coop_clipboard_posix.h). ClipboardText: "" then.
-// And text put on it.
+// And text put on it. Both may wait (another program's hold on Windows, the tool on Linux): never call them on the
+// game's thread or under the menu's lock; coop_pause.cpp CopyThen / PasteThen run them on the clipboard's thread.
 std::optional<std::string> ReadClipboard();
 std::string ClipboardText();
 bool SetClipboardText(const std::string& text);

@@ -40,6 +40,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace CoopPuppet {
@@ -128,6 +129,11 @@ inline constexpr std::uint64_t kHeldCheckMs = 1000;       // a body's started he
 // sends them).
 bool OwnOnly(std::string_view name);
 
+// The Lens of Truth, by the sounds the game starts on our own Link: GlassTruth_On / _MP_On put it on, any _Off one
+// takes it off, other names leave it. LensOn is false again with a new Link (a load).
+std::optional<bool> LensFromSound(std::string_view name);
+bool LensOn();
+
 // Our Link's sound user (0: none, nothing is caught). The calc thread, each walk.
 void SetOurUser(std::uint64_t user);
 std::uint64_t OurUser();
@@ -156,6 +162,42 @@ using Read = std::function<bool(std::uint64_t address, void* out, std::size_t si
 bool OnEmit(std::uint64_t user, std::uint64_t asset_cell, const Read& read);
 // The names kept since the last call, oldest first.
 std::vector<std::string> TakeCaught();
+
+// design-fix-coop-sfx-dropout phase 1 (row 707): one count line every kSoundCountEveryMs while co-op is live and
+// another player's real Player copy was listed in that window. It counts what our Link's sound user emitted (the
+// wrap, OnEmit), what the copies' own sound users emitted, what the relayed starts on bodies here did (Next), the
+// system actors' pauses the event run kept (coop_event_run_module.cpp Wrap, World runs on only) and the copies'
+// event asks refused (coop_native_guard.cpp NoteRefused). Counting runs only while a copy is listed: Solo and co-op
+// idle bump nothing and say nothing.
+inline constexpr std::uint64_t kSoundCountEveryMs = 60000;
+inline constexpr std::uint64_t kCopyUserStaleMs = 2000;  // a copy user not listed again for this long is gone
+inline constexpr std::size_t kCopyUsersMax = 16;         // players 1..16 (= CoopNativeGuard::kSlots)
+// A step's sound (FootStep, EquipmentNoise_FootStep, ...): its name holds "FootStep".
+bool StepName(std::string_view name);
+// The Director, each pass over a remote real Player copy run by the game (number 1..kCopyUsersMax): its sound user.
+void NoteCopyUser(std::uint8_t number, std::uint64_t user, std::uint64_t now_ms);
+// Whether a copy's sound user is listed now (any thread).
+bool CopyListed();
+// The event run's system-actor branch (World runs on): a pause the game keeps for the actor named; the event is
+// the last taken request's name ("" when its lock was busy). Any game thread.
+void NoteSystemPauseKept(std::string_view actor, std::string_view event);
+struct SoundCounts {
+    std::uint64_t ours = 0, ours_steps = 0, copies = 0, copy_steps = 0;
+    std::uint64_t relayed_started = 0, relayed_playing = 0, relayed_dropped = 0;
+    bool world_runs = false;  // the host's World runs option in force: kept is counted only then
+    std::uint64_t kept = 0, kept_sound = 0;
+    std::string kept_event;
+    std::uint64_t refused = 0;
+    std::string refused_event;  // the event most asked for in the window
+};
+std::string SoundCountLine(const SoundCounts& c);
+// The copies' refused event asks since the last take: (count, the most asked event's name).
+using TakeRefused = std::function<std::pair<std::uint64_t, std::string>()>;
+// Each frame while co-op is live (the frame's thread): drops copy users not listed for kCopyUserStaleMs; every
+// kSoundCountEveryMs takes every count (zeroed) and returns the line when a copy was listed in that window.
+std::optional<std::string> SoundCountDue(std::uint64_t now_ms, bool world_runs, const TakeRefused& take_refused);
+// Zeroes the counts, the copy list and the window (tests; a session's end).
+void ResetSoundCounts();
 // An effect key to send: a start, or with `end` the end of one sent before.
 struct EffectOut {
     std::string name;
@@ -274,6 +316,7 @@ public:
     void PushFront(Sound sound);  // one taken out that must wait (its age kept)
     // The next one still fresh, dropping stale ones.
     std::optional<Sound> Pop(std::uint64_t now_ms);
+    std::uint64_t Dropped() const { return dropped_; }  // stale ones dropped by Pop, ever (the count line's D)
     void Remove(std::string_view name);  // every waiting one of that name
     bool Empty() const { return queue_.empty(); }
     void Clear() { queue_.clear(); }
@@ -281,6 +324,7 @@ public:
 
 private:
     std::deque<Sound> queue_;
+    std::uint64_t dropped_ = 0;
 };
 
 // The whole game's starts: at most kPlayPerSecond in any second.

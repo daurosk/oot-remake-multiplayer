@@ -916,3 +916,53 @@ TEST_CASE("check-376-374: the owner's same record prepared and shot again and ag
     CHECK_FALSE(t.Step(g, false, 0, kMain, now));
     CHECK(t.GetCounts().put_back == 0);
 }
+
+TEST_CASE("bpt-4: Koume ours and Kotake a copy in one game: each side's calls go their own way (rows 222, 286)") {
+    // design-boss-part-targets phase 4 (issue #150): each sister has a player of her own, so one game holds one
+    // sister as owner and the other as a copy. The table is per actor: ours keeps and sends its calls, the copy's
+    // own AI is answered by its owner's list and its owner's prepare is made on it, in the same game.
+    constexpr std::uint64_t kKoume = kBoss;
+    constexpr std::uint64_t kKotake = 0x1200000;
+    constexpr std::uint64_t kKotakeShooter = 0x1300000;
+    Table t;
+    t.SetOn(true);
+    FakeGuest g;
+    g.Boss(kKoume, kShooter);
+    g.Boss(kKotake, kKotakeShooter);
+    const std::vector<Member> both{Member{kKoume, Role::owner, 1, "Enemy_DungeonBoss_Koume"},
+                                   Member{kKotake, Role::copy, 2, "Enemy_DungeonBoss_Kotake"}};
+    t.Publish(both);
+    const auto prepare = [&](std::uint64_t shooter, std::uint64_t answer, std::uint64_t now_ms) {
+        g.Prepare(kParams, kLightBall, -1, 8.5f);
+        Seen seen;
+        const Answer a = t.OnCall(ReaderOf(g), Kind::prepare, shooter, kParams, 0, false, &seen);
+        if (!a.skip) {
+            t.OnDone(seen, answer, now_ms);
+        }
+        return a;
+    };
+    // Kotake's own AI before her owner's first list: today's behaviour (it runs, and gives the key's block).
+    CHECK_FALSE(prepare(kKotakeShooter, 0, 100).skip);
+    CHECK(t.GetCounts().copy_own_ran == 1);
+    // Koume, ours: her call runs and is kept for her list; Kotake sends none.
+    CHECK_FALSE(prepare(kShooter, 2, 1000).skip);
+    CHECK(t.GetCounts().owner_kept == 1);
+    const auto ours = t.OwnerShots(kKoume, 1100);
+    REQUIRE(ours);
+    REQUIRE(ours->recent.size() == 1);
+    CHECK(ours->recent[0].index == 2);
+    CHECK_FALSE(t.OwnerShots(kKotake, 1100));
+    // Kotake's owner's lists come: her own AI's prepare is answered, the owner's prepare is made on her.
+    t.Receive(kKotake, List(4, {}));
+    CHECK(prepare(kKotakeShooter, 0, 1200).skip);
+    CHECK(t.GetCounts().copy_skipped == 1);
+    t.Receive(kKotake, List(5, {PrepareShot(5, kLightBall, 3)}));
+    auto call = RunNext(t, g, 7, 1300);
+    REQUIRE(call);
+    CHECK(call->function == kMain + addr::kPrepare);
+    CHECK(t.GetCounts().made == 1);
+    // Koume's next call still runs as the owner's, untouched by Kotake's list.
+    CHECK_FALSE(prepare(kShooter, 4, 1400).skip);
+    CHECK(t.GetCounts().owner_kept == 2);
+    CHECK(t.GetCounts().copy_skipped == 1);
+}

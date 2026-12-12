@@ -61,6 +61,9 @@ void Sync::Reset() {
     running_since_.reset();
     host_last_.reset();
     host_running_ = false;
+    gate_may_hold_ = false;
+    stood_since_.reset();
+    held_ = false;
     joined_ = false;
     nudge_.reset();
     nudge_at_ = 0;
@@ -94,6 +97,7 @@ std::optional<std::uint32_t> Sync::Tick(std::optional<std::uint32_t> now, bool h
     if (!now) {
         last_.reset();  // a load: the next read is no jump
         running_since_.reset();
+        stood_since_.reset();
         return std::nullopt;
     }
     const bool quiet = set_once_ && now_us - set_at_ < kQuietAfterSetUs;
@@ -147,6 +151,13 @@ std::optional<std::uint32_t> Sync::Tick(std::optional<std::uint32_t> now, bool h
         running_since_.reset();
     }
     const bool running = running_since_ && now_us - *running_since_ >= kRunningForUs;
+    // clock-gate: a host's clock that stands while the game's clock gate may hold it is held for good.
+    if (last_ && Ahead(*last_, *now) == 0) {
+        if (!stood_since_) stood_since_ = now_us;
+    } else {
+        stood_since_.reset();
+    }
+    if (host) held_ = gate_may_hold_ && stood_since_ && now_us - *stood_since_ >= kRunningForUs;
     // How fast our clock runs (for a host's catch-up after its pause): a plain step, no jump, no pause.
     if (last_ && last_at_ != 0 && now_us > last_at_ && !paused_) {
         const std::int32_t step = Ahead(*last_, *now);
@@ -175,7 +186,9 @@ std::optional<std::uint32_t> Sync::Tick(std::optional<std::uint32_t> now, bool h
     for (const auto& t : inbox) {
         const auto off = static_cast<std::uint32_t>(std::abs(Ahead(*now, t.seconds)));
         if ((t.flags & proto::time_of_day::jump) != 0) {
-            if (off > kDriftSeconds) {
+            // A held host's clock cannot move. A guest whose host's last word was held skips a jump too (issue 399:
+            // with 3+ players another guest's Sun's Song would cost it a time change now and a set back later).
+            if (off > kDriftSeconds && !held_) {
                 target = t.seconds;
             }
             continue;
@@ -184,6 +197,7 @@ std::optional<std::uint32_t> Sync::Tick(std::optional<std::uint32_t> now, bool h
         // The host's clock runs: its plain messages move forward. One that
         // stands (indoors, a dungeon) is no reason to move ours.
         host_running_ = host_last_ && Ahead(*host_last_, t.seconds) > 0;
+        held_ = (t.flags & proto::time_of_day::held) != 0;  // clock-gate: it stands for good: hold ours to it
         host_last_ = t.seconds;
         host_word = t.seconds;
         if (!joined_ && !set_once_) {
@@ -194,7 +208,7 @@ std::optional<std::uint32_t> Sync::Tick(std::optional<std::uint32_t> now, bool h
             // After our save load, the same: the host's next word, once.
             rejoin_ = false;
             if (off > kDriftSeconds) target = t.seconds;
-        } else if (off > kResyncSeconds && running && host_running_ &&
+        } else if (off > kResyncSeconds && running && (host_running_ || held_) &&
                    now_us - set_at_ >= kSetEveryUs) {
             // Playing: only a large drift, never while our clock stands
             // (the last set's time change still runs, or we are indoors).
@@ -203,13 +217,15 @@ std::optional<std::uint32_t> Sync::Tick(std::optional<std::uint32_t> now, bool h
     }
 
     // Issue 192: a smaller drift is nudged, not set (no time change).
+    // clock-gate: a held host's clock does not move, so its last word holds on every tick, not once a second.
+    if (!host && held_ && !host_word) host_word = host_last_;
     if (!host && !target && host_word && joined_) {
         const std::int32_t ahead = Ahead(*now, *host_word);
         const auto off = static_cast<std::uint32_t>(std::abs(ahead));
         if (off <= kNudgeSeconds) {
             nudge_tries_ = 0;
         } else if (!nudges_off_ && !in_event_ && off <= kResyncSeconds && running &&
-                   host_running_ && now_us - nudge_at_ >= kNudgeEveryUs) {
+                   (host_running_ || held_) && (held_ || now_us - nudge_at_ >= kNudgeEveryUs)) {
             if (nudge_tries_ >= kNudgeTries) {
                 nudges_off_ = true;  // the game does not keep our write: stop
             } else {
@@ -252,6 +268,7 @@ std::optional<std::uint32_t> Sync::Tick(std::optional<std::uint32_t> now, bool h
     if (host && (!sent_once_ || now_us - sent_at_ >= kSendEveryUs)) {
         proto::TimeOfDay t;
         t.seconds = *now;
+        if (held_) t.flags = proto::time_of_day::held;
         send.emplace_back(t);
         sent_at_ = now_us;
         sent_once_ = true;
@@ -287,6 +304,11 @@ std::optional<bool> ClockGateHolds(const GameTimeLocks& locks) {
         return std::nullopt;
     }
     return true;
+}
+
+bool ClockGateMayHold(const GameTimeLocks& locks) {
+    if (const auto holds = ClockGateHolds(locks)) return *holds;
+    return (locks.arrived && !*locks.arrived) || (locks.first_night && *locks.first_night);
 }
 
 void Sync::NudgeNotWritten() {

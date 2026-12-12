@@ -14,6 +14,7 @@ $scripts = Join-Path $release 'kit\scripts'
 . (Join-Path $scripts 'longshot-install.ps1')
 
 $failed = 0
+$fakeNup = "NUP$([char]1)fake"   # (a .nup starts with NUP 01: Test-SquadalaNupFile)
 function Check([bool]$Ok, [string]$What) {
     if ($Ok) { Write-Host "ok   $What" } else { Write-Host "FAIL $What"; $script:failed++ }
 }
@@ -22,7 +23,12 @@ function Write-File([string]$Path, [string]$Text) {
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Path) | Out-Null
     [System.IO.File]::WriteAllText($Path, $Text, $utf8)
 }
-function Read-Text([string]$Path) { if (Test-Path -LiteralPath $Path) { [System.IO.File]::ReadAllText($Path) } else { '<none>' } }
+# (opened shared: a fake Longshot.exe may be writing the file that moment, and a read that shuts it out makes it fail)
+function Read-Text([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return '<none>' }
+    $fs = [System.IO.File]::Open($Path, 'Open', 'Read', [System.IO.FileShare]'ReadWrite, Delete')
+    try { return (New-Object System.IO.StreamReader($fs)).ReadToEnd() } finally { $fs.Dispose() }
+}
 $baseSha = '24645e9f4042b2c970f933a55752fd1adc5db5710a0fe7b1a602d991777f23ac'   # (hookshot/PIN-v4's v4.0.0 base)
 # A version folder: Longshot.exe (any bytes), longshot_release.json, optional launcher-instance.json.
 function New-Version([string]$Dir, [string]$Tag, [string]$Sha, $Instance = $null) {
@@ -169,13 +175,29 @@ using System;
 using System.IO;
 using System.Text.RegularExpressions;
 public static class FakeLongshot {
+    // (never an unhandled exception: Windows shows a crash dialog for it and the process waits there, holding the
+    // test's pipe and the program file; rc-kit-0141-2)
     public static int Main(string[] args) {
+        try { return Run(args); }
+        catch (Exception e) { Console.Error.WriteLine("fake Longshot: " + e.GetType().Name + ": " + e.Message); return 97; }
+    }
+    // (a write the test or another fake may be reading or writing that moment: shared, tried again for up to 10 s)
+    static void Put(string path, string text, bool append) {
+        for (int i = 0; ; i++) {
+            try {
+                using (FileStream fs = new FileStream(path, append ? FileMode.Append : FileMode.Create, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+                using (StreamWriter w = new StreamWriter(fs)) w.Write(text);
+                return;
+            } catch (IOException) { if (i >= 100) throw; System.Threading.Thread.Sleep(100); }
+        }
+    }
+    static int Run(string[] args) {
         string dir = AppDomain.CurrentDomain.BaseDirectory;
         string what = args.Length > 0 ? args[0] : "none";
-        File.WriteAllText(Path.Combine(dir, what + ".txt"),
-            string.Join("\n", args) + "\nCACHE=" + Environment.GetEnvironmentVariable("LONGSHOT_CACHE") + "\nKIT=" + Environment.GetEnvironmentVariable("OOT_COOP_KIT") + "\n");
+        Put(Path.Combine(dir, what + ".txt"),
+            string.Join("\n", args) + "\nCACHE=" + Environment.GetEnvironmentVariable("LONGSHOT_CACHE") + "\nKIT=" + Environment.GetEnvironmentVariable("OOT_COOP_KIT") + "\n", false);
         // (every command in order, with its argument count: design-v4-kit-mods P1 checks one argv entry per id)
-        File.AppendAllText(Path.Combine(dir, "calls.log"), args.Length + ":" + string.Join("|", args) + "\n");
+        Put(Path.Combine(dir, "calls.log"), args.Length + ":" + string.Join("|", args) + "\n", true);
         string prof = null;
         for (int i = 0; i + 1 < args.Length; i++) if (args[i] == "--profile") prof = args[i + 1];
         if (what == "mod" && Array.IndexOf(args, "remove") >= 0) {
@@ -191,7 +213,7 @@ public static class FakeLongshot {
             }
             // (the folder is the entry's "path" when it has one: a mod.toml id is not the folder's name)
             Match rpath = Regex.Match(entry.Match(rt).Value, "\"path\": \"mods/([^\"]*)\"");
-            File.WriteAllText(rpj, entry.Replace(rt, "", 1));
+            Put(rpj, entry.Replace(rt, "", 1), false);
             string rdir = Path.Combine(prof, "mods", rpath.Success ? rpath.Groups[1].Value : rid.Substring(rid.IndexOf('/') + 1));
             if (Directory.Exists(rdir)) Directory.Delete(rdir, true);
             Console.WriteLine("{\"ok\": true}");
@@ -227,7 +249,7 @@ public static class FakeLongshot {
             Regex off = new Regex("(\"id\": \"" + Regex.Escape(id) + "\"[^}]*?)\"on\": false, \"copied\": true");
             if (off.IsMatch(t)) t = off.Replace(t, "$1\"on\": true", 1);
             else if (!t.Contains("\"id\": \"" + id + "\"")) t = t.Replace("\"mods\": [", "\"mods\": [{\"id\": \"" + id + "\", \"on\": true}" + (t.Contains("\"mods\": []") ? "" : ", "));
-            File.WriteAllText(pj, t);
+            Put(pj, t, false);
             Console.WriteLine("{\"ok\": true}");
             return 0;
         }
@@ -267,8 +289,11 @@ public static class FakeLongshot {
     $env:LONGSHOT_CACHE = 'before'
     function Read-SquadalaLongshotFolder { $script:askedLongshot++; return '' }
     function Get-SquadalaGameFile([string]$Kit) { $script:askedGame++; return $script:gameAnswer }
+    # (the search of the whole PC for the .nup is never this PC's own here: section 14g and 16 test it on fake trees)
+    function Find-SquadalaGameOnPc([string]$Kit, [string]$SqHome, [string]$Remembered = '') { $script:searchedGame++; return $script:foundGame }
+    $script:searchedGame = 0; $script:foundGame = ''
     $script:askedLongshot = 0; $script:askedGame = 0
-    Write-File (Join-Path $profs 'p-0a1b2c3d\game.nup') 'nup'   # (the player's game file, where their profile names it)
+    Write-File (Join-Path $profs 'p-0a1b2c3d\game.nup') $fakeNup   # (the player's game file, where their profile names it)
     $before = Get-TreeState (Join-Path $lad 'Longshot')
     $code = Invoke-SquadalaV4Start $kit $source
     $vdir = Join-Path $env:SQUADALA_HOME 'longshot-4.0.0'
@@ -348,7 +373,7 @@ public static class FakeLongshot {
     $env:SQUADALA_HOME = Join-Path $root 'home2\Squadala'
     $script:askedLongshot = 0; $script:askedGame = 0
     $script:gameAnswer = Join-Path $root 'my game.nup'
-    Write-File $script:gameAnswer 'nup'
+    Write-File $script:gameAnswer $fakeNup
     Check ((Invoke-SquadalaV4Start $kit $source) -eq 0) 'no Longshot: start exit 0'
     $vdir2 = Join-Path $env:SQUADALA_HOME 'longshot-4.0.0'
     $b = (Read-Text (Join-Path $vdir2 'build.txt')) -split "`n"
@@ -359,7 +384,7 @@ public static class FakeLongshot {
     # --- 14b. The profile's game file gone (moved, or a reinstall after "Uninstall Squadala.bat" kept the profile): said,
     # asked again, the new place stored in the profile, the next start asks nothing ---
     $moved = Join-Path $root 'moved games\my game.nup'
-    Write-File $moved 'nup'
+    Write-File $moved $fakeNup
     Remove-Item -LiteralPath $script:gameAnswer -Force
     $script:gameAnswer = $moved
     $all = @(Invoke-SquadalaV4Start $kit $source 6>&1)
@@ -387,6 +412,124 @@ public static class FakeLongshot {
     Check ((Read-Text $pgFile) -eq '{"game": "E:\\g.nup"}') 'set game: an empty object'
     Write-File $pgFile 'not json'
     Check ((Set-SquadalaProfileGame $pg 'E:\g.nup') -ne '' -and (Read-Text $pgFile) -eq 'not json') 'set game: an unreadable profile is said and left as it is'
+
+    # --- 14d. fix-update-unknown-longshot (report #535): an earlier kit's game, 0.13.7 -> 0.14.0 unzipped beside it ---
+    # The old kit (Squadala files\hookshot\game: Longshot 3's longshot.exe, the build stamp, the unpacked romfs and
+    # .longshot_exefs, a save slot) and its .nup deleted long ago: found through kits.txt, no question, saves copied,
+    # the build given <home>\game-files with romfs/exefs naming the old game's files.
+    function New-OldKit([string]$Top) {
+        $k = Join-Path $Top 'Squadala files'
+        Write-File (Join-Path $k 'VERSION.txt') 'kit: Squadala-v0.13.7 (release v0.13.7)'
+        $g = Join-Path $k 'hookshot\game'
+        Write-File (Join-Path $g 'longshot.exe') 'v3'
+        Write-File (Join-Path $g 'image.bin') 'img'
+        Write-File (Join-Path $g 'coop-built-from.txt') 'release=v3.2.0'
+        Write-File (Join-Path $g 'romfs\Pack\a.pack') 'romfs'
+        Write-File (Join-Path $g '.longshot_exefs\main') 'nso'
+        Write-File (Join-Path $g 'user\save\0123456789abcdef\slot_00') 'old save'
+        Write-File (Join-Path $k 'hookshot\game-files.txt') ((Join-Path $Top 'deleted long ago.nup') + "`n")
+        return $k
+    }
+    $oldTop = Join-Path $root 'old kit\Squadala-v0.11.5'
+    $oldKit = New-OldKit $oldTop
+    $oldGame = Join-Path $oldKit 'hookshot\game'
+    $env:SQUADALA_LOCALAPPDATA = Join-Path $root 'lad-v3'
+    $env:SQUADALA_HOME = Join-Path $root 'home-v3\Squadala'
+    Write-File (Join-Path $env:SQUADALA_LOCALAPPDATA 'OoT-Coop\kits.txt') ("$oldKit`n$kit`n")
+    Check (Test-LongshotV3Game $oldGame) 'v3: an earlier kit''s game folder is a Longshot 3 game'
+    Check (@(Find-LongshotIn $oldGame 'asked' $env:SQUADALA_LOCALAPPDATA).Count -eq 0) 'v3: an earlier kit''s game is never taken for a Longshot 4 "of an unknown version"'
+    Check ((Get-SquadalaV3GameIn $oldGame).Files -eq $oldGame -and (Get-SquadalaV3GameIn $oldTop).Files -eq $oldGame -and
+        (Get-SquadalaV3GameIn $oldKit).Files -eq $oldGame -and (Get-SquadalaV3GameIn (Join-Path $oldKit 'hookshot')).Files -eq $oldGame) 'v3: found from the game folder, its hookshot folder, the kit and the kit''s top folder'
+    Check ($null -eq (Get-SquadalaV3GameIn (Join-Path $root 'old kit')) -and $null -eq (Get-SquadalaV3GameIn (Join-Path $root 'nowhere'))) 'v3: nothing two folders up or in a folder that is not there'
+    $found = @(Find-SquadalaV3Games $kit)
+    Check ($found.Count -eq 1 -and $found[0].Game -eq $oldGame) "v3: kits.txt's earlier kit found [$($found.Count)]"
+    $script:askedLongshot = 0; $script:askedGame = 0
+    $all = @(Invoke-SquadalaV4Start $kit $source 6>&1)
+    $said = ($all | ForEach-Object { "$_" }) -join "`n"
+    $vdir3 = Join-Path $env:SQUADALA_HOME 'longshot-4.0.0'
+    $b = (Read-Text (Join-Path $vdir3 'build.txt')) -split "`n"
+    $dump = Join-Path $env:SQUADALA_HOME 'game-files'
+    Check ("$($all[-1])" -eq '0' -and $script:askedLongshot -eq 0 -and $script:askedGame -eq 0) "v3 start: nothing asked (no Longshot question, no .nup) [$($all[-1]) $($script:askedLongshot) $($script:askedGame)]"
+    Check ($b[4] -eq $dump -and (Read-Text (Join-Path $dump 'romfs\Pack\a.pack')) -eq 'romfs' -and (Read-Text (Join-Path $dump 'exefs\main')) -eq 'nso') "v3 start: built from <home>\game-files naming the old game's romfs and .longshot_exefs [$($b[4])]"
+    Check ((Get-Item -LiteralPath (Join-Path $dump 'romfs') -Force).LinkType -eq 'Junction' -and (Test-Path (Join-Path $oldGame 'romfs\Pack\a.pack'))) 'v3 start: junctions only, the old game left as it is'
+    Check ((Read-Text (Join-Path $env:SQUADALA_HOME 'profile\saves\save\0123456789abcdef\slot_00')) -eq 'old save' -and $said -match 'saves from this kit') 'v3 start: the earlier kit''s saves copied into Squadala'
+    Check ($said -notmatch 'unknown version' -and $said -match 'no \.nup needed') 'v3 start: no "unknown version", says the game is built from the earlier kit''s files'
+    $j = Get-Content -Raw -LiteralPath (Join-Path $env:SQUADALA_HOME 'profile\profile.json') | ConvertFrom-Json
+    Check ($j.game -eq $dump -and (Invoke-SquadalaV4Start $kit $source) -eq 0 -and $script:askedGame -eq 0 -and $script:askedLongshot -eq 0) 'v3 start: the profile names the dump; the next start asks nothing'
+    Check ((Get-SquadalaDumpCopyBytes $env:SQUADALA_HOME $dump) -eq 0 -and (Get-SquadalaDumpCopyBytes $env:SQUADALA_HOME $script:gameAnswer) -eq 0) 'v3: same drive (or a .nup): nothing copied, no extra space asked'
+    # (the dump made again for another game; a real folder there never touched)
+    $old2 = New-OldKit (Join-Path $root 'second kit')
+    Check ((New-SquadalaV3GameDump $env:SQUADALA_HOME (Join-Path $old2 'hookshot\game')) -eq $dump -and (Get-SquadalaPathKey "$(@((Get-Item -LiteralPath (Join-Path $dump 'romfs') -Force).Target)[0])") -eq (Get-SquadalaPathKey (Join-Path $old2 'hookshot\game\romfs'))) 'v3 dump: made again for another earlier game'
+    $real = Join-Path $root 'home-real'
+    Write-File (Join-Path $real 'game-files\romfs\mine.txt') 'mine'
+    Check ((New-SquadalaV3GameDump $real $oldGame 6>$null) -eq '' -and (Read-Text (Join-Path $real 'game-files\romfs\mine.txt')) -eq 'mine') 'v3 dump: a real folder there is left as it is (said, not used)'
+    # (the earlier kit deleted after: the dump names nothing, said, the next source)
+    Remove-Item -LiteralPath (Join-Path $root 'second kit') -Recurse -Force
+    Check (-not (Test-SquadalaGameSource $dump)) 'v3: a dump whose earlier kit is gone is no game'
+    Check (-not (Test-SquadalaGameSource (Join-Path $root 'nowhere')) -and (Test-SquadalaGameSource $oldGame) -eq $false) 'v3: a folder without exefs\main is no game'
+
+    # --- 14e. Not in kits.txt (a moved kit): the old kit's game pasted as "your Longshot" (the player's answer, report #535) ---
+    $env:SQUADALA_HOME = Join-Path $root 'home-v3b\Squadala'
+    Remove-Item -LiteralPath (Join-Path $env:SQUADALA_LOCALAPPDATA 'OoT-Coop\kits.txt') -Force
+    function Read-SquadalaLongshotFolder { $script:askedLongshot++; return $script:longshotAnswer }
+    $script:longshotAnswer = $oldGame
+    $script:askedLongshot = 0; $script:askedGame = 0
+    $all = @(Invoke-SquadalaV4Start $kit $source 6>&1)
+    $said = ($all | ForEach-Object { "$_" }) -join "`n"
+    $b = (Read-Text (Join-Path (Join-Path $env:SQUADALA_HOME 'longshot-4.0.0') 'build.txt')) -split "`n"
+    $ij = Get-Content -Raw -LiteralPath (Join-Path $env:SQUADALA_HOME 'install.json') | ConvertFrom-Json
+    Check ("$($all[-1])" -eq '0' -and $script:askedLongshot -eq 1 -and $script:askedGame -eq 0 -and $b[4] -eq (Join-Path $env:SQUADALA_HOME 'game-files')) "pasted old game: asked once, no .nup asked, built from its files [$($all[-1]) $($script:askedGame) $($b[4])]"
+    Check ($said -match 'not a Longshot 4' -and $said -notmatch 'unknown version' -and -not $ij.longshot_from) 'pasted old game: said plainly, not remembered as a Longshot'
+    # (nothing anywhere: the one line why, then the question)
+    $env:SQUADALA_HOME = Join-Path $root 'home-v3c\Squadala'
+    $script:longshotAnswer = ''
+    $script:gameAnswer = $moved
+    $all = @(Invoke-SquadalaV4Start $kit $source 6>&1)
+    $said = ($all | ForEach-Object { "$_" }) -join "`n"
+    Check ($script:askedGame -eq 1 -and $said -match 'needs your game file \(\.nup\) once to build the game: no Longshot 4 with your game') "nothing found: one line says why the .nup is asked [$($script:askedGame)]"
+    function Read-SquadalaLongshotFolder { $script:askedLongshot++; return '' }
+    # --- 14f. The .nup question waits (report #535: it ended at once, empty, and the start quit): an empty line or a path
+    # that is no file is said and asked again; a scripted (redirected) start is asked once ---
+    $script:answers = @('', ('"' + (Join-Path $root 'no such.nup') + '"'), ('"' + $moved + '"'))
+    $script:answerAt = 0
+    $o = @(Read-SquadalaGameAnswer { $script:answers[$script:answerAt]; $script:answerAt++ } $false 6>&1)
+    $said = ($o | ForEach-Object { "$_" }) -join "|"
+    Check ("$($o[-1])" -eq $moved -and $said -match 'Nothing arrived' -and $said -match 'There is no file at' -and $script:answerAt -eq 3) "nup question: empty and wrong answers asked again, the dragged file taken [$($o[-1])] [$said] [$($script:answerAt)]"
+    Check ((Read-SquadalaGameAnswer { '' } $true 6>$null) -eq '') 'nup question: a scripted start (input redirected) is asked once'
+    # --- 14g. Owner 12-10 (0.14.1): the PC is looked through before the .nup question; the question only when none is found
+    $rgKit = Join-Path $root 'resolve-kit'
+    New-Item -ItemType Directory -Force -Path $rgKit | Out-Null
+    $rgNup = Join-Path $root 'resolve-found\OoT.nup'
+    Write-File $rgNup $fakeNup
+    $script:searchedGame = 0; $script:askedGame = 0; $script:foundGame = $rgNup
+    $g = Resolve-SquadalaGame $rgKit '' $null 6>$null
+    Check ($g -eq $rgNup -and $script:searchedGame -eq 1 -and $script:askedGame -eq 0) "nup search: one found -> used, the question not reached [$g $($script:searchedGame) $($script:askedGame)]"
+    $script:searchedGame = 0; $script:askedGame = 0; $script:foundGame = ''
+    $keepAnswer = $script:gameAnswer
+    $script:gameAnswer = $rgNup
+    $g = Resolve-SquadalaGame $rgKit '' $null 6>$null
+    Check ($g -eq $rgNup -and $script:searchedGame -eq 1 -and $script:askedGame -eq 1) "nup search: none found -> asked as before [$g $($script:searchedGame) $($script:askedGame)]"
+    $script:searchedGame = 0; $script:askedGame = 0
+    $g = Resolve-SquadalaGame $rgKit $rgNup $null 6>$null
+    Check ($g -eq $rgNup -and $script:searchedGame -eq 0 -and $script:askedGame -eq 0) 'nup search: a stored file that is there is used with no search'
+    $script:gameAnswer = $keepAnswer
+    # (report Sammy-Sama 12-10, 0.14.0: longshot.exe given at the question was taken, stored in profile.json, and given to
+    # the builder and the pack: a file that is no .nup is said in plain words and asked again; a stored one is dropped)
+    $lsExe = Join-Path $root 'LongshotLauncher-data\builds\v3.0.0-rc.3\longshot.exe'
+    Write-File $lsExe 'MZ program'
+    $script:answers = @(('"' + $lsExe + '"'), (Split-Path -Parent $lsExe), ('"' + $moved + '"'))
+    $script:answerAt = 0
+    $o = @(Read-SquadalaGameAnswer { $script:answers[$script:answerAt]; $script:answerAt++ } $false 6>&1)
+    $said = ($o | ForEach-Object { "$_" }) -join "|"
+    Check ("$($o[-1])" -eq $moved -and $said -match "Longshot's own program, not your game" -and $said -match '\.nup your dumper wrote' -and $said -match 'is a folder' -and $script:answerAt -eq 3) "nup question: longshot.exe and a folder refused, asked again [$said]"
+    Check ((Read-SquadalaGameAnswer { $lsExe } $true 6>$null) -eq '') 'nup question: a scripted start given an exe gets nothing'
+    Check (-not (Test-SquadalaGameSource $lsExe) -and (Test-SquadalaGameSource $moved) -and -not (Test-SquadalaNupFile (Join-Path $root 'no such.nup'))) 'game source: an exe is no game, a .nup is'
+    $script:gameAnswer = $moved
+    $script:askedGame = 0
+    $g = Resolve-SquadalaGame $kit $lsExe $null 6>$null
+    Check ($g -eq [System.IO.Path]::GetFullPath($moved) -and $script:askedGame -eq 1) "stored longshot.exe: dropped, the .nup asked [$g]"
+    $said = (@(Resolve-SquadalaGame $kit $lsExe $null 6>&1) | ForEach-Object { "$_" }) -join '|'
+    Check ($said -match "stored game file is wrong" -and $said -notmatch 'not at .* any more') "stored longshot.exe: said as wrong, not as moved [$said]"
 
     # --- 15. Phase I4: update, keep the old program until built, fast check, repair, 0.13 saves, hs-cache, uninstall ---
     $env:SQUADALA_LOCALAPPDATA = $lad
@@ -481,6 +624,26 @@ public static class FakeLongshot {
     [void](Invoke-SquadalaUninstall $env:SQUADALA_HOME 'delete' $env:OOT_COOP_DESKTOP)
     Check (-not (Test-Path $env:SQUADALA_HOME)) 'I4: uninstall delete: the Squadala folder is gone'
     Check ((@(Invoke-SquadalaUninstall $env:SQUADALA_HOME 'keep' '') -join ' ') -match 'not installed') 'I4: uninstall with nothing installed says so'
+
+    # --- A Longshot version update: the player's own co-op files go to the new version's module home ------------
+    $env:SQUADALA_HOME = Join-Path $root 'home-newver\Squadala'
+    Check ((Invoke-SquadalaV4Start $kit $source 6>$null) -eq 0) 'new version: the start before it: exit 0'
+    $oldHome = Join-Path $env:SQUADALA_HOME 'longshot-4.0.0\squadala'
+    $newHome = Join-Path $env:SQUADALA_HOME 'longshot-4.1.0\squadala'
+    $mine = @('coop.ini', 'coop-options.ini', 'player-key.txt', 'coop-name-checked.txt', 'coop-player.ini', 'coop-saves.ini',
+        'coop-difficulty.ini', 'coop-ngplus.ini', 'coop-character-ages.txt', 'gold-race\playthroughs.txt')
+    foreach ($n in $mine) { Write-File (Join-Path $oldHome $n) "mine: $n" }
+    Write-File (Join-Path $oldHome 'coop-bans.txt') 'old bans'
+    Write-File (Join-Path $oldHome 'coop-start-merge.txt') 'an old run''s output'
+    Write-File (Join-Path $newHome 'coop-bans.txt') 'already there'
+    $src41 = $source.PSObject.Copy(); $src41.MadeFor = 'v4.1.0'
+    Check ((Invoke-SquadalaV4Start $kit $src41 6>$null) -eq 0) 'new version: its first start: exit 0'
+    $lost = @($mine | Where-Object { (Read-Text (Join-Path $newHome $_)) -ne "mine: $_" })
+    Check (-not $lost) "new version: the player's files are in the new folder (not: $($lost -join ', '))"
+    Check ((Read-Text (Join-Path $newHome 'coop-bans.txt')) -eq 'already there') 'new version: a file already there is not written over'
+    Check (-not (Test-Path (Join-Path $newHome 'coop-start-merge.txt'))) 'new version: a run''s output is not carried'
+    # (fix-update-disk-size-0141: once the new version's game is built, the folder before goes; its files were carried above)
+    Check (-not (Test-Path (Split-Path -Parent $oldHome)) -and (Test-Path (Join-Path (Split-Path -Parent $newHome) 'Longshot.exe'))) 'new version: after the good build the folder before is removed, the new one stays'
 
     # --- 16. design-v4-kit-mods P1: the kit's own mods switched on with Longshot's own `mod enable` ---
     $env:SQUADALA_LOCALAPPDATA = $lad
@@ -599,7 +762,7 @@ public static class FakeLongshot {
     $oSrc = Join-Path $root 'fake-ootrr'
     $fakeOotrr = Join-Path $oSrc 'OOTRR-0.9.0-windows-x64-portable\ootrr.exe'
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $fakeOotrr), (Join-Path $kit 'hookshot\downloads') | Out-Null
-    Add-Type -OutputType ConsoleApplication -OutputAssembly $fakeOotrr -TypeDefinition 'public static class FakeOotrr { public static int Main(string[] a) { if (a.Length == 3 && a[0] == "shuffle") { return 0; } if (a.Length >= 5 && a[0] == "build") { string d = System.IO.Path.Combine(a[3], a[4]); System.IO.Directory.CreateDirectory(d); System.IO.File.WriteAllText(System.IO.Path.Combine(d, "coop-seed.txt"), "built"); return 0; } return 2; } }'
+    Add-Type -OutputType ConsoleApplication -OutputAssembly $fakeOotrr -TypeDefinition 'public static class FakeOotrr { public static int Main(string[] a) { try { return Run(a); } catch (System.Exception e) { System.Console.Error.WriteLine("fake ootrr: " + e.GetType().Name + ": " + e.Message); return 97; } } static int Run(string[] a) { if (a.Length == 3 && a[0] == "shuffle") { return 0; } if (a.Length >= 5 && a[0] == "build") { string d = System.IO.Path.Combine(a[3], a[4]); System.IO.Directory.CreateDirectory(d); System.IO.File.WriteAllText(System.IO.Path.Combine(d, "coop-seed.txt"), "built"); return 0; } return 2; } }'
     $oZip = Join-Path $kit 'hookshot\downloads\OOTRR-test.zip'
     & "$env:SystemRoot\System32\tar.exe" -a -c -f $oZip -C $oSrc 'OOTRR-0.9.0-windows-x64-portable'
     $oSha = (Get-FileHash -LiteralPath $oZip -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -821,6 +984,27 @@ try {
     Check (-not (Test-KitModListOff (Join-Path $prof 'mods') 'OoT CS') -and (Get-KitCharacterSelectSeen $man -Folder) -eq $cs) 'i6 v4 profile: switched on -> seen beside the pack''s make folder'
     Remove-Item -LiteralPath $cs -Recurse -Force
 
+    # fix-v4-pack-missing-0141: a start that ends with no whole pack hands the game why (SQUADALA_PACK_WHY); a pack in
+    # place removes it. No pack tool -> its why.
+    $wasWhy = $env:SQUADALA_PACK_WHY
+    try {
+        $nkit = Join-Path $packRoot 'no-tool-kit'
+        New-Item -ItemType Directory -Force -Path $nkit | Out-Null
+        $null = @(& { Start-SquadalaPackMake $nkit (Join-Path $packRoot 'sqw') $prof '' } 6>&1)
+        Set-SquadalaPackWhyEnv $prof
+        Check ($env:SQUADALA_PACK_WHY -match 'no pack tool') "pack why: no pack tool -> said to the game [$env:SQUADALA_PACK_WHY]"
+        $script:SquadalaPackWhy = ''
+        Set-SquadalaPackWhyEnv $prof
+        Check ($env:SQUADALA_PACK_WHY -match 'none made this start') "pack why: no pack and nothing said -> the plain why [$env:SQUADALA_PACK_WHY]"
+        Write-File (Join-Path $prof 'mods\coop-puppet\coop_puppet.json') '{}'
+        Set-SquadalaPackWhyEnv $prof
+        Check ($null -eq $env:SQUADALA_PACK_WHY) 'pack why: a pack in place -> none'
+        Remove-Item -LiteralPath (Join-Path $prof 'mods\coop-puppet') -Recurse -Force
+        Write-File (Join-Path $packRoot 'make.err') ("Traceback (most recent call last):{0}FileNotFoundError: no romfs{0}{0}" -f [char]10)
+        Check ((Get-SquadalaPackLastError (Join-Path $packRoot 'make.err')) -eq '; it said: FileNotFoundError: no romfs') 'pack why: a failed make names the tool''s last line'
+        Check ((Get-SquadalaPackLastError (Join-Path $packRoot 'none.err')) -eq '') 'pack why: no make.err -> nothing added'
+    } finally { if ($null -eq $wasWhy) { Remove-Item -LiteralPath 'Env:SQUADALA_PACK_WHY' -ErrorAction SilentlyContinue } else { $env:SQUADALA_PACK_WHY = $wasWhy }; $script:SquadalaPackWhy = '' }
+
     # A make with a fake pack tool (needs a Python on this PC; the kit's own is Longshot's, puppet-pack.ps1 Get-SquadalaPackPython).
     $py = Get-Command python.exe -ErrorAction SilentlyContinue
     if ($py) { $ErrorActionPreference = 'Continue'; $one = "$(& $py.Source -c 'print(1)' 2>$null)"; $ErrorActionPreference = 'Stop'; if ($one.Trim() -ne '1') { $py = $null } }   # (not the Store's python.exe stub)
@@ -847,7 +1031,7 @@ json.dump({"made": done + 1}, open(os.path.join(mod, "coop_puppet.json"), "w"))
 sys.exit(int(os.environ.get("FAKE_PACK_EXIT", "0")))
 '@
         $game = Join-Path $packRoot 'game.nup'
-        Write-File $game 'nup'
+        Write-File $game $fakeNup
         $pp = Get-SquadalaPackPaths $sqh $prof
         Write-File (Join-Path $pp.Mod 'coop_puppet.json') '{"old": 1}'
         # 1. Two makers, one Squadala home (CHANGES 1: another kit's start, make-puppet-pack): the first window's make runs
@@ -996,7 +1180,13 @@ try {
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $fakePyP4) | Out-Null
     Add-Type -OutputAssembly $fakePyP4 -OutputType ConsoleApplication -Language CSharp -TypeDefinition @'
 using System; using System.IO;
-public static class FakePy { public static int Main(string[] a) {
+public static class FakePy {
+    // (never an unhandled exception: it would raise a Windows crash dialog that keeps the process alive; rc-kit-0141-2)
+    public static int Main(string[] a) {
+        try { return Run(a); }
+        catch (Exception e) { Console.Error.WriteLine("fake python: " + e.GetType().Name + ": " + e.Message); return 97; }
+    }
+    static int Run(string[] a) {
     string log = Environment.GetEnvironmentVariable("FAKE_PY_LOG");
     string[] shown = new string[a.Length];
     for (int i = 0; i < a.Length; i++) shown[i] = a[i].Contains("\n") ? "<code>" : a[i];
@@ -1251,6 +1441,215 @@ try {
     Check ((Get-SquadalaShaderRetry $g '').Action -eq 'builder') 'shader retry: an empty note counts as none (shaders.rs failed_before)'
 } finally {
     Remove-Item -LiteralPath $srRoot -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+# --- 16. Owner 12-10 (0.14.1): the .nup found on the PC (kit-paths.ps1 Get-KitNupPlaces / Find-KitGameNups /
+# Select-KitGameNup / Find-KitGameNupAnswer) on a fake tree; $chk stands in for dumpcheck.py (header: title + version).
+$nfRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('squadala-nupfind-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+try {
+    $chk = {
+        param($p)
+        $t = [System.IO.File]::ReadAllText($p)
+        if ($t -like 'GAME*') { return $true }
+        if ($t -like 'V100*') { return "- $p holds game data version 100; co-op needs 111 (the updated game)." }
+        return "- $p is another game (title 0100000000010000), not 0400486024DEC000."
+    }
+    $dl = Join-Path $nfRoot 'Downloads'; $desk = Join-Path $nfRoot 'Desktop'; $usb = Join-Path $nfRoot 'usb'
+    $never = { $script:readCalls++; return '9' }
+    $script:readCalls = 0
+    # 0 found: nothing anywhere, a gone place, a drive that is not there
+    $free = @([char[]]'QRSTUVWXYZ' | Where-Object { -not (Get-PSDrive -Name "$_" -ErrorAction SilentlyContinue) })[0]
+    $o = @(Find-KitGameNupAnswer '' '' $chk 0 @((Join-Path $nfRoot 'none'), "$($free):\nowhere") $never $false 6>&1)
+    Check ("$($o[-1])" -eq '' -and (($o -join ' ') -match 'No game file found') -and $script:readCalls -eq 0) "nup find: none (a gone place, a missing drive $($free):) -> '' and said [$($o -join ' | ')]"
+    # 1 found, one level down in Downloads; another game, too deep, .nupkg, excluded and dot folders left out
+    Write-File (Join-Path $dl 'switch\OoT.nup') 'GAME-1'
+    Write-File (Join-Path $dl 'other.nup') 'OTHER'
+    Write-File (Join-Path $dl 'a\b\c\deep.nup') 'GAME-deep'
+    Write-File (Join-Path $dl 'a\x.nupkg') 'GAME-pkg'
+    foreach ($ex in 'Windows', 'Program Files', 'ProgramData', 'AppData', 'node_modules', '.git', '$Recycle.Bin', 'System Volume Information') { Write-File (Join-Path $usb "$ex\Ex.nup") 'GAME-excluded' }
+    $places = @($dl, $desk, $usb)
+    $o = @(Find-KitGameNupAnswer '' '' $chk 0 $places $never $false 6>&1)
+    Check ("$($o[-1])" -eq (Join-Path $dl 'switch\OoT.nup') -and (($o -join ' ') -match 'Found your game file: ') -and $script:readCalls -eq 0) "nup find: one good file -> used and named, nothing asked [$($o -join ' | ')]"
+    # several: the same file twice (same size) counts once
+    Write-File (Join-Path $desk 'copy of OoT.nup') 'GAME-1'
+    Check (@(Find-KitGameNups '' '' $chk $places).Count -eq 1) 'nup find: the same game file in two places counts once'
+    Write-File (Join-Path $usb 'games\OoT-new.nup') 'GAME-22'
+    $f = @(Find-KitGameNups '' '' $chk $places)
+    Check ($f.Count -eq 2 -and $f[0].Path -eq (Join-Path $dl 'switch\OoT.nup') -and $f[1].Path -eq (Join-Path $usb 'games\OoT-new.nup')) "nup find: two different game files, in place order [$(@($f | ForEach-Object { $_.Path }) -join ', ')]"
+    Check ((Select-KitGameNup $f 0 { '' } $false 6>$null) -eq $f[0].Path) 'nup pick: Enter alone = number 1'
+    Check ((Select-KitGameNup $f 0 { '2' } $false 6>$null) -eq $f[1].Path) 'nup pick: a number takes that one'
+    $script:pickAt = 0; $script:picks = @('7', (Join-Path $desk 'copy of OoT.nup'))
+    Check ((Select-KitGameNup $f 0 { $script:picks[$script:pickAt]; $script:pickAt++ } $false 6>$null) -eq (Join-Path $desk 'copy of OoT.nup') -and $script:pickAt -eq 2) 'nup pick: a wrong number asked again, a dragged file taken'
+    $exeAt = Join-Path $nfRoot 'longshot.exe'; Write-File $exeAt 'MZ'
+    $script:picks = @($exeAt, '1'); $script:pickAt = 0
+    Check ((Select-KitGameNup $f 0 { $script:picks[$script:pickAt]; $script:pickAt++ } $false 6>$null) -eq $f[0].Path -and $script:pickAt -eq 2) 'nup pick: a dragged file that is no .nup (longshot.exe) asked again'
+    $o = @(Select-KitGameNup $f 0 $null $true 6>&1)
+    Check ("$($o[-1])" -eq $f[0].Path -and (($o -join ' ') -match 'number 1 is used')) 'nup pick: a window nobody sits at (input redirected) takes number 1 and says so'
+    # the remembered file's name wins among several
+    $f = @(Find-KitGameNups (Join-Path $nfRoot 'gone\OoT-new.nup') '' $chk $places)
+    Check ($f[0].Path -eq (Join-Path $usb 'games\OoT-new.nup')) 'nup find: the remembered name comes first'
+    Check ((Find-KitGameNup (Join-Path $nfRoot 'gone\OoT-new.nup') '' $chk $places) -eq (Join-Path $usb 'games\OoT-new.nup') -and (Find-KitGameNup '' '' $chk $places) -eq '') 'nup find (one only): the remembered name, else none of several'
+    # wrong version only: dropped, said once in dumpcheck's words
+    $vOnly = Join-Path $nfRoot 'vonly'
+    Write-File (Join-Path $vOnly 'OoT-v100.nup') 'V100'
+    $o = @(Find-KitGameNupAnswer '' '' $chk 0 @($vOnly) $never $false 6>&1)
+    Check ("$($o[-1])" -eq '' -and (($o -join ' ') -match 'version 100; co-op needs 111')) "nup find: the only .nup is another version -> not taken, one line why [$($o -join ' | ')]"
+    # a cloud placeholder (OneDrive file not on this PC) is never read
+    $cloud = Join-Path $nfRoot 'cloud'
+    Write-File (Join-Path $cloud 'OoT.nup') 'GAME-cloud'
+    [System.IO.File]::SetAttributes((Join-Path $cloud 'OoT.nup'), [System.IO.FileAttributes]::Offline)
+    $script:checked = 0
+    Check (@(Find-KitGameNups '' '' { param($p) $script:checked++; $true } @($cloud)).Count -eq 0 -and $script:checked -eq 0) 'nup find: a cloud placeholder is skipped unread'
+    # a junction loop is never followed
+    $loop = Join-Path $nfRoot 'loop'
+    Write-File (Join-Path $loop 'in\OoT.nup') 'GAME-loop'
+    New-Item -ItemType Junction -Path (Join-Path $loop 'in\back') -Value $loop | Out-Null
+    $f = @(Find-KitGameNups '' '' $chk @([pscustomobject]@{ Path = $loop; Depth = 50 }))
+    Check ($f.Count -eq 1) "nup find: a junction loop: not followed, the file found once [$($f.Count)]"
+    # the time budget: the search stops and keeps what it found
+    $script:tick = 0
+    $f = @(Find-KitGameNups '' '' $chk $places 3000 { $script:tick += 1000; $script:tick })
+    Check ($script:KitNupBudgetHit -and $f.Count -le 1) "nup find: the time budget stops the search (found so far kept) [$($f.Count)]"
+    # the places: remembered folder first, the kit, its parent, kits.txt's kits, ..., the game list, the drives last
+    $pk = Join-Path $nfRoot 'kits\this-kit'
+    $other = Join-Path $nfRoot 'kits2\old-kit'
+    Write-File (Join-Path $pk 'emulator\user\config\qt-config.ini') ("[UI]`nPaths\gamedirs\1\path=SDMC`nPaths\gamedirs\4\path=" + ($nfRoot -replace '\\', '/') + "/games`n")
+    $savedLad = $env:SQUADALA_LOCALAPPDATA
+    $env:SQUADALA_LOCALAPPDATA = Join-Path $nfRoot 'lad'
+    Write-File (Join-Path $env:SQUADALA_LOCALAPPDATA 'OoT-Coop\kits.txt') "$other`n"
+    try { $pl = @(Get-KitNupPlaces (Join-Path $nfRoot 'gone\OoT.nup') $pk @('Y:\')) } finally { $env:SQUADALA_LOCALAPPDATA = $savedLad }
+    $paths = @($pl | ForEach-Object { $_.Path })
+    Check ($paths[0] -eq (Join-Path $nfRoot 'gone') -and $paths[1] -eq $pk -and $paths[2] -eq (Join-Path $nfRoot 'kits') -and $paths[3] -eq $other -and $paths[-1] -eq 'Y:\') "nup places: remembered, kit, parent, kits.txt, ..., drives last [$($paths -join ' | ')]"
+    Check ([array]::IndexOf($paths, (Join-Path $nfRoot 'games')) -gt 4 -and -not ($paths -contains 'SDMC') -and ($paths -contains [Environment]::GetFolderPath('Desktop'))) 'nup places: the emulator game list (not SDMC), the Desktop'
+} finally {
+    Get-ChildItem -LiteralPath $nfRoot -Recurse -Force -Attributes ReparsePoint -ErrorAction SilentlyContinue | ForEach-Object { [System.IO.Directory]::Delete($_.FullName) }
+    Remove-Item -LiteralPath $nfRoot -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+# --- 16b. 0.14.1 (player report 12-10: a fresh .nup ignored while the old one was there): a new .nup beside the stored
+# one (kit-paths.ps1 Find-KitNewerNups / Request-KitNewerNup) and Choose Game File (longshot-install.ps1
+# Select-SquadalaAnotherGame, Select-KitGameNup -List); $nchk stands in for dumpcheck.py ---
+$nnRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('squadala-newer-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+try {
+    $script:nchecks = 0
+    $nchk = { param($p) $script:nchecks++; if ([System.IO.File]::ReadAllText($p) -match 'GAME') { return $true }; return "- $p is another game (title 0100000000010000), not 0400486024DEC000." }
+    $gdir = Join-Path $nnRoot 'games'; $top = Join-Path $nnRoot 'top'; $nkit = Join-Path $top 'Squadala files'
+    $nstored = Join-Path $gdir 'OoT.nup'; $note = Join-Path $nnRoot 'home\game-file-answers.txt'
+    $at = { param($p, $t, [datetime]$d) Write-File $p "$fakeNup $t"; [System.IO.File]::SetCreationTime($p, $d); [System.IO.File]::SetLastWriteTime($p, $d) }
+    & $at $nstored 'GAME-old' ([datetime]'2026-12-01 10:00')
+    & $at (Join-Path $gdir 'older.nup') 'GAME-older' ([datetime]'2026-11-01')
+    New-Item -ItemType Directory -Force -Path $nkit | Out-Null
+    Check (@(Find-KitNewerNups $nstored $nkit $note).Count -eq 0) 'newer nup: nothing new beside the stored file -> none (an older one is not offered)'
+    & $at (Join-Path $gdir 'OoT-fresh.nup') 'GAME-new' ([datetime]'2026-12-10 10:00')
+    & $at (Join-Path $top 'other.nup') 'OTHER' ([datetime]'2026-12-09')
+    & $at (Join-Path $gdir 'sub\deep.nup') 'GAME-deep' ([datetime]'2026-12-11')
+    & $at (Join-Path $gdir 'x.nupkg') 'GAME-pkg' ([datetime]'2026-12-11')
+    $nf = @(Find-KitNewerNups $nstored $nkit $note | ForEach-Object { $_.FullName })
+    Check (($nf -join '|') -eq ((Join-Path $gdir 'OoT-fresh.nup') + '|' + (Join-Path $top 'other.nup'))) "newer nup: beside the stored file and the kit's parent, newest first; no subfolder, no .nupkg [$($nf -join ' | ')]"
+    $script:nchecks = 0; $script:reads = 0
+    $o = @(Request-KitNewerNup $nstored $nkit $nchk $note 60 $null $true 6>&1)
+    Check ("$($o[-1])" -eq '' -and $script:nchecks -eq 0 -and -not (Test-Path -LiteralPath $note)) 'newer nup: a start nobody sits at -> not checked, not asked, nothing remembered'
+    $g = Request-KitNewerNup $nstored $nkit $nchk $note 60 { 'y' } $false 6>$null
+    Check ($g -eq (Join-Path $gdir 'OoT-fresh.nup') -and -not (Test-Path -LiteralPath $note)) 'newer nup: Y -> the new one, nothing remembered'
+    $o = @(Request-KitNewerNup $nstored $nkit $nchk $note 60 { $script:reads++; '' } $false 6>&1)
+    $said = ($o | ForEach-Object { "$_" }) -join ' | '
+    Check ("$($o[-1])" -eq '' -and $script:reads -eq 1 -and $said -match 'Found another game file: .*OoT-fresh\.nup \(0\.0 GB, 2026-12-10' -and $said -match 'Not asked about that file again') "newer nup: Enter -> kept, said [$said]"
+    Check ($said -match 'not the one co-op needs: .*another game' -and $said -notmatch 'other\.nup \(') 'newer nup: another game beside it is named by the check, never offered'
+    Check (@(Get-Content -LiteralPath $note).Count -eq 2) 'newer nup: both answers remembered (path, size, date)'
+    $script:reads = 0; $script:nchecks = 0
+    $g = Request-KitNewerNup $nstored $nkit $nchk $note 60 { $script:reads++; 'y' } $false 6>$null
+    Check ($g -eq '' -and $script:reads -eq 0 -and $script:nchecks -eq 0) 'newer nup: the next start asks nothing and checks nothing'
+    & $at (Join-Path $gdir 'OoT-fresh.nup') 'GAME-newer' ([datetime]'2026-12-11 09:00')
+    Check (@(Find-KitNewerNups $nstored $nkit $note).Count -eq 1) 'newer nup: a file replaced since its answer is new again'
+    $cp = Join-Path $gdir 'OoT - Copy.nup'
+    Copy-Item -LiteralPath $nstored -Destination $cp
+    Check (@(Find-KitNewerNups $nstored $nkit $note | Where-Object { $_.FullName -eq $cp }).Count -eq 1) 'newer nup: a fresh Explorer copy (old write time, new creation time) counts as new'
+    Remove-Item -LiteralPath $cp -Force
+    $g = Request-KitNewerNup $nstored $nkit $nchk $note 60 { $script:KitLineTimedOut = $true; '' } $false 6>$null
+    Check ($g -eq '' -and @(Get-Content -LiteralPath $note).Count -eq 2) 'newer nup: no answer in time -> kept, asked again next start (not remembered)'
+    $g = Request-KitNewerNup $nstored $nkit { param($p) '' } $note 60 { 'y' } $false 6>$null
+    Check ($g -eq '' -and @(Get-Content -LiteralPath $note).Count -eq 2) 'newer nup: a check that could not run -> not offered, not remembered'
+    # Choose Game File: one found is listed too; a dragged file taken; the newer ones beside it noted as answered
+    $script:reads = 0
+    Check ((Select-KitGameNup @([pscustomobject]@{ Path = $nstored; Size = 1; Date = (Get-Date) }) 0 { $script:reads++; '' } $false -List 6>$null) -eq $nstored -and $script:reads -eq 1) 'nup pick -List: one found is asked about too (Enter = 1)'
+    $nhome = Join-Path $nnRoot 'home'
+    $older = Join-Path $gdir 'older.nup'
+    $o = @(Select-SquadalaAnotherGame $nkit $nhome $nstored { $older } $false $nchk @($gdir) 6>&1)
+    $said = ($o | ForEach-Object { "$_" }) -join ' | '
+    Check ("$($o[-1])" -eq $older -and $said -match 'Game files \(\.nup\) found on this PC' -and $said -match 'The one you use now') "choose: the PC's list, a file dragged in taken [$said]"
+    Check (@(Find-KitNewerNups $older $nkit (Get-SquadalaNupAnswersFile $nhome)).Count -eq 0) 'choose: an older file chosen on purpose -> the newer ones beside it are not asked about next start'
+    Check ((Select-SquadalaAnotherGame $nkit $nhome $nstored { '1' } $false $nchk @($gdir) 6>$null) -eq '') 'choose: the one used now picked -> nothing changes'
+    $o = @(Select-SquadalaAnotherGame $nkit $nhome $nstored $null $true $nchk @($gdir) 6>&1)
+    Check ("$($o[-1])" -eq '' -and (($o -join ' ') -match 'needs a window')) 'choose: a window nobody sits at -> nothing changed, said'
+    # the start: no Squadala home or no Python on this PC -> the stored file, nothing asked (as before 0.14.1)
+    $script:SquadalaPackPython = ''
+    Check ((Resolve-SquadalaGame $nkit $nstored $null 6>$null) -eq $nstored) 'start: no Squadala home -> the stored file as before'
+    Check ((Resolve-SquadalaGame $nkit $nstored $null '' $nhome 6>$null) -eq $nstored) 'start: no Python yet -> the stored file, no question'
+} finally {
+    Remove-Item -LiteralPath $nnRoot -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+# fix-update-disk-size-0141: what 0.13 built in the kit and older Squadala versions go after a good build; the player's stay.
+$dsRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('sq-disk-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+try {
+    $dk = Join-Path $dsRoot 'kit'
+    $g = Join-Path $dk 'hookshot\game'
+    Write-File (Join-Path $g 'bin\longshot.exe') ('e' * 1000)
+    Write-File (Join-Path $g 'bin\image.bin') ('i' * 3000)
+    Write-File (Join-Path $g 'bin\user\save\acct\slot_00') 'my save'
+    Write-File (Join-Path $g 'shaders\a.bin') ('s' * 500)
+    Write-File (Join-Path $g 'romfs\Model\x.bfres') ('r' * 500)
+    Write-File (Join-Path $g 'coop.ini') 'name = me'
+    Write-File (Join-Path $g 'longshot_options.ini') 'opt'
+    Write-File (Join-Path $g 'SDL3.dll.yours') 'mine'
+    Write-File (Join-Path $g 'mods\mine\a.txt') 'my mod'
+    Write-File (Join-Path $dk 'hookshot\work\gen\a.c') ('w' * 200)
+    Write-File (Join-Path $dk 'hookshot\game-variants\k1\image.bin') ('v' * 300)
+    Write-File (Join-Path $dk 'hookshot\tools\python\python.exe') 'py'
+    Write-File (Join-Path $dk 'hookshot\downloads\ootrr.zip') 'zip'
+    Write-File (Join-Path $dsRoot 'game.nup') 'nup'
+    # (review: a .nup kept in the game folder and game files hookshot\game-files.txt names there are never removed)
+    Write-File (Join-Path $g 'my game.nup') 'nup in game'
+    Write-File (Join-Path $g 'bin\other.nup') 'nup in bin'
+    Write-File (Join-Path $g 'given\romfs\a.bin') 'given romfs'
+    Write-File (Join-Path $g 'given\drop.bin') ('d' * 50)
+    Write-File (Join-Path $dk 'hookshot\game-files.txt') ("$(Join-Path $g 'given\romfs')")
+    # (a local co-op link into the game: removed as a link, what it points at stays)
+    $outside = Join-Path $dsRoot 'outside'
+    Write-File (Join-Path $outside 'keep.txt') 'not the kit''s'
+    $lp = Join-Path $g 'linkdir'
+    cmd /c mklink /J "$lp" "$outside" | Out-Null
+    $freed = Remove-SquadalaV3Build $dk
+    Check ($freed -eq 5550) "disk: the 0.13 build-made files, work and kept builds counted ($freed bytes)"
+    Check ((Read-Text (Join-Path $g 'my game.nup')) -eq 'nup in game' -and (Read-Text (Join-Path $g 'bin\other.nup')) -eq 'nup in bin' -and (Read-Text (Join-Path $g 'given\romfs\a.bin')) -eq 'given romfs' -and -not (Test-Path (Join-Path $g 'given\drop.bin'))) 'disk: a .nup in the game folder and the game files game-files.txt names stay'
+    Check (-not (Test-Path (Join-Path $g 'bin\image.bin')) -and -not (Test-Path (Join-Path $g 'bin\longshot.exe')) -and -not (Test-Path (Join-Path $g 'shaders')) -and -not (Test-Path (Join-Path $g 'romfs'))) 'disk: the 0.13 game''s build-made files removed'
+    Check ((Read-Text (Join-Path $g 'bin\user\save\acct\slot_00')) -eq 'my save' -and (Read-Text (Join-Path $g 'coop.ini')) -eq 'name = me' -and (Test-Path (Join-Path $g 'longshot_options.ini')) -and (Test-Path (Join-Path $g 'SDL3.dll.yours')) -and (Test-Path (Join-Path $g 'mods\mine\a.txt'))) 'disk: saves, coop.ini, options, own files and mods stay'
+    Check (-not (Test-Path (Join-Path $dk 'hookshot\work')) -and -not (Test-Path (Join-Path $dk 'hookshot\game-variants'))) 'disk: hookshot\work and game-variants removed'
+    Check ((Test-Path (Join-Path $dk 'hookshot\tools\python\python.exe')) -and (Test-Path (Join-Path $dk 'hookshot\downloads\ootrr.zip')) -and (Test-Path (Join-Path $dsRoot 'game.nup'))) 'disk: tools\, downloads\ and the .nup never touched'
+    Check (-not (Test-Path $lp) -and (Read-Text (Join-Path $outside 'keep.txt')) -eq 'not the kit''s') 'disk: a junction is removed as a link only'
+    Check ((Remove-SquadalaV3Build $dk) -eq 0) 'disk: a second start removes nothing more'
+    # (a game folder game-folder.txt puts elsewhere is not touched)
+    $dk2 = Join-Path $dsRoot 'kit2'
+    $og = Join-Path $dsRoot 'elsewhere\game'
+    Write-File (Join-Path $og 'bin\image.bin') 'i'
+    Write-File (Join-Path $dk2 'hookshot\game-folder.txt') $og
+    Write-File (Join-Path $dk2 'hookshot\game\bin\image.bin') 'stale'
+    [void](Remove-SquadalaV3Build $dk2)
+    Check ((Test-Path (Join-Path $og 'bin\image.bin'))) 'disk: a game folder outside the kit (-Out) is not touched'
+    # (older Squadala versions)
+    $sqh = Join-Path $dsRoot 'sq'
+    Write-File (Join-Path $sqh 'longshot-4.1.0\Longshot.exe') ('a' * 100)
+    Write-File (Join-Path $sqh 'longshot-4.1.0\builds\b\data\image.bin') ('b' * 400)
+    Write-File (Join-Path $sqh 'longshot-4.2.0\Longshot.exe') 'new'
+    Write-File (Join-Path $sqh 'profile\saves\save\acct\slot_00') 'v4 save'
+    Write-File (Join-Path $sqh 'python\python.exe') 'py'
+    Check ((Remove-SquadalaOldVersions $sqh (Join-Path $sqh 'longshot-4.1.0-missing')) -eq 0 -and (Test-Path (Join-Path $sqh 'longshot-4.1.0'))) 'disk: no program in the version folder: nothing removed'
+    $freed = Remove-SquadalaOldVersions $sqh (Join-Path $sqh 'longshot-4.2.0')
+    Check ($freed -eq 500 -and -not (Test-Path (Join-Path $sqh 'longshot-4.1.0')) -and (Test-Path (Join-Path $sqh 'longshot-4.2.0\Longshot.exe'))) 'disk: the older version folder removed, the current stays'
+    Check ((Test-Path (Join-Path $sqh 'profile\saves\save\acct\slot_00')) -and (Test-Path (Join-Path $sqh 'python\python.exe'))) 'disk: profile and Python in Squadala home stay'
+    Check ((Get-SquadalaFreedWords 0 0) -eq '' -and (Get-SquadalaFreedWords (35GB) 0) -match '35\.0 GB' -and (Get-SquadalaFreedWords 0 (2GB)) -match 'older Longshot') 'disk: the start''s line'
+} finally {
+    Remove-Item -LiteralPath $dsRoot -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 if ($failed) { Write-Host "$failed failed"; exit 1 }

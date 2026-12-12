@@ -192,3 +192,18 @@ TEST_CASE("pickups: each placed pickup is noted once, in order") {
     CoopPickups::Reset();
     CHECK(CoopPickups::Since(0).empty());
 }
+
+TEST_CASE("pickups: what the start merge said (fix-local-coop-profile-files-0141)") {
+    const std::string text =
+        "Size tables: merged\r\nOne-time pickups: not listed without the game's own GameData and Banc (--romfs)\n"
+        "Actor packs: CS's Pack/Actor/Player_Adult.pack.zs merged\nActor packs: CS's Player_Child has no LiftableRef\n"
+        "ended 1\n";
+    CHECK(CoopPickups::MergeSaidOf(text, "One-time pickups:") ==
+          "One-time pickups: not listed without the game's own GameData and Banc (--romfs); the start merge's last word: "
+          "ended 1");
+    CHECK(CoopPickups::MergeSaidOf(text, "Actor packs:", "Player_Child") ==
+          "Actor packs: CS's Player_Child has no LiftableRef; the start merge's last word: ended 1");
+    CHECK(CoopPickups::MergeSaidOf("cut after 180000 ms\n", "One-time pickups:") ==
+          "the start merge's last word: cut after 180000 ms");
+    CHECK(CoopPickups::MergeSaidOf("", "One-time pickups:").empty());
+}

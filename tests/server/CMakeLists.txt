@@ -3,6 +3,8 @@ find_package(Threads REQUIRED)
 add_executable(coop_server_tests
   ../main.cpp
   session_test.cpp
+  boss_parts_test.cpp
+  heroes_villains_test.cpp
   options_test.cpp
   loopback_test.cpp
   relay_test.cpp

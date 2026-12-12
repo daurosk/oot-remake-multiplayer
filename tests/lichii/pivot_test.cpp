@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <doctest/doctest.h>
+#include "coop_test_paths.hpp"
 
 #include <cmath>
 #include <cstring>
@@ -152,28 +153,131 @@ struct FakeBoard {
     }
 };
 
-// actor 0x1000: components 0x2000 -> holder 0x3000 -> blackboard 0x4000; s32 keys `s32`, bool keys `bools`.
-FakeBoard MakeFloor(const std::vector<std::pair<std::string, std::int32_t>>& s32,
-                    const std::vector<std::pair<std::string, std::uint8_t>>& bools) {
-    namespace a = CoopBrainState::addr;
+// One AINB file of the fake: its own name, its s32 and bool blackboard names (coop_pivot.h ai: the game's layout).
+struct FakeAinb {
+    std::string name;
+    std::vector<std::string> s32;
+    std::vector<std::string> bools;
+};
+
+void PutBytes(FakeBoard& m, std::uint64_t at, std::vector<std::uint8_t> bytes) { m.Put(at, bytes.data(), bytes.size()); }
+
+template <typename T>
+void Poke(std::vector<std::uint8_t>& cell, std::size_t at, T v) {
+    std::memcpy(cell.data() + at, &v, sizeof v);
+}
+
+// A graph at `graph` (+0x100 its file, +0x200 its bytes, +0x600 its names, +0x800 its board, +0xa00 its values),
+// whose node list is `nodes` and whose own board holds `s32_values` / `bool_values` in the order of its names.
+void PutGraph(FakeBoard& m, std::uint64_t graph, const FakeAinb& f, const std::vector<std::uint64_t>& nodes,
+              const std::vector<std::int32_t>& s32_values, const std::vector<std::uint8_t>& bool_values,
+              std::uint64_t caller = 0) {
+    namespace a = CoopPivot::ai;
+    const std::uint64_t file = graph + 0x100, bytes = graph + 0x200, names = graph + 0x600, board = graph + 0x800,
+                        values = graph + 0xa00, list = graph + 0xc00;
+    std::vector<std::uint8_t> g(0xb0);
+    Poke<std::uint64_t>(g, a::kGraphFile, file);
+    Poke<std::uint64_t>(g, a::kGraphBoard, board);
+    Poke<std::uint32_t>(g, a::kGraphNodeCount, static_cast<std::uint32_t>(nodes.size()));
+    Poke<std::uint64_t>(g, a::kGraphNodes, list);
+    Poke<std::uint64_t>(g, a::kGraphCaller, caller);
+    PutBytes(m, graph, g);
+    std::vector<std::uint8_t> l(8 * nodes.size());
+    for (std::size_t i = 0; i < nodes.size(); ++i) Poke<std::uint64_t>(l, 8 * i, nodes[i]);
+    PutBytes(m, list, l);
+    std::vector<std::uint8_t> fc(0x38);
+    Poke<std::uint64_t>(fc, a::kFileBytes, bytes);
+    Poke<std::uint64_t>(fc, a::kFileNames, names);
+    PutBytes(m, file, fc);
+    // The bytes: the file's name at pool offset 0, each key name 0x40 apart after it.
+    std::vector<std::uint8_t> hdr(0x28);
+    Poke<std::uint32_t>(hdr, a::kBytesName, 0);
+    Poke<std::int32_t>(hdr, a::kBytesStrings, 0x100);
+    PutBytes(m, bytes, hdr);
+    m.PutText(bytes + 0x100, f.name);
+    std::vector<std::uint8_t> t(a::kNamesEntries + 8 * (f.s32.size() + f.bools.size()));
+    Poke<std::uint16_t>(t, a::kNamesS32, static_cast<std::uint16_t>(f.s32.size()));
+    Poke<std::uint16_t>(t, a::kNamesS32 + 2, 0);
+    Poke<std::uint16_t>(t, a::kNamesBool, static_cast<std::uint16_t>(f.bools.size()));
+    Poke<std::uint16_t>(t, a::kNamesBool + 2, static_cast<std::uint16_t>(f.s32.size()));
+    std::size_t k = 0;
+    for (const auto* group : {&f.s32, &f.bools}) {
+        for (const std::string& key : *group) {
+            const std::uint32_t off = 0x40 * static_cast<std::uint32_t>(k + 1);
+            Poke<std::uint32_t>(t, a::kNamesEntries + 8 * k, off | 0x40000000u);  // high bits: flags, not the name
+            m.PutText(bytes + 0x100 + off, key);
+            ++k;
+        }
+    }
+    PutBytes(m, names, t);
+    std::vector<std::uint8_t> b(0x120);
+    Poke<std::uint64_t>(b, a::kBoardFile, file);
+    Poke<std::uint32_t>(b, a::kBoardS32Count, static_cast<std::uint32_t>(s32_values.size()));
+    Poke<std::uint64_t>(b, a::kBoardS32Values, values);
+    Poke<std::uint32_t>(b, a::kBoardBoolCount, static_cast<std::uint32_t>(bool_values.size()));
+    Poke<std::uint64_t>(b, a::kBoardBoolValues, values + 0x100);
+    PutBytes(m, board, b);
+    m.Put(values, s32_values.data(), 4 * s32_values.size());
+    m.Put(values + 0x100, bool_values.data(), bool_values.size());
+}
+
+// A runner's state at `state` listing `node` (its nodes at +0x100).
+void PutState(FakeBoard& m, std::uint64_t state, std::uint64_t node) {
+    namespace a = CoopPivot::ai;
+    std::vector<std::uint8_t> s(0xa0);
+    Poke<std::int32_t>(s, a::kStateCount, 1);
+    Poke<std::uint64_t>(s, a::kStateNodes, state + 0x100);
+    PutBytes(m, state, s);
+    std::vector<std::uint8_t> items(0x10);
+    Poke<std::uint64_t>(items, 0, node);
+    Poke<std::uint32_t>(items, 8, 3);
+    PutBytes(m, state + 0x100, items);
+}
+
+// A node at `node` of graph `graph`, its +0x28 `module_state` (0: none).
+void PutNode(FakeBoard& m, std::uint64_t node, std::uint64_t graph, std::uint64_t module_state) {
+    std::vector<std::uint8_t> n(0x30);
+    Poke<std::uint64_t>(n, CoopPivot::ai::kNodeGraph, graph);
+    Poke<std::uint64_t>(n, CoopPivot::ai::kNodeModuleState, module_state);
+    PutBytes(m, node, n);
+}
+
+// The floor as the game holds it: actor 0x1000 -> components 0x2000 -> AI 0x3000 -> runners 0x3100 (2, one empty)
+// -> entry 0x3300 -> runner 0x3400 -> [+0x20] 0x3500 -> state 0x3600 listing node 0x4000 of the root graph 0x10000.
+// The root's node 0x4100 calls the Capstan module (its state 0x6000 lists node 0x6800 of graph 0x20000, whose
+// caller is 0x4100). Node 0x4200's +0x28 leads to a graph that names another caller: not a module of ours.
+FakeBoard MakeAiFloor() {
+    namespace a = CoopPivot::ai;
     FakeBoard m;
     m.Put64(0x1000 + a::kActorComponents, 0x2000);
-    m.Put64(0x2000, 0x3000);
-    m.Put64(0x3000 + a::kHolderBlackboard, 0x4000);
-    const auto group = [&m](auto& keys, std::uint64_t count, std::uint64_t names, std::uint64_t vcount,
-                            std::uint64_t values, std::uint64_t base, std::size_t size) {
-        m.Put32(0x4000 + count, static_cast<std::int32_t>(keys.size()));
-        m.Put32(0x4000 + vcount, static_cast<std::int32_t>(keys.size()));
-        m.Put64(0x4000 + names, base);
-        m.Put64(0x4000 + values, base + 0x800);
-        for (std::size_t i = 0; i < keys.size(); ++i) {
-            m.Put64(base + 8 * i, base + 0x400 + 0x40 * i);
-            m.PutText(base + 0x400 + 0x40 * i, keys[i].first);
-            m.Put(base + 0x800 + size * i, &keys[i].second, size);
-        }
-    };
-    group(s32, a::kS32NameCount, a::kS32Names, a::kS32ValueCount, a::kS32Values, 0x10000, 4);
-    group(bools, a::kBoolNameCount, a::kBoolNames, a::kBoolValueCount, a::kBoolValues, 0x20000, 1);
+    m.Put64(0x2000 + a::kComponentAi, 0x3000);
+    m.Put64(0x3000 + a::kAiRunners, 0x3100);
+    std::vector<std::uint8_t> runners(0x10);
+    Poke<std::uint32_t>(runners, 0, 2);
+    Poke<std::uint64_t>(runners, a::kRunnersEntries, 0x3200);
+    PutBytes(m, 0x3100, runners);
+    std::vector<std::uint8_t> entries(0x10);
+    Poke<std::uint64_t>(entries, 0, 0);
+    Poke<std::uint64_t>(entries, 8, 0x3300);
+    PutBytes(m, 0x3200, entries);
+    m.Put64(0x3300 + a::kEntryRunner, 0x3400);
+    m.Put64(0x3400 + a::kRunnerState, 0x3500);
+    m.Put64(0x3500, 0x3600);
+    PutState(m, 0x3600, 0x4000);
+    PutNode(m, 0x4000, 0x10000, 0);
+    PutNode(m, 0x4100, 0x10000, 0x6000);
+    PutNode(m, 0x4200, 0x10000, 0x7000);
+    PutGraph(m, 0x10000, {"Obj_ForestTemple_PivotedFloor_A_01.root", {"InitialDirIndex"}, {"IsDebugCreate", "CanRidden"}},
+             {0x4000, 0x4100, 0, 0x4200}, {0}, {0, 1});
+    PutState(m, 0x6000, 0x6800);
+    PutNode(m, 0x6800, 0x20000, 0);
+    PutGraph(m, 0x20000,
+             {"Capstan.module", {"CurrentRotateState", "CurrentDirIndexX", "CurrentDirIndex", "MovedDirIndex"},
+              {"IsRotating"}},
+             {0x6800}, {0, 5, 3, 3}, {0}, 0x4100);
+    PutState(m, 0x7000, 0x7800);
+    PutNode(m, 0x7800, 0x30000, 0);
+    PutGraph(m, 0x30000, {"Other.module", {"CurrentDirIndex"}, {}}, {0x7800}, {6}, {}, 0x9999);
     return m;
 }
 
@@ -188,49 +292,94 @@ TEST_CASE("pivot: row 362: a direction is kept as the floor's AI keeps it, 0 to 
     CHECK(CoopPivot::DirOf(15) == 7);
 }
 
-TEST_CASE("pivot: row 362: the floor's direction keys are found in its blackboard by their whole name") {
-    // "CurrentDirIndexX" first: a key that only starts the same is not taken for it.
-    const FakeBoard m = MakeFloor({{"CurrentRotateState", 0}, {"CurrentDirIndexX", 5}, {"CurrentDirIndex", 3},
-                                   {"MovedDirIndex", 3}},
-                                  {{"IsRotating", 0}, {"CanRidden", 1}});
+TEST_CASE("pivot: fix-pivot-dir-keys: the floor's AI graphs are its root and, through the call, its Capstan module") {
+    const FakeBoard m = MakeAiFloor();
     const auto read = m.Reader();
-    const std::uint64_t board = CoopPivot::BlackboardOf(read, 0x1000);
-    REQUIRE(board == 0x4000);
-    const auto dir = CoopPivot::FindKey(read, board, CoopPivot::kDirKeys[0], true);
+    const auto graphs = CoopPivot::AiGraphsOf(read, 0x1000);
+    REQUIRE(graphs.size() == 2);
+    CHECK(graphs[0].graph == 0x10000);
+    CHECK(graphs[0].board == 0x10800);
+    CHECK(graphs[0].file == "Obj_ForestTemple_PivotedFloor_A_01.root");
+    CHECK(graphs[1].graph == 0x20000);
+    CHECK(graphs[1].board == 0x20800);
+    CHECK(graphs[1].file == "Capstan.module");
+    CHECK(CoopPivot::GraphFiles(graphs) == "Obj_ForestTemple_PivotedFloor_A_01.root, Capstan.module");
+    // No actor, a broken chain: no graph, never a guess.
+    CHECK(CoopPivot::AiGraphsOf(read, 0).empty());
+    CHECK(CoopPivot::AiGraphsOf(read, 0x9000).empty());
+    CHECK(CoopPivot::GraphFiles({}) == "none");
+}
+
+TEST_CASE("pivot: fix-pivot-dir-keys: the direction keys are found in the module's own board by their whole name") {
+    // Row 651: they were looked for in the actor's blackboard, which holds neither (its pack's tables name only
+    // GrabObject_MoveState, InitialDirIndexGameDataPath and IsSuccessSetSaddleOffset).
+    const FakeBoard m = MakeAiFloor();
+    const auto read = m.Reader();
+    const auto dir = CoopPivot::FindAiKey(read, 0x1000, CoopPivot::kDirKeys[0], true);
     REQUIRE(dir);
-    CHECK(dir->name_slot == 0x10000 + 8 * 2);
-    CHECK(dir->value_at == 0x10800 + 4 * 2);
-    std::int32_t v = -1;
-    REQUIRE(read(dir->value_at, &v, 4));
-    CHECK(v == 3);
-    const auto moved = CoopPivot::FindKey(read, board, CoopPivot::kDirKeys[1], true);
+    CHECK(dir->board == 0x20800);
+    CHECK(dir->index == 2);  // "CurrentDirIndexX" before it is not taken for it
+    CHECK(dir->file == "Capstan.module");
+    CHECK(CoopPivot::BoardValue(read, dir->board, dir->index, true) == 3);
+    const auto moved = CoopPivot::FindAiKey(read, 0x1000, CoopPivot::kDirKeys[1], true);
     REQUIRE(moved);
-    CHECK(moved->value_at == 0x10800 + 4 * 3);
-    const auto ridden = CoopPivot::FindKey(read, board, CoopPivot::kCanRiddenKey, false);
+    CHECK(moved->index == 3);
+    const auto state = CoopPivot::FindAiKey(read, 0x1000, CoopPivot::kRotateStateKey, true);
+    REQUIRE(state);
+    CHECK(CoopPivot::BoardValue(read, state->board, state->index, true) == 0);
+    // CanRidden is the root's own bool.
+    const auto ridden = CoopPivot::FindAiKey(read, 0x1000, CoopPivot::kCanRiddenKey, false);
     REQUIRE(ridden);
-    CHECK(ridden->value_at == 0x20800 + 1);
-    CHECK(CoopPivot::FindKey(read, board, CoopPivot::kRotateStateKey, true)->value_at == 0x10800);
+    CHECK(ridden->board == 0x10800);
+    CHECK(ridden->index == 1);
+    CHECK(CoopPivot::BoardValue(read, ridden->board, ridden->index, false) == 1);
     // Not there, or the wrong group: none.
-    CHECK_FALSE(CoopPivot::FindKey(read, board, "PushPerLap", true));
-    CHECK_FALSE(CoopPivot::FindKey(read, board, CoopPivot::kCanRiddenKey, true));
-    // No blackboard (an actor gone, a broken read): none, never a guess.
-    CHECK(CoopPivot::BlackboardOf(read, 0x9000) == 0);
-    CHECK(CoopPivot::BlackboardOf(read, 0) == 0);
-    CHECK_FALSE(CoopPivot::FindKey(read, 0, CoopPivot::kDirKeys[0], true));
+    CHECK_FALSE(CoopPivot::FindAiKey(read, 0x1000, "GrabObject_MoveState", true));
+    CHECK_FALSE(CoopPivot::FindAiKey(read, 0x1000, CoopPivot::kCanRiddenKey, true));
+    CHECK_FALSE(CoopPivot::BoardIndex(read, 0, CoopPivot::kDirKeys[0], true));
+    CHECK_FALSE(CoopPivot::BoardValue(read, dir->board, 4, true));   // past its values
+    CHECK_FALSE(CoopPivot::BoardValue(read, dir->board, -1, true));
+}
+
+TEST_CASE("pivot: fix-pivot-dir-keys: a key bound to another board is not read from this one") {
+    FakeBoard m = MakeAiFloor();
+    namespace a = CoopPivot::ai;
+    // The module board's binds: CurrentDirIndex (2) forwarded to the caller's board (s16 +2 = 0), the rest its own.
+    std::vector<std::uint8_t> binds(4 * a::kBoardBindSize, 0xff);
+    binds[2 * a::kBoardBindSize + 2] = 0;
+    binds[2 * a::kBoardBindSize + 3] = 0;
+    PutBytes(m, 0x20f00, binds);
+    std::vector<std::uint8_t> b(0x120);
+    const auto read0 = m.Reader();
+    REQUIRE(read0(0x20800, b.data(), b.size()));
+    Poke<std::uint64_t>(b, a::kBoardS32Binds, 0x20f00);
+    Poke<std::uint32_t>(b, a::kBoardS32BindCount, 4);
+    PutBytes(m, 0x20800, b);
+    const auto read = m.Reader();
+    CHECK_FALSE(CoopPivot::BoardValue(read, 0x20800, 2, true));
+    CHECK(CoopPivot::BoardValue(read, 0x20800, 3, true) == 3);
+    // A board that shares its values elsewhere ([board + 0x118] set): not read either.
+    Poke<std::uint64_t>(b, a::kBoardShared, 0x1234);
+    PutBytes(m, 0x20800, b);
+    CHECK_FALSE(CoopPivot::BoardValue(m.Reader(), 0x20800, 3, true));
 }
 
 TEST_CASE("pivot: row 362: a turn we drove tells the floor's AI its direction when it ends") {
     // Before: the Mover turned the floor's body only, so its AI's CurrentDirIndex stayed at the room load's: our
     // player's next push snapped the floor to that old direction +-1 and wrote it to every game's shared flag.
+    // fix-pivot-dir-keys: the keys are set in the Capstan module graph's own board with its own setter.
     const std::string text = ObjectsSource();
     REQUIRE_FALSE(text.empty());
-    CHECK(text.find("floor_dir_ = FloorDir{f.actor, f.dir, 0, {}};") != std::string::npos);
+    CHECK(text.find("floor_dir_ = FloorDir{f.actor, f.dir, 0, {}, {}, {}};") != std::string::npos);
     const std::string call = Body(text, "    std::optional<CoopPuppet::Call> FloorDirCall(CoopPuppet::Guest& guest) {",
                                   "\n    }\n");
     REQUIRE_FALSE(call.empty());
     CHECK(call.find("CoopPivot::kDirKeys") != std::string::npos);
-    CHECK(call.find("main_ + kSetBoardS32") != std::string::npos);  // the game's own setter
-    CHECK(call.find("kFloorDirCalls") != std::string::npos);          // never a loop on a locked key
+    CHECK(call.find("CoopPivot::FindAiKey") != std::string::npos);
+    CHECK(call.find("CoopPivot::ai::kVtS32Set") != std::string::npos);  // the board's own setter
+    CHECK(call.find("BlackboardOf") == std::string::npos);              // not the actor's blackboard
+    const std::string note = Body(text, "    void PivotGrabNote(", "\n    }\n");
+    CHECK(note.find("CoopPivot::FindAiKey") != std::string::npos);
     const std::string pivot = Body(text, "    void Pivot(Core::System& system) {", "\n    }\n");
     CHECK(pivot.find("TurnFloor(main_, pivot_actor_, *at, *t, dir.value_or(0))") != std::string::npos);
 }

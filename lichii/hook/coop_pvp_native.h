@@ -746,6 +746,10 @@ struct Tables {
     float damage_rate = 1.0f;
     // Life units per point of attack (the game's own; U7 reads it).
     std::int32_t life_per_attack = 1;
+    // build-pvp-shield-block-p2b: each shield's ShieldParam BadConditionAttackGuard, by ShieldId, as a mask of
+    // BadCondition bits (bit set = the shield guards a strike that carries that condition). A shield not named here
+    // guards every strike (today's rule).
+    std::map<std::uint32_t, std::uint16_t> shield_guards;
 };
 
 // The amount our game counts for a strike's kind with the attacker's weapon,
@@ -1308,10 +1312,88 @@ inline std::uint32_t WeaponOf(std::string_view weapon) {
 // Master Sword 2, Biggoron / Giant's Knife 4, Megaton Hammer 3, Deku Stick 2). The kinds' multipliers are NOT
 // filled: their keys (the record's kind words) are read by U2/U7; until then a strike takes the count the
 // attacker's game made on our copy (CountPathB), and a multiplier row added later wins over it.
+// --- build-pvp-shield-block-p2b: the shield fails where the game says (BadConditionAttackGuard) ---
+// No guard break between players: the game's own rule (Life/DamageParameters/Player, both ages:
+// ExternalDamageParameters.OnlyAffectedByGuardBreakStrong = true; no row of GameBalance/AttackParam/Player(_Child)
+// carries GuardBreakStrong; design-native-puppets-next "Changes" 12-11). So nothing here breaks a raised guard by a
+// weapon's power: a guard fails only where the shield's own table says it does not guard that strike's condition.
+
+// The shield ids, from the shield PLAYER_EQUIP names (gear slot "shield": "Weapon_Shield_Deku", "..._Look1" one shield).
+enum ShieldId : std::uint32_t {
+    kShieldNone = 0,
+    kShieldDeku = 1,
+    kShieldHylian = 2,
+    kShieldMirror = 3,
+};
+
+inline std::uint32_t ShieldOf(std::string_view shield) {
+    if (shield.substr(0, 14) != "Weapon_Shield_") return kShieldNone;
+    if (Has(shield, "Deku")) return kShieldDeku;
+    if (Has(shield, "Mirror")) return kShieldMirror;
+    // Weapon_Shield_DarkLinkShield's pack carries Weapon_Shield_Hylian's ShieldParam.
+    if (Has(shield, "Hylian") || Has(shield, "DarkLinkShield")) return kShieldHylian;
+    return kShieldNone;
+}
+
+// The game's bad-condition types, in the game's own order (main's enum name table at main+0x3ef74ef: Burning,
+// Frozen, ElectricShock, SleepParalysis, Restraint, ScorchingEnv, DekuNut, Boomerang, Hookshot, Hammer). These are
+// the keys of ShieldParam.BadConditionAttackGuard (registered at main+0xabb8dc, field +0x14e).
+enum class BadCondition : std::uint8_t {
+    burning = 0,
+    frozen = 1,
+    electric_shock = 2,
+    sleep_paralysis = 3,
+    restraint = 4,
+    scorching_env = 5,
+    deku_nut = 6,
+    boomerang = 7,
+    hookshot = 8,
+    hammer = 9,
+};
+inline constexpr std::uint16_t ConditionBit(BadCondition c) { return static_cast<std::uint16_t>(1u << static_cast<unsigned>(c)); }
+
+// The condition a strike carries, from the game's own AttackParam rows of the attack:
+// - a fire arrow: NormalArrow AttackParams[1] DamageElements [Fire] -> Burning; an ice arrow: AttackParams[2]
+//   DamageElements [Frozen] -> Frozen (the light arrow's [Light] is no bad condition);
+// - Din's Fire (a cast, source other; its actor ExpandFireField, CoopSpawn::CastFieldKey): ExpandFireField
+//   AttackParams[0] DamageElements [Fire], DamageType Fire -> Burning.
+// Nothing: no condition or not known (a sword, the hammer, a bomb, a seed, an unknown object, a form): the guard
+// holds as before. The lit Deku Stick's rows (Player(_Child) AttackParam 1335702026 / 1726199609, DamageElements
+// [Fire]) are not told apart from an unlit stick's on the wire, so a stick strike holds too.
+inline std::optional<BadCondition> StrikeCondition(proto::PvpSource source, std::optional<std::uint8_t> object_cause) {
+    using C = proto::DamageCause;
+    if (source == proto::PvpSource::other) return BadCondition::burning;  // Din's Fire: the only cast
+    if (source != proto::PvpSource::shot || !object_cause) return std::nullopt;
+    switch (static_cast<C>(*object_cause)) {
+        case C::fire_arrow: return BadCondition::burning;
+        case C::ice_arrow: return BadCondition::frozen;
+        default: return std::nullopt;
+    }
+}
+
+// The shield fails this strike (PathBInput::guard_fails): our shield is in the tables and its
+// BadConditionAttackGuard does not guard the strike's condition. An unknown shield or condition: the guard holds.
+inline bool GuardFails(const Tables& t, std::uint32_t shield, std::optional<BadCondition> condition) {
+    if (!condition) return false;
+    const auto it = t.shield_guards.find(shield);
+    if (it == t.shield_guards.end()) return false;
+    return (it->second & ConditionBit(*condition)) == 0;
+}
+
 inline Tables FirstTables() {
     Tables t;
     t.base_attack = {{kWeaponKokiri, 1}, {kWeaponMaster, 2}, {kWeaponBiggoron, 4},
                      {kWeaponGiant, 4},  {kWeaponHammer, 3}, {kWeaponStick, 2}};
+    // ShieldParam BadConditionAttackGuard (Pack/Actor/Weapon_Shield_<name>.pack.zs,
+    // Component/ShieldParam/Weapon_Shield_<name>.game__component__ShieldParam.bgyml): every shield guards
+    // ElectricShock, DekuNut, Boomerang, Hookshot, Hammer and not SleepParalysis, Restraint, ScorchingEnv (none of
+    // which a shield can meet: a grab, a sleep, the hot air); Hylian and Mirror guard Burning and Frozen, the Deku
+    // Shield does not (its wood MaterialParam IsBurn = true).
+    constexpr std::uint16_t every = ConditionBit(BadCondition::electric_shock) | ConditionBit(BadCondition::deku_nut) |
+                                    ConditionBit(BadCondition::boomerang) | ConditionBit(BadCondition::hookshot) |
+                                    ConditionBit(BadCondition::hammer);
+    constexpr std::uint16_t metal = every | ConditionBit(BadCondition::burning) | ConditionBit(BadCondition::frozen);
+    t.shield_guards = {{kShieldDeku, every}, {kShieldHylian, metal}, {kShieldMirror, metal}};
     return t;
 }
 
@@ -1761,6 +1843,7 @@ struct CopyStepHit {
     CopyRecord record{};         // the incoming record, whole (attack kind, places, strength word)
     std::int32_t sum = 0;        // the game's count for the hit (Life+0x228, kCopyLifeHurt), read in the step
     std::uint64_t attacker = 0;  // the actor the record's handle names (CoopHitReplay::ResolveAttacker), 0: none
+    bool withheld = false;       // build-pvp-shield-block-p1: the step took 0 (the copy guards toward us)
 };
 
 // The copies' Life steps (game thread) note their hits here; the walk (present thread) takes them all.
@@ -1934,6 +2017,7 @@ struct CopyHit {
     bool own_shot = false;    // a shot, blast or cast of ours (OwnShots::Find; its record is logged, U2)
     std::uint8_t cause = 0;   // a shot's or blast's item (OwnShots::Shot::cause), for the 242 ledger's kind
     std::uint32_t attack = 0;  // the record's +0x2c4: the attack's own id, one per swing (0: not known)
+    bool withheld = false;     // build-pvp-shield-block-p1: its Life step showed no flinch (CopyStepHit::withheld)
 };
 
 // Row 388: whose a hit on a copy is when its attacker handle does not name our Link or a piece it holds. The
@@ -2031,6 +2115,139 @@ inline ResultPlay PlayResult(const proto::PvpResult& r, std::uint8_t self) {
         return r.outcome == proto::PvpOutcome::guarded ? ResultPlay::attacker_recoil : ResultPlay::none;
     }
     return landed ? ResultPlay::replay_on_copy : ResultPlay::none;
+}
+
+// --- build-pvp-shield-block-p1 (reports/design-native-puppets-next.md PART 2): the block shows on every screen ---
+//
+// Gap 7 lets our game show our hit on a _Pvp copy at once, before the victim's word; nothing told our game that the
+// copy's owner guards, so a blocked strike looked like a landed one here. Each game now sends its Link's guard state
+// in PLAYER_SAMPLE component 12 (the game's guard bit + the Z-target stance). We keep it per copy (CopyGuards), read at
+// the copy's SHOWN time (presence's pose time: the rule matches what we see), and a hit of our Link or our shot on a
+// copy that guards toward us takes sum 0 in its Life step (no flinch; the strike still goes out with the game's count).
+// The victim's game stays the only judge: its PVP_RESULT settles the withheld strike (SettleWithheld): guarded =
+// nothing more (its block arrives by the pose, effect and sound streams), taken / guard_broken = the game's hit
+// replayed on our copy now (ReplayOnCopy, as third games do).
+
+// Each other player's guard, sample by sample (its server time, rotation and place). A state holds until the next
+// sample (the sender sends on every change), so the lookup is the newest state at or before a time, and the trim
+// keeps the one in force at the ring's start.
+class CopyGuards {
+public:
+    void Push(std::uint8_t number, std::uint64_t t_us, std::uint8_t guard_state,
+              const std::optional<proto::Quat>& rotation, const Vec3& at) {
+        if (number == 0 || number > proto::kMaxPlayers) return;
+        Copy& c = copies_[number];
+        if (rotation) c.rotation = rotation;  // a sample without one keeps the last (presence's rotation_up_to)
+        if (!c.states.empty() && t_us < c.states.back().t_us) c.states.clear();  // a clock step: start again
+        const bool guard = (guard_state & proto::kGuardStateGuarding) != 0 && c.rotation.has_value();
+        c.states.push_back({t_us, guard, (guard_state & proto::kGuardStateLockOn) != 0,
+                            c.rotation.value_or(proto::Quat{}), at});
+        while (c.states.size() > 1 && t_us - c.states[1].t_us > kRingUs) c.states.pop_front();
+    }
+    // Player `number`'s Link guarded toward `attacker` at `t_us` (the newest state at or before it).
+    bool Toward(std::uint8_t number, std::uint64_t t_us, const Vec3& attacker) const {
+        if (number == 0 || number > proto::kMaxPlayers) return false;
+        const State* in_force = nullptr;
+        for (const State& st : copies_[number].states) {
+            if (st.t_us > t_us) break;
+            in_force = &st;
+        }
+        return in_force != nullptr && in_force->guard &&
+               FacesToward(in_force->rotation, in_force->at, attacker, GuardHalfDeg(in_force->lock_on));
+    }
+    bool Empty(std::uint8_t number) const {
+        return number == 0 || number > proto::kMaxPlayers || copies_[number].states.empty();
+    }
+    // A scene change of that copy, its player leaving or joining: nothing of the last one.
+    void Forget(std::uint8_t number) {
+        if (number != 0 && number <= proto::kMaxPlayers) copies_[number] = {};
+    }
+    void Reset() { copies_ = {}; }
+
+private:
+    struct State {
+        std::uint64_t t_us = 0;
+        bool guard = false;
+        bool lock_on = false;
+        proto::Quat rotation{};
+        Vec3 at{};
+    };
+    struct Copy {
+        std::deque<State> states;
+        std::optional<proto::Quat> rotation;
+    };
+    std::array<Copy, proto::kMaxPlayers + 1> copies_{};
+};
+
+// Our hit on player `number`'s copy shows no flinch: the copy, as we show it (`shown_us`, its pose's server time),
+// guards toward our Link's place. An empty ring (an older peer, a late join before its first sample) never withholds.
+inline bool WithholdsFlinch(const CopyGuards& guards, std::uint8_t number, std::uint64_t shown_us, const Vec3& our_at) {
+    return shown_us != 0 && Finite(our_at) && guards.Toward(number, shown_us, our_at);
+}
+
+// The copies that guard toward us now, by player number (bit n): the present thread sets it each frame, the game's
+// Life step (hookshot's LIFE_STEP) reads it. Lock-free: one writer, any readers.
+class CopyGuardFlags {
+public:
+    void Set(std::uint32_t bits) { bits_.store(bits, std::memory_order_relaxed); }
+    bool Guards(std::uint8_t number) const {
+        return number >= 1 && number <= proto::kMaxPlayers &&
+               (bits_.load(std::memory_order_relaxed) & (1u << number)) != 0;
+    }
+
+private:
+    std::atomic<std::uint32_t> bits_{0};
+};
+inline CopyGuardFlags& TheCopyGuardFlags() {
+    static CopyGuardFlags flags;
+    return flags;
+}
+
+// Our strikes whose flinch our copy did not show, by (victim, seq), until the victim answers. Bounded: an answer that
+// never comes (a lost result) costs one entry until kWithheldMax newer ones push it out. Present thread only.
+inline constexpr std::size_t kWithheldMax = 16;
+class Withheld {
+public:
+    void Note(std::uint8_t victim, std::uint32_t seq) {
+        if (entries_.size() >= kWithheldMax) entries_.pop_front();
+        entries_.push_back({victim, seq});
+    }
+    // True once for a strike noted: it is taken off.
+    bool Take(std::uint8_t victim, std::uint32_t seq) {
+        for (auto it = entries_.begin(); it != entries_.end(); ++it) {
+            if (it->victim == victim && it->seq == seq) {
+                entries_.erase(it);
+                return true;
+            }
+        }
+        return false;
+    }
+    void Forget(std::uint8_t victim) {
+        entries_.erase(std::remove_if(entries_.begin(), entries_.end(),
+                                      [victim](const Entry& e) { return e.victim == victim; }),
+                       entries_.end());
+    }
+    void Reset() { entries_.clear(); }
+    std::size_t Size() const { return entries_.size(); }
+
+private:
+    struct Entry {
+        std::uint8_t victim = 0;
+        std::uint32_t seq = 0;
+    };
+    std::deque<Entry> entries_;
+};
+
+// What the attacker's game does with the victim's PVP_RESULT about our strike: `replay` (withheld, it landed:
+// ReplayOnCopy now), `nothing` (withheld, it did not land: the block shows by the streams), `mismatch` (not withheld,
+// guarded: we showed a hit the victim blocked, counted and logged; the flinch has played), `none` (not ours, or as
+// before).
+enum class WithheldSettle : std::uint8_t { none, replay, nothing, mismatch };
+inline WithheldSettle SettleWithheld(Withheld& withheld, const proto::PvpResult& r, std::uint8_t self) {
+    if (self == 0 || r.attacker != self || r.player_number == 0 || r.player_number == self) return WithheldSettle::none;
+    const bool landed = r.outcome == proto::PvpOutcome::taken || r.outcome == proto::PvpOutcome::guard_broken;
+    if (withheld.Take(r.player_number, r.seq)) return landed ? WithheldSettle::replay : WithheldSettle::nothing;
+    return r.outcome == proto::PvpOutcome::guarded ? WithheldSettle::mismatch : WithheldSettle::none;
 }
 
 // design-pvp-nut-stun phase 3: what a PVP_RESULT about ANOTHER player (the attacker's game and every third game)

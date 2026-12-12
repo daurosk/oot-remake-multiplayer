@@ -1,4 +1,5 @@
 #include <doctest/doctest.h>
+#include "coop_test_paths.hpp"
 
 #include <filesystem>
 #include <string>

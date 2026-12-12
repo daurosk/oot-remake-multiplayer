@@ -243,9 +243,11 @@ bool HostService::start(std::string& error) {
     c.bind = config_.helper_bind;
     c.log = config_.log;
     mapping_ = std::make_unique<upnp::Mapping>(c);
+    bool taken = false;   // (UPnP error 718: an old forward of this port; PCP / NAT-PMP cannot help either)
     if (mapping_->open()) {
       if (const auto ip = upnp::parse_ipv4(mapping_->external_address())) forwarded_ = nat::Addr{*ip, server_->port()};
     } else {
+      taken = mapping_->failure() == upnp::Failure::kPortTaken;
       mapping_.reset();
       // Routers without UPnP (or with it off) often take PCP or NAT-PMP.
       pcp::Config p;
@@ -262,7 +264,11 @@ bool HostService::start(std::string& error) {
         pcp_.reset();
       }
     }
-    if (!mapping_ && !pcp_) {
+    if (!mapping_ && !pcp_ && taken) {
+      set_message("the router did not open the port: it already forwards it to another device (or to an old address "
+                  "of this PC)",
+                  HostProblem::kUpnpPortTaken);
+    } else if (!mapping_ && !pcp_) {
       set_message("the router did not open the port (UPnP, PCP and NAT-PMP are off on it, or it said no)",
                   HostProblem::kUpnp);
     } else {
@@ -447,7 +453,7 @@ void HostService::say_counts() {
   // Enemy counts (issues 105, 133), at most every 5 s while they change.
   const std::uint64_t enemies =
       now.group_links + now.group_refused + now.damage_relayed + now.damage_dropped + now.damage_returned +
-      now.damage_held + now.dead_told + now.boss_turns + now.enemy_turns + now.keyed_dropped + now.boss_finish_kept;
+      now.damage_held + now.dead_told + now.boss_turns + now.boss_part_moves + now.enemy_turns + now.keyed_dropped + now.boss_finish_kept;
   if (config_.counts && enemies != shown_enemies_ && now_ms() - enemies_at_ >= 5000) {
     shown_enemies_ = enemies;
     enemies_at_ = now_ms();
@@ -455,7 +461,7 @@ void HostService::say_counts() {
         "; damage relayed " + count(now.damage_relayed) + ", dropped " + count(now.damage_dropped) +
         ", given back across a hand-over " + count(now.damage_returned) + ", kept through the owner hold " +
         count(now.damage_held) + "; kills told late " + count(now.dead_told) +
-        "; boss turns " + count(now.boss_turns) + ", enemy turns " + count(now.enemy_turns) +
+        "; boss turns " + count(now.boss_turns) + ", boss part moves " + count(now.boss_part_moves) + ", enemy turns " + count(now.enemy_turns) +
         "; keyed values not kept (list full) " + count(now.keyed_dropped) +
         "; boss finishes kept " + count(now.boss_finish_kept));  // row 215 (Session::keeps_finish)
   }
@@ -500,7 +506,8 @@ void HostService::stop() {
   if (config_.session.approve_joins) {
     say("host approval: asked " + count(stats.joins_held) + ", let in " + count(stats.joins_allowed) +
         ", turned away " + count(stats.joins_denied) + ", no answer " + count(stats.joins_unanswered) +
-        ", in without asking " + count(stats.joins_remembered));
+        ", in without asking " + count(stats.joins_remembered + stats.joins_let_in_before) + ", replaced " +
+        count(stats.joins_replaced));
   }
   // The host's own stop (its Leave; a dedicated server's Ctrl+C): its games are told, so they stop and say "the host
   // ended the session" instead of trying again (defaults-0130). After the totals above (a held joiner dropped here is

@@ -767,7 +767,7 @@ def lane_pair(request):
         if not fake_refs:
             fake_refs = os.path.join(out, "fake", "no-refs")
             os.makedirs(fake_refs, exist_ok=True)
-        pair = P.Pair(games, out_dir=out, refs_dir=fake_refs)
+        pair = P.Pair(games, out_dir=out, refs_dir=fake_refs, wall=P.FakeWall())   # (its budgets: the seconds it ran)
         pair.lane, pair.info = lane, {"fake": True}
         pair.window_shooter = _fake_window_shooter(lanefake)
         pair.has_switch = boot_switch_check(config)

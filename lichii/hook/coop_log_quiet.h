@@ -168,4 +168,39 @@ inline std::string Mark(SummaryGate& gate, std::string_view line, std::int64_t n
     return std::string(line);
 }
 
+// fix-crash-privacy-filter: the crash report's filter (hookshot/src/hos_coop_crash.h, patch 0027; patch-v4 0025's
+// coop.rs) skips a line whose text (after hos_log's tags and a level word) starts with "coop:" or "coop voice:". A line
+// of ours that starts otherwise ("fairy coop: ...", "fairy <mod line>", "restart: ...", a mod's or a helper's own text
+// passed through as "{}") would reach a report a player posts. So every module line starts with "coop: ": the line
+// unchanged when it already does (or "coop voice:"), else "coop: " put after its level words ("debug: ", "warning: ",
+// "error: ", "critical: ": the bridge and the levels still read them first). Games built before the filter's
+// family rule are covered too: they only know "coop:".
+inline constexpr std::string_view kLevelWords[] = {"debug: ", "warning: ", "error: ", "critical: "};
+
+inline std::string CoopFamily(std::string_view line) {
+    std::size_t at = 0;
+    for (bool more = true; more;) {
+        more = false;
+        for (const std::string_view w : kLevelWords)
+            if (line.substr(at, w.size()) == w) {
+                at += w.size();
+                more = true;
+                break;
+            }
+    }
+    const std::string_view text = line.substr(at);
+    if (text.substr(0, 5) == "coop:" || text.substr(0, 11) == "coop voice:") return std::string(line);
+    return std::string(line.substr(0, at)) + "coop: " + std::string(text);
+}
+
+// The gate every module line passes (CoopRuntime::Log): made once and never destroyed, so a line another thread logs
+// while the process exits never touches a gate (and its mutex) the exit already destroyed.
+inline SummaryGate& Gate() {
+    static SummaryGate* const gate = new SummaryGate;  // (leaked on purpose)
+    return *gate;
+}
+
+// A module line as it goes to the bridge: marked (debug or not), then in co-op's family.
+inline std::string Out(std::string_view line, std::int64_t now_ms) { return CoopFamily(Mark(Gate(), line, now_ms)); }
+
 }  // namespace CoopLogQuiet

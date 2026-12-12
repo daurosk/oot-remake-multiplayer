@@ -88,6 +88,14 @@ struct Config {
   std::function<void(const std::string&)> log;
 };
 
+// Why open() (or a renewal) did not get the forward: the host's page says what to do for each.
+enum class Failure {
+  kNone,
+  kNoRouter,    // no router answered, or none with a forwarding service (UPnP off, or not this network)
+  kRefused,     // the router said no, or did not answer the request
+  kPortTaken,   // UPnP error 718: the router already forwards the port to another device (or an old address of this PC)
+};
+
 class Mapping {
  public:
   explicit Mapping(Config config);
@@ -105,6 +113,8 @@ class Mapping {
   bool is_open() const { return open_; }
   const std::string& external_address() const { return external_; }
   const std::string& internal_address() const { return internal_; }
+  // The last failure (kNone after a forward was added).
+  Failure failure() const { return failure_; }
 
  private:
   bool add(std::uint32_t lease, std::uint32_t timeout_ms);
@@ -117,6 +127,7 @@ class Mapping {
   std::uint32_t lease_ = 0;
   bool open_ = false;
   std::uint64_t opened_ms_ = 0;
+  Failure failure_ = Failure::kNone;
 };
 
 }  // namespace coop::server::upnp

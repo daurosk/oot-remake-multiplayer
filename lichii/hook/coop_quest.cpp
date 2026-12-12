@@ -233,16 +233,19 @@ constexpr std::array kQuests{
     Quest{kStoneOfFire, "Get_StoneOfFire", kFireSteps, kFireRules, 2, 0, 0, kStoneOfFireName, 2},
     // From Step07 (index 8, the game's own Ruto scene in the temple,
     // WaterTemple_RutoDemo): a game that has not got that far keeps its own
-    // story and is raised once it gets there. The manager from Step07_1
-    // (index 10) on: Room 23's logic reads it.
-    Quest{kSageOfWater, "SageOfWater", kWaterSteps, kWaterRules, 8, 0, 0, kSageOfWaterName, 10},
+    // story and is raised once it gets there. The manager follows our own
+    // step from Step00 (index 2) on (fix-quests-sage-sync: the quest is shared
+    // in CoopQuests; Room 23's logic reads the manager), never into or out of
+    // a held step.
+    Quest{kSageOfWater, "SageOfWater", kWaterSteps, kWaterRules, 8, 0, 0, kSageOfWaterName, 2},
     // From Step07 (index 11, Nabooru taken away: the Iron Knuckle is her). The
     // adult's arrival (Dm_SY_BancChangeArrive FromColossus_ArriveSpiritTemple)
     // sets Step07_00 only from Step07 or Step07_pre00 (its flow asks the step
     // first), so a game raised to Step08_01 stays there; a game still at
-    // Step07..Step08 is raised from any of them. The manager from Step08_01
-    // (index 15) on.
-    Quest{kSageOfSpirit, "SageOfSpirit", kSpiritSteps, kSpiritRules, 11, 0, 0, kSageOfSpiritName, 15},
+    // Step07..Step08 is raised from any of them. The manager follows our own
+    // step from Step01 (index 2) on (shared in CoopQuests since
+    // fix-quests-sage-sync), never into or out of a held step.
+    Quest{kSageOfSpirit, "SageOfSpirit", kSpiritSteps, kSpiritRules, 11, 0, 0, kSageOfSpiritName, 2},
     // From Ready (index 1: the quest manager's own, never NotReady). The manager from AfterGetEponaSong
     // (index 5) on, so adult Malon's and Ingo's schedules see the step (not into the held GambleRacePlaying).
     Quest{kGetEpona, "Get_Epona", kEponaSteps, kEponaRules, 1, 0, 0, kGetEponaName, 5},
@@ -250,7 +253,7 @@ constexpr std::array kQuests{
 
 // The steps the manager is never moved into (RSDB Challenge: IsBossBattle or
 // IsMiniGame), as {challenge, step}: Murmur3 of the challenge's and step's names.
-constexpr std::array<std::pair<std::uint32_t, std::uint32_t>, 27> kHeld{{
+constexpr std::array<std::pair<std::uint32_t, std::uint32_t>, 31> kHeld{{
     {0xe8dafe6cu, kStep04},      // DoorOfTime Step04
     {0xe873ce22u, 0x085d18f0u},  // Get_Epona GambleRacePlaying
     {kStoneOfFireName, kBossBattle},  // Get_StoneOfFire BossBattle
@@ -278,6 +281,10 @@ constexpr std::array<std::pair<std::uint32_t, std::uint32_t>, 27> kHeld{{
     {kSageOfSpiritName, kStep09},
     {kSageOfSpiritName, kStep09_01},  // Twinrova
     {kSageOfSpiritName, kStep10},
+    {0x408de331u, 0xe5463507u},  // SageOfShadow BattleOnShip (fix-quests-sage-sync)
+    {0x408de331u, 0x50d665b4u},  // SageOfShadow BeforeBossRoom
+    {0x408de331u, 0x576277fau},  // SageOfShadow DefeatBoss (Bongo Bongo)
+    {0x408de331u, 0xd52b1014u},  // SageOfShadow GoToWarpPoint
 }};
 
 // ChallengeMgr's layout (coop_quest.h).

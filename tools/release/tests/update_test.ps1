@@ -1042,5 +1042,27 @@ if ($free505) {
     Check (-not $threw -and $r.Count -eq 0) "row 505: Steam on a gone drive -> no Steam lists, no throw [$threw]"
 }
 
+# fix-update-disk-size-0141: only the newest 2 backup-*\ stay (this update's always), at the top and in home.
+$lbRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('kit-lb-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+try {
+    $i = 0
+    foreach ($n in 'backup-v0.11.0', 'backup-v0.12.0', 'backup-v0.13.6', "$KitHomeName\backup-v0.13.7", "$KitHomeName\backup-v0.13.8") {
+        $d = Join-Path $lbRoot $n
+        New-Item -ItemType Directory -Force -Path $d | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $d 'Host.bat'), 'x')
+        (Get-Item -LiteralPath $d).LastWriteTime = (Get-Date).AddDays(-10 + $i); $i++
+    }
+    New-Item -ItemType Directory -Force -Path (Join-Path $lbRoot 'logs\backup-not-a-kit-one') | Out-Null
+    # (this update's backup is the oldest by time here: it stays anyway)
+    Limit-KitBackups $lbRoot (Join-Path $lbRoot 'backup-v0.11.0')
+    $left = @(Get-ChildItem -LiteralPath $lbRoot -Directory -Filter 'backup-*' | ForEach-Object Name) -join ','
+    Check ($left -eq 'backup-v0.11.0,backup-v0.13.6') "backups: top keeps this update's and the newest other ($left)"
+    $leftH = @(Get-ChildItem -LiteralPath (Join-Path $lbRoot $KitHomeName) -Directory -Filter 'backup-*' | ForEach-Object Name) -join ','
+    Check ($leftH -eq 'backup-v0.13.7,backup-v0.13.8') "backups: home's two stay ($leftH)"
+    Check (Test-Path (Join-Path $lbRoot 'logs\backup-not-a-kit-one')) 'backups: only folders directly in the kit or home'
+} finally {
+    Remove-Item -LiteralPath $lbRoot -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 if ($failed) { Write-Host "$failed failed"; exit 1 }
 Write-Host 'all passed'

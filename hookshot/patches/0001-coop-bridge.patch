@@ -912,7 +912,7 @@ index e9af3555..c2bd2624 100644
 +        # GetProcAddress on Windows, where they are dllexport): each by its own name, as the module has others of the same prefix
 +        coop = ["-Wl,--export-dynamic-symbol=" + s for s in ("hos_coop_fs_save_root", "hos_coop_fs_save_remount", "hos_coop_fs_save_slot_opened",
 +                "hos_coop_input_select", "hos_coop_input_pad_name", "hos_coop_pad_info", "hos_coop_pad_read", "hos_coop_pad_take",
-+                "hos_coop_textures", "hos_coop_texture_override", "hos_coop_texture_overridden", "hos_coop_texture_overlay",
++                "hos_coop_textures", "hos_coop_texture_override", "hos_coop_texture_overridden", "hos_coop_texture_overlay", "hos_coop_texture_paint",
 +                "hos_coop_menu_state", "hos_coop_hud_refresh")]
          # (LONGSHOT_TRACY: Tracy's client is C++, so the C++ driver links, its runtime inside as the back end's is, and the
          # client's C API is exported for the back end's module)

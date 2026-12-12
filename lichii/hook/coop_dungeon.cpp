@@ -2062,6 +2062,35 @@ std::span<const LockDoorFlag> LockDoorFlags() {
     return kLockDoorFlags;
 }
 
+namespace {
+// Song of Time signs' saved Bools (sot-blocks; coop_dungeon.h SongOfTimeFlag). Read from the romfs: the 13
+// members of GameDataList's IsSongOfTimeSymbolChangeState struct (Bools, ResetTypeValue 24 as the chests) are
+// murmur3("IsSongOfTimeSymbolChangeState.<sign Hash>") of the 13 Obj_SongOfTimeSign_A_01 placements
+// (Banc/<scene>/*_Static.bcett.byml), every one matched. The 12 with isSaveGameData are here. Left out:
+// Spirit Temple room 22's sign (11723591217473557144, Bool 0xcb75045e) has no isSaveGameData, so its AI
+// never writes the Bool (its OneShotSetGameDataBool is behind isSaveGameData); that room's block is kept by
+// SpiritTemple_Room22_MarkBlock_Appear, a shared named flag. The Sacred Forest Meadow's child and adult maps
+// place the same sign (one Hash, one Bool). No Temple of Time map places a Song of Time sign or block.
+constexpr std::array kSongOfTimeFlags = std::to_array<SongOfTimeFlag>({  // 12 signs
+    {0x13507ad4, "SpiritTemple", 10944141327475646774ull, false},        // room 16, second sign
+    {0x3a43ca37, "GerudoTrainingGround", 4923622512860446091ull, false},
+    {0x4372b4f3, "GerudoTrainingGround", 3280895279059699505ull, false},
+    {0x66b1fd56, "ForestTemple", 990288263593475218ull, true},           // with Foresttemple_SongOfTimeBlock_A_01_Disappearance
+    {0x706376bf, "FireTemple", 2746495421777107222ull, true},            // with Firetemple_SongOfTimeBlock_A_01_Disappearance
+    {0x8288b586, "IceCavern", 10005195530866645031ull, false},
+    {0xbb96f8b7, "FireTemple", 17299931325276432152ull, false},
+    {0xbf9a59f0, "SacredForestMeadow", 5248675950647315553ull, true},    // child and adult maps
+    {0xc46094ca, "SpiritTemple", 282862333568476644ull, false},          // room 16, first sign
+    {0xe14ddd71, "InsideGanonCastle", 12822736547740863902ull, false},
+    {0xe747e584, "GerudoTrainingGround", 14142504315033903691ull, true},
+    {0xea2c02b1, "FireTemple", 13965138192752257772ull, false},
+});
+} // namespace
+
+std::span<const SongOfTimeFlag> SongOfTimeFlags() {
+    return kSongOfTimeFlags;
+}
+
 std::span<const LockDoor> LockDoors() {
     return kLockDoors;
 }
@@ -2183,6 +2212,9 @@ std::size_t Merge(std::optional<coop::host::SharedFlags>& shared, bool on) {
         keys.push_back(coop::host::FlagKey(f.hash, std::uint16_t{0}));
     }
     for (const LockDoorFlag& f : kLockDoorFlags) {  // row 73: a door any player opened is open for all
+        keys.push_back(coop::host::FlagKey(f.hash, std::uint16_t{0}));
+    }
+    for (const SongOfTimeFlag& f : kSongOfTimeFlags) {  // a block any player moved with the song is moved for all
         keys.push_back(coop::host::FlagKey(f.hash, std::uint16_t{0}));
     }
     for (const Key& k : kKeys) {

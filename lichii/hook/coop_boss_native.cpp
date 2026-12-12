@@ -387,9 +387,15 @@ void Table::Publish(const std::vector<Boss>& bosses) {
             continue;
         }
         Entry e;
+        const bool mirror = mirror_ && CoopBossMirror::MirrorsOwnLink(b.name);  // design-150-darklink-mirror-0141
         if (const auto it = by_bsa_.find(b.bsa); it != by_bsa_.end() && it->second.actor == b.actor) {
             e = std::move(it->second);
             if (e.role != b.role || (b.role == Role::copy && e.owner != b.owner)) {
+                if (e.mirror) {
+                    // design-150-darklink-mirror-0141 (NP5): only the life judge moves; every game keeps its own AI
+                    // (OwnTime held for the old copy: no made-ours branch below; StateChanged returns for it).
+                    ++counts_.mirror_owner_changes;
+                }
                 Note(b.name + ": now " + (b.role == Role::owner ? "ours: our game runs it (sends its verbs)"
                                           : e.role == Role::copy ? "a copy of a new owner: it waits for that owner's state"
                                                                  : "a copy: it takes the owner's verbs"));
@@ -573,7 +579,8 @@ void Table::Publish(const std::vector<Boss>& bosses) {
             if (const auto early = early_.find(b.bsa); early != early_.end()) {
                 // B3 (3.4): its AI's asks before this entry: a copy learns their nodes now (the owner's first move
                 // then goes in at once); ours needs none. Only within kEarlySteps of its newest (Step ages them out).
-                if (b.role == Role::copy && steps_ - early->second.step <= kEarlySteps) {
+                // design-150-darklink-mirror-0141: a mirror copy's own AI keeps its own asks (nothing put in).
+                if (b.role == Role::copy && !mirror && steps_ - early->second.step <= kEarlySteps) {
                     for (const EarlyAsk& x : early->second.asks) {
                         if (x.brain) {
                             SwitchOwnAsks(e, *x.brain);
@@ -593,6 +600,11 @@ void Table::Publish(const std::vector<Boss>& bosses) {
         e.owner = b.owner;
         e.life_component = b.plain ? 0 : b.life_component;
         e.plain = b.plain;
+        e.mirror = mirror;
+        if (mirror && b.role == Role::copy && !e.mirror_said) {
+            e.mirror_said = true;
+            Note(b.name + ": a copy mirrors its own Link (mirror per game)");
+        }
         if (b.plain) {
             // A plain enemy's death is its own game's from its first frame: no boss glue names it.
             if (b.own_death && !e.dying && b.role == Role::copy) {
@@ -677,6 +689,9 @@ void Table::Publish(const std::vector<Boss>& bosses) {
                     if (b.life_component == (want[i] & ~kReleased)) {
                         Note(b.name + (b.owner_dead ? ": its owner's died" : ": its death has begun") +
                              ": the copy's own Life step lets it die now");
+                        if (b.owner_dead && mirror_ && CoopBossMirror::MirrorsOwnLink(b.name)) {
+                            Note("dark link mirror: the owner's death taken (released life)");
+                        }
                     }
                 }
             }
@@ -707,7 +722,7 @@ void Table::Hold(Entry& e, const Boss& b) {
         e.hit = e.hit || (e.top_life && *b.life < *e.top_life);
         e.top_life = std::max(e.top_life.value_or(*b.life), *b.life);
     }
-    if (!same || event_ || e.dying || (NotBegun(b.name) && !e.hit) || !StallJudged(b.animation, b.life)) {
+    if (!same || event_ || e.dying || (NotBegun(b.name) && !e.hit) || !StallJudged(b.animation, b.life, b.attacking)) {
         // A new move, or none to judge (our event's, its death's, a cutscene's, its wait before the fight, nothing
         // read): counted from now.
         e.hold_since = steps_;
@@ -820,6 +835,10 @@ bool Table::OnBrainVerb(std::uint64_t bsa, std::int32_t verb, bool force, bool o
         ++counts_.owner_brain;
         return false;
     }
+    if (e->mirror) {
+        ++counts_.mirror_own_steps;  // design-150-darklink-mirror-0141 (n1): its own AI mirrors our Link
+        return false;
+    }
     if (own || !e->wanted) {
         return false;  // ours, or no owner's state yet: the copy runs as before
     }
@@ -913,6 +932,9 @@ bool Table::OnActionVerb(std::uint64_t bsa, const Request& request, bool changed
         return false;
     }
     if (e->role == Role::owner) {
+        if (!own) {
+            NoteGameAsk(*e, request);  // (every ask of its AI here reaches the game)
+        }
         if (event_) {
             return false;  // our event's move, not the fight's
         }
@@ -983,6 +1005,11 @@ bool Table::OnActionVerb(std::uint64_t bsa, const Request& request, bool changed
     const std::int32_t ask_verb = Get<std::int32_t>(request, addr::kReqVerb);
     if (!e->wanted) {
         // No owner's state yet: the game runs its ask, so its brain and body are in that move (row 361's resume test).
+        // design-150-darklink-mirror-0141: a mirror copy never holds one (Receive drops them): its own AI's asks run.
+        if (e->mirror) {
+            ++counts_.mirror_own_steps;
+        }
+        NoteGameAsk(*e, request);
         if (node != 0) {
             e->own_last_verb[ask_slot] = ask_verb;
         }
@@ -991,13 +1018,26 @@ bool Table::OnActionVerb(std::uint64_t bsa, const Request& request, bool changed
     if (OwnTime(*e)) {
         ++counts_.copy_own_run;
         e->own_action_ran = true;  // its body leaves the owner's move: a resync asks that move again
+        NoteGameAsk(*e, request);
         if (node != 0) {
             e->own_last_verb[ask_slot] = ask_verb;
         }
         EndStartHold(*e, "its own time, the game runs its asks");
         return false;
     }
-    if (!changed && node != 0 && e->put_action && e->put_action->slot == ask_slot && e->put_action->verb == ask_verb) {
+    // fix-enemy-move-not-taken-0141: the owner's next move for this slot was answered busy last frame because this
+    // same repeat (let through below) took the slot first; it goes in again this frame, so the repeat waits (answered
+    // taken, as every other own ask of a copy) and the slot is free for it.
+    const bool held_for_owner = !changed && node != 0 && OwnerMoveWaits(*e, ask_slot);
+    if (held_for_owner) {
+        // (not Kept as skipped: the owner's next move replaces this repeat, so a hit's late moves must not bring it back)
+        ++counts_.own_repeats_held;
+        e->own_last_verb[ask_slot] = ask_verb;
+        ++counts_.copy_skipped;
+        return true;
+    }
+    if (!changed && node != 0 && e->put_action && e->put_action->slot == ask_slot &&
+        e->put_action->verb == ask_verb) {
         // Row 222: its own AI asks the owner's move on: the game runs it (see the header), with the owner's variation.
         // A start of its own (changed 1: the AI asks the move again after it ended) is skipped: only the owner's
         // starts go in, or the owner's next start would fire a second shot.
@@ -1022,6 +1062,7 @@ bool Table::OnActionVerb(std::uint64_t bsa, const Request& request, bool changed
         if (runs) {
             e->own_moves[ask_slot] = {ask_verb, steps_};
             e->own_last_verb[ask_slot] = ask_verb;
+            NoteGameAsk(*e, request);
             if (e->start_hold && e->start_hold->slot == ask_slot) {
                 if (e->start_hold->verb == ask_verb) {
                     ++counts_.own_start_holds_met;
@@ -1088,8 +1129,57 @@ bool Table::OnActionVerb(std::uint64_t bsa, const Request& request, bool changed
     return true;
 }
 
+void Table::NoteGameAsk(Entry& e, const Request& request) {
+    e.game_asks[Get<std::int32_t>(request, addr::kReqSlot)] = {Get<std::int32_t>(request, addr::kReqVerb), steps_};
+}
+
+namespace {
+// fix-enemy-move-heal-giveup-0141: the game's own record of the move the copy's body is in: the action verb of the
+// slot at BSA +0x54 (ActionVerbAt, the word main+0x507be0's queries read). Only for a plain or unknown variation: a
+// named one (a plug) runs under the same verb as its other variations, and the verb alone cannot tell them apart.
+bool SlotRuns(CoopPuppet::Guest& guest, std::uint64_t bsa, std::int32_t slot, std::int32_t verb,
+              const std::optional<std::string>& variant) {
+    if (slot < 0 || static_cast<std::size_t>(slot) >= addr::kBsaActionSlots || (variant && !variant->empty())) {
+        return false;
+    }
+    std::int32_t now = -1;
+    return guest.Read(addr::ActionVerbAt(bsa, static_cast<std::size_t>(slot)), &now, sizeof now) && now == verb;
+}
+}  // namespace
+
 bool HoldsOwnStarts(std::string_view name) {
     return name == "Enemy_DungeonBoss_Twinrova";
+}
+
+bool Table::OwnerMoveWaits(const Entry& e, std::int32_t slot) const {
+    // (row 211: busy_asks counts the frames the front move was answered busy; Made(false) keeps it at the front)
+    if (e.busy_asks == 0 || e.due.empty()) {
+        return false;
+    }
+    const auto* a = std::get_if<BossAction>(&e.due.front().change.what);
+    return a != nullptr && a->slot == slot;
+}
+
+bool Table::PutStateDue(const Entry& e) const {
+    if (e.asking != Entry::Asking::due || e.due.empty() || !e.put_action) {
+        return false;
+    }
+    const Entry::Due& d = e.due.front();
+    const auto* a = std::get_if<BossAction>(&d.change.what);
+    if (a == nullptr || a->slot != e.put_action->slot || a->verb != e.put_action->verb || d.variant != e.put_variant) {
+        return false;  // (own asks are let through only for put_action in its variation: another move is not running)
+    }
+    // the owner's new start of it: asked again next frame (row 211), its repeat held (OwnerMoveWaits)
+    return d.resync || (!a->changed && (a->flags & addr::kReqStartOver) == 0);
+}
+
+bool Table::OwnRunsDue(const Entry& e) const {
+    if (!PutStateDue(e)) {
+        return false;
+    }
+    const auto* a = std::get_if<BossAction>(&e.due.front().change.what);
+    const auto own = e.own_moves.find(a->slot);
+    return own != e.own_moves.end() && own->second.first == a->verb && steps_ - own->second.second <= 1;
 }
 
 void Table::EndStartHold(Entry& e, const char* why) {
@@ -1113,22 +1203,30 @@ bool PlainDeath(std::optional<std::int32_t> life, bool owner_dead) {
     return owner_dead || (life && *life <= 0);
 }
 
-bool StallJudged(std::string_view animation, std::optional<std::int32_t> life) {
+bool StallJudged(std::string_view animation, std::optional<std::int32_t> life, std::optional<bool> attacking) {
     // Its death (an own death move before the Director's outro: the death event refused, late, or waiting; life 0
     // whatever plays, as a Bongo Bongo hand down until it grows back) and a cutscene's animation (an event of
     // another game's, or one ours plays before SetEvent sees it) are never a held move: re-choosing there would
     // break the death or the cut (boss-die-0116).
     // Nor the sleep a boss waits in for its intro (Gohma's 'Sleep' before anyone came in): re-chosen twice there in a
-    // four-player run (2026-11-20), as if stuck. (Its ceiling wait, Pre_Battle_Ceiling_Wait, stays judged: row 149.)
+    // four-player run (2026-11-20), as if stuck. (Its ceiling wait, Pre_Battle_Ceiling_Wait, stays judged by name:
+    // row 149; held as a wait its AI chose, below, it is not.)
+    // Nor a wait its AI chose (fix-deadhand-wait-stall-0141, row 628): its current action verbs carry neither the
+    // Attack nor the Interrupt attribute and no reaction's tail runs (attacking false). Its AI asks such a move
+    // again every frame (Dead Hand's 'Wait_UnderGround', brain 40 action 40, re-chosen at 25 s four times) and
+    // leaves it on a player's act; a re-choice there only enters the same brain verb again, which asks the same
+    // wait, and every copy is told to do the same. Row 149's stuck roll is an attack; a reaction's tail (Phantom
+    // Ganon's 'Run' after a hit) reads as attacking until its next attack, so both stay judged.
     namespace anim = coop::protocol::anim;
     return !animation.empty() && animation != "Sleep" && life && *life > 0 && !anim::IsDeath(animation) &&
-           !anim::IsEvent(animation);
+           !anim::IsEvent(animation) && attacking.value_or(true);
 }
 
 bool Table::OwnTime(const Entry& e) const {
     // design-enemy-sync phase 6: our event (and kAfterEventSteps after it), its death (and a part's way back from
     // life 0), and the listed rally exception (NoteOwnRally). Nothing else: a hit, a shot, its own stun or its start.
-    return event_ || e.dying || OwnWindow(e);
+    // design-150-darklink-mirror-0141: a mirror copy (Dark Link) always: its own AI mirrors our Link.
+    return (e.mirror && e.role == Role::copy) || event_ || e.dying || OwnWindow(e);
 }
 
 bool Table::OwnWindow(const Entry& e) const {
@@ -1136,7 +1234,9 @@ bool Table::OwnWindow(const Entry& e) const {
 }
 
 bool Table::LeavesPlace(const Entry& e) const {
-    return event_ || e.dying || steps_ < e.own_until;  // (not a rally's answer: its place stays the owner's)
+    // design-150-darklink-mirror-0141: a mirror copy's place is always its own (no row-347 ease, no first put).
+    return (e.mirror && e.role == Role::copy) || event_ || e.dying ||
+           steps_ < e.own_until;  // (not a rally's answer: its place stays the owner's)
 }
 
 void Table::SetRestart(Entry& e) {
@@ -1413,6 +1513,17 @@ std::vector<std::uint64_t> Table::Actors() const {
     return out;
 }
 
+std::vector<Table::CopyVerb> Table::CopyBrainVerbs() const {
+    std::lock_guard lock(mutex_);
+    std::vector<CopyVerb> out;
+    for (const auto& [bsa, e] : by_bsa_) {
+        if (e.actor != 0 && e.role == Role::copy && e.wanted && e.read_brain) {
+            out.push_back({e.actor, *e.read_brain, e.wanted->brain_verb});
+        }
+    }
+    return out;
+}
+
 void Table::SetEvent(bool running) {
     std::lock_guard lock(mutex_);
     if (running == event_) {
@@ -1482,6 +1593,10 @@ void Table::NoteOwnRally(std::uint64_t actor) {
 void Table::NoteOwnDamage(std::uint64_t actor) {
     std::lock_guard lock(mutex_);
     Entry* e = FindActor(actor);
+    if (e != nullptr && e->role == Role::copy && e->mirror) {
+        ++counts_.mirror_hits_sent;  // design-150-darklink-mirror-0141: our hit, sent whole to the life judge
+        return;
+    }
     if (e == nullptr || e->role != Role::copy || !e->wanted) {
         return;
     }
@@ -1553,6 +1668,21 @@ void Table::SetHeldFromFirst(bool on) {
 bool Table::HeldFromFirstOn() const {
     std::lock_guard lock(mutex_);
     return held_from_first_;
+}
+
+void Table::SetMirror(bool on) {
+    std::lock_guard lock(mutex_);
+    mirror_ = on;
+}
+
+bool Table::MirrorOn() const {
+    std::lock_guard lock(mutex_);
+    return mirror_;
+}
+
+bool Table::Mirrors(std::string_view name) const {
+    std::lock_guard lock(mutex_);
+    return mirror_ && CoopBossMirror::MirrorsOwnLink(name);
 }
 
 bool Table::OutOfReach(std::uint64_t actor, const HitGuard& guard) const {
@@ -1821,6 +1951,12 @@ void Table::Receive(std::uint64_t actor, const BossBsa& state, const std::option
     if (e == nullptr || e->role != Role::copy) {
         return;
     }
+    if (e->mirror) {
+        // design-150-darklink-mirror-0141: the owner's Dark Link is another fight; nothing of it is put in (no
+        // wanted, no queue, no resync, no held-first, no put-back). Its life is the Life step's (HeldLifeStep).
+        ++counts_.mirror_states_dropped;
+        return;
+    }
     bool first = !e->wanted;
     bool restarted = false;  // row 524 (3.3): the owner's seq went back for good
     if (!first && state.seq <= e->wanted->seq) {
@@ -1908,6 +2044,7 @@ bool Table::StepOne(CoopPuppet::Guest& guest, std::uint64_t bsa, Entry& e, std::
     std::int32_t now = 0;
     const bool read = guest.Read(bsa + addr::kBsaBrainVerb, &now, sizeof now);
     if (read) {
+        e.read_brain = now;  // bsc-watch (CopyBrainVerbs): this read, kept
         SwitchOwnAsks(e, now);
     }
     if (e.start_hold && steps_ - e.start_hold->asked > kOwnStartLapseSteps) {
@@ -2207,11 +2344,44 @@ bool Table::StepOne(CoopPuppet::Guest& guest, std::uint64_t bsa, Entry& e, std::
             e.heal_tries = 0;
             e.heal_step = steps_ + kHealSteps;
         }
-        if (e.heal_tries == kHealTries) {
+        const auto own = e.own_moves.find(e.put_action->slot);
+        if (own != e.own_moves.end() && own->second.first == e.put_action->verb &&
+            steps_ - own->second.second <= kOwnMoveSteps) {
+            // fix-enemy-move-not-taken-0141: its own AI asks this move on (own_moves: only asks that match put_action
+            // and its variation, which the game runs): the copy is in the owner's move, nothing to heal.
+            e.put_taken = true;
+            ++counts_.heal_own_runs;
+        } else if (e.busy_step != steps_ &&
+                   SlotRuns(guest, bsa, e.put_action->slot, e.put_action->verb, e.put_variant)) {
+            // fix-enemy-move-heal-giveup-0141: the game's record says its slot runs this verb (whatever request put it
+            // there, one our wraps saw or not): the copy is in the owner's move, nothing to heal. Not in a step whose
+            // ask was answered busy: +0x54 still holds the verb from before the request that took the slot.
+            e.put_taken = true;
+            ++counts_.heal_slot_runs;
+        } else if (e.heal_tries == kHealTries) {
             ++e.heal_tries;  // (said once)
             ++counts_.heal_given_up;
+            // fix-enemy-move-heal-giveup-0141: what was there instead (few values, so the problem report's counts
+            // still group the line): the verb its slot runs, its AI's asks in that slot.
+            std::int32_t runs = -1;
+            if (e.put_action->slot >= 0 && static_cast<std::size_t>(e.put_action->slot) < addr::kBsaActionSlots) {
+                guest.Read(addr::ActionVerbAt(bsa, static_cast<std::size_t>(e.put_action->slot)), &runs, sizeof runs);
+            }
+            const auto own_ask = e.own_moves.find(e.put_action->slot);
+            const auto game_ask = e.game_asks.find(e.put_action->slot);
+            const std::string own_run =
+                own_ask == e.own_moves.end() || own_ask->second.first != e.put_action->verb ? "none"
+                : steps_ - own_ask->second.second <= kOwnMoveSteps                         ? "recent"
+                                                                                            : "old";
+            const std::string last_ask =
+                game_ask == e.game_asks.end()
+                    ? std::string("none")
+                    : "verb " + std::to_string(game_ask->second.first) +
+                          (steps_ - game_ask->second.second <= kOwnMoveSteps ? " recent" : " old");
             Note(e.name + ": the owner's move (verb " + std::to_string(e.wanted->action->verb) + ") was asked again " +
-                 std::to_string(kHealTries) + " times, not taken: left until its next change");
+                 std::to_string(kHealTries) + " times, not taken: left until its next change (its slot runs verb " +
+                 std::to_string(runs) + ", its AI's own run of it: " + own_run + ", its AI's last ask there: " +
+                 last_ask + ")");
         } else if (e.heal_tries < kHealTries && steps_ >= e.heal_step) {
             ++e.heal_tries;
             e.heal_step = steps_ + kHealSteps;
@@ -2302,8 +2472,33 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
             Made(true);
             break;
         case Pending::action: {
-            NoteAnswer("the owner's move", result, true);
             Entry* e = Find(pending_bsa_);
+            if (e != nullptr && result == addr::kActionSlotBusy && PutStateDue(*e) && !OwnRunsDue(*e) &&
+                SlotRuns(guest, pending_bsa_, e->put_action->slot, e->put_action->verb, e->put_variant)) {
+                // fix-enemy-move-heal-giveup-0141: a request we never saw (or an own ask not in own_moves) filled the
+                // slot, and the game's record says that slot runs this very verb. Not said, not retried, but NOT taken
+                // yet: +0x54 is the verb before this frame's request (the accept path only marks the record +0x7c; the
+                // BSA update main+0xcb9c0 applies it), and that request may be another move. The heal (StepOne) reads
+                // the slot again after the update: still this verb = taken there (heal_slot_runs), else it heals.
+                ++counts_.action_busy_slot_runs;
+                e->busy_asks = 0;
+                e->busy_step = steps_;  // (the heal does not read the slot again in this step: still the old verb)
+                e->put_taken = false;
+                ++counts_.action_applied;
+                Made(true);
+                break;
+            }
+            if (e != nullptr && result == addr::kActionSlotBusy && OwnRunsDue(*e)) {
+                // fix-enemy-move-not-taken-0141: the slot was taken this frame by the copy's own AI asking this very
+                // move on (OnActionVerb lets that repeat through: the game runs it): the owner's move runs, taken.
+                ++counts_.action_busy_own_runs;
+                e->busy_asks = 0;
+                e->put_taken = true;
+                ++counts_.action_applied;
+                Made(true);
+                break;
+            }
+            NoteAnswer("the owner's move", result, true);
             if (e != nullptr && result == addr::kActionSlotBusy && e->taken_step != steps_ &&
                 e->busy_asks < kBusyAsks) {
                 // Row 211: the copy's own request took the slot this frame, not one of ours: ours next frame.
@@ -2327,9 +2522,24 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
         case Pending::late: {
             ++counts_.copy_own_late;
             const Entry* e = Find(pending_bsa_);
-            NoteAnswer("its own move made late", result,
-                       e != nullptr && !e->own_late.empty() && std::holds_alternative<BossAction>(e->own_late.front()));
-            Made(true);
+            const BossAction* late =
+                e != nullptr && !e->own_late.empty() ? std::get_if<BossAction>(&e->own_late.front()) : nullptr;
+            if (late != nullptr && result == addr::kActionSlotBusy) {
+                // fix-enemy-late-move-busy-0141: its own AI's ask of this frame took the slot first (OnActionVerb lets
+                // every ask of a copy in its own time, or of one made ours, through to the game: NoteGameAsk). The
+                // same move: the game runs it, taken, not said. Another move: its AI chose that one after the late
+                // one (a late move is a skipped ask of before), and the slot runs one move: the late one is stale,
+                // dropped quietly, its body never ran it (own_action_ran untouched).
+                const auto ask = e->game_asks.find(late->slot);
+                if (ask != e->game_asks.end() && steps_ - ask->second.second <= 1) {
+                    const bool same = ask->second.first == late->verb;
+                    ++(same ? counts_.late_busy_own_runs : counts_.late_busy_stale);
+                    Made(true, same);
+                    break;
+                }
+            }
+            NoteAnswer("its own move made late", result, late != nullptr);
+            Made(true, result == addr::kActionTaken);  // (a brain verb's x0 is no answer: late is null, not read)
             break;
         }
         case Pending::rechoose:
@@ -2408,7 +2618,7 @@ void Table::NoteAnswer(const char* what, std::uint64_t result, bool is_action) {
     }
 }
 
-void Table::Made(bool made) {
+void Table::Made(bool made, bool late_ran) {
     Entry* e = Find(std::exchange(pending_bsa_, 0));
     if (e == nullptr) {
         return;  // (gone from the walk meanwhile)
@@ -2428,8 +2638,8 @@ void Table::Made(bool made) {
         }
         e->due.pop_front();
     } else if (asking == Entry::Asking::late && !e->own_late.empty()) {
-        if (std::holds_alternative<BossAction>(e->own_late.front())) {
-            e->own_action_ran = true;  // (a move of its own, made late)
+        if (std::holds_alternative<BossAction>(e->own_late.front()) && late_ran) {
+            e->own_action_ran = true;  // (a move of its own, made late, the game ran)
         }
         e->own_late.pop_front();
     }
@@ -2553,8 +2763,8 @@ Counts Table::Totals() const {
 void Table::StateChanged(std::uint64_t actor) {
     std::lock_guard lock(mutex_);
     Entry* e = FindActor(actor);
-    if (e == nullptr || e->role != Role::owner || !e->resumed_at) {
-        return;
+    if (e == nullptr || e->role != Role::owner || !e->resumed_at || e->mirror) {
+        return;  // (design-150-darklink-mirror-0141: a mirror boss's AI never ran the old owner's moves)
     }
     const bool fresh = steps_ - *std::exchange(e->resumed_at, std::nullopt) <= kStartSteps;
     if (!fresh || e->dying || e->plain) {

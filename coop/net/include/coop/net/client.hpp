@@ -147,10 +147,13 @@ struct ClientConfig {
   // first one when it drops; a shorter one keeps doubling it.
   std::uint32_t stable_after_ms = 10000;
   // REFUSED "name taken" is tried again every name_taken_retry_ms for
-  // name_taken_retry_for_ms before the client gives up and reports it: a
-  // build restarted after a crash finds its old self still in, until the
-  // server lets it take that place (1 s of silence from the same address)
-  // or times the old one out (10 s). Either one 0: no retry, the name taken
+  // name_taken_retry_for_ms before the client gives up and reports it, but
+  // only by a client welcomed before or holding a rejoin token: its lost
+  // connection finds its old self still in, until the server lets it take
+  // that place (1 s of silence from the same address) or times the old one
+  // out (10 s). A client never welcomed reports it at once (the holder is
+  // someone else; a restarted game takes its place by its player key, server
+  // rejoin_key_stale_us). Either one 0: no retry, the name taken
   // is reported at once. The interval is at least 100 ms. While it retries,
   // the state is waiting_retry, retrying_name_taken() is true and no refused
   // event is pushed. An attempt that ends another way (timeout, lost
@@ -178,6 +181,13 @@ struct ClientConfig {
 // flag ENet sends it reliably, and on a lossy VPN one lost fragment held
 // the channel until the timeout (issue 143).
 std::uint32_t packet_flags(std::uint8_t channel);
+
+// Row 544: the calling thread, a network pump (this game's client, or the server a hosting game runs), raised to the
+// game's own highest thread priority. Longshot runs its process ABOVE_NORMAL and its game threads at ABOVE_NORMAL and
+// HIGHEST, pinned to cores; a pump left at NORMAL waits behind them while a long load keeps every core busy, and ten
+// seconds of that is a timeout on both ends of a link on this very PC. A pump sleeps between its rounds, so it takes
+// almost no time at this priority. Windows: THREAD_PRIORITY_HIGHEST, true when set; elsewhere nothing, false.
+bool raise_network_thread_priority();
 
 enum class State : std::uint8_t {
   idle,           // start() not called yet

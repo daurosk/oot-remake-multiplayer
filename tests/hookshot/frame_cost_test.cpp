@@ -34,3 +34,20 @@ TEST_CASE("frame cost: slow calls are counted and said once, when their window e
     CHECK_FALSE(t.Note(1, 1'000, now + kWindowUs + 1'000).has_value());
     CHECK_FALSE(t.Note(1, 1'000, now + 2 * kWindowUs + 1'000).has_value());
 }
+
+TEST_CASE("frame cost: the window's slowest call says its longest part (fix-283)") {
+    Tally t;
+    std::uint64_t now = 1'000'000;
+    CHECK_FALSE(t.Note(2, 1'000, now, "reading", 500).has_value());
+    CHECK_FALSE(t.Note(2, 40'000, now + 100'000, "hud", 30'000).has_value());
+    CHECK_FALSE(t.Note(2, 90'000, now + 200'000, "objects-collect-walk", 85'000).has_value());
+    CHECK_FALSE(t.Note(2, 30'000, now + 300'000, "puppets", 29'000).has_value());  // slow, not the slowest
+    const auto line = t.Note(2, 1'000, now + kWindowUs, "rest", 100);
+    REQUIRE(line.has_value());
+    CHECK(line->find("the slowest 90.0 ms, site 2, part objects-collect-walk 85.0 ms)") != std::string::npos);
+    // The next window starts clean: a slow call without a part says no part.
+    CHECK_FALSE(t.Note(2, 50'000, now + kWindowUs + 10).has_value());
+    const auto next = t.Note(2, 1'000, now + 2 * kWindowUs + 10);
+    REQUIRE(next.has_value());
+    CHECK(next->find("the slowest 50.0 ms, site 2)") != std::string::npos);
+}

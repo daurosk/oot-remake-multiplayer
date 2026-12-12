@@ -10,6 +10,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -272,29 +273,46 @@ TEST_CASE("session: a held game keeps sending its still player, so the other's p
   };
   REQUIRE(pump(server, peers, [&] { return fade_of_a() == 1.0f; }));
 
-  // A is held (the play-test bridge's hold): no frame(), only its network thread's service().
-  auto held_for = [&](int ms) {
-    float lowest = 1.0f;
-    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+  // A is held (the play-test bridge's hold): no frame(), only its network thread's service(). Checked by what B
+  // receives, not by B's fade at wall-clock moments: the fade starts 250 ms after A's newest sample and the keep-alive
+  // comes every 200 ms, so a 50 ms stall of this test's own loop (a sanitizer run) read as 0.99 (CI, tsan). The fade
+  // of a still sample is presence_test's "extrapolation stops at its limit, then holds and fades"; the keep-alive's
+  // pace is sampler_test's.
+  const auto server_now_b = [&] { return b.session.with_client([](net::Client& c) { return c.server_now_us(); }); };
+  // B's newest sample of A, when it is stamped at `since` or later in the server's clock.
+  const auto newest_since = [&](std::uint64_t since) {
+    return b.session.with_presence([&](coop::presence::Presence& p) {
+      std::optional<coop::presence::Sample> s;
+      if (const auto* player = p.player(na); player && !player->samples().empty() &&
+                                             player->samples().back().time.server_time_us >= since) {
+        s = player->samples().back();
+      }
+      return s;
+    });
+  };
+  // Steps until `done` (8 s at most: a fail, not a hang), A by service() only.
+  const auto service_until = [&](const std::function<bool()>& done) {
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(8);
     while (std::chrono::steady_clock::now() < end) {
       server.service(1);
       a.session.service();
       b.step();
-      lowest = (std::min)(lowest, fade_of_a());
+      if (done()) return true;
       std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
-    return lowest;
+    return false;
   };
   a.session.set_held(true);
-  CHECK(held_for(1500) == 1.0f);  // longer than extrapolation and fade (400 ms) and the 1 s settle
-  CHECK(b.session.with_presence([&](coop::presence::Presence& p) {
-    return p.player(na)->samples().back().velocity == proto::Vec3{0.0f, 0.0f, 0.0f};
-  }));
+  // Held for longer than extrapolation and fade (400 ms) and the 1 s settle: B still gets A's still player, stamped
+  // afresh (without the keep-alive B's newest stays at the hold's start).
+  const std::uint64_t held_from = server_now_b();
+  std::optional<coop::presence::Sample> kept;
+  REQUIRE(service_until([&] { return (kept = newest_since(held_from + 1'500'000)).has_value(); }));
+  CHECK(kept->velocity == proto::Vec3{0.0f, 0.0f, 0.0f});
 
   // Not held and no frame (a game stopped some other way): A fades out, as before.
   a.session.set_held(false);
-  held_for(800);
-  CHECK(fade_of_a() == 0.0f);
+  CHECK(service_until([&] { return fade_of_a() == 0.0f; }));
 }
 
 TEST_CASE("session: a reconnect while held sends the status and equipment again") {
@@ -373,22 +391,32 @@ TEST_CASE("session: a reconnect while held sends the status and equipment again"
     });
   };
   REQUIRE(run_until(true, [&] { return fade_of_a() == 1.0f; }));
-  const auto lowest_for = [&](int ms, bool frames) {
-    float lowest = 1.0f;
-    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+  // Checked by what B receives, not by B's fade at wall-clock moments (a sanitizer run's stall of this loop read as
+  // 0.99 on CI): B keeps getting A's samples, stamped afresh in the new server's clock.
+  const auto server_now_b = [&] { return b.session.with_client([](net::Client& c) { return c.server_now_us(); }); };
+  const auto fresh_since = [&](std::uint64_t since) {
+    return b.session.with_presence([&](coop::presence::Presence& p) {
+      const auto* player = p.player(a.number());
+      return player != nullptr && !player->samples().empty() && player->samples().back().time.server_time_us >= since;
+    });
+  };
+  const auto step_until = [&](bool frames, const std::function<bool()>& done) {
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(8);
     while (std::chrono::steady_clock::now() < end) {
       server->service(1);
       if (frames) a.step();
       else a.session.service();
       b.step();
-      lowest = (std::min)(lowest, fade_of_a());
+      if (done()) return true;
       std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
-    return lowest;
+    return false;
   };
-  CHECK(lowest_for(1500, false) == 1.0f);
+  const std::uint64_t held_from = server_now_b();
+  CHECK(step_until(false, [&] { return fresh_since(held_from + 1'500'000); }));
   a.session.set_held(false);
-  CHECK(lowest_for(500, true) == 1.0f);
+  const std::uint64_t released = server_now_b();
+  CHECK(step_until(true, [&] { return fresh_since(released + 500'000); }));
   // Released, A walks: B's copy follows (a sample stamped in the old server's clock would keep it in place).
   const auto x_of_a = [&] {
     const std::uint64_t now = b.session.with_client([](net::Client& c) { return c.server_now_us(); });
@@ -492,4 +520,23 @@ TEST_CASE("session: reset sends the status again on the next connected frame") {
   CHECK(again.queued == 2);
   CHECK(a.session.sampler().last_sample().has_value());
   CHECK(a.session.with_client([](net::Client& c) { return c.state() == net::State::connected; }));
+}
+
+TEST_CASE("session: a long hold of the network lock is kept with its caller's line (row 544)") {
+  EnetLife enet;
+  coop::server::EnetServer server(any_port());
+  REQUIRE(server.start());
+  Peer a(server.port(), "Link", SessionSettings{});
+  // A short hold is not kept.
+  a.session.with_client([](net::Client&) {});
+  CHECK_FALSE(a.session.take_slow_hold().has_value());
+  // A hold past kSlowHoldMs is, with this file's name and the call's line.
+  const int line = __LINE__ + 1;
+  a.session.with_client([](net::Client&) { std::this_thread::sleep_for(std::chrono::milliseconds(Session::kSlowHoldMs + 50)); });
+  const auto slow = a.session.take_slow_hold();
+  REQUIRE(slow.has_value());
+  CHECK(slow->ms >= Session::kSlowHoldMs);
+  CHECK(slow->where == "session_test.cpp:" + std::to_string(line));
+  // Taken once.
+  CHECK_FALSE(a.session.take_slow_hold().has_value());
 }

@@ -990,6 +990,10 @@ Applied ParseApplied(std::string_view text) {
 }
 
 Applied LoadApplied(const fs::path& mods_root) {
+    return LoadApplied(mods_root, [](std::chrono::milliseconds ms) { std::this_thread::sleep_for(ms); });
+}
+
+Applied LoadApplied(const fs::path& mods_root, const std::function<void(std::chrono::milliseconds)>& wait) {
     const fs::path path = mods_root / HOS_COOP_MODS_APPLIED_FILE;
     constexpr int kTries = 11;  // the first read + 10 retries
     for (int i = 0;; ++i) {
@@ -1002,7 +1006,7 @@ Applied LoadApplied(const fs::path& mods_root) {
         if (a.valid || i + 1 >= kTries || !fs::exists(path, ec)) {
             return a;
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        wait(std::chrono::milliseconds(50));
     }
 }
 

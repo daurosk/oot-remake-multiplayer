@@ -23,6 +23,7 @@
 #include "coop/net/client.hpp"
 #include "coop/presence/presence.hpp"
 #include "coop_dbno_game.h"
+#include "coop_heroes_villains_game.h"
 #include "coop_enemy_forms_game.h"  // design-forms-pvp-hit P1: a strike on us while our own enemy form is on
 #include "coop_form_copies_game.h"  // design-form-attack A3m: a Foe copy's hit on our Link (FoeCopyOf)
 #include "coop_hit_replay.h"
@@ -157,6 +158,21 @@ struct Glue {
     std::uint32_t form_replays = 0;
     std::uint32_t form_guarded = 0;
     std::uint32_t form_no_body = 0;
+    // build-pvp-shield-block-p1 (coop_pvp_native.h CopyGuards): each copy's guard from its samples, our strikes whose
+    // flinch was withheld, the counts for the log, our own guard bit as last said, and the guarded strikes on us whose
+    // main AS is said 500 ms later (N2). Present thread only.
+    CoopPvpNative::CopyGuards copy_guards;
+    CoopPvpNative::Withheld withheld;
+    std::uint64_t withheld_n = 0;
+    std::uint64_t withheld_mismatch = 0;
+    std::optional<bool> our_guard_said;
+    std::uint32_t our_guard_lines = 0;
+    struct GuardedWatch {
+        std::uint8_t attacker = 0;
+        std::uint32_t seq = 0;
+        std::uint64_t due_us = 0;  // SteadyUs
+    };
+    std::deque<GuardedWatch> guarded_watch;
 };
 
 Glue& TheGlue() {
@@ -404,6 +420,7 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
     if (session == nullptr) {
         CoopPuppet::SetPvpCopies(0);
         g.blades_open.store(0, std::memory_order_relaxed);
+        CoopPvpNative::TheCopyGuardFlags().Set(0);
         return;
     }
     std::uint32_t peers = 0;
@@ -451,6 +468,10 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
         g.copy_from_seq.fill(std::nullopt);
         g.falls.fill({});
         g.native_ledger.Reset();
+        g.copy_guards.Reset();
+        g.withheld.Reset();
+        g.guarded_watch.clear();
+        CoopPvpNative::TheCopyGuardFlags().Set(0);
     }
     for (std::uint8_t n = 1; n <= proto::kMaxPlayers; ++n) {
         if ((forget & Bit(n)) != 0) {
@@ -465,6 +486,8 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
             g.copy_scene[n].reset();
             g.copy_from_seq[n].reset();
             g.falls[n] = {};
+            g.copy_guards.Forget(n);  // build-pvp-shield-block-p1
+            g.withheld.Forget(n);
         }
     }
 
@@ -519,6 +542,7 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
                         g.copy_scene[n] = s.scene;
                         g.copy_from_seq[n] = player->scene_sequence();
                         g.copies[n].Clear();
+                        g.copy_guards.Forget(n);  // build-pvp-shield-block-p1: a guard of the last scene
                     }
                     for (const auto& sample : player->samples()) {
                         const std::uint64_t t = sample.time.server_time_us;
@@ -526,6 +550,10 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
                         if (t != 0 && t > g.copy_pushed_us[n]) {
                             g.copies[n].Push(t, sample.position);
                             g.copy_pushed_us[n] = t;
+                            // build-pvp-shield-block-p1: its guard (component 12; an older peer sends none)
+                            if (sample.guard_state) {
+                                g.copy_guards.Push(n, t, *sample.guard_state, sample.rotation, sample.position);
+                            }
                         }
                     }
                 }
@@ -544,9 +572,38 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
             // the Z-target stance that narrows its angle (CoopPvpNative::Guarding, gap 5).
             std::optional<std::string_view> main_anim;
             if (reading->animation) main_anim = reading->animation->name;
-            g.guard.Push(server_now_us, CoopPvpNative::GuardOn(CoopObjects::OurLinkGuardWords(), main_anim),
+            const auto our_words = CoopObjects::OurLinkGuardWords();
+            g.guard.Push(server_now_us, CoopPvpNative::GuardOn(our_words, main_anim),
                          main_anim && CoopPvpNative::LockOnStance(*main_anim), reading->rotation, reading->position);
+            // build-pvp-shield-block-p1 N1: the game's bit on our own Link, once per change (at most 64 a run).
+            if (const auto bit = CoopPvpNative::GameGuardBit(our_words); bit && bit != g.our_guard_said) {
+                if (g.our_guard_lines < 64) {
+                    ++g.our_guard_lines;
+                    LOG_INFO(Core, "coop: pvp: our guard bit {} -> {} (main AS {})",
+                             g.our_guard_said ? (*g.our_guard_said ? 1 : 0) : 0, *bit ? 1 : 0,
+                             main_anim ? std::string(*main_anim) : std::string("?"));
+                }
+                g.our_guard_said = bit;
+            }
         }
+    }
+    // build-pvp-shield-block-p1: the copies whose shown guard faces our Link now, for the Life step (no flinch there).
+    {
+        std::uint32_t guards = 0;
+        for (std::uint8_t n = 1; pvp_on && reading && n <= proto::kMaxPlayers; ++n) {
+            if (n != self && (wants & Bit(n)) != 0 && shown[n].known &&
+                CoopPvpNative::WithholdsFlinch(g.copy_guards, n, shown[n].at_us, reading->position)) {
+                guards |= Bit(n);
+            }
+        }
+        CoopPvpNative::TheCopyGuardFlags().Set(guards);
+    }
+    // build-pvp-shield-block-p1 N2: what our Link plays half a second after a strike our game said guarded.
+    while (!g.guarded_watch.empty() && SteadyUs() >= g.guarded_watch.front().due_us) {
+        const auto w = g.guarded_watch.front();
+        g.guarded_watch.pop_front();
+        LOG_INFO(Core, "coop: pvp: guarded strike {} of P{}: main AS {} 500 ms later", w.seq, w.attacker,
+                 reading && reading->animation ? reading->animation->name : std::string("?"));
     }
     // The attacker's weapon as PLAYER_EQUIP names it (path B's BaseAttack).
     const auto weapon_of = [&](std::uint8_t number) -> std::uint32_t {
@@ -743,6 +800,13 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
                  strike->seen_us, reading && reading->animation ? reading->animation->name : std::string("?"),
                  weapon_of(self));
         send.emplace_back(*strike);
+        if (hit.withheld) {
+            // build-pvp-shield-block-p1: its Life step took 0 (the copy guards toward us); the victim's result settles it.
+            g.withheld.Note(strike->victim, strike->seq);
+            ++g.withheld_n;
+            LOG_INFO(Core, "coop: pvp: strike {} on P{}: flinch withheld (P{} guards toward us; {} so far)", strike->seq,
+                     strike->victim, strike->victim, g.withheld_n);
+        }
     }
 
     // 2. Theirs hitting us: path B, our game decides (5.6).
@@ -806,6 +870,21 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
                 std::lock_guard lock(g.mutex);
                 object_cause = g.made.Cause(s.object, a, SteadyUs());
             }
+            // build-pvp-shield-block-p2b: our shield's own table (ShieldParam BadConditionAttackGuard) against the
+            // strike's condition: a Deku Shield fails a fire or ice strike; the hit lands as guard_broken.
+            if (in.guarding) {
+                std::uint32_t shield = CoopPvpNative::kShieldNone;
+                if (const auto& e = session->sampler().last_equipment(); e && e->shield) {
+                    shield = CoopPvpNative::ShieldOf(*e->shield);
+                }
+                const auto condition = CoopPvpNative::StrikeCondition(s.source, object_cause);
+                in.guard_fails = CoopPvpNative::GuardFails(g.tables, shield, condition);
+                if (in.guard_fails) {
+                    LOG_INFO(Core, "coop: pvp: guard of P{} fails P{}'s strike {} (shield {}, condition {}: "
+                                   "BadConditionAttackGuard false)", self, a, s.seq, shield,
+                             static_cast<int>(*condition));
+                }
+            }
             const auto strike_key = CoopPvpNative::KeyOfStrike(s.source, object_cause);
             std::optional<std::int32_t> legacy_paid;
             if (strike_key && s.victim == self) {
@@ -848,6 +927,9 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
             ++g.judged;
             const auto outcome = static_cast<std::size_t>(d->result.outcome);
             if (outcome < g.outcomes.size()) ++g.outcomes[outcome];
+            if (d->result.outcome == proto::PvpOutcome::guarded && g.guarded_watch.size() < 16) {
+                g.guarded_watch.push_back({a, s.seq, SteadyUs() + 500'000});  // build-pvp-shield-block-p1 N2
+            }
             if (d->result.outcome == proto::PvpOutcome::late || d->result.outcome == proto::PvpOutcome::out_of_reach ||
                 d->result.outcome == proto::PvpOutcome::kept_off) {
                 // Gap 9: the refusal rate this connection (late, out of reach, kept off of all judged).
@@ -888,6 +970,7 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
                 CoopPvp::NoteHurt(now_us);
                 const std::int32_t q = CoopPvpNative::FormTake(d->take, form_pair ? form_pair->max : 0);
                 CoopObjects::HurtOurForm(CoopEnemyFormsGame::OurFormActor(), q, s.at, s.from, s.kind);
+                CoopHvGame::NoteFormHit(a);  // Heroes vs Villains: the killer if the form dies of it
                 CoopEnemyFormsGame::AskReaction();  // design-forms-pvp-hit P2: the form flinches on every screen
                 if (CoopPvpStunGame::Struck()) {
                     // design-pvp-nut-stun phase 2: a struck stunned form flinches and is free (as a Link round ends on
@@ -980,6 +1063,28 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
                 LOG_INFO(Core, "coop: pvp stun: P{} was stunned by our hook (strike {}): stun look on our copy {} ms",
                          r.player_number, r.seq, CoopPvpStun::kStunMs);
             }
+            break;
+        }
+        // build-pvp-shield-block-p1: our strike whose flinch our copy did not show, or one it showed that was guarded.
+        switch (CoopPvpNative::SettleWithheld(g.withheld, r, self)) {
+        case CoopPvpNative::WithheldSettle::replay:
+            if (const std::uint64_t actor = CoopPuppet::TheDirector().LivePvpActor(r.player_number)) {
+                CoopObjects::ReplayOnCopy(actor, r.amount, r.at, r.kind);
+            }
+            LOG_INFO(Core, "coop: pvp: withheld strike {}: P{} says {}, replayed now", r.seq, r.player_number,
+                     r.outcome == proto::PvpOutcome::guard_broken ? "guard_broken" : "taken");
+            break;
+        case CoopPvpNative::WithheldSettle::nothing:
+            LOG_INFO(Core, "coop: pvp: withheld strike {}: P{} says {}", r.seq, r.player_number,
+                     r.outcome == proto::PvpOutcome::guarded ? std::string("guarded")
+                                                             : "outcome " + std::to_string(static_cast<int>(r.outcome)));
+            break;
+        case CoopPvpNative::WithheldSettle::mismatch:
+            ++g.withheld_mismatch;
+            LOG_INFO(Core, "coop: pvp: strike {}: we showed a hit, P{} guarded ({} so far)", r.seq, r.player_number,
+                     g.withheld_mismatch);
+            break;
+        case CoopPvpNative::WithheldSettle::none:
             break;
         }
         switch (CoopPvpNative::PlayResult(r, self)) {

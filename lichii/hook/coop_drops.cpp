@@ -131,6 +131,9 @@ void Sync::Reset() {
     gone_unknown_.clear();
     unloaded_.clear();
     sources_.clear();
+    actors_last_.clear();  // another scene's actors never "ended" here (quiet_ itself is kept: Quiet)
+    ended_.clear();
+    holding_.clear();
     tell_at_ = 0;
     outbox_.clear();
     held_.clear();
@@ -139,6 +142,52 @@ void Sync::Reset() {
     placed_deleting_.clear();
     std::lock_guard lock(inbox_mutex_);
     inbox_.clear();
+}
+
+void Sync::Quiet(std::uint64_t actor, const Vec3& at, std::uint64_t now_us) {
+    if (actor == 0 || !Finite(at)) {
+        return;
+    }
+    std::erase_if(quiet_, [&](const QuietKill& q) { return q.until_us <= now_us; });
+    if (quiet_.size() < 64) {
+        quiet_.push_back({actor, at, now_us + kQuietUs, 0, 0});
+    }
+}
+
+void Sync::WatchQuiet(std::uint64_t now_us) {
+    std::map<std::uint64_t, Vec3> listed = std::exchange(actors_in_, {});
+    if (!quiet_.empty()) {
+        // What ended since the last walk (a first walk of watching knows no last one: nothing ended).
+        for (const auto& [actor, at] : actors_last_) {
+            if (listed.count(actor) == 0 && Finite(at) && ended_.size() < 256) {
+                ended_.push_back({actor, at, now_us});
+            }
+        }
+        for (auto& q : quiet_) {
+            if (const auto it = listed.find(q.actor); it != listed.end()) {
+                if (Finite(it->second)) {
+                    q.at = it->second;  // it may move while it dies
+                }
+            } else if (q.gone_us == 0) {
+                q.gone_us = now_us;
+            }
+        }
+    }
+    std::erase_if(quiet_, [&](const QuietKill& q) {
+        if (q.walk == 0 && q.gone_us != 0 && now_us - q.gone_us > kQuietAfterUs) {
+            Note("quiet kill ended with no roll of ours at its end: drops beside it are told as usual");
+            return true;
+        }
+        return false;
+    });
+    std::erase_if(ended_, [&](const Ended& e) { return now_us - e.when_us > kQuietAfterUs + kQuietHoldUs; });
+    if (quiet_.empty()) {
+        actors_last_.clear();
+        ended_.clear();
+        holding_.clear();
+    } else {
+        actors_last_ = std::move(listed);
+    }
 }
 
 std::size_t Sync::Live() const {
@@ -256,7 +305,6 @@ void Sync::Lose(Drop& d, Drop* winner, State state, std::uint64_t now_us,
         if (d.key != 0) {  // the director's slot goes with the actor
             winner->key = d.key;
             winner->made = d.made;
-            winner->asked_us = d.asked_us;
         }
         Note(Tag(d.id) + " " + d.name + " lost to " + Tag(winner->id) + ", actor kept");
     } else if (address != 0) {
@@ -408,6 +456,9 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
     // measured again; every wait here subtracts times, so keep it monotonic.
     now_us = std::max(now_us, last_now_);
     last_now_ = now_us;
+    ++walks_;
+    // A quiet kill that took its drop in an earlier walk has nothing more to take.
+    std::erase_if(quiet_, [&](const QuietKill& q) { return q.walk != 0 || q.until_us < now_us; });
     if (scene != scene_) {
         Reset();
         scene_ = scene;
@@ -416,6 +467,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         Queue(proto::DropAsk{0, scene});
     }
     self_ = self;
+    WatchQuiet(now_us);
 
     // Placed drops (a hash) only share their pickup; the rest are rolls.
     std::vector<Seen> seen;
@@ -555,6 +607,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
     });
     std::erase_if(old_, [&](std::uint64_t a) { return on_list.count(a) == 0; });
     std::erase_if(own_, [&](std::uint64_t a) { return on_list.count(a) == 0; });
+    std::erase_if(holding_, [&](const auto& h) { return on_list.count(h.first) == 0; });
     // A delete that never came true (the director had let go of the copy
     // the moment we left it to it): the remover is asked. The actor stays
     // here so it is never taken for a roll of ours.
@@ -652,6 +705,40 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
         if (self == 0) {
             continue;
         }
+        // NEXT2-72: our game's roll for a kill from before we came (that kill's drop was rolled long ago), matched
+        // by its source: the nearest quiet kill's enemy actor, at its own end, with nothing else that ended nearer.
+        QuietKill* quiet = nullptr;
+        float quiet_m = kQuietM;
+        for (auto& q : quiet_) {
+            const float apart = Distance(q.at, s.position);
+            if ((q.walk == 0 || q.walk == walks_) && apart < quiet_m) {
+                quiet = &q;
+                quiet_m = apart;
+            }
+        }
+        if (quiet != nullptr && std::any_of(ended_.begin(), ended_.end(), [&](const Ended& e) {
+                return e.actor != quiet->actor && Distance(e.at, s.position) < quiet_m;
+            })) {
+            Note("own " + s.name + " beside a quiet kill: another thing that ended lies nearer, its roll");
+            quiet = nullptr;
+        }
+        if (quiet != nullptr && quiet->gone_us == 0) {
+            // Its enemy is still listed (dying): decided once it ends, or told as a roll of its own.
+            const auto [h, fresh] = holding_.emplace(s.address, now_us);
+            (void)fresh;
+            if (now_us - h->second < kQuietHoldUs) {
+                continue;
+            }
+            quiet = nullptr;
+        }
+        holding_.erase(s.address);
+        if (quiet != nullptr) {
+            quiet->walk = walks_;  // its drop: every new roll near it in this walk, none after
+            Delete(s.address, s.name, now_us, removes);
+            ++quieted_;
+            Note("own " + s.name + " deleted: rolled by our kill of an enemy killed before we came");
+            continue;
+        }
         // Row 168: a roll of another kind for the same thing is known (both directions, one a supply kind).
         bool keep_own = false;
         for (auto& [id, other] : drops_) {
@@ -742,21 +829,24 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
                 Note(Tag(id) + " " + d.name + " already lying here: kept as it");
                 continue;
             }
-            if (now_us < d.got_us + d.wait_us || d.id.maker == self) {
+            // Row 583: not asked while our Link is not in the world (a load): asked once it is.
+            if (now_us < d.got_us + d.wait_us || d.id.maker == self || !player) {
                 continue;
             }
             d.key = next_key_++;
-            d.asked_us = now_us;
         }
         if (d.key == 0) {
             continue;
         }
-        if (d.address == 0 && now_us - d.asked_us > kCreateWaitUs) {
+        // design-copy-giveup-retry-0141 phase 2: the director owns the create (it waits on a loading request and
+        // asks again after a failed one); away here only once it gave the copy up.
+        if (d.address == 0 && given_up_.contains(d.key)) {
             ghosts_.push_back({d.name, d.position, now_us});
             d.key = 0;
             d.state = State::away;
             d.done_us = now_us;
-            Note(Tag(id) + " " + d.name + " could not be made here");
+            Note(Tag(id) + " " + d.name + " could not be made here: the director gave its create up (its create "
+                 "lines say why)");
             continue;
         }
         creates.push_back({d.key, d.name, d.position, d.address != 0 && d.made});
@@ -940,10 +1030,14 @@ public:
             return;
         }
         auto& memory = system.ApplicationMemory();
+        for (const auto& k : CoopObjects::TakeQuietKills()) {
+            sync_.Quiet(k.actor, k.at, now_us);  // NEXT2-72; before the walk, which then reads where actors are
+        }
         std::vector<Seen> seen;
         std::optional<Vec3> player;
         std::vector<Vec3> owned;
-        if (!Walk(memory, seen, player, owned)) {
+        std::map<u64, Vec3> actors;
+        if (!Walk(memory, seen, player, owned, sync_.Watching() ? &actors : nullptr)) {
             return;  // the list changed under us
         }
         // Before the first clock offset the server time is our own clock:
@@ -964,9 +1058,21 @@ public:
                 made[key & ~kDropKey] = actor;
             }
         }
+        {
+            std::set<std::uint64_t> given_up;  // design-copy-giveup-retry-0141 phase 2
+            for (const auto& [key, making] : CoopSpawn::TheDirector().CreateStates()) {
+                if ((key & kDropKey) != 0 && making == CoopSpawn::Director::Making::given_up) {
+                    given_up.insert(key & ~kDropKey);
+                }
+            }
+            sync_.SetGivenUp(std::move(given_up));
+        }
         std::vector<coop::protocol::Message> send;
         std::vector<Create> creates;
         std::vector<Remove> removes;
+        if (sync_.Watching()) {
+            sync_.Actors(std::move(actors));
+        }
         sync_.Tick(*scene, self, now_us, seen, player, owned, made, send, creates, removes);
 
         std::vector<CoopSpawn::Copy> copies;
@@ -1108,8 +1214,9 @@ private:
 
     // The drop actors on the list, our Link, and the places of the shared
     // things we own. False when the list changed under us.
+    // `actors` (a quiet kill waits, NEXT2-72): every other actor on the list and its place.
     bool Walk(Core::Memory::Memory& memory, std::vector<Seen>& out, std::optional<Vec3>& player,
-              std::vector<Vec3>& owned) {
+              std::vector<Vec3>& owned, std::map<u64, Vec3>* actors) {
         const auto manager = Get<u64>(memory, main_ + CoopPuppet::addr::kActorManagerPtr);
         const auto lists =
             manager && *manager != 0 ? Get<u64>(memory, *manager + kManagerLists) : std::nullopt;
@@ -1175,6 +1282,8 @@ private:
                     out.push_back({a, entry.name, Place(memory, a), entry.hash});
                 } else if (entry.what == What::player) {
                     player = Place(memory, a);
+                } else if (actors != nullptr) {
+                    actors->emplace(a, Place(memory, a));
                 }
                 known.emplace(a, std::move(entry));
             }
@@ -1183,6 +1292,9 @@ private:
         if (!node || walked != *count) {
             out.clear();
             player.reset();
+            if (actors != nullptr) {
+                actors->clear();
+            }
             return false;
         }
         known_ = std::move(known);

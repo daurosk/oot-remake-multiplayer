@@ -198,6 +198,10 @@ public:
     // dungeon scene, or elsewhere, as in the boss rush's DodongoStage, the starter's scene near the starter). Its
     // copy in our game is no copy any more then (SetDyingBosses).
     bool DeathBegunHere(std::uint8_t boss, const Local& local) const;
+    // bsc-scenes-ledger: whether our game ran the intro / death event of boss index `boss` in this fight (a new
+    // intro starts a new fight). Present thread.
+    bool IntroRan(std::uint8_t boss) const { return boss < fights_.size() && fights_[boss].intro_ran; }
+    bool OutroRan(std::uint8_t boss) const { return boss < fights_.size() && fights_[boss].outro_ran; }
 
 private:
     struct Fight {
@@ -219,6 +223,7 @@ private:
         bool death_played = false;          // our game took its death (flow or setting): never a second one here
         bool refused_said = false;          // a late ask of it was logged (once per fight)
         bool unmade_said = false;           // row 361: the no-move line was logged (once per fight)
+        bool intro_ran = false, outro_ran = false;  // bsc-scenes-ledger: our game ran its intro / death event
     };
     struct Playing {
         std::uint8_t boss = 0;

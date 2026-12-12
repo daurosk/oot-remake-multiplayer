@@ -83,12 +83,11 @@ class LayoutTest(unittest.TestCase):
                                                    if p.name == pm.MINUS_PAGE).record + 0x1c)
         self.assertAlmostEqual(x + px, -600.0, places=3)
         self.assertAlmostEqual(y + py, 40.0, places=3)
-        # row 339b: the message box is the empty list's note, over the list (its centre at the list's x), stored hidden
+        # P1 (the frame): Key Items' message box stays where it is, stored hidden: our note is the System layout's own
+        # (pause_menu.add_note, under the panel)
         self.assertFalse(shown(d, cm.NOTE))
         self.assertEqual(parent_of(d, cm.NOTE), cm.BACKDROP)
-        nx, ny = root_xy(d, cm.NOTE)
-        self.assertAlmostEqual(nx, -600.0 + pm.ROW_X, places=3)
-        self.assertAlmostEqual(ny, root_xy(key_items(), cm.NOTE)[1], places=3)   # (its own y kept)
+        self.assertEqual(root_xy(d, cm.NOTE), root_xy(key_items(), cm.NOTE))
 
     def test_layout_refused(self):
         with self.assertRaises(cm.CoopMenuError):
@@ -204,8 +203,10 @@ class BuildTest(unittest.TestCase):
 class StripTest(unittest.TestCase):
     def test_strip_without_the_page(self):
         """With co-op's own screen the strip gets the - menu's tabs but not the page (it is the screen's)."""
+        from unittest import mock
         from test_pause_menu import BuildTest as PauseBuild
-        with tempfile.TemporaryDirectory() as root:
+        stub = lambda d, pages, controller: d   # (synthetic layouts: the frame is test_tab_layout's, on the game's files)
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(pm, "frame_layout", stub):
             PauseBuild().romfs(root)
             for page, want in ((True, True), (False, False)):
                 files, _ = pm.make(ui_pack.PackRun(root, _Table({})), _Plain(), lambda d, raw, data: data,
@@ -222,9 +223,9 @@ GAME = os.environ.get("COOP_TEST_ROMFS", "")
 @unittest.skipUnless(GAME and os.path.isdir(GAME), "COOP_TEST_ROMFS: the game's romfs (read only), for the real files")
 class GameFilesTest(unittest.TestCase):
     def test_the_lists_card_the_system_pages_own_controller_card_around_the_rows(self):
-        # row 339b: the module (coop_pause_tab_module.cpp kPictureY, kCardDrop, kCardPanes) shows the System page's own
-        # controller card (PaSystemController_00's paper window P_BG_00 under its capture C_Base_00, drawn by P_Base_00)
-        # behind our list, the picture kCardDrop below its own place: the values it relies on, from the game's files
+        # row 339b (0.14.0's card: the System page's own controller card moved 96 down behind our list; native-tabs P1
+        # copies its paper P_BG_00 as the frame's card instead): the game's card still holds every row and stays on the
+        # screen at that place, so the numbers the frame took from it hold
         from puppet_pack import zs
         dicts = zs.Dicts.from_romfs(GAME)
         common = dict(sarc.read_entries(dicts.decompress(open(os.path.join(GAME, pm.COMMON_ARCHIVE), "rb").read())))
@@ -275,24 +276,30 @@ class GameFilesTest(unittest.TestCase):
         self.assertEqual(said, {"kRowNamePane": "/T_Option_00", "kRowValuePane": "/T_Text_00", "kRowPart": "/Pa_List_"})
         self.assertEqual(pm.ROW % 0, "Pa_List_00")
 
-    def test_the_lists_card_alone_the_controls_guide_in_its_capture_hidden(self):
-        # tabs-card-0121 (rc4 shots 18 / 34: the controller picture over our list): everything the card's capture
-        # C_Base_00 draws but its paper P_BG_00 is in the module's kCardOthers (hidden on our page), and the picture's
-        # other children are kKeysOthers, the keys, the card's two panes or N_Basic_00 (the keys' node)
+    def test_the_lists_card_the_frames_own_copy_the_system_pages_capture_untouched(self):
+        # native-tabs P1 (replaces tabs-card-0121's capture check): the card is the frame's own P_CoopCard_00, a copy of
+        # the controls guide's paper P_BG_00 at its native size (tab_layout.PANEL), under the frame's N_CoopPanel_00; the
+        # module no longer shows or hides anything of the System page's capture (C_Base_00), so it names none of its panes
         import re
-        from puppet_pack import snail_layout, snail_uiedit, zs
+        from puppet_pack import snail_layout, snail_uiedit, tab_layout, zs
         dicts = zs.Dicts.from_romfs(GAME)
         common = dict(sarc.read_entries(dicts.decompress(open(os.path.join(GAME, pm.COMMON_ARCHIVE), "rb").read())))
-        ed = snail_uiedit.Editor(snail_layout.Layout(common["PaSystemController_00.buil"]))
-        names = ed.names()
-        kids = lambda parent: [n for n in names if ed.pane(n).parent == names.index(parent)]
+        guide = snail_uiedit.Editor(snail_layout.Layout(common[pm.CARD_LAYOUT]))
+        page = snail_uiedit.Editor(snail_layout.Layout(
+            pm.frame_layout(common[pm.SYSTEM_LAYOUT], common[pm.PAGES_LAYOUT], common[pm.CARD_LAYOUT])))
+        card, panel = page.pane(tab_layout.CARD_PANE), page.pane(tab_layout.PANEL_PANE)
+        self.assertEqual(card.parent, page.names().index(tab_layout.PANEL_PANE))
+        self.assertEqual(tuple(card.size), tuple(guide.pane(pm.CARD_SOURCE).size))
+        self.assertEqual(tuple(card.size), (tab_layout.PANEL.w, tab_layout.PANEL.h))
+        self.assertEqual(tuple(card.pos[:2]), (tab_layout.PANEL.x, tab_layout.PANEL.y))
+        self.assertEqual(tuple(panel.pos[:2]), (0.0, 0.0))
         src = open(os.path.join(os.path.dirname(__file__), "..", "..", "..", "hookshot", "src", "coop_pause_tab_module.cpp"),
                    encoding="utf-8").read()
-        table = lambda name: re.findall(r'"(\w+)"', re.search(name + r"\[\] = \{(.*?)\};", src, re.S).group(1))
-        self.assertEqual(sorted(kids("C_Base_00")), sorted(["P_BG_00"] + table("kCardOthers")))
-        self.assertIn("Pa_Controller_00", table("kCardOthers"))
-        top = set(kids("N_All_00"))
-        self.assertTrue(top <= set(table("kKeysOthers")) | set(table("kCardPanes")) | {"N_Basic_00"}, top)
+        for gone in ("kCardOthers", "kKeysOthers", "kCardPanes", "kPictureY", "kCardDrop"):
+            self.assertIsNone(re.search(r"\b%s\b" % gone, src), gone)
+        capture = [n for n in guide.names() if n != pm.CARD_SOURCE and guide.pane(n).parent == guide.names().index("C_Base_00")]
+        for name in capture:
+            self.assertNotIn('"%s"' % name, src)
 
     def test_the_buttons_column_panel_a_copy_of_the_system_pages_own_behind_the_buttons(self):
         # row 339b: pause_menu.add_column copies PlusMenu_00's P_SystemBg_00 (texture SystemMenuBg_00) into the System
@@ -302,8 +309,8 @@ class GameFilesTest(unittest.TestCase):
         common = dict(sarc.read_entries(dicts.decompress(open(os.path.join(GAME, pm.COMMON_ARCHIVE), "rb").read())))
         pages = common[pm.PAGES_LAYOUT]
         said = []
-        out = pm.with_column(pm._system_layout(common[pm.SYSTEM_LAYOUT]), pages, log=said.append)
-        self.assertEqual(said, [])
+        before = pm.add_hearts(pm.add_title(pm.add_help(pm.add_system_buttons(common[pm.SYSTEM_LAYOUT]))))
+        out = pm.add_column(before, pages)
         ed = snail_uiedit.Editor(snail_layout.Layout(out))
         self.assertTrue(ed.validate())
         self.assertEqual(ed.names()[:2], ["RootPane", pm.COLUMN])
@@ -334,30 +341,31 @@ class GameFilesTest(unittest.TestCase):
         alpha = lambda e, p: bytes(e.lay.root.ptr[0x1E8].items[p.alpha_index].buf[:20])
         self.assertEqual(alpha(ed, v), alpha(src, w))
         self.assertEqual(snail_layout.build(snail_layout.Layout(out)), out)
-        self.assertEqual(ui_pack.part_layouts(out), ui_pack.part_layouts(pm._system_layout(common[pm.SYSTEM_LAYOUT])))
+        self.assertEqual(ui_pack.part_layouts(out), ui_pack.part_layouts(before))
         with self.assertRaises(pm.PauseMenuError):   # (once only)
             pm.add_column(out, pages)
-        self.assertEqual(pm.with_column(out, pages, log=said.append), out)
-        self.assertEqual(len(said), 1)
 
-    def test_owner8_the_lists_card_a_plain_copy_of_the_system_pages_card_picture_round_the_rows(self):
+    def test_p1_the_card_a_plain_copy_of_the_system_pages_card_picture_at_its_native_size_under_the_panel(self):
         # owner8: the card was the System page's, drawn through its capture (PaSystemController_00's C_Base_00 /
         # P_Base_00), which the menus' fit on a window narrower than 16:9 does not scale as the rows: add_card copies
-        # its picture P_BG_00 (with its textures) into the System layout, the root's first child, hidden, at card_rect
+        # its picture P_BG_00 (with its textures) into the System layout; P1: the panel's first child, hidden, at
+        # tab_layout.PANEL (its native 2560 x 1360)
         from puppet_pack import snail_layout, snail_uiedit, zs
         dicts = zs.Dicts.from_romfs(GAME)
         common = dict(sarc.read_entries(dicts.decompress(open(os.path.join(GAME, pm.COMMON_ARCHIVE), "rb").read())))
-        said = []
-        base = pm.with_column(pm._system_layout(common[pm.SYSTEM_LAYOUT]), common[pm.PAGES_LAYOUT], log=said.append)
-        out = pm.with_card(base, common[pm.CARD_LAYOUT], log=said.append)
-        self.assertEqual(said, [])
+        from puppet_pack import tab_layout as tl
+        base = pm.add_panel(pm.add_column(pm.add_hearts(pm.add_title(pm.add_help(pm.add_system_buttons(
+            common[pm.SYSTEM_LAYOUT])))), common[pm.PAGES_LAYOUT]))
+        out = pm.add_card(base, common[pm.CARD_LAYOUT])
         ed = snail_uiedit.Editor(snail_layout.Layout(out))
         self.assertTrue(ed.validate())
-        self.assertEqual(ed.names()[:3], ["RootPane", pm.CARD, pm.COLUMN])
+        self.assertEqual(ed.names()[:2], ["RootPane", pm.COLUMN])
+        self.assertEqual(ed.names()[-2:], [pm.PANEL, pm.CARD])
         v = ed.pane(pm.CARD)
         self.assertFalse(v.visible)
-        x, y, w, h = pm.card_rect()
-        self.assertEqual((v.pos, v.size, v.scale), ((x, y), (w, h), (1.0, 1.0)))
+        self.assertEqual(ed.names()[v.parent], pm.PANEL)
+        r = tl.PANEL
+        self.assertEqual((v.pos, v.size, v.scale), ((r.x, r.y), (r.w, r.h), (1.0, 1.0)))
         src = snail_uiedit.Editor(snail_layout.Layout(common[pm.CARD_LAYOUT]))
         texs = lambda e, name: sorted(t.ptr[0x8].text for q in e.clone(name, name + "_t").passes
                                       for t in q.ptr[0x0].items if t is not None and 0x8 in t.ptr)
@@ -414,8 +422,6 @@ class GameFilesTest(unittest.TestCase):
         # row 339b: the game's message box over the list, hidden until the module gives it a note; its part layout has
         # the T_Message_00 the module writes (MinusWords' kMinusNotePath) and the box frame
         self.assertFalse(shown(lay, cm.NOTE))
-        place, _ = pm.shown_page(next(d for n, d in sarc.read_entries(files[cm.COMMON_ARCHIVE]) if n == pm.PAGES_LAYOUT))
-        self.assertAlmostEqual(root_xy(lay, cm.NOTE)[0], place[0] + pm.ROW_X, places=3)
         self.assertIn((cm.NOTE, "PaMenuMessage_00"), ui_pack.part_layouts(lay))
         msg = next(d for n, d in sarc.read_entries(files[cm.COMMON_ARCHIVE]) if n == "PaMenuMessage_00.buil")
         self.assertIn("T_Message_00", [p.name for p in ui_pack.read_layout(msg)[0]])

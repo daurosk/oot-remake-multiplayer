@@ -215,13 +215,16 @@ TEST_CASE("command line: --party-wait on or off, on by default") {
   }
 }
 
-TEST_CASE("command line: --difficulty, the lobby's from the start, automatic by default") {
+TEST_CASE("command line: --difficulty, the lobby's from the start, Normal and scaled by default") {
   using coop::protocol::DifficultyPreset;
   std::string error;
   CHECK(parse_command_line({}, error)->difficulty == coop::protocol::DifficultyChoice{});
   auto hard = parse_command_line({"--difficulty", "hard"}, error);
   REQUIRE(hard.has_value());
-  CHECK_FALSE(hard->difficulty.auto_scale);
+  CHECK(hard->difficulty.auto_scale);
+  CHECK_FALSE(parse_difficulty("hard,fixed")->auto_scale);
+  CHECK(parse_difficulty("hard,fixed")->preset == DifficultyPreset::hard);
+  CHECK(parse_difficulty("custom:150,125,200,fixed")->preset == DifficultyPreset::custom);
   CHECK(hard->difficulty.preset == DifficultyPreset::hard);
   auto custom = parse_command_line({"--difficulty", "custom:150,125,200"}, error);
   REQUIRE(custom.has_value());

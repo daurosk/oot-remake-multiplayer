@@ -1,5 +1,6 @@
 // Tests for enemy forms' pure part (lichii/hook/coop_enemy_forms.cpp, row 342).
 #include <doctest/doctest.h>
+#include "coop_test_paths.hpp"
 
 #include <array>
 #include <atomic>
@@ -33,6 +34,16 @@ TEST_CASE("enemy forms: out of 0.13.0, no variable turns them on (forms-off-0131
     CHECK_FALSE(SwitchOn("on", true));
 #endif
     CHECK_FALSE(SwitchOn("0", true));
+}
+
+TEST_CASE("enemy forms: a Heroes vs Villains possession's form runs with Enemy forms off (fix-hv-forms)") {
+    // Lane NEXT150: the switch off (the default), the Villain's take was granted and the enemy hidden, but the form
+    // engine's frame went by the switch alone, so StartFor's ask was never seen and the enemy was put back after 5 s.
+    CHECK(FormRuns(false, true, true));                         // the take's form, the switch off
+    CHECK(FormRuns(SwitchOn(nullptr, false, true), true, true));  // (the switch as the default leaves it)
+    CHECK(FormRuns(true, false, true));                          // the player's own forms: the switch
+    CHECK_FALSE(FormRuns(false, false, true));                   // off and no possession: nothing runs
+    CHECK_FALSE(FormRuns(true, true, false));                    // not built: never
 }
 
 TEST_CASE("enemy forms: when built, OFF by default, the Mods tab's Enemy forms turns them on (forms-default-off-0140)") {
@@ -266,9 +277,21 @@ TEST_CASE("enemy forms: a form starts only from plain play, as a child, with the
     t = s;
     t.stunned = false;
     CHECK(CanStart(t) == NoStart::none);
+    // fix-form-held-pack-0141 (row 576): the module holds the form's actor this run: no swap; pack and kills first
+    t = s;
+    t.pack_held = true;
+    CHECK(CanStart(t) == NoStart::pack_held);
+    t.killed = false;
+    CHECK(CanStart(t) == NoStart::not_killed);
+    t.form_in_pack = false;
+    CHECK(CanStart(t) == NoStart::not_in_pack);
+    t = s;
+    t.pack_held = true;
+    t.event = true;  // (held wins over a passing state: the hold lasts the run)
+    CHECK(CanStart(t) == NoStart::pack_held);
     for (NoStart n : {NoStart::none, NoStart::switch_off, NoStart::not_in_pack, NoStart::not_killed, NoStart::event,
                       NoStart::menu, NoStart::in_air, NoStart::adult, NoStart::dead, NoStart::carrying,
-                      NoStart::carried, NoStart::held, NoStart::stunned}) {
+                      NoStart::carried, NoStart::held, NoStart::stunned, NoStart::downed, NoStart::pack_held}) {
         CHECK(NoStartName(n) != "?");
     }
     CHECK(NoStartName(NoStart::held) == "held by an enemy (riding its grab)");
@@ -490,6 +513,23 @@ TEST_CASE("enemy forms: every missing part ends in plain Link") {
         CHECK_FALSE(o.want);
         CHECK(o.refused == NoStart::stunned);
         CHECK_FALSE(s.On());
+    }
+    {
+        Session s;  // fix-form-held-pack-0141 (row 576): a held actor starts no form: no making, no 4 s, no not_made
+        Session::In i = PlainIn();
+        i.toggle = true;
+        i.start.pack_held = true;
+        auto o = s.Step(i, 0);
+        CHECK_FALSE(o.want);
+        CHECK(o.refused == NoStart::pack_held);
+        CHECK_FALSE(s.On());
+        i.toggle = false;
+        o = s.Step(i, Session::kMakeMs + 1);
+        CHECK(o.left == Leave::none);  // (never started: nothing to leave)
+        i = PlainIn();
+        i.toggle = true;  // the hold gone (a restart): the same press starts it
+        CHECK(s.Step(i, Session::kMakeMs + 2).want);
+        CHECK(s.On());
     }
 }
 
@@ -1263,6 +1303,25 @@ TEST_CASE("form move P1: a world verb in the slot: nothing asked, no Wait either
         CHECK(NoNewAsk(d, LinkPad(0.5f), f, Slot{33, true}));  // Fall
         CHECK(NoNewAsk(d, LinkPad(0.0f), f, Slot{33, true}));
     }
+}
+
+TEST_CASE("form OnRequest: InterruptDrown (157) is left to the game only for a kind whose action root has the move") {
+    using CoopEnemyFormsGame::LeftToGame;
+    // The Moblin (IsDrownWhenInWater, no Drown in its action root): its Drown ask never reaches the slot, so the
+    // stick's Walk is taken in a deep stream. The Stalchild's root has the move: its Drown plays as the game's own.
+    CHECK_FALSE(LeftToGame(verb::kInterruptDrown, Row("CoopForm_Moblin")));
+    CHECK(LeftToGame(verb::kInterruptDrown, Row("CoopForm_Stalchild")));
+    for (const auto& k : kKinds) {
+        CAPTURE(k.actor);
+        CHECK(k.drowns == (k.actor == "CoopForm_Stalchild"));
+        CHECK(LeftToGame(verb::kInterruptSmallHit, k));  // (every other world verb still runs)
+        CHECK(LeftToGame(33 /* Fall */, k));
+        CHECK_FALSE(LeftToGame(verb::kWalk, k));
+    }
+    // The Driver keeps its rule: a world verb in the slot plays whole, nothing asked over it.
+    Driver d(Row("CoopForm_Stalchild"));
+    Run(d, LinkPad(0.0f), 1, 5);
+    CHECK(NoNewAsk(d, LinkPad(0.5f), 6, Slot{verb::kInterruptDrown, true}));
 }
 
 TEST_CASE("form move P1 M3: strip / pause menu / text / cutscene turning on with the stick held: one Wait, no more") {

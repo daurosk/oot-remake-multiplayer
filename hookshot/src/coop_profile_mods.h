@@ -67,6 +67,18 @@ inline std::filesystem::path PackDir(const std::filesystem::path& game_dir) {
     return ModsDir(game_dir) / kPackV4;   // (the folder is coop-puppet on both)
 }
 
+// fix-v4-pack-missing-0141: what the kit's start said of the pack when it ended with none (SQUADALA_PACK_WHY, set by
+// longshot-install.ps1 Set-SquadalaPackWhyEnv and the Linux start.sh), read by PackMissingLine.
+inline constexpr const char* kPackWhyEnv = "SQUADALA_PACK_WHY";
+// Whether the pack is in place: its coop_puppet.json in PackDir (every kit's make writes it last).
+bool PackPresent(const std::filesystem::path& game_dir);
+// The one line said when there is no pack where the game reads it (fix-v4-pack-missing-0141: 7 of 13 0.14.0 installs
+// were told "no own tunic tile" and "the puppet pack is older than this module", both naming the wrong cause), or ""
+// when the pack is there. Names the folder by its place (<profile>/mods/coop-puppet on Longshot 4, <game>/mods/contents/
+// <title id>/coop-puppet on 3: no user's folder names in a problem report), whether the folder is there without its
+// coop_puppet.json, a whole pack waiting beside it (_coop-puppet.new), and what the kit's start said (kPackWhyEnv).
+std::string PackMissingLine(const std::filesystem::path& game_dir);
+
 struct Entry {
     std::string id;
     std::string path;   // "mods/<folder>" for a manual mod; empty for a store mod

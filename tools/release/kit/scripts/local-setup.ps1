@@ -100,13 +100,11 @@ function Show-KitLocalSetup([string]$Kit, [hashtable]$Start, [string[]]$Problems
     $monItems = @('Chosen for me') + @($Monitors | ForEach-Object { Get-KitLocalMonitorLabel $_ })
     # (phase 3, local-pads.ps1: each row's controller. Values: '' = press A (else the next free one at the start),
     # 'keyboard' (player 1), a pad's key; no list (no SDL in the game folder): controller 1-4 by number, claim by order)
-    # (Longshot 4: no claim yet, review #357: the builder hands each game its pads with no path, so a key from here is
-    # never the game's. The column says so and the saved choice is kept as it is)
-    $pads = if ($Start.V4) { $null } else { Get-KitLocalPads $Kit }
+    # (Longshot 4: the keys as its builder hands the pads to each game, no path: local-pads.ps1 KitPads.BuilderBase)
+    $pads = Get-KitLocalPads $Kit
     $padState = @{ Pads = $pads; Values = @(); Held = @{}; Count = $(if ($null -ne $pads) { @($pads).Count } else { -1 }); Tick = 0 }
     $padItems = {
         param([int]$p)
-        if ($Start.V4) { return @{ Items = @('Not on Longshot 4 yet'); Values = @('') } }
         $items = @('Press A or B on your controller'); $vals = @('')
         if ($p -eq 1) { $items += 'Keyboard + mouse'; $vals += 'keyboard' }
         if ($null -ne $padState.Pads) {
@@ -170,12 +168,12 @@ function Show-KitLocalSetup([string]$Kit, [hashtable]$Start, [string[]]$Problems
         @{ Players = $n; V4 = [bool]$Start.V4; Split = (($mode.SelectedIndex -eq 1) -and -not $Start.V4); Layout = $keys[[Math]::Max(0, $layout.SelectedIndex)]; Monitors = @($mons | Select-Object -First $n)
             Full = @(for ($p = 1; $p -le $n; $p++) { $rw = $rows[$p - 1]; "$(@($rw.ScreenValues)[[Math]::Max(0, $rw.Screen.SelectedIndex)])" })
             Share = $shares[[Math]::Max(0, $share.SelectedIndex)]; Fit = $(if ($fit.SelectedIndex -eq 1) { '16:9' } else { 'fill' }); Looks = $looks
-            Pads = if ($Start.V4) { @($Start.Pads) } else { @(for ($p = 1; $p -le $n; $p++) { $rw = $rows[$p - 1]; "$(@($rw.PadValues)[[Math]::Max(0, $rw.Pad.SelectedIndex)])" }) } }
+            Pads = @(for ($p = 1; $p -le $n; $p++) { $rw = $rows[$p - 1]; "$(@($rw.PadValues)[[Math]::Max(0, $rw.Pad.SelectedIndex)])" }) }
     }
     $refresh = {
         $c = & $read
         $state.Choice = $c
-        for ($p = 1; $p -le 4; $p++) { $on = $p -le $c.Players; foreach ($k in 'Label', 'Name', 'Color', 'Monitor', 'Screen', 'Pad') { $rows[$p - 1][$k].Enabled = $on }; if ($c.V4) { $rows[$p - 1].Pad.Enabled = $false } }
+        for ($p = 1; $p -le 4; $p++) { $on = $p -le $c.Players; foreach ($k in 'Label', 'Name', 'Color', 'Monitor', 'Screen', 'Pad') { $rows[$p - 1][$k].Enabled = $on } }
         # (split screen: one game; only player 1's monitor applies, side/stacked/quarters/fit are the game's own views)
         foreach ($x in $layout, $share, $fit) { $x.Enabled = -not $c.Split }
         for ($p = 2; $p -le 4; $p++) { if ($c.Split) { $rows[$p - 1].Monitor.Enabled = $false } }
@@ -183,12 +181,12 @@ function Show-KitLocalSetup([string]$Kit, [hashtable]$Start, [string[]]$Problems
         if ($c.Split -or $c.Layout -eq 'free') { foreach ($rw in $rows) { $rw.Screen.Enabled = $false } }
         $state.Plan = (Get-KitLocalSetupPlan $Monitors $c -V4:$c.V4).Plan   # (the start's own plan: local-coop.ps1)
         $lines = @()
-        if ($c.V4) { $lines += 'Longshot 4: a game for each player (no split screen).'; $lines += 'Longshot 4: controllers cannot be picked here yet; each game uses its own controller setting.' }
+        if ($c.V4) { $lines += 'Longshot 4: a game for each player (no split screen).' }
         if ($c.Split) { $lines += "Split screen: one game for $($c.Players) players, full screen on player 1's monitor." }
         $lines += @($state.Plan.Notes)
         $notes.Text = ($lines -join ' ')
         if (-not $state.First) {
-            $all = @(@($state.Plan.Problems) + @(if (-not $c.V4) { Get-KitLocalPadProblems $c.Players @($c.Pads) $padState.Pads }))
+            $all = @(@($state.Plan.Problems) + @(Get-KitLocalPadProblems $c.Players @($c.Pads) $padState.Pads))
             $why.Text = if ($all) { "Check before starting: $($all -join ' ')" } else { 'Start (Enter) opens the games as the picture shows. Start alone (Esc) = just you.' }
         }
         $state.First = $false

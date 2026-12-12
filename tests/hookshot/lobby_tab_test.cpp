@@ -8,6 +8,9 @@
 #include <vector>
 
 #include "coop_lobby_tab.h"
+#include "coop_menu_nav.h"
+#include "coop_pause_tab.h"
+#include "coop_tab_layout.h"
 #include "coop/protocol/messages.hpp"
 #include "coop_room_list.h"
 
@@ -111,18 +114,131 @@ void OpenChat(Tab& t) {
 
 }  // namespace
 
-TEST_CASE("lobby tab G2: not in a game: one note, nothing to select, connecting: today's waiting notes") {
+TEST_CASE("lobby tab P3 (L8): not in a game: the note and one row, Host or join a game, to the Multiplayer tab") {
     Tab t;
     t.Show();
     t.Set(Lobby{});
     View v = t.view();
-    REQUIRE(v.rows.size() == 1);
+    REQUIRE(v.rows.size() == 2);
     CHECK(v.rows[0].kind == RowKind::kNote);
-    CHECK(v.rows[0].name == "Not in a game yet. Host or Join on the Multiplayer tab.");
-    CHECK(v.selected == -1);
+    CHECK(v.rows[0].name == "Not in a game yet");
+    CHECK(v.rows[1].kind == RowKind::kAction);
+    CHECK(v.rows[1].name == "Host or join a game");
+    CHECK(v.selected == 1);   // (the cursor on the row: A at once)
+    CHECK(v.help == "Not in a game yet. Host or Join on the Multiplayer tab.");
     CHECK_FALSE(t.BackTaken());
     CHECK_FALSE(t.Press(Input::kBack));   // (the game closes the menu)
     CHECK(t.Child(0).rows.empty());
+    // (the sheet beside the button: the note alone, which the module puts in the game's message box, NoteLine)
+    const View sheet = t.Preview(1);
+    REQUIRE(sheet.rows.size() == 1);
+    CHECK(sheet.rows[0].kind == RowKind::kNote);
+    CHECK(sheet.rows[0].name == "Not in a game yet");
+    CHECK(sheet.selected == -1);
+    CHECK(t.Top(1).rows[1].name == "Host or join a game");
+    // A: the Multiplayer tab is asked for; the page stays the top one (the module jumps the tab)
+    CHECK(t.Press(Input::kDecide));
+    const auto r = t.TakeRequest();
+    REQUIRE(r);
+    CHECK(r->kind == Request::Kind::kMultiplayer);
+    CHECK(t.page() == Page::kTop);
+    CHECK(t.view().gold == "Not in a game yet. Host or Join on the Multiplayer tab.");   // (the window: where to go)
+    // a click on the row does the same
+    t.Show();
+    t.Click(1, 0);
+    REQUIRE(t.TakeRequest());
+    t.Click(0, 0);   // (the note: nothing)
+    CHECK_FALSE(t.TakeRequest());
+}
+
+TEST_CASE("lobby tab P3 (L1, L2): Say something with the pad: its letter rows' help, with a keyboard: Enter / Esc, no Quick message") {
+    Tab t;
+    t.Show();
+    t.SetChatRows(5);
+    Lobby l = Game(false);
+    for (int i = 0; i < 8; ++i) l.chat.push_back(Said("Saria", "line " + std::to_string(i), 1000 + 300000u * i, 2));
+    l.chat_seen_ms = 100000000;
+    t.Set(l);
+    OpenChat(t);
+    REQUIRE(t.view().rows.size() == 7);   // (5 history rows + Say something + Quick message)
+    t.Press(Input::kDecide);   // (A on Say something: typed with the pad)
+    REQUIRE(t.typing());
+    CHECK(t.pad_typing());
+    View v = t.view();
+    CHECK(v.typing);
+    CHECK(v.help == "Up/Down a row, Left/Right a letter, A types it. Y deletes, X capitals, + OK, B cancels.");
+    REQUIRE(v.rows.size() == 7);
+    // the pad's keys keep the last lines above them: the newest last, history rows only
+    const std::vector<CoopPauseMenu::Row> two = TypingHistory(v, HistoryAboveKeys(4));
+    REQUIRE(two.size() == 2);
+    CHECK(two[0].name == "Saria");
+    CHECK(two[1].name == "line 7");
+    const std::vector<CoopPauseMenu::Row> one = TypingHistory(v, HistoryAboveKeys(5));
+    REQUIRE(one.size() == 1);
+    CHECK(one[0].name == "line 7");
+    CHECK(HistoryAboveKeys(6) == 0);
+    CHECK(TypingHistory(v, 0).empty());
+    // a keyboard: its words; the history has the Quick message row's place, Say something last with the typed text
+    t.SetPadTyping(false);
+    CHECK(t.Char('h'));
+    CHECK(t.Char('i'));
+    v = t.view();
+    CHECK(v.typing);
+    CHECK(v.help == "Say something (Enter sends, Esc closes)");
+    REQUIRE(v.rows.size() == 7);   // (6 history rows + Say something)
+    CHECK(v.selected == 6);
+    CHECK(v.rows[6].name == "Say something");
+    CHECK(v.rows[6].value == "hi");
+    CHECK_FALSE(Has(v, "Quick message"));
+    CHECK(v.rows[5].name == "line 7");
+    t.Press(Input::kDecide);   // (Enter: said)
+    const auto r = t.TakeRequest();
+    REQUIRE(r);
+    CHECK(r->kind == Request::Kind::kSay);
+    CHECK(r->name == "hi");
+    v = t.view();   // (typing over: the page as it was, the cursor on Say something)
+    REQUIRE(v.rows.size() == 7);
+    CHECK(Picked(v) == "Say something");
+    CHECK(Has(v, "Quick message"));
+}
+
+TEST_CASE("lobby tab P3 (L2, B8): the frame: history in slots 1-2 (1 over 5 key rows), the keys under it, the typed text on FOOT") {
+    using CoopPauseTab::ListLine;
+    for (const int keys : {4, 5}) {
+        CAPTURE(keys);
+        const int history = HistoryAboveKeys(keys);
+        std::vector<ListLine> lines(CoopPauseTab::kMenuMost + 1);
+        lines[0] = {"Say something", "on my w"};   // (the module's foot: the field and what is typed)
+        for (int h = 0; h < history; ++h) {
+            lines[static_cast<std::size_t>(h) + 1] = {"Saria", ""};
+            lines[static_cast<std::size_t>(h) + 1].note = true;
+        }
+        for (int k = 0; k < keys; ++k) lines[static_cast<std::size_t>(history + k) + 1] = {"q w e r t y", ""};
+        const CoopPauseTab::FrameMap m = CoopPauseTab::MapLines(lines, false, false, true);
+        CHECK(m.look.rows_cut == 0);
+        for (int h = 0; h < history; ++h) CHECK(m.pane_line[static_cast<std::size_t>(h)] == h + 1);
+        for (int k = 0; k < keys; ++k) CHECK(m.pane_line[static_cast<std::size_t>(history + k)] == history + k + 1);
+        CHECK(m.pane_line[CoopTabLayout::kSlots - 1] == 0);   // (FOOT: the typed text)
+    }
+    // the chat's own letter rows (co-op's menu's letters: digits, three letter rows, a space): 5, so one history line
+    CHECK(CoopMenuNav::MakeKeyRows(CoopPauseTab::kMenuTypingLetters).rows.size() == 5);
+    CHECK(HistoryAboveKeys(5) == 1);
+}
+
+TEST_CASE("lobby tab P3 (L6): a Players press waits for our tabs, never dropped by the menu closing in between") {
+    Want w;
+    CHECK(w.Take(true, 0) == 0);
+    w.Put(1, 1000);
+    CHECK(w.Take(false, 1200) == 0);   // (the - menu closed: kept)
+    CHECK(w.pending() == 1);
+    CHECK(w.Take(true, 5000) == 1);    // (our tab shows again: the Lobby's Players)
+    CHECK(w.Take(true, 5001) == 0);    // (once)
+    w.Put(2, 10000);
+    w.Put(1, 10001);                   // (a newer press replaces it)
+    CHECK(w.Take(true, 10002) == 1);
+    w.Put(2, 20000);
+    CHECK(w.Take(false, 20000 + kWantMs + 1) == 0);   // (too old: gone)
+    CHECK(w.Take(true, 20000 + kWantMs + 2) == 0);
 }
 
 TEST_CASE("lobby tab G2: the top page: Players (n) and Chat, Let in (n) for the host only while somebody asks") {
@@ -393,7 +509,7 @@ TEST_CASE("lobby tab G2: a page whose player left closes to its parent, leaving 
     Choose(t, "Saria");
     t.Set(Lobby{});   // (out of the game)
     CHECK(t.page() == Page::kTop);
-    CHECK(t.view().rows.size() == 1);
+    CHECK(t.view().rows.size() == 2);   // (P3, L8: the note and Host or join a game)
     t.Set(l);   // (back in: the top page, button 1)
     CHECK(t.page() == Page::kTop);
     CHECK(Picked(t.view()) == "Players (2)");
@@ -693,7 +809,8 @@ TEST_CASE("lobby tab: co-op started but not in the session yet says so, not 'not
     View v = t.view();
     REQUIRE(v.rows.size() == 2);
     CHECK(v.rows[0].name == "Co-op is starting...");
-    CHECK_FALSE(Has(v, "Not in a game yet. Host or Join on the Multiplayer tab."));
+    CHECK_FALSE(Has(v, "Not in a game yet"));
+    CHECK_FALSE(Has(v, "Host or join a game"));
     l.waiting = "Your friend's game turned this one away: the session is full.";
     t.Set(l);
     CHECK(t.view().rows[0].name == l.waiting);
@@ -729,9 +846,23 @@ TEST_CASE("lobby tab: a join with no host to answer says so, not 'Co-op is start
     // Held by the host's approval (approve_joins): the host has to let us in, whatever the state and time.
     for (const int state : {3, 4, 5}) {
         const Waiting held = WaitingText(state, "ANSWER-1234", true, kNoAnswerMs * 2);
-        CHECK(held.line == "The host has to let you in.");
-        CHECK(held.next == "They answer with /allow in their chat. This page joins by itself once they do.");
+        CHECK(held.line == "The host has not answered yet (0:20).");
+        CHECK(held.next == "They may be in a cutscene. Message them, or keep this page open: you get in when they answer.");
     }
+    // design-host-approval-unanswered P2: the clock runs in m:ss for the whole 10 min wait.
+    CHECK(WaitingText(3, "", true, 0).line == "The host has not answered yet (0:00).");
+    CHECK(WaitingText(3, "", true, 65999).line == "The host has not answered yet (1:05).");
+    CHECK(WaitingText(3, "", true, 600000).line == "The host has not answered yet (10:00).");
+    CHECK(WaitingText(0, "", true, 5000) == Waiting{});   // (co-op off: nothing, held or not)
+}
+
+TEST_CASE("Lobby tab: the host's held knock line names the oldest asker, then how many more") {
+    CHECK(KnockBanner({}).empty());   // (Solo, a guest, nobody asking: no held line)
+    CHECK(KnockBanner({}, true).empty());
+    CHECK(KnockBanner({"Saria"}) == "Saria asks to join. Open the menu (-) to answer.");
+    CHECK(KnockBanner({"Saria", "Mido"}) == "Saria and 1 more ask to join. Open the menu (-) to answer.");
+    CHECK(KnockBanner({"Saria", "Mido", "Fado"}) == "Saria and 2 more ask to join. Open the menu (-) to answer.");
+    CHECK(KnockBanner({"Saria"}, true) == "Saria asks to join.");
 }
 
 TEST_CASE("Lobby tab: the Discord status line is Solo with co-op idle and the count in a session") {
@@ -824,7 +955,15 @@ TEST_CASE("room list: a listing's difficulty is read from its version and shown 
         proto::with_listed_difficulty(proto::kProtocolVersion, {false, proto::DifficultyPreset::hard, {}}));
     CHECK_FALSE(hard_room.is_public);
     CHECK(hard_room.protocol == proto::kProtocolVersion);
-    CHECK(CoopRoomList::DetailText(hard_room, proto::kProtocolVersion) == "Needs the host's password, Players 2/4, Hard");
+    CHECK(hard_room.not_scaled);
+    CHECK(CoopRoomList::DetailText(hard_room, proto::kProtocolVersion) ==
+          "Needs the host's password, Players 2/4, Hard (not scaled)");
+    // A Hard that scales with players says only its name.
+    const auto scaled_hard = CoopRoomList::FromListing(
+        "kokiri", "Saria", 2, 4,
+        proto::with_listed_difficulty(proto::kProtocolVersion, {true, proto::DifficultyPreset::hard, {}}));
+    CHECK_FALSE(scaled_hard.not_scaled);
+    CHECK(CoopRoomList::DetailText(scaled_hard, proto::kProtocolVersion) == "Needs the host's password, Players 2/4, Hard");
     CHECK(CoopRoomList::Joinable(hard_room, proto::kProtocolVersion));
     const auto auto_room = CoopRoomList::FromListing("zora", "Ruto", 1, 4,
                                                      proto::with_listed_difficulty(proto::public_listing_version(), {}));
@@ -836,10 +975,10 @@ TEST_CASE("room list: a listing's difficulty is read from its version and shown 
     auto seeded = hard_room;
     seeded.tag = "Randomizer KOKIRI (keysanity)";
     CHECK(CoopRoomList::DetailText(seeded, proto::kProtocolVersion) ==
-          "Needs the host's password, Players 2/4, Hard, Randomizer KOKIRI (keysanity)");
+          "Needs the host's password, Players 2/4, Hard (not scaled), Randomizer KOKIRI (keysanity)");
     seeded.tag = "Other world";
     CHECK(CoopRoomList::DetailText(seeded, proto::kProtocolVersion) ==
-          "Needs the host's password, Players 2/4, Hard, Other world");
+          "Needs the host's password, Players 2/4, Hard (not scaled), Other world");
     // An older host (0.11.12: no bits) says none; a code past custom (a later kit's) is none too.
     const auto older = CoopRoomList::FromListing("goron", "Darunia", 1, 4, proto::kProtocolVersion);
     CHECK(older.difficulty == 0);

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The pose copy (coop_pose.h). No emulator header, so the unit tests build it.
 #include "coop_pose.h"
+#include "coop_mem_probe.h"
 
 #include <algorithm>
 #include <atomic>
@@ -661,6 +662,7 @@ struct Skeleton {
     std::uint64_t local = 0;
     std::uint32_t count = 0;
     std::string model;  // "Player_Child", "Player_Adult"
+    std::uint64_t resource = 0;  // its FMDL
 };
 
 // Actor -> its skeleton's local transform array, checking the model is one.
@@ -681,6 +683,7 @@ std::optional<Skeleton> FindSkeleton(CoopPuppet::Guest& guest, std::uint64_t act
     }
     Skeleton s;
     s.object = at;
+    s.resource = resource;
     std::uint16_t count = 0;
     if (!ReadValue(guest, at + addr::kBoneCount, count) ||
         !ReadValue(guest, at + addr::kLocalArray, s.local) || s.local == 0 || count == 0 ||
@@ -709,6 +712,40 @@ std::optional<std::string> ModelNameOf(CoopPuppet::Guest& guest, std::uint64_t a
         return std::nullopt;
     }
     return s->model;
+}
+
+std::optional<BoneTable> BoneTableOf(CoopPuppet::Guest& guest, std::uint64_t actor) {
+    constexpr std::uint64_t kFmdlSkeleton = 0x18, kFsklBones = 0x10, kFsklCount = 0x38, kBoneStride = 0x58,
+                            kBoneParent = 0x22;
+    const auto s = actor != 0 ? FindSkeleton(guest, actor) : std::nullopt;
+    if (!s) {
+        return std::nullopt;
+    }
+    std::uint64_t fskl = 0, bones = 0;
+    std::uint16_t count = 0;
+    char magic[4]{};
+    if (!ReadValue(guest, s->resource + kFmdlSkeleton, fskl) || !guest.Read(fskl, magic, sizeof(magic)) ||
+        std::memcmp(magic, "FSKL", 4) != 0 || !ReadValue(guest, fskl + kFsklBones, bones) ||
+        !ReadValue(guest, fskl + kFsklCount, count) || count != s->count) {
+        return std::nullopt;
+    }
+    BoneTable t;
+    t.skeleton = SkeletonId(s->count, s->model);
+    t.names.reserve(count);
+    t.parents.reserve(count);
+    for (std::uint16_t k = 0; k < count; ++k) {
+        const std::uint64_t b = bones + kBoneStride * k;
+        std::uint64_t name = 0;
+        std::uint16_t length = 0, parent = 0;
+        char text[64]{};
+        if (!ReadValue(guest, b, name) || !ReadValue(guest, name, length) || length == 0 || length >= sizeof(text) ||
+            !guest.Read(name + 2, text, length) || !ReadValue(guest, b + kBoneParent, parent)) {
+            return std::nullopt;
+        }
+        t.names.emplace_back(text, length);
+        t.parents.push_back(parent == 0xffff ? -1 : static_cast<int>(parent));
+    }
+    return t;
 }
 
 // The local player's actor, as coop::host::PlayerReader finds it (addresses.hpp).
@@ -886,6 +923,8 @@ struct StateData {
     // Received, per player 1 to kMaxPlayers, one track per skeleton: Link's
     // body and each held piece arrive as poses of their own skeleton.
     std::array<std::map<std::uint32_t, Track>, std::size_t{proto::kMaxPlayers} + 1> tracks;
+    // Phase 3 of design-ocarina-songs-heard: per player and skeleton, when each bone was last in a received pose.
+    std::array<std::map<std::uint32_t, std::vector<std::uint64_t>>, std::size_t{proto::kMaxPlayers} + 1> heard;
     // What was last written to each puppet, to see whether the game keeps it.
     std::vector<Written> written_last;
     // puppet-anim: when each player's body pose was last written on its
@@ -1638,6 +1677,9 @@ void PublishPoses() {
     s.built_ms = now;
     // design-anim-sync-p4-r3 step 4 (case b): a copy published a whole second and never built from its skeleton (the
     // skeleton we write is not the one drawn): said once per actor, debug or not.
+    // Issue #242: said-once marks of copies long gone (their addresses only grew over a session) past a cap.
+    CoopMemProbe::TrimToLive(s.not_built_said, CoopMemProbe::kNoteCap,
+                             [&s](std::uint64_t a) { return s.built_counts.count(a) != 0; });
     for (const auto& [actor, c] : s.built_counts) {
         if (c.published == 0 || c.built != 0 || !s.not_built_said.insert(actor).second) continue;
         if (s.log) {
@@ -1934,6 +1976,12 @@ void Receive(const proto::PlayerPose& m, std::uint64_t now_ms) {
             made_ms = static_cast<std::uint64_t>(made);
         }
     }
+    auto& heard = s.heard[m.player_number][m.skeleton];
+    for (const proto::PoseBone& b : m.bones) {
+        if (b.bone >= kMaxBones) continue;
+        if (heard.size() <= b.bone) heard.resize(std::size_t{b.bone} + 1, 0);
+        heard[b.bone] = now_ms;
+    }
     track.Add(std::move(pose), now_ms, made_ms);  // idle-twitch: slow bones eased
     // Skeletons not heard from for a while (a piece put away, the other age).
     std::erase_if(tracks, [&](const auto& kv) {
@@ -1946,7 +1994,21 @@ void Receive(const proto::PlayerPose& m, std::uint64_t now_ms) {
         }
         tracks.erase(oldest);
     }
+    std::erase_if(s.heard[m.player_number], [&](const auto& kv) { return !tracks.contains(kv.first); });
     ++s.received;
+}
+
+std::vector<std::uint16_t> BonesHeard(std::uint8_t number, std::uint32_t skeleton, std::uint64_t since_ms) {
+    State& s = S();
+    std::lock_guard lock(s.mutex);
+    std::vector<std::uint16_t> out;
+    if (number >= s.heard.size()) return out;
+    const auto it = s.heard[number].find(skeleton);
+    if (it == s.heard[number].end()) return out;
+    for (std::size_t b = 0; b < it->second.size(); ++b) {
+        if (it->second[b] != 0 && it->second[b] >= since_ms) out.push_back(static_cast<std::uint16_t>(b));
+    }
+    return out;
 }
 
 }  // namespace CoopPose

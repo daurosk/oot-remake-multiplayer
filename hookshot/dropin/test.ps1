@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # The drop-in's test with no game: builds out\winmm.dll (build.ps1), out\selftest.exe and a stand-in game
-# out\fake\longshot.exe (fake_longshot.c), then runs the stand-in seven ways and checks squadala-dropin.log:
+# out\fake\longshot.exe (fake_longshot.c), then runs the stand-in seven ways, then selftest --symbols-only (exit 0, 2, 2, 3, 64, 64) and checks squadala-dropin.log:
 #   1. hook on: attached, 2 of 2 symbols, hooked, the guest word, frame 1 / 600 / 1200, the game's body ran 1200 times
 #      through the trampoline, forwarded winmm calls answered;
 #   2. "badword": the guest word differs -> pass-through, no frame lines, the body still runs 1200 times;
@@ -62,6 +62,25 @@ Run-Case 'crash-watch-like' '--crash-watcher' '' @('hooked at', "the game's paci
 Run-Case 'crash-watch' '--crash-watch' '' @("\[pid [0-9]+\] dropin: the game's --crash-watch helper: forwarding winmm only") @('hooked at', 'dropin: frame [0-9]', 'COFF symbols')
 Run-Case 'crash-watch-quoted' 'RAW:"--crash-watch" "93332" "2ec0e5f965819e33dfd8b0bc1b26cfaa" "C:\lsb\v3.2.0\game\\" "C:\lsb\v3.2.0\game\logs\longshot_log.txt"' '' @("dropin: the game's --crash-watch helper: forwarding winmm only") @('hooked at', 'dropin: frame [0-9]', 'COFF symbols')
 Run-Case 'quoted-not-helper' 'RAW:"--crash-watcher" "1"' '' @('hooked at', "the game's pacibsp: hook on") @('crash-watch helper')
+# selftest --symbols-only (stock-exe check), one stand-in per exit code: 0 all found, 2 some missing, 3 no symbol table
+$st = Join-Path $out 'selftest.exe'
+foreach ($v in @(@('syms_all', '', 0, 'SYMBOLS 33 of 33 found: ALL'), @('syms_most', '-DOMIT_LAST', 2, 'MISSING f_[0-9a-f]{8}'),
+        @('syms_stripped', '-s', 3, 'NO-SYMBOL-TABLE'))) {
+    $cflags = @('-O0'); if ($v[1]) { $cflags += $v[1] }
+    $exe = Join-Path $fake ($v[0] + '.exe')
+    & $cc @cflags -o $exe (Join-Path $here 'fake_syms.c')
+    if ($LASTEXITCODE -ne 0) { Write-Output "TEST FAIL fake_syms.c ($($v[0]))"; exit 1 }
+    $so = & $st --symbols-only $exe 2>&1 | Out-String; $sc = $LASTEXITCODE
+    if ($sc -ne $v[2] -or $so -notmatch $v[3]) { $fails++; Write-Output "CASE symbols-only $($v[0]) FAIL: exit $sc (want $($v[2])), want '$($v[3])'"; Write-Output $so }
+    else { Write-Output "CASE symbols-only $($v[0]) PASS (exit $sc)" }
+}
+# the fake game's one-symbol-pair exe: partial (2 of 33), exit 2
+& $st --symbols-only (Join-Path $fake 'longshot.exe') | Out-Null
+if ($LASTEXITCODE -ne 2) { $fails++; Write-Output "CASE symbols-only stand-in FAIL: exit $LASTEXITCODE (want 2)" } else { Write-Output 'CASE symbols-only stand-in PASS (exit 2)' }
+& $st --symbols-only | Out-Null
+if ($LASTEXITCODE -ne 64) { $fails++; Write-Output "CASE symbols-only no-path FAIL: exit $LASTEXITCODE (want 64)" } else { Write-Output 'CASE symbols-only no-path PASS (exit 64)' }
+& $st --symbols-only (Join-Path $here 'test.ps1') | Out-Null
+if ($LASTEXITCODE -ne 64) { $fails++; Write-Output "CASE symbols-only not-a-PE FAIL: exit $LASTEXITCODE (want 64)" } else { Write-Output 'CASE symbols-only not-a-PE PASS (exit 64)' }
 $st = & (Join-Path $out 'selftest.exe') (Join-Path $fake 'longshot.exe') 2>&1
 Write-Output "selftest on the stand-in (expected to miss the real game's other symbols): $(@($st)[0])"
 if ($fails) { Write-Output "TEST FAIL ($fails case(s))"; exit 1 }

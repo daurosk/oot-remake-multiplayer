@@ -186,6 +186,48 @@ inline std::array<float, 3> AimPlace(const std::array<float, 3>& at, float yaw) 
     return {at[0] + std::sin(yaw) * addr::kLeadM, at[1], at[2] + std::cos(yaw) * addr::kLeadM};
 }
 
+// design-forms-known-issues-0141 phase 1 (Z-target in a form): while ZL is HELD our hidden Link stands OUTSIDE the
+// form's body, so the lock-on client's Line check from him to a target never starts inside the form. R = the kind's
+// CharacterBoundingRadius (kKinds camera_radius_m) + kLockPadM, capped at kLockCapM (9 of the 20 build-1 kinds); ZL up:
+// kLeadM again the next frame (LeadPlace / AimPlace), lock live or not.
+inline constexpr float kLockPadM = 0.25f, kLockCapM = 2.5f;
+struct LockReach {
+    float r = addr::kLeadM;       // where Link stands, flat metres from the form's place
+    float kind_m = addr::kLeadM;  // the kind's radius + kLockPadM (uncapped, for the winner line)
+    bool capped = false;          // kind_m > kLockCapM
+};
+// Not finite or not above 0: kLeadM (today's place), not capped.
+inline LockReach LockR(float camera_radius_m) {
+    if (!std::isfinite(camera_radius_m) || camera_radius_m <= 0) return {};
+    const float kind = camera_radius_m + kLockPadM;
+    return {std::min(kind, kLockCapM), kind, kind > kLockCapM};
+}
+// Link's place while ZL is held. A target place given (the live lock's actor, finite, not on the form's own spot):
+// on the straight line from the form's place to it (height included), r out in flat distance, never past half-way,
+// never under kLeadM. Else: r along the form's flat facing (rows[2], rows[8]) at the form's own height; no rows or a
+// facing too short to read: the form's place.
+inline std::array<float, 3> LockPlace(const std::array<float, 3>& at, const std::optional<std::array<float, 9>>& rows,
+                                      float r, const std::optional<std::array<float, 3>>& target) {
+    if (target && std::isfinite((*target)[0]) && std::isfinite((*target)[1]) && std::isfinite((*target)[2])) {
+        const float dx = (*target)[0] - at[0], dz = (*target)[2] - at[2];
+        const float d = std::sqrt(dx * dx + dz * dz);
+        if (std::isfinite(d) && d > 1e-3f) {
+            const float flat = std::max(std::min(r, d * 0.5f), addr::kLeadM);
+            const float k = flat / d;
+            return {at[0] + dx * k, at[1] + ((*target)[1] - at[1]) * k, at[2] + dz * k};
+        }
+    }
+    if (!rows) return at;
+    const float fx = (*rows)[2], fz = (*rows)[8];
+    const float l = std::sqrt(fx * fx + fz * fz);
+    if (!std::isfinite(l) || l < 1e-3f) return at;
+    return {at[0] + fx / l * r, at[1], at[2] + fz / l * r};
+}
+// The winner line's verdict: clean = not capped, |dy| <= kCleanDyM, read off <= kCleanReadM (unread: not judged),
+// |slope| <= kCleanSlope or none (n/a). Only a CLEAN "no target" sends phase 2 (design section 6).
+inline constexpr float kCleanDyM = 0.1f, kCleanReadM = 0.05f, kCleanSlope = 0.1f;
+std::string HoldVerdict(bool capped, float dy, std::optional<float> read_off, std::optional<float> slope);
+
 // Case B check: our lock-on names our own form (the form's id read, the lock set and not none).
 inline bool SelfLock(std::uint32_t lock_id, std::uint32_t form_id) {
     return lock_id != addr::kNoLock && lock_id == form_id;
@@ -301,61 +343,6 @@ private:
     bool seen_ = false;  // the first state of this spell was read
 };
 
-// fix-493 (rows 456/493, reports/fix-493-ztarget.md R2.4 as amended by R3.1-R3.4 and R4.1-R4.3): the GROUND WINDOW.
-// Cause under test (C1): our hidden Link's controller in the game's Free move state may keep his lock-on from finding a
-// target. While the player stands still in a form with nothing targeted, the Anchor gives his controller back to the
-// ground move state (kFreeLeave) and stops putting him on the form (no kSetMatrix: Link and form stand still, nothing
-// fights); any input closes it again (Free asked by MoveState's own path, kSetMatrix resumes once Free reads back).
-// The winner line ('anchor lock: ground window f<n>: navi target <id> after <k> frames' / '... no target in <k>
-// frames') names whether C1 is the cause. The window needs form_ != 0 AND MoveState::Ours() (a Free the game set is
-// never touched; a Link with no form, downed or not, never has one), and Link only ever gets pad::LinkInForm bits and
-// stick 0 in a form (coop_enemy_forms_game.h pad::LinkInForm, .cpp OnPad's return), the window's eaten reads included.
-// One frame's inputs (all read by the Anchor or its caller this frame).
-struct GroundIn {
-    int formed = 0;                         // frames this form has been live (1 on its first)
-    bool ours = false;                      // MoveState::Ours(): we set Free this spell
-    std::optional<std::int32_t> state;      // Link's controller move state now (none: unread)
-    std::optional<std::uint32_t> navi_id;   // Navi manager's target id (addr::kNoLock none; none: unread)
-    std::optional<int> neutral_reads;       // the pad side's neutral reads in a row (none: not given this frame)
-    std::uint8_t pad_close = 0;             // the pad side saw input while the window was on (kPad*)
-    std::optional<std::uint64_t> pad_reads; // the pad side's read count (none: not given this frame)
-    std::optional<float> drift_m;           // Link off the form's place, flat (none: unread)
-    std::optional<float> drop_m;            // how far Link's y is under the form's (none: unread)
-};
-class GroundWindow {
-public:
-    enum class Do : std::uint8_t { none, open, hold, close };
-    static constexpr int kFormedFrames = 60;    // R3.2: the form live >= 60 frames
-    static constexpr int kNeutralReads = 30;    // R3.2: the pad neutral 30 reads in a row
-    static constexpr int kPadQuietFrames = 10;  // R3.3 "the pad side unread": no new pad read for this many frames
-    static constexpr int kCloseFrames = 30;     // review-4 note: no Free read back this long after a close: uneaten
-    static constexpr float kDriftM = 0.30f, kDropM = 0.5f;  // R3.3 guards
-    static constexpr std::uint8_t kPadButton = 1, kPadStick = 2;  // GroundIn::pad_close
-    Do Step(const GroundIn& in);
-    // The open's ground-state call could not be made (its node write failed): off and latched in the same frame.
-    void OpenFailed();
-    // Form end / swap / game or Link change (R4.2): off, nothing eaten, no call, no latch.
-    void Clear();
-    bool On() const { return on_; }
-    // After a close, until Free reads back (or kCloseFrames): the pad stays eaten, Link is not set on the form.
-    bool Closing() const { return closing_; }
-    bool Latched() const { return latched_; }
-    const char* Why() const { return why_; }
-    int Frames() const { return frames_; }
-    std::optional<std::uint32_t> Target() const { return target_; }
-    // The Navi target first seen this window, once (for the winner line).
-    std::optional<std::uint32_t> TakeNewTarget() { return std::exchange(new_target_, std::nullopt); }
-    // The close ran out of kCloseFrames with no Free read (logged once).
-    bool TakeCloseTimedOut() { return std::exchange(close_timed_out_, false); }
-
-private:
-    bool on_ = false, closing_ = false, latched_ = false, close_timed_out_ = false;
-    const char* why_ = "";
-    int frames_ = 0, close_wait_ = 0, pad_quiet_ = 0;
-    std::uint64_t last_pad_ = 0;
-    std::optional<std::uint32_t> target_, new_target_;
-};
-
 // A node for the Free node's functions: they read only [[[node+8]+8]+0x1f0] (the actor) and write node+0x18 (u32)
 // and node+0x1f (byte). Laid out in one game block at `at`: node at +0, its +8 -> at+0x40, whose +8 -> at+0x80,
 // whose +0x1f0 = the actor.
@@ -369,10 +356,7 @@ struct FakeNode {
 class Anchor {
 public:
     using SayFn = std::function<void(const std::string&)>;
-    // fix-493: the ground window's pad side (window on, close pending), told on every change (the caller stores it
-    // for its pad thread, coop_enemy_forms_game.cpp OnPad). Called before the open's call is returned.
-    using GroundOutFn = std::function<void(bool on, bool closing)>;
-    explicit Anchor(SayFn say, GroundOutFn ground_out = {}) : say_(std::move(say)), ground_out_(std::move(ground_out)) {}
+    explicit Anchor(SayFn say) : say_(std::move(say)) {}
 
     // A new frame. `main` 0: no game (all ours dropped). `link`: our Link's actor (0 none: his bodies went with him,
     // nothing of ours is called on them). `form`: the live form's actor (0: none, Link given back), `form_at` its
@@ -384,11 +368,18 @@ public:
     void Begin(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t link, std::uint64_t form,
                const std::array<float, 3>& form_at, const std::optional<std::array<float, 9>>& form_rows = std::nullopt,
                bool keep_hidden = false);
+    // Heroes vs Villains spirit (coop_hv_spirit_game.h): a new frame with no form. `hide`: our Link hidden and no-hit
+    // as under a form (Hide), with no placing; false: shown again (Show). `free` (with `hide`; fix-hv-spirit-415-0141):
+    // his controller in the game's Free move state too, as under a form (MoveState: asked again when the game changes
+    // it, given back to the ground when the spirit ends), so neither the ground state's snap nor a fall owns his
+    // height and the flight's speed (X up, B down) is his. Next then gives its calls.
+    void BeginHidden(CoopPuppet::Guest& guest, std::uint64_t main, std::uint64_t link, bool hide, bool free = false);
     // The next game call this frame (none: nothing more this frame).
     std::optional<CoopPuppet::Call> Next(CoopPuppet::Guest& guest);
     void Answer(std::uint64_t result);
     bool Hidden() const { return hidden_; }
-    // fix-navi-form-choppy-0141: where Begin puts our Link this frame (LeadPlace of the form's place).
+    // fix-navi-form-choppy-0141: where Begin puts our Link this frame (LeadPlace of the form's place; while ZL is held
+    // LockPlace, design-forms-known-issues-0141; after a PlaceAim, that set's place).
     const std::array<float, 3>& PlaceAt() const { return place_at_; }
     // Our lock-on target this frame (set in Begin while a form is on, from the live lock SetLiveLock gave): the target
     // actor's id; none when no live lock, or it names our own form or our own hidden Link (logged).
@@ -397,27 +388,24 @@ public:
     // design-fix-493-2 phase 1: the live lock (LiveLock) for the NEXT Begin, from its caller; consumed by that Begin
     // (not set: no lock). Begin drops it when it names our own form or our own hidden Link.
     void SetLiveLock(std::optional<std::uint32_t> id) { live_lock_ = id; }
-    // fix-493 R3.2: Navi's manager target id this frame (addr::kNoLock: none), read with the live lock; consumed by
-    // the next Begin (not set: unread, the window does not open).
-    void SetNaviTarget(std::uint32_t navi_id) { navi_set_ = navi_id; }
+    // design-forms-known-issues-0141 phase 1, before Begin (that Begin only; not set: ZL up, no target place): ZL is
+    // held this frame (as it reaches Link: no menu, event or cutscene), and the live lock's target place (unread: the
+    // form's facing). The hold is on while ZL is held and a form is live; form swap / end and Drop end it.
+    void SetZl(bool held) { zl_set_ = held; }
+    void SetLockTarget(std::optional<std::array<float, 3>> at) { target_set_ = at; }
+    // The current kind's reach (LockR of its camera_radius_m); kept until set again.
+    void SetLockR(const LockReach& reach) { reach_ = reach; }
+    bool HoldOn() const { return hold_.on; }
     // fix-form-attack-direction-0141, before Begin (that Begin only): an aimed move plays: Link goes AimPlace along
     // 'yaw' instead of LeadPlace (none: LeadPlace, the form's facing, as before).
     void SetAim(std::optional<float> yaw) { aim_set_ = yaw; }
     // fix-form-attack-direction-0141 round 2 (review CHANGE 2): the press frame of an aimed move. Begin ran before the
     // move was asked (no aim yet: Link set kLeadM along the form's facing), so before that ask the caller puts Link
     // again at AimPlace along 'yaw' (the same write and setter call as this frame's set). Only when this frame's set
-    // was made (a form on, the ground window off); none: nothing written. The call's answer is the caller's (it is
-    // not given to Answer).
+    // was made (a form on); none: nothing written. The call's answer is the caller's (it is not given to Answer).
+    // design-forms-known-issues-0141 (review change 2): the place comes from the one place rule (PlaceNow): ZL held =
+    // LockPlace (along the target, or the facing), never AimPlace's kLeadM, so a locked swing keeps Link outside.
     std::optional<CoopPuppet::Call> PlaceAim(CoopPuppet::Guest& guest, float yaw);
-    // fix-493 R3.3: the pad side this frame (neutral reads in a row, input seen while on, the read count); consumed
-    // by the next Begin (not set: the pad side unread).
-    struct GroundPad {
-        int neutral_reads = 0;
-        std::uint8_t close = 0;
-        std::uint64_t reads = 0;
-    };
-    void SetGroundPad(const GroundPad& pad) { pad_set_ = pad; }
-    const GroundWindow& Ground() const { return ground_; }
     bool FreeOurs() const { return state_.Ours(); }  // MoveState::Ours() (fix-493 pins)
     // design-form-move P1 (7), N3's check: how far Link was off the body before each set (his place read in Begin,
     // the frame after a set, against the form's place), logged at each form's end ("anchor: Link off the body ...").
@@ -433,6 +421,11 @@ public:
     static std::vector<EntityOff::Body> BodiesOf(CoopPuppet::Guest& guest, std::uint64_t actor) {
         return Entities(guest, actor);
     }
+    // fix-form-floor-2: an actor's entity bodies plus its character controller body (a walking enemy's main body is the
+    // controller's, not in the entity list: the bodies that push the form). `controller`: 1 when it was added, 0 when
+    // none was read or it is in the list already; `entities`: the entity bodies read.
+    static std::vector<EntityOff::Body> BodiesWithControllerOf(CoopPuppet::Guest& guest, std::uint64_t actor,
+                                                                std::size_t* entities, bool* controller);
     std::optional<std::int32_t> LinkState(CoopPuppet::Guest& guest) const { return StateNow(guest); }
     // design-fix-492 F1b: whether our form's main body goes on entity layer Player (addr::kFormPressesSwitches; the
     // unit test turns it on).
@@ -474,20 +467,30 @@ private:
     static constexpr std::uint32_t kFailFlags = 1, kFailSensors = 2, kFailEntities = 4, kFailState = 8;
     CoopCharColours::Game GameOf(CoopPuppet::Guest& guest) const;
     std::optional<CoopPuppet::Call> FreeCall(CoopPuppet::Guest& guest, std::uint64_t function);
-    // fix-493: one ground window step this frame (its lines logged), the pad side told of changes, and off (why).
-    GroundWindow::Do GroundStep(CoopPuppet::Guest& guest, std::optional<std::int32_t> state);
-    void GroundPublish();
-    void GroundOff(const char* why);
-    void GroundNoTarget();
+    // design-forms-known-issues-0141: the ONE place rule for every set (Begin's and PlaceAim's): the hold on ->
+    // LockPlace (the target only with a live lock this frame); off -> aim ? AimPlace : LeadPlace.
+    std::array<float, 3> PlaceNow(std::optional<float> aim) const;
+    // The hold's winner line if not said yet ("no target in <k> frames (why)"), then the hold off.
+    void HoldEnd(const char* why);
+    std::string HoldLine(const std::string& head) const;
 
     SayFn say_;
-    GroundOutFn ground_out_;
-    GroundWindow ground_;
     int formed_ = 0;  // frames the current form has been live
-    std::optional<std::uint32_t> navi_set_, navi_;  // SetNaviTarget, and this frame's
     std::optional<float> aim_set_;                  // SetAim (fix-form-attack-direction-0141), this Begin's only
-    std::optional<GroundPad> pad_set_, pad_;         // SetGroundPad, and this frame's
-    bool out_on_ = false, out_closing_ = false;      // what the pad side was last told
+    // design-forms-known-issues-0141 phase 1 (the ZL hold)
+    bool zl_set_ = false;                                // SetZl, this Begin's only
+    std::optional<std::array<float, 3>> target_set_, target_at_;  // SetLockTarget, and this frame's
+    LockReach reach_;                                    // SetLockR
+    struct Hold {
+        bool on = false, said = false;
+        int from = 0, frames = 0;              // formed_ at its first frame; its frames
+        float dy = 0;                          // the last set's height - the form's
+        std::optional<float> read_off;         // max over the hold: Link's read place - the last set place
+    } hold_;
+    bool out_ = false;                     // the last set was a hold place (Link may stand R out)
+    std::array<float, 3> last_form_at_{};  // the form's place at the last formed frame (the leave's set)
+    std::optional<std::array<float, 3>> slope_from_;  // the form's place where the slope's 0.5 m walk began
+    std::optional<float> slope_;                      // its height change per metre over the last 0.5 m walked
     std::uint64_t main_ = 0, link_ = 0, form_ = 0;
     std::array<float, 3> form_at_{};
     std::optional<std::array<float, 9>> form_rows_;
@@ -497,6 +500,7 @@ private:
     bool malloc_tried_ = false, placed_ = false, state_done_ = false;
     Gap gap_;
     bool hidden_ = false;
+    bool spirit_free_ = false;  // BeginHidden's `free` this frame (fix-hv-spirit-415-0141)
     int frees_ = 0;  // Free asks made (logged: the first few; more than one a spell = the game set it back)
     bool layers_said_ = false;  // this form's sensor layers were logged (SensorLayersLine)
     bool link_layers_said_ = false;  // owner8 P3: Link's sensor layers / which kept their hit, once a spell

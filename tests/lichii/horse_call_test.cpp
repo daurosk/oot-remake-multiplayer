@@ -3,6 +3,7 @@
 // only wrote the save's OwnedHorseList: nothing asked the manager, and the song found no horse until the next area
 // load (the first case below asks for that call).
 #include <doctest/doctest.h>
+#include "coop_test_paths.hpp"
 
 #include <cmath>
 #include <cstdio>

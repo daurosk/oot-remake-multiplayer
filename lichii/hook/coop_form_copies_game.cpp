@@ -33,6 +33,7 @@
 #include "coop_form_copies.h"
 #include "coop_move_probe.h"
 #include "coop_form_grab.h"
+#include "coop_hv_mode.h"
 #include "coop_link_sound.h"
 #include "coop_lift_player.h"
 #include "coop_objects.h"
@@ -202,7 +203,7 @@ std::string Hex(std::uint64_t v) {
     return text;
 }
 
-// The same switch as our own form (coop_enemy_forms.h SwitchOn: the Mods tab's Enemy forms, default off, in co-op the
+// The same switch as our own form, or Heroes vs Villains on (fc::CopiesOn) (coop_enemy_forms.h SwitchOn: the Mods tab's Enemy forms, default off, in co-op the
 // host's; LICHII_COOP_ENEMY_FORMS "0" / "1" over it; always off while CoopEnemyForms::kBuilt is false). Off: a peer's
 // PLAYER_FORM, FORM_MOVES and KILL_CREDIT are dropped unread in OnEvent, and Frame's Stop deletes every copy and shows
 // their Link again (forms-default-off-0140: read live, the switch may change mid-game).
@@ -222,7 +223,8 @@ bool SwitchOnNow() {
         return value == nullptr ? std::nullopt : std::optional<std::string>(value);
 #endif
     }();
-    return CoopEnemyForms::SwitchOn(env ? env->c_str() : nullptr, CoopEnemyForms::TabSwitch());
+    return fc::CopiesOn(CoopEnemyForms::SwitchOn(env ? env->c_str() : nullptr, CoopEnemyForms::TabSwitch()),
+                        CoopHvMode::InForce().on);
 }
 
 std::set<std::string> InstalledCopies() {
@@ -268,6 +270,7 @@ struct Shared {
         bool foe = false;   // A3m: the Foe (its sensors kept)
         bool held = false;  // A3m 1c: its delete is held (our Link rides it): asked Wait once, nothing else
         std::optional<fc::Rows> rows;  // design-form-move P1: the sampled rotation as rows (none: place only)
+        bool bsa = true;    // false: a spirit's fairy (no BSA: live with its actor, placed by the director)
     };
     std::uint64_t main_base = 0;
     std::vector<Target> targets;
@@ -446,6 +449,7 @@ private:
         std::optional<float> anim_last_frame;     // its AS frame last read
         std::uint64_t gap_sets = 0;               // sets measured since the last gap line
         float gap_sum_m = 0, gap_max_m = 0;
+        std::uint64_t proof_ms = 0;               // fix-hv-spirit-415-0141: a spirit fairy's last proof line
     };
 
     void Answer(CoopPuppet::Guest& guest, std::uint64_t result) {
@@ -553,7 +557,7 @@ private:
             std::uint64_t table = 0, bsa = 0;
             if (actor == 0 || !CoopFairy::ActorPresent(guest, actor) ||
                 !guest.Read(actor + kActorComponents, &table, sizeof table) || table == 0 ||
-                !guest.Read(table + bn::addr::kComponentBsa, &bsa, sizeof bsa) || bsa == 0 ||
+                (t.bsa && (!guest.Read(table + bn::addr::kComponentBsa, &bsa, sizeof bsa) || bsa == 0)) ||
                 !guest.Read(actor + kActorPosition, st.at.data(), sizeof st.at)) {
                 actor = 0;
                 bsa = 0;
@@ -583,6 +587,28 @@ private:
             }
             st.actor = actor;
             st.bsa = bsa;
+            if (actor != 0 && !t.bsa) {
+                // fix-hv-spirit-415-0141 (issue 415: the Heroes saw nothing at the spirit's place, its copy made): every
+                // 5 s a spirit's fairy says where the game has it, its player's place and whether the game draws it
+                // (the actor's two visible bits at +0x4AC, as CoopFairy's proof line and Director::kNativeHideBits).
+                const std::uint64_t now = SteadyMs();
+                if (st.proof_ms == 0 || now - st.proof_ms >= 5000) {
+                    st.proof_ms = now;
+                    constexpr std::uint32_t kVisibleBits = 0x800000u | 0x10000u;
+                    std::uint32_t flags = 0;
+                    const bool flags_ok = guest.Read(actor + 0x4AC, &flags, sizeof flags);
+                    char text[200];
+                    std::snprintf(text, sizeof text,
+                                  "spirit fairy P%u at (%.2f, %.2f, %.2f), their place (%.2f, %.2f, %.2f), drawn %s "
+                                  "(visible bits %#x)",
+                                  unsigned(t.player), st.at[0], st.at[1], st.at[2], t.at[0], t.at[1], t.at[2],
+                                  !flags_ok ? "unread" : (flags & kVisibleBits) == kVisibleBits ? "yes" : "no",
+                                  flags & kVisibleBits);
+                    Say(text);
+                }
+            } else if (actor == 0) {
+                st.proof_ms = 0;
+            }
             if (actor != 0 && !st.rows_want && !st.said_no_rotation) {
                 st.said_no_rotation = true;
                 Say("form copy: player " + std::to_string(t.player) + " has no rotation in the sample: place only");
@@ -1158,10 +1184,11 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, coo
                 c.key = key;
                 c.actor = w.actor;
                 c.position = it->second.first;
-                c.place = false;  // (the caller moves it)
+                c.position[1] += fc::LiftFor(w.actor);  // (a spirit's fairy over their place)
+                c.place = !fc::HasBsa(w.actor);  // (the caller moves it; a spirit's fairy has no BSA: the director does)
                 c.real = true;    // the pack's own actor by its name, never a stand-in
+                targets.push_back({key, w.player, w.epoch, c.position, w.foe, false, it->second.second, fc::HasBsa(w.actor)});
                 copies.push_back(std::move(c));
-                targets.push_back({key, w.player, w.epoch, it->second.first, w.foe, false, it->second.second});
                 if (f.asked.insert(key).second) {
                     Say("player " + std::to_string(w.player) + " is a " + w.actor + ": asked at their place");
                 }
@@ -1273,7 +1300,15 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, coo
     std::lock_guard lock(s.mutex);
     s.main_base = main_base;
     for (const auto& w : wants) {
-        s.copies.Live(w.player, w.epoch, s.live.contains(KeyOf(w.player, w.epoch, w.foe)));
+        const std::uint64_t key = KeyOf(w.player, w.epoch, w.foe);
+        s.copies.Live(w.player, w.epoch, s.live.contains(key));
+        // design-copy-giveup-retry-0141 phase 2: while the director still makes the copy (asking, loading, retrying),
+        // its kMakeMs waits: the Link copy stays shown until the form copy is live; given up only with the director.
+        using M = CoopSpawn::Director::Making;
+        if (const M m = CoopSpawn::TheDirector().CreateState(key);
+            m == M::asking || m == M::loading || m == M::retrying || m == M::queued) {
+            s.copies.Delay(w.player, now_ms);  // (fix-hv-spirit-415-0141: queued too, not asked of the game yet)
+        }
     }
     s.targets = std::move(targets);
 }
@@ -1378,9 +1413,8 @@ std::vector<proto::PvpHurt> TakeFoeHurts() {
         }
         // fix-owner8-form-attacks: the enemy's own state on our Link with the hit (fc::HitStatusOf: an ice attack
         // freezes, a fire attack burns), held as the Player's own reaction; the hit's flinch passes first (after_hit).
-        const fc::HitStatus status = fc::HitStatusOf(kind, h.verb);
-        if (status != fc::HitStatus::none && !h.miss && h.amount > 0 && !h.on_form &&
-            h.life_after.value_or(1) > 0) {
+        const fc::HitStatus status = fc::HeldStatusOf(h, kind);  // (test-owner-fix-revert-proof-0141: moved there)
+        if (status != fc::HitStatus::none) {
             const auto reaction = status == fc::HitStatus::frozen ? CoopPvpStun::Reaction::frozen
                                                                   : CoopPvpStun::Reaction::burning;
             const bool held = CoopPvpStunGame::Start(h.player, 0, CoopEnemyFormsGame::OurFormOn(), true, reaction);

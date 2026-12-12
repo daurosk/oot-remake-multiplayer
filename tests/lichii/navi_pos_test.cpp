@@ -839,3 +839,61 @@ TEST_CASE("navi pick: the log says a skip once, its end once, and a line in our 
     REQUIRE(later);
     CHECK(*later == "coop: navi pick: in our form: 0 lock-on targets, entry 0 id none, her pick id none (ZL lock held)");
 }
+
+TEST_CASE("owner fix revert proof: the navi wrap's order, our form, parked, drawn, then a stray Player body") {
+    // test-owner-fix-revert-proof-0141: EnterFirst (coop_hookshot.cpp HOS_COOP_WRAP_NAVI_POS phase 0, moved unchanged).
+    ParkedFixture f;
+    const auto rd = [&f](std::uint64_t a, void* o, std::size_t n) { return f.m.Read(a, o, n); };
+    const auto wr = [&f](std::uint64_t a, const void* i, std::size_t n) { return f.m.Write(a, i, n); };
+    int place_reads = 0;
+    const auto link_place = [&place_reads]() -> std::optional<std::array<float, 3>> {
+        ++place_reads;
+        return kLinkRoot;
+    };
+    const auto own_id = [] { return kOwn; };
+    const std::uint64_t slot = kSlot + 0x2000;
+    const std::array<float, 3> body{-8.2f, 97.0f, 47.9f};
+    const auto lay = [&](std::uint32_t id) {
+        Slot(f.m, slot, kActorSlot, kPlayer, id);
+        f.m.Put(slot + addr::kSlotRoot, body);
+        f.m.Put(slot + addr::kSlotRootB, body);
+        f.m.Put(slot + addr::kSlotAttention, std::array<float, 3>{body[0], body[1] + 0.6f, body[2]});
+    };
+    Bodies drawn;
+    SUBCASE("our own Link while formed: the form's root, nothing else asked") {
+        OwnForm form;
+        form.Publish(kOwn, kFormRoot);
+        lay(kOwn);
+        CHECK(EnterFirst(rd, wr, slot, form.Get(), f.parked, drawn, link_place, own_id, f.held) == Entered::own_form);
+        CHECK(place_reads == 0);
+        CHECK(Root(f.m, slot) == kFormRoot);
+    }
+    SUBCASE("our own Link with no form (Solo, co-op idle): untouched") {
+        lay(kOwn);
+        CHECK(EnterFirst(rd, wr, slot, std::nullopt, f.parked, drawn, link_place, own_id, f.held) == Entered::none);
+        CHECK(Root(f.m, slot) == body);
+    }
+    SUBCASE("a parked body: parked, before the drawn and stray steps") {
+        drawn.Publish({871}, kOwn);
+        CHECK(EnterFirst(rd, wr, kSlot, std::nullopt, f.parked, drawn, link_place, own_id, f.held) == Entered::parked);
+        CHECK(Root(f.m, kSlot) == kLinkRoot);
+    }
+    SUBCASE("a drawn body: as enemy, before the stray step") {
+        lay(0x342);
+        drawn.Publish({0x342}, kOwn);
+        CHECK(EnterFirst(rd, wr, slot, std::nullopt, f.parked, drawn, link_place, own_id, f.held) == Entered::body);
+    }
+    SUBCASE("a Player body in none of our lists: by our Link (fix-navi-form-choppy-0141 round 2)") {
+        lay(0x342);
+        CHECK(EnterFirst(rd, wr, slot, std::nullopt, f.parked, drawn, link_place, own_id, f.held) == Entered::stray);
+        CHECK(Root(f.m, slot) == kLinkRoot);
+        CHECK(f.Leave());
+        CHECK(Root(f.m, slot) == body);
+    }
+    SUBCASE("no own id published (Solo, PvP off): a stray body is left alone") {
+        lay(0x342);
+        CHECK(EnterFirst(rd, wr, slot, std::nullopt, f.parked, drawn, link_place, [] { return kNoId; }, f.held) ==
+              Entered::none);
+        CHECK(f.m.writes == 0);
+    }
+}

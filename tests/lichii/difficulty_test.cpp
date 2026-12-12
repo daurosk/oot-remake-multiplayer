@@ -28,13 +28,14 @@ namespace proto = coop::protocol;
 TEST_CASE("difficulty: the automatic scaler grows with each further player and stops at its caps") {
   CHECK(proto::auto_difficulty(0) == Values{100, 100, 100, 100, 100});
   CHECK(proto::auto_difficulty(1) == Values{100, 100, 100, 100, 100});  // alone: the game as it is
-  CHECK(proto::auto_difficulty(2) == Values{140, 120, 125, 200, 120});
-  CHECK(proto::auto_difficulty(3) == Values{180, 140, 150, 300, 140});
-  CHECK(proto::auto_difficulty(4) == Values{220, 160, 175, 400, 160});
-  CHECK(proto::auto_difficulty(5) == Values{260, 180, 200, 500, 180});
-  CHECK(proto::auto_difficulty(6) == Values{300, 200, 200, 600, 200});
-  CHECK(proto::auto_difficulty(16) == Values{300, 200, 200, 1600, 400});
-  CHECK(proto::auto_difficulty(1000000) == Values{300, 200, 200, 1600, 400});
+  CHECK(proto::auto_difficulty(2) == Values{150, 105, 125, 160, 105});
+  CHECK(proto::auto_difficulty(3) == Values{180, 110, 150, 220, 110});
+  CHECK(proto::auto_difficulty(4) == Values{210, 115, 175, 270, 115});
+  CHECK(proto::auto_difficulty(5) == Values{240, 120, 200, 320, 120});
+  CHECK(proto::auto_difficulty(6) == Values{270, 125, 200, 370, 125});
+  CHECK(proto::auto_difficulty(7) == Values{300, 125, 200, 420, 125});
+  CHECK(proto::auto_difficulty(16) == Values{300, 125, 200, 800, 125});
+  CHECK(proto::auto_difficulty(1000000) == Values{300, 125, 200, 800, 125});
   Values before = proto::auto_difficulty(1);
   for (std::size_t players = 2; players <= 16; ++players) {
     const Values now = proto::auto_difficulty(players);
@@ -42,33 +43,85 @@ TEST_CASE("difficulty: the automatic scaler grows with each further player and s
     CHECK(now.hp_pct >= before.hp_pct);
     CHECK(now.damage_pct >= before.damage_pct);
     CHECK(now.count_pct >= before.count_pct);
-    // Bosses: 100 life and 20 damage more for every further player, no cap but the 16 players.
-    CHECK(now.boss_hp_pct == before.boss_hp_pct + proto::kAutoBossHpStep);
-    CHECK(now.boss_damage_pct == before.boss_damage_pct + proto::kAutoBossDamageStep);
+    // Bosses: life grows with every further player up to the cap; damage as the enemies'.
+    CHECK((now.boss_hp_pct > before.boss_hp_pct || now.boss_hp_pct == proto::kAutoMaxBossHpPct));
+    CHECK(now.boss_hp_pct <= before.boss_hp_pct + proto::kAutoBossHpFirstStep);
+    CHECK(now.boss_damage_pct == now.damage_pct);
     before = now;
   }
 }
 
-TEST_CASE("difficulty: the host's own choice is fixed, whatever the number of players") {
+TEST_CASE("difficulty: our own Damage taken changes only what enemies take from our Link") {
+  using CoopDifficulty::Kind;
+  CHECK(CoopDifficulty::DamageTakenStep(100, 1) == 125);
+  CHECK(CoopDifficulty::DamageTakenStep(150, 1) == 50);
+  CHECK(CoopDifficulty::DamageTakenStep(80) == 75);
+  auto kinds = std::make_unique<CoopDifficulty::Kinds>();
+  constexpr std::uint64_t kEnemy = 0x30'0000'7000, kEnemyLife = 0x30'0000'8000, kLinkLife = 0x30'0000'9000;
+  CHECK(kinds->Mark(kEnemy, Kind::enemy));
+  CHECK(kinds->Mark(kEnemyLife, Kind::enemy_life));
+  CHECK(kinds->Mark(kLinkLife, Kind::our_link_life));
+  auto attacker_of = [&] { return kEnemy; };
+  CHECK(kinds->Step(kLinkLife, 8, Values{}, 0, attacker_of, 50) == 4);
+  CHECK(kinds->Step(kLinkLife, 8, Values{}, 0, attacker_of, 150) == 12);
+  CHECK(kinds->Step(kEnemyLife, 8, Values{}, 0, attacker_of, 50) == 8);  // enemies' life: untouched
+}
+
+TEST_CASE("difficulty: a big enemy hit at Normal takes its full scaled damage") {
+  auto kinds = std::make_unique<CoopDifficulty::Kinds>();
+  constexpr std::uint64_t kLink = 0x1000, kEnemy = 0x2000;
+  kinds->Mark(kLink, CoopDifficulty::Kind::our_link_life);
+  kinds->Mark(kEnemy, CoopDifficulty::Kind::enemy);
+  const auto enemy = [] { return kEnemy; };
+  CHECK(kinds->Step(kLink, 16, Values{}, 0, enemy) == 16);  // 4 hearts, more than half of 3
+  CHECK(kinds->Step(kLink, 16, proto::auto_difficulty(6), 0, enemy) == 20);  // 6 players: 125%
+}
+
+TEST_CASE("difficulty: without scaling the level is fixed, whatever the number of players") {
   Choice hard;
   hard.auto_scale = false;
   hard.preset = Preset::hard;
   Choice custom;
   custom.auto_scale = false;
   custom.preset = Preset::custom;
-  custom.custom = {325, 75, 250};
+  custom.custom = proto::bosses_as_enemies({325, 75, 250});
   for (std::size_t players : {1u, 2u, 7u, 16u}) {
     CHECK(proto::difficulty_in_force(hard, players) == Values{200, 150, 150, 200, 150});
     CHECK(proto::difficulty_in_force(custom, players) == Values{325, 75, 250, 325, 75});
   }
-  // Only the automatic scaler follows them.
-  CHECK(proto::difficulty_in_force(Choice{}, 1) == Values{100, 100, 100});
-  CHECK(proto::difficulty_in_force(Choice{}, 3) == Values{180, 140, 150, 300, 140});
   // The sliders do not change a preset, and are kept within their ends.
   hard.custom = {500, 400, 300};
   CHECK(proto::difficulty_in_force(hard, 2) == Values{200, 150, 150, 200, 150});
-  custom.custom = {9999, 1, 50};
+  custom.custom = proto::bosses_as_enemies({9999, 1, 50});
   CHECK(proto::difficulty_in_force(custom, 2) == Values{500, 25, 100, 500, 25});
+}
+
+TEST_CASE("difficulty: with scaling the level multiplies the player-count factor") {
+  CHECK(proto::difficulty_in_force(Choice{}, 1) == Values{100, 100, 100});
+  CHECK(proto::difficulty_in_force(Choice{}, 3) == proto::auto_difficulty(3));
+  Choice level;
+  for (std::size_t players = 1; players <= 16; ++players) {
+    const Values normal = proto::difficulty_in_force(level, players);
+    for (const Preset p : {Preset::easy, Preset::normal, Preset::hard}) {
+      level.preset = p;
+      const Values now = proto::difficulty_in_force(level, players);
+      CHECK(proto::valid_difficulty(now));
+      // Hard is never easier than Normal, nor Easy harder, at any number of players.
+      if (p == Preset::hard) CHECK(now.boss_hp_pct >= normal.boss_hp_pct);
+      if (p == Preset::easy) CHECK(now.boss_hp_pct <= normal.boss_hp_pct);
+    }
+    level.preset = Preset::normal;
+  }
+  level.preset = Preset::hard;
+  CHECK(proto::difficulty_in_force(level, 1) == Values{200, 150, 150, 200, 150});
+  const Values f = proto::auto_difficulty(2);
+  CHECK(proto::difficulty_in_force(level, 2) == proto::scaled_difficulty(proto::preset_difficulty(Preset::hard), f));
+  // Each product is kept within its ends.
+  CHECK(proto::difficulty_in_force(level, 16).hp_pct == proto::kMaxHpPct);
+  CHECK(proto::difficulty_in_force(level, 16).boss_hp_pct == proto::kMaxBossHpPct);
+  // The list names the level; Normal, scaled, is the list's Automatic.
+  CHECK(proto::listed_difficulty(Choice{}) == proto::ListedDifficulty::automatic);
+  CHECK(proto::listed_difficulty(level) == proto::ListedDifficulty::hard);
 }
 
 TEST_CASE("difficulty: presets and slider ends are valid values") {
@@ -86,45 +139,39 @@ TEST_CASE("difficulty: presets and slider ends are valid values") {
   CHECK_FALSE(proto::valid_difficulty({100, 100, 301}));
 }
 
-TEST_CASE("difficulty: the menu's rows turn the automatic scaler off") {
+TEST_CASE("difficulty: the level and the scaling are set apart, and a moved slider makes Custom") {
   const Choice start;
   CHECK(start.auto_scale);
   const Choice hard = CoopDifficulty::WithPreset(start, Preset::hard);
-  CHECK_FALSE(hard.auto_scale);
+  CHECK(hard.auto_scale);
   CHECK(hard.preset == Preset::hard);
-  CHECK(CoopDifficulty::WithAuto(hard, true).auto_scale);
-  CHECK(CoopDifficulty::WithAuto(hard, true).preset == Preset::hard);  // comes back when turned off
+  CHECK_FALSE(CoopDifficulty::WithAuto(hard, false).auto_scale);
+  CHECK(CoopDifficulty::WithAuto(hard, false).preset == Preset::hard);
 
-  // A slider starts from what is shown, here the automatic scaler's values
-  // for 2 players, and lands on the slider's marks.
-  const Values shown = proto::auto_difficulty(2);  // 140, 120, 125
-  Choice c = CoopDifficulty::WithSlider(start, shown, Slider::hp, +1);
-  CHECK_FALSE(c.auto_scale);
+  // A slider starts from the level's own values, not the scaled ones.
+  Choice c = CoopDifficulty::WithSlider(hard, Slider::hp, +1);
+  CHECK(c.auto_scale);
   CHECK(c.preset == Preset::custom);
-  CHECK(c.custom == Values{150, 120, 125, 150, 120});
-  c = CoopDifficulty::WithSlider(start, shown, Slider::hp, -1);
-  CHECK(c.custom == Values{125, 120, 125, 125, 120});
-  c = CoopDifficulty::WithSlider(start, shown, Slider::damage, +2);
-  CHECK(c.custom == Values{140, 150, 125, 140, 150});
-  c = CoopDifficulty::WithSlider(start, shown, Slider::count, -1);
-  CHECK(c.custom == Values{140, 120, 100, 140, 120});
-  c = CoopDifficulty::WithSlider(start, shown, Slider::count, 0);
-  CHECK(c.custom == proto::bosses_as_enemies(shown));  // the host's sliders: bosses as enemies
+  CHECK(c.custom == Values{225, 150, 150, 225, 150});
+  c = CoopDifficulty::WithSlider(c, Slider::damage, -2);
+  CHECK(c.custom == Values{225, 100, 150, 225, 100});
+  c = CoopDifficulty::WithSlider(c, Slider::count, -1);
+  CHECK(c.custom == Values{225, 100, 125, 225, 100});
   // The ends hold.
-  CHECK(CoopDifficulty::WithSlider(start, shown, Slider::hp, +100).custom.hp_pct == 500);
-  CHECK(CoopDifficulty::WithSlider(start, shown, Slider::hp, -100).custom.hp_pct == 25);
-  CHECK(CoopDifficulty::WithSlider(start, shown, Slider::damage, +100).custom.damage_pct == 400);
-  CHECK(CoopDifficulty::WithSlider(start, shown, Slider::damage, -100).custom.damage_pct == 25);
-  CHECK(CoopDifficulty::WithSlider(start, shown, Slider::count, +100).custom.count_pct == 300);
-  CHECK(CoopDifficulty::WithSlider(start, shown, Slider::count, -100).custom.count_pct == 100);
+  CHECK(CoopDifficulty::WithSlider(start, Slider::hp, +100).custom.hp_pct == 500);
+  CHECK(CoopDifficulty::WithSlider(start, Slider::hp, -100).custom.hp_pct == 25);
+  CHECK(CoopDifficulty::WithSlider(start, Slider::damage, +100).custom.damage_pct == 400);
+  CHECK(CoopDifficulty::WithSlider(start, Slider::damage, -100).custom.damage_pct == 25);
+  CHECK(CoopDifficulty::WithSlider(start, Slider::count, +100).custom.count_pct == 300);
+  CHECK(CoopDifficulty::WithSlider(start, Slider::count, -100).custom.count_pct == 100);
 }
 
 TEST_CASE("difficulty: the line for the chat and the menu") {
   CHECK(CoopDifficulty::Describe(Choice{}, proto::auto_difficulty(3), 3) ==
-        "Automatic (3 players): life 180%, damage 140%, enemies 150%; bosses: life 300%, damage 140%");
+        "Normal (3 players): life 180%, damage 110%, enemies 150%; bosses: life 220%, damage 110%");
   CHECK(CoopDifficulty::Describe(Choice{}, proto::auto_difficulty(1), 1) ==
-        "Automatic (1 player): life 100%, damage 100%, enemies 100%; bosses: life 100%, damage 100%");
-  const Choice hard = CoopDifficulty::WithPreset(Choice{}, Preset::hard);
+        "Normal (1 player): life 100%, damage 100%, enemies 100%; bosses: life 100%, damage 100%");
+  const Choice hard = CoopDifficulty::WithAuto(CoopDifficulty::WithPreset(Choice{}, Preset::hard), false);
   CHECK(CoopDifficulty::Describe(hard, proto::preset_difficulty(Preset::hard), 3) ==
         "Hard: life 200%, damage 150%, enemies 150%");
   CHECK(CoopDifficulty::PresetName(Preset::easy) == "Easy");
@@ -138,12 +185,24 @@ TEST_CASE("difficulty: the host's choice is kept as text and read back") {
   c.custom = {325, 75, 250};
   const std::string text = CoopDifficulty::FormatChoice(c);
   CHECK(CoopDifficulty::ParseChoice(text) == c);
+  // A file without boss lines: bosses as the enemies. The host's boss values are in force as set.
+  const auto old_file = CoopDifficulty::ParseChoice("scale = 0\npreset = custom\nhp = 300\ndamage = 50\n");
+  REQUIRE(old_file);
+  CHECK(proto::level_difficulty(*old_file) == Values{300, 50, 100, 300, 50});
+  Choice bosses = *old_file;
+  bosses.custom.boss_damage_pct = 200;
+  CHECK(proto::difficulty_in_force(bosses, 1) == Values{300, 50, 100, 300, 200});
+  CHECK(CoopDifficulty::ParseChoice(CoopDifficulty::FormatChoice(bosses)) == bosses);
   CHECK(CoopDifficulty::ParseChoice(CoopDifficulty::FormatChoice(Choice{})) == Choice{});
   const Choice easy = CoopDifficulty::WithPreset(Choice{}, Preset::easy);
   CHECK(CoopDifficulty::ParseChoice(CoopDifficulty::FormatChoice(easy)) == easy);
   // Windows line ends, comments and blank lines; keys left out keep their defaults.
-  CHECK(CoopDifficulty::ParseChoice("; mine\r\n\r\nauto = 0\r\npreset=hard\r\n") ==
-        CoopDifficulty::WithPreset(Choice{}, Preset::hard));
+  CHECK(CoopDifficulty::ParseChoice("; mine\r\n\r\nscale = 0\r\npreset=hard\r\n") ==
+        CoopDifficulty::WithAuto(CoopDifficulty::WithPreset(Choice{}, Preset::hard), false));
+  // A file from before the levels scaled: "auto = 1" was Normal by the players, whatever preset it kept.
+  CHECK(CoopDifficulty::ParseChoice("auto = 1\npreset = hard\n") == Choice{});
+  CHECK(CoopDifficulty::ParseChoice("auto = 0\npreset = hard\n") ==
+        CoopDifficulty::WithAuto(CoopDifficulty::WithPreset(Choice{}, Preset::hard), false));
   // Anything else is no choice at all.
   CHECK_FALSE(CoopDifficulty::ParseChoice(""));
   CHECK_FALSE(CoopDifficulty::ParseChoice("# nothing\n"));
@@ -158,14 +217,15 @@ TEST_CASE("difficulty: the host's choice is kept as text and read back") {
 
 TEST_CASE("difficulty: a new host offers its kept choice once, and only when nobody chose") {
   const std::optional<Choice> hard = CoopDifficulty::WithPreset(Choice{}, Preset::hard);
-  CHECK(CoopDifficulty::OffersKept(true, 0, hard, false, true));
-  CHECK_FALSE(CoopDifficulty::OffersKept(false, 0, hard, false, true));  // a guest never
-  CHECK_FALSE(CoopDifficulty::OffersKept(true, 2, hard, false, true));   // the host before chose
-  CHECK_FALSE(CoopDifficulty::OffersKept(true, 0, hard, true, true));    // once
-  CHECK_FALSE(CoopDifficulty::OffersKept(true, 0, std::nullopt, false, true));
-  CHECK_FALSE(CoopDifficulty::OffersKept(true, 0, Choice{}, false, true));  // automatic is the default already
-  // the lobby was made with a difficulty (Host page / coop_server --difficulty): the server says it, not automatic
-  CHECK_FALSE(CoopDifficulty::OffersKept(true, 0, hard, false, false));
+  CHECK(CoopDifficulty::OffersKept(true, 0, hard, false, Choice{}));
+  CHECK(CoopDifficulty::OffersKept(true, 0, CoopDifficulty::WithAuto(Choice{}, false), false, Choice{}));
+  CHECK_FALSE(CoopDifficulty::OffersKept(false, 0, hard, false, Choice{}));  // a guest never
+  CHECK_FALSE(CoopDifficulty::OffersKept(true, 2, hard, false, Choice{}));   // the host before chose
+  CHECK_FALSE(CoopDifficulty::OffersKept(true, 0, hard, true, Choice{}));    // once
+  CHECK_FALSE(CoopDifficulty::OffersKept(true, 0, std::nullopt, false, Choice{}));
+  CHECK_FALSE(CoopDifficulty::OffersKept(true, 0, Choice{}, false, Choice{}));  // the default already
+  // the lobby was made with a difficulty (Host page / coop_server --difficulty): the server says it
+  CHECK_FALSE(CoopDifficulty::OffersKept(true, 0, hard, false, *hard));
 }
 
 TEST_CASE("difficulty: enemy life is how much of each hit an enemy takes") {
@@ -284,16 +344,16 @@ TEST_CASE("difficulty: an enemy's hits to kill are its life times the setting, r
     }
   }
   // The same rule for enemies folded in a dungeon (life x count) and bosses. Automatic, 2 players: enemies
-  // 140%, count 125% (a no-spot enemy with its one extra folds to 280%), bosses 200%.
+  // 150%, count 125% (a no-spot enemy with its one extra folds to 300%), bosses 160%.
   const Values two = proto::auto_difficulty(2);
-  CHECK(two.hp_pct == 140);
+  CHECK(two.hp_pct == 150);
   CHECK(two.count_pct == 125);
-  CHECK(two.boss_hp_pct == 200);
+  CHECK(two.boss_hp_pct == 160);
   CHECK(hits_to_kill(Kind::enemy_life, 1, 1, two) == 1);         // was 2
-  CHECK(hits_to_kill(Kind::folded_enemy_life, 1, 1, two) == 2);  // a Treatment::fold enemy: 175% (1.75 hits)
+  CHECK(hits_to_kill(Kind::folded_enemy_life, 1, 1, two) == 2);  // a Treatment::fold enemy: 187% (1.87 hits)
   CHECK(hits_to_kill(Kind::boss_life, 1, 1, two) == 2);
-  // Gohma (life 21, the Kokiri Sword's 1 a hit on her eye, 2 players): 42 hits, as at 200%.
-  CHECK(hits_to_kill(Kind::boss_life, 21, 1, two) == 42);
+  // Gohma (life 21, the Kokiri Sword's 1 a hit on her eye, 2 players): 34 hits, as at 160%.
+  CHECK(hits_to_kill(Kind::boss_life, 21, 1, two) == 34);
   CHECK(hits_to_kill(Kind::boss_life, 21, 1, Values{}) == 21);
 }
 
@@ -1308,19 +1368,19 @@ TEST_CASE("difficulty: bosses and mini-bosses scale by the boss values") {
   CHECK(kinds->Mark(kBoss, Kind::boss));
   CHECK(kinds->Mark(kLinkLife, Kind::our_link_life));
   auto attacker_of = [&] { return kBoss; };
-  // Automatic, 4 players: enemies life 220%, bosses 400% and damage 160%.
+  // Automatic, 4 players: enemies life 210%, bosses 270% and damage 115%.
   const Values four = proto::auto_difficulty(4);
-  CHECK(kinds->Step(kBossLife, 8, four, 0, attacker_of) == 2);
-  // Traced apart for the log (boss life scaling): one step, 8 in, 2 taken.
+  CHECK(kinds->Step(kBossLife, 8, four, 0, attacker_of) == 3);
+  // Traced apart for the log (boss life scaling): one step, 8 in, 3 taken.
   CHECK(kinds->BossSteps() == 1);
   CHECK(kinds->BossDamageIn() == 8);
-  CHECK(kinds->BossDamageTaken() == 2);
-  CHECK(kinds->Step(kLinkLife, 5, four, 0, attacker_of) == 8);  // 5 x 1.6
-  // 16 players, the most: 1600% life (a sixteenth of each hit), 400% damage; no overflow.
+  CHECK(kinds->BossDamageTaken() == 3);
+  CHECK(kinds->Step(kLinkLife, 20, four, 0, attacker_of) == 23);  // 20 x 1.15
+  // 16 players, the most: 800% life (an eighth of each hit), 125% damage; no overflow.
   const Values sixteen = proto::auto_difficulty(16);
-  CHECK(sixteen.boss_hp_pct == proto::kMaxBossHpPct);
-  CHECK(kinds->Step(kBossLife, 16, sixteen, 0, attacker_of) == 1);
-  CHECK(kinds->Step(kLinkLife, 80, sixteen, 0, attacker_of) == 320);
+  CHECK(sixteen.boss_hp_pct == proto::kAutoMaxBossHpPct);
+  CHECK(kinds->Step(kBossLife, 16, sixteen, 0, attacker_of) == 2);
+  CHECK(kinds->Step(kLinkLife, 80, sixteen, 0, attacker_of) == 100);
   std::int32_t carry = 0;
   CHECK(CoopDifficulty::EnemyTakes(std::numeric_limits<std::int32_t>::max(), proto::kMaxBossHpPct, carry) > 0);
   // The host's own choice: bosses as the other enemies.
@@ -1360,10 +1420,10 @@ TEST_CASE("difficulty: the word the Life step reads keeps the boss values (issue
   CHECK(kept.boss_damage_pct == 100);
   CHECK(kept.count_pct == 100);
 
-  // Seed N2BTEYKM: 3 players, boss life 300%; Gohma's eye hits of 1 each. Through the word (as Now() gives
-  // them to the Life step), every third hit is taken, not every one.
+  // Seed N2BTEYKM: 3 players, boss life 220%; Gohma's eye hits of 1 each. Through the word (as Now() gives
+  // them to the Life step), not every hit is taken.
   const Values three = UnpackValues(PackValues(proto::auto_difficulty(3)));
-  CHECK(three.boss_hp_pct == 300);
+  CHECK(three.boss_hp_pct == 220);
   auto kinds = std::make_unique<CoopDifficulty::Kinds>();
   constexpr std::uint64_t kGohmaLife = 0x30'0000'4000, kGohma = 0x30'0000'5000, kLinkLife = 0x30'0000'6000;
   CHECK(kinds->Mark(kGohmaLife, Kind::boss_life));
@@ -1374,9 +1434,9 @@ TEST_CASE("difficulty: the word the Life step reads keeps the boss values (issue
   for (int hit = 0; hit < 21; ++hit) {
     taken += kinds->Step(kGohmaLife, 1, three, 0, attacker_of);
   }
-  CHECK(taken == 7);
+  CHECK(taken == 9);
   CHECK(kinds->BossSteps() == 21);
-  CHECK(kinds->BossDamageTaken() == 7);
-  // Her hits on our Link at the boss damage, 140%: 5 quarter hearts become 7.
-  CHECK(kinds->Step(kLinkLife, 5, three, 0, attacker_of) == 7);
+  CHECK(kinds->BossDamageTaken() == 9);
+  // Her hits on our Link at the boss damage, 110%: 20 quarter hearts become 22.
+  CHECK(kinds->Step(kLinkLife, 20, three, 0, attacker_of) == 22);
 }

@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <utility>
 #include <string>
 #include <vector>
 
@@ -74,6 +75,7 @@ struct Request {
         kAllow,       // the oldest asking (`name`) let in, as the chat's /allow
         kDeny,        // ... turned away, as /deny
         kSeen,        // the Chat page was left: its lines up to `ms` (steady clock) were seen (CoopChatHistory::Saw)
+        kMultiplayer, // native-tabs P3 (L8): not in a game, "Host or join a game": the Multiplayer tab
     };
     Kind kind = Kind::kServer;
     coop::protocol::LobbyAction action{};
@@ -124,11 +126,16 @@ public:
     bool typing() const { return typing_; }
     std::uint8_t shown_player() const { return player_; }   // the player page's (or question's) player; 0 none
     bool BackTaken() const { return typing_ || page_ != Page::kTop; }   // Press(kBack) would be taken
+    // native-tabs P3 (L1, L2): what Say something is typed with now: the pad (the - menu's letter rows: their help, the
+    // last history lines above them) or a keyboard (no letter rows: the history keeps its rows, Say something under it
+    // with the typed text, "Enter sends, Esc closes"). Set by the module per input; true until a keyboard is used.
+    void SetPadTyping(bool pad) { pad_typing_ = pad; }
+    bool pad_typing() const { return pad_typing_; }
 
 private:
     enum class Act : std::uint8_t {
         kNone, kOpenPlayers, kOpenChat, kOpenLetIn, kPlayer, kPlayersPage, kTeleport, kOwnVoice, kOwnChat, kHostVoice,
-        kHostChat, kKick, kBan, kNo, kYes, kSay, kQuick, kAllow, kDeny
+        kHostChat, kKick, kBan, kNo, kYes, kSay, kQuick, kAllow, kDeny, kToMultiplayer
     };
     struct Line;
     std::vector<Line> Lines() const;
@@ -155,6 +162,7 @@ private:
     int players_page_ = 0;          // Players: the page shown (kPlayersPerPage a page)
     int quick_ = 0;                 // Quick message: the one picked (kQuickMessages)
     bool typing_ = false;           // Say something is typed into
+    bool pad_typing_ = true;        // SetPadTyping
     std::vector<std::uint32_t> typed_;
     int chat_rows_ = 0;             // SetChatRows
     CoopChatHistory::Place place_;  // the native chat's reading place
@@ -170,6 +178,35 @@ inline constexpr std::size_t kChatChars = 46;
 // The Quick message row's choices, in English (the request says them through the table).
 inline constexpr int kQuickMessages = 4;
 const char* QuickMessage(int i);
+
+// native-tabs P3 (L2, design 4.2 B8): Say something typed with the pad: the history lines that stay above the letter
+// rows. The frame has 6 slots above FOOT (CoopTabLayout::SlotRoom(false, true)), FOOT holds the typed text; the
+// letters take `key_rows` slots, the history what is left (2 above 4 letter rows; the chat's 5 rows, digits and a space
+// row: 1, the design's fallback). `page`: the Chat page while typing; its rows above the selected one (Say something)
+// are the history, the newest last; returned the newest `HistoryAboveKeys` of them, oldest first.
+inline constexpr int kSlotsAboveFoot = 6;
+constexpr int HistoryAboveKeys(int key_rows) { return key_rows >= kSlotsAboveFoot ? 0 : kSlotsAboveFoot - key_rows; }
+std::vector<CoopPauseMenu::Row> TypingHistory(const View& page, int rows);
+
+// native-tabs P3 (L6): a "Players" / "asks to join" press from co-op's menu (the Squadala window, Your game's row) while
+// the - menu's Multiplayer tab showed: kept until one of our - tabs shows (the Lobby tab then opens that page), not
+// dropped when the menu closed in between or another of our tabs was up. Kept kWantMs; a newer press replaces it.
+inline constexpr std::uint64_t kWantMs = 60000;
+class Want {
+public:
+    void Put(int want, std::uint64_t now_ms) { want_ = want, at_ms_ = now_ms; }
+    // `ours`: one of our - tabs shows now. The want (1 Players, 2 Let in) when it is due, else 0; an old one is gone.
+    int Take(bool ours, std::uint64_t now_ms) {
+        if (want_ != 0 && now_ms - at_ms_ > kWantMs) want_ = 0;
+        if (!ours) return 0;
+        return std::exchange(want_, 0);
+    }
+    int pending() const { return want_; }
+
+private:
+    int want_ = 0;
+    std::uint64_t at_ms_ = 0;
+};
 
 // The value cell of a player's row on the list: "42 ms  Kokiri Forest  downed  talking  muted".
 std::string Summary(const Player& p);
@@ -188,7 +225,13 @@ struct Waiting {
     bool operator==(const Waiting&) const = default;
 };
 inline constexpr std::uint64_t kNoAnswerMs = 10000;   // joining this long with no session: the host has not answered
+// `held`: our join waits for the host's answer (approve_joins); `waited_ms` is then how long it has waited (the clock).
 Waiting WaitingText(int state, const std::string& answer, bool held, std::uint64_t waited_ms);
+
+// design-host-approval-unanswered P2: the host's held banner line while players ask to join (`asking` oldest first,
+// CoopLobby::Asking): "NAME asks to join. Open the menu (-) to answer.", "NAME and 2 more ask to join. ..."; `short_form`
+// leaves the hint out (a long name: the line must fit the banner). "" when nobody asks.
+std::string KnockBanner(const std::vector<std::string>& asking, bool short_form = false);
 
 // The module's part (coop_lobby_tab_module.cpp, only in hookshot_coop.dll): the one Tab, handed to Hookshot
 // right after Multiplayer through coop_pause.cpp's exports (hos_coop_menu.h). Thread-safe, but MenuView and MenuInput
@@ -206,6 +249,12 @@ void MenuTurn(int dir);
 bool MenuKey(std::uint32_t vk);
 // Say something is typed into: the game gets no keys (coop_pause.cpp KeysTaken).
 bool KeysTaken();
+// native-tabs P3 (L1, L2): Say something is typed into with the pad: the - menu draws its letter rows (with a keyboard
+// it does not: the tab's own page, the typed text under the history).
+bool PadKeysTaken();
+// native-tabs P3 (L8): "Host or join a game" was pressed on the - menu's Lobby tab (the Multiplayer tab shows next).
+// true once per press.
+bool TakeToMultiplayer();
 
 // design-menu-ux G3b: the - menu's Lobby tab (coop_pause_tab_module.cpp, on the game's pad and screen threads). Its
 // presses are queued here and run by NativeTick (CoopPause::Tick, the game's main thread: MenuInput takes the network

@@ -61,6 +61,9 @@ void CarriedPose(const std::optional<coop::host::PlayerReading>& reading);
 // Any thread: our Link is lifted now (asked yes, not thrown). Off: false.
 bool Carried();
 
+// Any thread: our Link holds another player now (Lifter::Held). Off: false.
+bool Lifting();
+
 // fix-carry-hookshot-pull, game thread (coop_objects.cpp HookStateCaller): our held Link's hook state as the game's own
 // query answered it this frame (CoopLiftPlayer::hook_state), or none (not read, not carried, not the shot). The lift
 // frame reads it while fresh (InputOffFresh) and frees the carry when the hook pulls (CoopLiftPlayer::HookPulls).

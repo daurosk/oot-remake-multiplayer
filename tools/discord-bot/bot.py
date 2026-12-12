@@ -146,13 +146,17 @@ class ReportBot(discord.Client):
             files = await asyncio.to_thread(intake.check_zip, data)
             when = dt.datetime.now(dt.timezone.utc)
             async with self.lock:
-                if report_id in self.intake_seen:
-                    intake.Limits.release(taken)
-                    return answer(200, ok=True, duplicate=True)
-                if core.over_budget(core.stored_size(self.logs_dir), len(data)):
-                    raise intake.Refused(503, "the report box is full; try again later", retry_after=3600)
-                number, folder = intake.save_upload(self.logs_dir, self.tracker, when, install, report_id, data, files)
-                self.intake_seen.add(report_id)
+                # A report makes a row; a player note joins its report's row (intake_core.file_upload).
+                filed = intake.file_upload(self.logs_dir, self.tracker, self.intake_seen, when, install, report_id,
+                                           data, files)
+            if filed["kind"] in ("duplicate", "joined"):
+                # A resend, a 2nd note, or a note added to a row this install already has: not a new row, so its
+                # rate-limit slots are given back (notes that make new rows stay counted).
+                intake.Limits.release(taken)
+                taken = None
+            if filed["kind"] == "duplicate":
+                return answer(200, ok=True, duplicate=True)
+            number, folder = filed["number"], filed["folder"]
         except intake.Refused as e:
             if taken and e.status != 429:
                 intake.Limits.release(taken)
@@ -170,10 +174,32 @@ class ReportBot(discord.Client):
             log.exception("saving a problem-report upload failed")
             return answer(500, ok=False, error="could not save; try again later")
         rel = f"player-logs/{folder.name}"
-        log.info("auto report #%d from install %s saved to %s (%d bytes)", number, intake.install_tag(install), rel,
-                 len(data))
-        await self.post_auto_to_dev(number, when, install, files, data, rel)
+        if filed["kind"] == "report":
+            log.info("auto report #%d from install %s saved to %s (%d bytes)", number, intake.install_tag(install), rel,
+                     len(data))
+            await self.post_auto_to_dev(number, when, install, files, data, rel)
+        else:
+            joined = filed["kind"] == "joined"
+            log.info("player note from install %s %s #%d (%s)", intake.install_tag(install),
+                     "added to auto report" if joined else "filed as auto report", number, rel)
+            title = (f"Player note for auto report #{number}" if joined
+                     else f"Auto report #{number}: player note for a report the bot does not have")
+            await self.post_note_to_dev(title, when, install, files, filed["note"], rel)
         return answer(200, ok=True, report=number)
+
+    async def post_note_to_dev(self, title, when, install, files, note, rel):
+        """A short dev post for a player note: the note in a code block under the untrusted label (no zip: the note
+        is all it holds)."""
+        try:
+            channel = self.get_channel(self.cfg["dev_channel_id"]) or await self.fetch_channel(self.cfg["dev_channel_id"])
+            body = f"{core.UNTRUSTED_LABEL}:\n```text\n{core.no_backticks(note)}\n```"
+            embed = discord.Embed(title=title, description=body, timestamp=when, colour=discord.Colour.dark_orange())
+            embed.add_field(name="Install", value=f"`auto-{intake.install_tag(install)}` (a random id)")
+            embed.add_field(name="Kit version", value=intake.report_version(files["problem-report.txt"]) or "?")
+            embed.add_field(name="Saved", value=f"`{rel}`", inline=False)
+            await channel.send(embed=embed)
+        except discord.HTTPException as e:
+            log.error("posting a player note (%s) to the dev channel failed (%s)", rel, type(e).__name__)
 
     async def post_auto_to_dev(self, number, when, install, files, data, rel):
         """As post_to_dev: the upload's problem lines in a code block under the untrusted label, and the zip."""

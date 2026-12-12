@@ -87,6 +87,43 @@ struct Facts {
     bool adult = false;
 };
 
+// The proof that pad k drives local player k (coop_seen.h LocalPad, "coop: seen: local p<n> moved by pad <k>"): its
+// Player's place when first seen, then one line once its reads were turned to its own controller (Redirected) and it
+// has moved more than kMoved across the ground from there (up and down are not counted: a fall is not a pad).
+// Once per pad pick (Pick); a new Player (a new scene) starts from its own first place. Pure: the calc thread.
+class PadProof {
+public:
+    static constexpr float kMoved = 0.5f;   // metres (the game's units)
+    // A new pad was picked for the player: everything again.
+    void Pick() { *this = PadProof{}; }
+    // Its Player this frame (0: none). True when it is another than last frame: the caller forgets its
+    // "redirected" too, so only the new Player's own reads count.
+    bool Actor(std::uint64_t actor) {
+        if (actor == actor_) return false;
+        actor_ = actor;
+        start_.reset();
+        return true;
+    }
+    // Its place this frame (nullopt: not read) and whether its reads were turned to its controller. True once.
+    bool Saw(const std::optional<CoopPuppet::Vec3>& at, bool redirected) {
+        if (said_ || actor_ == 0 || !at) return false;
+        if (!start_) {
+            start_ = at;
+            return false;
+        }
+        if (!redirected) return false;
+        const float dx = (*at)[0] - (*start_)[0], dz = (*at)[2] - (*start_)[2];
+        if (!(dx * dx + dz * dz > kMoved * kMoved)) return false;   // (a NaN never counts)
+        said_ = true;
+        return true;
+    }
+
+private:
+    std::uint64_t actor_ = 0;
+    std::optional<CoopPuppet::Vec3> start_;
+    bool said_ = false;
+};
+
 class Game final : public CoopLocal::Game {
 public:
     explicit Game(Deps deps)
@@ -113,6 +150,9 @@ public:
     // extra player's Player whose controller the game does not have, so it
     // never reads player 1's pad. Returns hos_coop_wrap's value.
     int Wrap(std::uint32_t id, int phase, std::uint64_t* x) const;
+    // Rows 368/369 (PadOf): a pad site gave extra player `player`'s Player its controller; noted for the proof line
+    // (PadProof) once the game has that controller. Any thread.
+    void PadRead(int player) const;
 
     const CoopLocalInput::Players& Players() const { return players_; }
     // The extra players asked for (calc thread).
@@ -167,6 +207,9 @@ private:
     std::array<Extra, CoopLocalInput::kMostExtra> extra_{};
     CoopLocalInput::Players players_;
     mutable std::array<std::atomic<bool>, CoopLocalInput::kMostExtra> no_controller_said_{};
+    // The pad proof (PadProof): set on the game's threads when a read of player k was turned to its controller.
+    mutable std::array<std::atomic<bool>, CoopLocalInput::kMostExtra> pad_redirected_{};
+    std::array<PadProof, CoopLocalInput::kMostExtra> pad_proof_{};
 };
 
 // The one game side, made at module start (Hookshot). Install also installs

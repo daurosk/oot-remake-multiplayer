@@ -134,6 +134,7 @@ std::atomic<bool> g_rows{false};
 // Everything below. Never held while calling into CoopPause (it calls in here: StartSaveWait, StopSaveWait).
 CoopTitleMenu::SaveListRefresh g_list;   // the title's step only (one thread)
 std::atomic<bool> g_mod_asked{false};    // a code mod asked for a re-read (AskSaveListRead), not taken yet
+std::atomic<bool> g_title_set_up{false};  // a title was set up (the open one left): RefreshSaveList's ask ends
 std::atomic<bool> g_list_open{false};    // a re-read is asked or running (a mod's or co-op's): not ready
 std::mutex g_mutex;
 CoopTitleMenu::SaveWait g_wait;   // Join at the title -> what the title says while the host's save comes
@@ -302,20 +303,24 @@ std::int32_t ButtonCount(std::uint64_t screen) {
 // A button's text from the game's message files (LayoutMsg/Title_00), set the way the game sets its own buttons'
 // (kPaneText; SeqOneShotSetMessageScreen's way). It needs the strings and the message ref in the game's memory: one
 // scratch block (patch 0004) for its calls.
-bool SetPaneText(void* ctx, std::uint64_t layout, const std::string& pane, const std::string& label) {
-    // [0x00] the ref, [0x20] &path, [0x28] &label, [0x30] path, [0x50] label, [0x60] pane
-    std::array<std::uint8_t, 0x90> b{};
+// set: the game's own count of the panes it set (0: none, the label or pane not there). native-tabs P6: [0x50] holds a
+// label of up to 63 bytes ("Pa_CoopKeyZR_00-T_Guide_00" ran into the pane's path at [0x60] before).
+bool SetPaneText(void* ctx, std::uint64_t layout, const std::string& pane, const std::string& label,
+                 std::uint64_t* set = nullptr) {
+    // [0x00] the ref, [0x20] &path, [0x28] &label, [0x30] path, [0x50] label, [0x90] pane
+    std::array<std::uint8_t, 0xd0> b{};
+    if (label.size() >= 0x40 || pane.size() >= 0x40) return false;
     const std::uint64_t base = g_api->scratch(ctx, b.data(), b.size());   // (where it goes: the same each time)
     if (base == 0) {
         return false;
     }
     const std::string path = "LayoutMsg/Title_00";
-    const std::uint64_t at_path = base + 0x30, at_label = base + 0x50, at_pane = base + 0x60;
+    const std::uint64_t at_path = base + 0x30, at_label = base + 0x50, at_pane = base + 0x90;
     std::memcpy(b.data() + 0x20, &at_path, 8);
     std::memcpy(b.data() + 0x28, &at_label, 8);
     std::memcpy(b.data() + 0x30, path.c_str(), path.size() + 1);
     std::memcpy(b.data() + 0x50, label.c_str(), label.size() + 1);
-    std::memcpy(b.data() + 0x60, pane.c_str(), pane.size() + 1);
+    std::memcpy(b.data() + 0x90, pane.c_str(), pane.size() + 1);
     if (g_api->scratch(ctx, b.data(), b.size()) != base) {
         return false;
     }
@@ -335,7 +340,9 @@ bool SetPaneText(void* ctx, std::uint64_t layout, const std::string& pane, const
     k = HosCoopCall{};
     k.function = Main(kPaneText);
     k.x[0] = layout, k.x[1] = at_pane, k.x[2] = base, k.x[3] = 1, k.x[4] = 0;
-    return g_api->call(ctx, &k, &x0);
+    if (!g_api->call(ctx, &k, &x0)) return false;
+    if (set != nullptr) *set = x0 & 0xffffffffu;
+    return true;
 }
 
 // A title button's live text (co-op's menu on the title's buttons): the pack's placeholder Coop_Live_T<slot>
@@ -596,6 +603,7 @@ const char* StopBtnNum(void* ctx, std::uint64_t layout, float frame) {
 constexpr std::uint64_t kSetVisible = CoopPauseTab::kSetVisible, kPaneAlpha = CoopPauseTab::kPaneAlpha,
                         kPaneMoved = CoopPauseTab::kPaneMoved;
 constexpr std::uint64_t kOwnY = CoopPauseTab::kPaneOwnY;
+constexpr std::uint64_t kOwnX = kOwnY - 4;   // (f32 before its y: coop_pause_world.h kPaneOwnX 0x6c)
 constexpr float kDimAlpha = 0.4f;
 struct Column {
     std::uint64_t layout = 0;
@@ -608,13 +616,33 @@ struct Column {
     bool centred = false;                          // the raise was made for a co-op page (ColumnCentre)
     std::array<bool, CoopTitleNative::kMaxButtons> dim{};
     bool logged = false;
+    // native-tabs P6: the pack's footer keys (CoopTitleNative::kKeyParts; 0: none, an older pack), their button letters
+    // and words set from their labels once per layout (keys_tries: tries so far, -1 set; a key never shows empty), and
+    // the mask shown now
+    std::array<std::uint64_t, CoopTitleNative::kKeyCount> keys{};
+    std::array<float, CoopTitleNative::kKeyCount> keys_x{};   // their own x as the pack put them (KeyXs closes them up)
+    int keys_tries = 0;
+    unsigned keys_on = 0;
 };
 Column g_column;   // (the title's step only)
+std::atomic<bool> g_title_keys{false};   // the footer keys can show (their texts set): the pages' hint says no keys
 
 float PaneY(std::uint64_t pane) {
     float y = 0;
     CoopRuntime::Read(pane + kOwnY, &y, sizeof y);
     return y;
+}
+
+float PaneX(std::uint64_t pane) {
+    float x = 0;
+    if (pane != 0) CoopRuntime::Read(pane + kOwnX, &x, sizeof x);
+    return x;
+}
+
+void PlaceX(void* ctx, std::uint64_t pane, float x) {
+    if (pane == 0 || PaneX(pane) == x) return;
+    CoopRuntime::Write(pane + kOwnX, &x, sizeof x);
+    GameCall3(ctx, Main(kPaneMoved), pane, 0);
 }
 
 void PlaceY(void* ctx, std::uint64_t pane, float y) {
@@ -643,6 +671,14 @@ void FindColumn(void* ctx, std::uint64_t screen, std::uint64_t layout) {
     c.hint = TitlePane(ctx, layout, "Pa_CoopHint_00");
     c.align = TitlePane(ctx, layout, "A_BtnAlign_00");
     c.logo = TitlePane(ctx, layout, "N_LogoAll_00");
+    for (int k = 0; k < CoopTitleNative::kKeyCount; ++k) {
+        c.keys[static_cast<std::size_t>(k)] = TitlePane(ctx, layout, CoopTitleNative::kKeyParts[static_cast<std::size_t>(k)]);
+    }
+    if (std::any_of(c.keys.begin(), c.keys.end(), [](std::uint64_t p) { return p == 0; })) c.keys.fill(0);
+    for (std::size_t k = 0; k < c.keys.size(); ++k) {   // (the same pane again: its place as first read, not as moved)
+        c.keys_x[k] = c.keys[k] != 0 && c.keys[k] == g_column.keys[k] ? g_column.keys_x[k] : PaneX(c.keys[k]);
+    }
+    g_title_keys = false;
     if (c.align != 0) c.align_y = PaneY(c.align);
     if (c.buttons[3] != 0) c.y03 = PaneY(c.buttons[3]);
     if (c.buttons[3] != 0 && c.buttons[4] != 0 && PaneY(c.buttons[4]) != c.y03) c.step = PaneY(c.buttons[4]) - c.y03;
@@ -655,10 +691,62 @@ void FindColumn(void* ctx, std::uint64_t screen, std::uint64_t layout) {
     }
     g_page_buttons = std::max(CoopTitleNative::kButtons, std::min(list, want));
     LOG_INFO(Core, "coop: title: column: {} list buttons in the pack, pages use {}; hint {}, alignment {} (y {}), logo "
-                   "{}, rows {} apart",
+                   "{}, rows {} apart, footer keys {}",
              list - CoopTitleNative::kButtons, g_page_buttons.load(), c.hint != 0 ? "found" : "none",
-             c.align != 0 ? "found" : "none", c.align_y, c.logo != 0 ? "found" : "none", c.step);
+             c.align != 0 ? "found" : "none", c.align_y, c.logo != 0 ? "found" : "none", c.step,
+             c.keys[0] != 0 ? "found" : "none (the hint says the keys in words)");
     g_column = c;
+}
+
+// The footer keys' button letters and words from their labels (LayoutMsg/Title_00 "<part>-T_Icon_00" / "-T_Guide_00",
+// title_menu.py key_rows): a copied part's text panes are not given their labels by the game (chartab-0121), so they
+// are set here as the game sets its own guide keys. True once all ten took their text; tried again at the next steps
+// (the layout may not be ready), then given up: the keys stay hidden and the hint keeps the keys in words.
+bool KeysReady(void* ctx) {
+    Column& c = g_column;
+    if (c.keys[0] == 0) return false;
+    if (c.keys_tries < 0) return true;
+    constexpr int kKeyTries = 30;
+    bool all = true;
+    std::string said;
+    for (const char* part : CoopTitleNative::kKeyParts) {
+        for (const char* pane : {"T_Icon_00", "T_Guide_00"}) {
+            std::uint64_t set = 0;
+            const bool ok = SetPaneText(ctx, c.layout, fmt::format("{}/{}", part, pane), fmt::format("{}-{}", part, pane), &set);
+            if (!ok || set == 0) all = false, said += fmt::format(" {}/{}", part, pane);
+        }
+    }
+    if (all) {
+        c.keys_tries = -1;
+        g_title_keys = true;
+        LOG_INFO(Core, "coop: title: footer keys: letters and words set: the pages show the game's keys");
+        return true;
+    }
+    if (++c.keys_tries >= kKeyTries) {
+        LOG_INFO(Core, "coop: title: footer keys: not set after {} tries (missing:{}): the hint keeps the keys in words",
+                 kKeyTries, said);
+        c.keys.fill(0);
+    }
+    return false;
+}
+
+// The footer keys in `keys` (CoopTitleNative::kKey*) shown, the rest hidden; none until their texts are set.
+void ShowKeys(void* ctx, unsigned keys) {
+    Column& c = g_column;
+    if (c.keys[0] == 0) return;
+    if (keys != 0 && !KeysReady(ctx)) keys = 0;
+    // (ntr-p6b: the shown ones closed up, before they show: no gap where Y or ZL/ZR is hidden)
+    const std::array<float, CoopTitleNative::kKeyCount> xs = CoopTitleNative::KeyXs(keys, c.keys_x);
+    for (int k = 0; k < CoopTitleNative::kKeyCount; ++k) {
+        if ((keys & (1u << k)) != 0) PlaceX(ctx, c.keys[static_cast<std::size_t>(k)], xs[static_cast<std::size_t>(k)]);
+    }
+    for (int k = 0; k < CoopTitleNative::kKeyCount; ++k) {
+        const unsigned bit = 1u << k;
+        if (((keys ^ c.keys_on) & bit) == 0) continue;
+        const std::uint64_t pane = c.keys[static_cast<std::size_t>(k)];
+        if (pane != 0) GameCall3(ctx, Main(kSetVisible), pane, (keys & bit) != 0 ? 1 : 0);
+    }
+    c.keys_on = keys;
 }
 
 // The column for `buttons` shown (the game's four: the title's own menu), the hint line under them or not, rows dimmed.
@@ -666,12 +754,14 @@ void FindColumn(void* ctx, std::uint64_t screen, std::uint64_t layout) {
 // column in the screen's middle (CoopTitleNative::ColumnCentre) on every one of them, however many rows it has. Before,
 // the logo went only while the column was taller than the game's four, so it came and went from page to page (the
 // audit's item 16). The title's own menu and Multiplayer's rows (`page` false) keep the logo and the game's place.
+// `keys`: the footer keys shown (CoopTitleNative::KeysFor; 0 on the title's own menu).
 void ShowColumn(void* ctx, std::uint64_t screen, int buttons, bool hint,
-                const std::array<bool, CoopTitleNative::kMaxButtons>& dim, bool page = false) {
+                const std::array<bool, CoopTitleNative::kMaxButtons>& dim, bool page = false, unsigned keys = 0) {
     const std::uint64_t layout = Read64(screen + kTitleLayout);
     if (layout == 0 || ctx == nullptr) return;
     if (g_column.layout != layout) FindColumn(ctx, screen, layout);
     Column& c = g_column;
+    ShowKeys(ctx, keys);
     buttons = std::clamp(buttons, CoopTitleNative::kButtons, g_page_buttons.load());
     hint = hint && c.hint != 0;
     if (buttons != c.shown) {
@@ -727,19 +817,25 @@ void ShowColumn(void* ctx, std::uint64_t screen, int buttons, bool hint,
     c.logo_off = logo_off;
 }
 
-// The screen's own menu sound by name (CoopModsRuntime::ScreenSound: the title's sound user's search, then kScreenSound,
-// xlink's searchAndEmit on that user; row 424: kScreenSound returns nothing, so the search says whether it knows the
-// name). Each name's first play, and each change of what it did, says so in the log once: a name the title's sound
-// user does not know is silent ("button_cancel", the back sound before mc_ReturnFromDetail, is in no table of the
-// game's: SLink2 checked offline, menu-title-01113), so a run's log shows which of ours the title really plays.
-void TitleSound(void* ctx, std::uint64_t screen, const char* name) {
-    const CoopModScreens::Sound got = CoopModsRuntime::ScreenSound(g_api, ctx, screen, name);
-    static std::vector<std::pair<std::string, CoopModScreens::Sound>> said;   // (the title's step only)
-    auto it = std::find_if(said.begin(), said.end(), [&](const auto& s) { return s.first == name; });
+// The screen's own menu sound (CoopModsRuntime::ScreenSound: the title's sound user's search, then kScreenSound, xlink's
+// searchAndEmit on that user; kScreenSound returns nothing, so the search says whether it knows the name). Each act's
+// first play, and each change of what it did, says so in the log once.
+// Row 424: "act" is one of ours (CoopMenuNav::kSound*); the title's sound user knows its own names only
+// (CoopMenuNav::SoundOn: mc_button_on for a step, button_decide; no back), so an act it has none for asks nothing.
+void TitleSound(void* ctx, std::uint64_t screen, const char* act) {
+    const char* name = CoopMenuNav::SoundOn(CoopMenuNav::SoundScreen::kTitle, act);
+    const int got = name == nullptr ? -1 : static_cast<int>(CoopModsRuntime::ScreenSound(g_api, ctx, screen, name));
+    static std::vector<std::pair<std::string, int>> said;   // (the title's step only)
+    auto it = std::find_if(said.begin(), said.end(), [&](const auto& s) { return s.first == act; });
     if (it != said.end() && it->second == got) return;
-    if (it == said.end()) said.emplace_back(name, got);
+    if (it == said.end()) said.emplace_back(act, got);
     else it->second = got;
-    LOG_INFO(Core, "coop: title: the menu sound {} {}", name, CoopModScreens::SoundSaid(got));
+    if (name == nullptr) {
+        LOG_INFO(Core, "coop: title: the menu sound for {}: none (the title's sound user has no such sound)", act);
+    } else {
+        LOG_INFO(Core, "coop: title: the menu sound {} ({}) {}", name, act,
+                 CoopModScreens::SoundSaid(static_cast<CoopModScreens::Sound>(got)));
+    }
 }
 
 // The game moves its cursor a step after it is asked (kSetFocus), so the cursor read back is the old one until then.
@@ -975,7 +1071,7 @@ void StepNative(void* ctx, std::uint64_t screen) {
             look = CoopTitleNative::TypingLook(v, letters[g_native_letter % letters.size()], g_native_key);
         } else {
             static CoopPauseTab::HelpPager hint_pager;   // (g_mutex: a long help's parts in turn on the hint line)
-            look = CoopTitleNative::LookFor(v, g_native_top, g_page_buttons.load(), &hint_pager, NowMs());
+            look = CoopTitleNative::LookFor(v, g_native_top, g_page_buttons.load(), &hint_pager, NowMs(), g_title_keys.load());
             g_native_top = look.top;
         }
         refocus = std::exchange(g_native_refocus, false);
@@ -1012,7 +1108,8 @@ void StepNative(void* ctx, std::uint64_t screen) {
     if (g_column.layout != layout) FindColumn(ctx, screen, layout);
     const bool hint =
         !look.hint.empty() && g_column.hint != 0 && SetLiveText(ctx, layout, kHintSlot, look.hint) == LiveText::kSet;
-    ShowColumn(ctx, screen, look.buttons, hint, look.dim, true);
+    const bool list = g_native_page.load() == static_cast<int>(CoopPauseMenu::Page::kFind);
+    ShowColumn(ctx, screen, look.buttons, hint, look.dim, true, CoopTitleNative::KeysFor(look, list, v.typing));
     if (ok) StepToggle(ctx, screen, layout, look);
     else HideToggle(ctx);
     if (!missing && failed) {   // (a call failed this step only: the page stays and its texts go on at the next step)
@@ -1233,7 +1330,7 @@ void StepMenu(void* ctx, std::uint64_t screen) {
         const bool hint = !said.empty() && layout != 0 && g_column.hint != 0 &&
                           SetLiveText(ctx, layout, kHintSlot, said) == CoopTitleMenu::LiveText::kSet;
         g_wait_on_hint.store(hint && !wait_line.empty());
-        ShowColumn(ctx, screen, CoopTitleNative::kButtons, hint, {});
+        ShowColumn(ctx, screen, CoopTitleNative::kButtons, hint, {}, false, CoopTitleNative::kKeyA | CoopTitleNative::kKeyB);
         HideToggle(ctx);
         KeepFocusShown(ctx, screen, CoopTitleNative::kButtons);
     }
@@ -1315,6 +1412,12 @@ void RefreshSaveList(void* ctx) {
         const auto busy = GameCall(ctx, Main(kCaptionBusy), mgr);
         in.busy = !busy || (*busy & 1) != 0;
     }
+    if (g_title_set_up.exchange(false) && g_list.Left()) {
+        g_list_open = g_list.pending() || in.stale;   // (the way back read the list; a switch meanwhile is asked next)
+        LOG_INFO(Core, "coop: title: save list: the title was left during the re-read: the new title has the game's "
+                       "list ({}; state {})", found ? CaptionLine(mgr) : "no caption manager", state);
+    }
+    const std::uint64_t asked_ms = g_list.asked_ms();
     const R::Wait before = g_list.waiting();
     const R::Action action = g_list.Step(in);
     if (const R::Wait now = g_list.waiting(); now != before && now != R::Wait::none) {
@@ -1349,8 +1452,9 @@ void RefreshSaveList(void* ctx) {
         return;
     }
     case R::Action::done:
-        g_list_open = false;
-        LOG_INFO(Core, "coop: title: save list: read again by the game: {}", CaptionLine(mgr));
+        g_list_open = g_list.pending();   // (a switch during the read: asked again at the next step, not ready)
+        LOG_INFO(Core, "coop: title: save list: read again by the game after {} ms: {}", in.now_ms - asked_ms,
+                 CaptionLine(mgr));
         if (g_menu.load()) {
             std::lock_guard lock(g_mutex);   // (the title's own menu: its look, for the new list, at the next steps)
             g_apply_until = NowMs() + kApplyForMs, g_apply_next = 0;
@@ -1365,10 +1469,14 @@ void RefreshSaveList(void* ctx) {
                            "list: {}", any != 0 ? "Continue, New Game, Options" : "New Game, Options");
         }
         return;
-    case R::Action::gave_up:
-        g_list_open = false;
-        LOG_WARNING(Core, "coop: title: save list: not read again after {} s (state {}; {})", R::kGiveUpMs / 1000,
-                    state, CaptionLine(mgr));
+    case R::Action::slow:   // (row 560: a slow disk; still watched, the done above arranges the title when it ends)
+        LOG_WARNING(Core, "coop: title: save list: not read again after {} s (state {}, the game {}; {}): still "
+                    "watched", R::kSlowMs / 1000, state, in.busy ? "reading" : "idle", CaptionLine(mgr));
+        return;
+    case R::Action::stopped:
+        g_list_open = g_list.pending();
+        LOG_WARNING(Core, "coop: title: save list: the game's re-read never ran after {} s (state {}; {}): the new "
+                    "list shows when the title opens again", R::kSlowMs / 1000, state, CaptionLine(mgr));
         return;
     }
 }
@@ -1523,6 +1631,7 @@ void OnTitle(void* ctx, std::uint64_t screen, int event) {
     }
     g_screen = screen;
     if (event == HOS_COOP_TITLE_SETUP) {
+        g_title_set_up = true;
         LogButtons(screen);
         const std::int32_t count = ButtonCount(screen);
         const std::uint64_t layout = Read64(screen + kTitleLayout);
@@ -1624,7 +1733,13 @@ void NotePlayerPad(std::uint64_t buttons) {
 // the owner 2026-12-09). The page puts the title's focus on its row itself (g_native_refocus).
 CoopMenuNav::Repeat g_native_repeat;   // (g_mutex)
 CoopMenuNav::StickDirs g_native_stick;   // (the input thread only)
+// A9 (native-tabs P6): a page just opened: the stick's held direction starts fresh and everything held then (buttons
+// and the stick's direction) counts as already pressed, so a stick held into the page neither carries its old hold nor
+// fires the page's first move. Set where the page opens; taken by the next NativePad.
+std::atomic<bool> g_native_fresh{false};
 std::uint64_t NativePad(std::uint64_t buttons, std::int32_t stick[4]) {
+    const bool fresh = g_native_fresh.exchange(false);
+    if (fresh) g_native_stick = CoopMenuNav::StickDirs{};
     constexpr std::uint64_t kPlus = 1ull << 10, kLeft = 1ull << 12, kUp = 1ull << 13, kRight = 1ull << 14,
                             kDown = 1ull << 15;
     std::uint64_t in = buttons;
@@ -1643,6 +1758,7 @@ std::uint64_t NativePad(std::uint64_t buttons, std::int32_t stick[4]) {
         std::lock_guard lock(g_mutex);
         const int opened = g_native_page.load();
         std::uint64_t repeats = 0;
+        if (fresh) g_native_repeat.Forget(in);
         std::uint64_t down = g_native_repeat.Presses(in, NowMs(), kUp | kDown | kLeft | kRight, &repeats);
         if (opened < 0) {
             g_native_seen = -1;   // (none open: the next one, the same page again too, is a page that came)
@@ -2009,6 +2125,7 @@ std::uint64_t OnPad(std::uint64_t buttons, std::int32_t stick[4]) {
                 // (the A that opened it, still held a few reads after a click, is not the page's first press: a
                 // tester's click on Join went on to the page's Password row, 2026-11-19)
                 g_native_repeat.Forget(buttons);
+                g_native_fresh = true;   // (A9: the stick's held direction too, at the page's first read)
                 // (the title's own buttons show the page: no overlay; StepNative falls back to it for an older pack)
                 g_native_page = static_cast<int>(p), g_native_top = 0, g_native_refocus = !clicked;
                 g_title_view_ms = NowMs(), g_native_seen = -1;   // (a click's next A is not the page's: NativePad)

@@ -26,7 +26,6 @@ Not here: a solo boot. The chat box is co-op's (a line to send needs a session);
 on a banner that is up) is the same for every page and the held line, solo or not: tests/hookshot/native_ui_test.cpp.
 """
 import re
-import time
 
 import pytest
 
@@ -111,12 +110,13 @@ def run(pair):
         for x in xs:
             pair.call(x, "resume")
         try:
-            end = time.monotonic() + REAL_S
-            while time.monotonic() < end:
+            # (pair.wall: wall seconds on a real lane; stepped on the fake one, whose games never run free)
+            end = pair.wall.now() + REAL_S
+            while pair.wall.now() < end:
                 pair.deadline.check("the real-time typing window")
                 for x in xs:
                     type_text(pair, x, "a")
-                time.sleep(REAL_KEY_S)
+                pair.wall.sleep(REAL_KEY_S)
         finally:
             for x in xs:
                 pair.call(x, "pause")

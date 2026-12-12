@@ -273,5 +273,30 @@ class ReleaseAction(unittest.TestCase):
         self.assertEqual(sb.main(["release-action", "--assets", assets, "--list", listed + ".none"]), 1)
 
 
+class BuildersRelease(unittest.TestCase):
+    """The builder files go on their own release, builders-<version> (row tooling-release-builders-hidden-0141): the list's
+    url names it, the tag's run uploads there (a prerelease, never latest), and the v-tag release keeps only the kits."""
+
+    def read(self, name):
+        with open(os.path.join(REPO, ".github", "workflows", name), encoding="utf-8") as fh:
+            return fh.read()
+
+    def test_list_url_names_the_builders_release(self):
+        wf = self.read("squadala-builder.yml")
+        self.assertIn('SQ_RELEASE_URL=https://github.com/${GITHUB_REPOSITORY}/releases/download/builders-$v"', wf)
+        self.assertNotIn("releases/download/$tag", wf)
+
+    def test_tag_run_uploads_to_the_builders_release_only(self):
+        wf = self.read("squadala-builder.yml")
+        publish = wf[wf.index("  publish:"):]
+        self.assertIn('gh release upload "$rel" files/*', publish)
+        self.assertNotIn('gh release upload "$GITHUB_REF_NAME"', publish)
+        self.assertIn("--prerelease --latest=false", publish)
+        self.assertIn("(not for players)", publish)
+
+    def test_attest_skips_builders_releases(self):
+        self.assertIn("!startsWith(github.event.release.tag_name, 'builders-')", self.read("release-attest.yml"))
+
+
 if __name__ == "__main__":
     unittest.main()

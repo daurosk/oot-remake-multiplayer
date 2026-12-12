@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Readable names for Character Select's unnamed characters (hookshot/src/coop_charsel_names.h).
 #include <doctest/doctest.h>
+#include "coop_test_paths.hpp"
 
 #include <algorithm>
 #include <fstream>

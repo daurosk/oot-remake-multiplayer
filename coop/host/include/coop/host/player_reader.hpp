@@ -55,6 +55,10 @@ struct PlayerReading {
   // fix-twinrova-0140: the Link's Mirror Shield state (coop/host/mirror_shield.hpp), sent in PLAYER_SAMPLE component
   // 11; nothing when no Link was found or a read failed.
   std::optional<std::uint32_t> shield_state;
+  // build-pvp-shield-block-p1: the Link's guard, protocol::kGuardState* bits (the game's guard bit, the Z-target
+  // stance), sent in PLAYER_SAMPLE component 12; 0 in an event or at Game Over (no guard to judge there); nothing
+  // when no Link was found or a read failed.
+  std::optional<std::uint8_t> guard_state;
   std::optional<protocol::Equipment> equipment;  // what the player wears
   // PLAYER_STATUS's away bits (docs/protocol.md), which the reader cannot see in one frame of memory: the hook sets
   // them from the game's own state (docs/puppet.md, "Away"). Nothing: not known in this build (kept as 0, never sent).
@@ -121,6 +125,9 @@ class PlayerReader {
   // equipment slots are drawn, and the item in the hand slot. Nothing when neither could be read; a field
   // is nothing when its own read failed.
   std::optional<protocol::Equipment> read_equipment();
+  // build-pvp-shield-block-p1: the guard word's bit (addr::kEquipmentUserGuardWord) and the lock-on stance of
+  // `animation` (the main AS), as protocol::kGuardState* bits.
+  std::optional<std::uint8_t> read_guard_state(const std::optional<protocol::Animation>& animation);
   // The player actor's guest address, after the link choice and id test.
   std::optional<std::uint64_t> find_player_actor();
   // Row 522 (reports/design-fix-522.md 4e), a log line only: the names in the EquipmentUser's armor links, what the

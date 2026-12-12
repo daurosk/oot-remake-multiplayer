@@ -151,6 +151,19 @@ $onlyCrash = Add-ProblemSendReport $kit 'kit: x' @($quiet, $bad) @($game) 'Testu
 $f2 = Read-ZipText $onlyCrash
 Check ($f2['crash-record-1.txt'] -match 'again near <name>') 'sessions read before: their names still mask a new crash record'
 Check ($onlyCrash -and $f2['problem-report.txt'] -match '1 crash record' -and $f2['crash-record-1.txt'] -match 'again') 'a new crash alone is sent too'
+# 0.14.1: only this kit's game's crash records (version: in the kit's version, or made after its install)
+$ctmp = Join-Path ([System.IO.Path]::GetTempPath()) ('crash-age-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $ctmp | Out-Null
+$cOld = Join-Path $ctmp 'crash-20261119T180000Z.txt'; [System.IO.File]::WriteAllText($cOld, "version: 3.0.0`r`nwhen: 2026-11-19T18:00:00Z`r`nException`r`n")
+$cNew = Join-Path $ctmp 'crash-20261210T180000Z.txt'; [System.IO.File]::WriteAllText($cNew, "version: 3.2.0`r`nException`r`n")
+$cPlain = Join-Path $ctmp 'crash-20261120T180000Z.txt'; [System.IO.File]::WriteAllText($cPlain, "Exception`r`n")
+$inst = [datetime]::SpecifyKind([datetime]'2026-12-10 00:00:00', 'Utc')
+$kv = 'kit: Squadala 0.14.1 (Longshot 3.2.0)'
+Check (-not (Test-ProblemCrashCurrent (Get-Item $cOld) $kv $inst)) 'a crash record of an older version, made before the install: not sent'
+Check (Test-ProblemCrashCurrent (Get-Item $cNew) $kv $inst) 'a record of the installed version: sent'
+Check (-not (Test-ProblemCrashCurrent (Get-Item $cPlain) '' $inst)) 'a record with no version made before the install: not sent'
+Check (Test-ProblemCrashCurrent (Get-Item $cPlain) '' $null) 'no known install time and no version: kept'
+Remove-Item -LiteralPath $ctmp -Recurse -Force
 
 # The gate
 $g = Join-Path $tmp 'gate'
@@ -278,6 +291,10 @@ Check ((Read-ProblemSendState $sf2).send -eq 'off') 'problem-send.ps1 nosend'
 [System.IO.File]::WriteAllText($sf2, '{"send":"off","install":"","asked":"2026-12-01","crashes":[]}')
 $out = Invoke-Kit 'problem-send.ps1' @('-AtStart')
 Check ([bool]($out -match '\(Y/n\)') -and (Read-ProblemSendState $sf2).send -eq 'on') 'an old answer: asked once again'
+$null = Invoke-Kit 'problem-report.ps1' @('note', 'off')
+Check ((Read-ProblemSendState $sf2).note -eq 'off') 'problem-report.cmd note off'
+$null = Invoke-Kit 'problem-report.ps1' @('note', 'on')
+Check ((Read-ProblemSendState $sf2).note -eq 'on') 'problem-report.cmd note on'
 $env:OOT_COOP_KIT, $env:OOT_COOP_PROBLEM_SEND_URL, $env:OOT_COOP_PROBLEM_ADDRESS_LOOKUP = $saved
 
 # No kit script dot-sources a script whose param() names one of its own parameters (that rebinds the caller's).
@@ -296,6 +313,159 @@ foreach ($f in $kitFiles) {
     }
 }
 Check ($clash.Count -eq 0) "no dot-sourced script rebinds its caller's parameters $($clash -join '; ')"
+
+# fix-stuck-load-0141: a load that never ended (the module's stuck record in coop-stuck) goes with the missing files of that load
+$stuckLog = New-Log 'longshot_log.5.txt' '55555555555555555555555555555555' @(
+    '[hos Resource Memory] fs: OpenFile(content:/Tex/Before_Alb.bntx): not found: neither the game nor any mod has it (1 such opens so far)',
+    '[hos sead::MainThread] coop: native ui: scene load began (Sequence_IsLoadingBanc): no screen''s layout is called into until it ends',
+    '[hos ARes Loading 1] fs: OpenFile(content:/Tex/Mt_Missing_Alb.bntx): not found: neither the game nor any mod has it (2 such opens so far)',
+    '[hos Presentation Thread] warning: coop: stuck load: a scene load (the game''s Sequence_IsLoadingBanc) has run 120 s and not ended')
+New-Item -ItemType Directory -Path (Join-Path $game 'bug-reports\coop-stuck') -Force | Out-Null
+[System.IO.File]::WriteAllText((Join-Path $game 'bug-reports\coop-stuck\stuck-20261121T200000Z.txt'), "a scene load has run 120 s and not ended at C:\Users\Testuser\x`r`n")
+$stuckZip = Add-ProblemSendReport $kit 'kit: x' @($stuckLog) @($game) 'Testuser' 'TESTPC-01'
+$sf = if ($stuckZip) { Read-ZipText $stuckZip } else { @{} }
+$st = "$($sf['crash-record-1.txt'])"
+Check ($st.StartsWith('stuck-20261121T200000Z.txt') -and $st -match 'C:\\Users\\<user>\\x') 'a stuck-load record is sent as a record, masked'
+Check ($st -match 'not found'' lines of that load: 1' -and $st -match 'Mt_Missing_Alb' -and $st -notmatch 'Before_Alb') 'with the missing files of that load only'
+Check ((Test-ProblemSendZip $stuckZip 'Testuser' 'TESTPC-01') -eq '') 'the stuck record''s zip passes the gate'
+Check ($null -eq (Add-ProblemSendReport $kit 'kit: x' @($stuckLog) @($game) 'Testuser' 'TESTPC-01')) 'and is never sent twice'
+
+# tooling-devlost-context-0141: a 'device lost' crash record goes with the last 40 log lines of its run before it and the GPU line, masked
+$dlLines = @('[hos Presentation Thread] vulkan: GPU: NVIDIA Test 9000, driver 999.1, VRAM 2.6 of 30.7 GB') +
+    @(1..45 | ForEach-Object { "[hos host] frame line $_ of C:\Users\Testuser\game" }) +
+    @('[hos host] net: peer 192.168.7.8 gone', '[hos Presentation Thread] error: VK_ERROR_DEVICE_LOST (VkResult -4)')
+$dlLog = New-Log 'longshot_log.6.txt' '66666666666666666666666666666666' $dlLines
+$pend = Get-KitCrashPendingDir $game
+New-Item -ItemType Directory -Path $pend -Force | Out-Null
+[System.IO.File]::WriteAllText((Join-Path $pend 'crash-20261122T100000Z.txt'), "reason: device lost`r`nrun_id: 66666666666666666666666666666666`r`nlog: C:\Users\Testuser\logs\longshot_log.6.txt`r`n")
+[System.IO.File]::WriteAllText((Join-Path $pend 'crash-20261122T110000Z.txt'), "reason: exception`r`nrun_id: 66666666666666666666666666666666`r`n")
+$dlZip = Add-ProblemSendReport $kit 'kit: x' @($dlLog) @($game) 'Testuser' 'TESTPC-01'
+$df = if ($dlZip) { Read-ZipText $dlZip } else { @{} }
+$d1 = "$($df['crash-record-1.txt'])"; $d2 = "$($df['crash-record-2.txt'])"
+Check ($d1 -match 'device lost' -and $d1 -match 'frame line 45 ' -and $d1 -match 'frame line 7 ' -and $d1 -notmatch 'frame line 6 ' -and $d1 -match 'DEVICE_LOST') 'a device-lost record comes with the last 40 lines before it'
+Check ($d1 -match 'GPU / driver lines: 1' -and $d1 -match 'NVIDIA Test 9000, driver 999\.1') 'and the GPU and driver line'
+Check ($d1 -match 'C:\\Users\\<user>\\game' -and $d1 -notmatch 'Testuser' -and $d1 -notmatch '192\.168\.7\.8') 'masked (names, addresses)'
+Check ($d2 -notmatch 'frame line' -and $d2 -notmatch 'GPU / driver') 'another reason gets none'
+Check ((Test-ProblemSendZip $dlZip 'Testuser' 'TESTPC-01') -eq '') 'the device-lost zip passes the gate'
+
+# tooling-devlost-send-0141: an unclean-*.txt record with 'log_tail_device_lost: yes' is sent like a crash record (once); any other is not
+[System.IO.File]::WriteAllText((Join-Path $pend 'unclean-20261122T120000Z.txt'), "reason: ended without a clean exit`r`nrun_id: 66666666666666666666666666666666`r`nlog_tail_device_lost: yes`r`n")
+[System.IO.File]::WriteAllText((Join-Path $pend 'unclean-20261122T130000Z.txt'), "reason: ended without a clean exit`r`nrun_id: 66666666666666666666666666666666`r`nlog_tail_device_lost: no`r`n")
+$ucZip = Add-ProblemSendReport $kit 'kit: x' @($dlLog) @($game) 'Testuser' 'TESTPC-01'
+$uf = if ($ucZip) { Read-ZipText $ucZip } else { @{} }
+$u1 = "$($uf['crash-record-1.txt'])"
+Check (@($uf.Keys | Where-Object { $_ -like 'crash-record-*' }).Count -eq 1 -and $u1.StartsWith('unclean-20261122T120000Z.txt')) 'an unclean record with log_tail_device_lost: yes is sent; the one with no is not'
+Check ($u1 -match 'frame line 45 ' -and $u1 -match 'GPU / driver lines: 1' -and $u1 -notmatch 'Testuser' -and $u1 -notmatch '192\.168\.7\.8') 'with the log lines and the GPU line, masked'
+Check ((Test-ProblemSendZip $ucZip 'Testuser' 'TESTPC-01') -eq '') 'its zip passes the gate'
+Check ($null -eq (Add-ProblemSendReport $kit 'kit: x' @($dlLog) @($game) 'Testuser' 'TESTPC-01')) 'and is never sent twice'
+
+# The player's note (design-auto-report-description-0141, Windows): "What happened?" after a sent crash report
+$kit3 = Join-Path $tmp 'kit3'
+New-Item -ItemType Directory -Path (Join-Path $kit3 'logs') -Force | Out-Null
+$st3 = Set-ProblemSendChoice $kit3 $true
+$q3 = Get-ProblemSendDir $kit3
+New-Item -ItemType Directory -Path $q3 -Force | Out-Null
+$rid = 'f' * 32
+$crashZip = Join-Path $q3 "20261210-120000-$rid.zip"
+New-TestZip $crashZip @{ 'problem-report.txt' = $head + '1x coop: lost <public-1>'; 'crash-record-1.txt' = "crash-x.txt`r`nboom" }
+$warnZip = Join-Path $tmp 'warn-20261210-120000.zip'
+New-TestZip $warnZip @{ 'problem-report.txt' = $head + '1x coop: lost <public-1>' }
+$s = Read-ProblemSendState (Get-ProblemSendStateFile $kit3)
+Check (Test-ProblemNoteDue $crashZip $s '2026-12-10') 'note due: a crash or stuck-load report always'
+Check (Test-ProblemNoteDue $crashZip $s '2026-12-10') 'note due: a crash report again the same day'
+$s.note_day = ''
+Check ((Test-ProblemNoteDue $warnZip $s '2026-12-10') -and $s.note_day -eq '2026-12-10') 'note due: problem lines only, the first of the day'
+Check (-not (Test-ProblemNoteDue $warnZip $s '2026-12-10')) 'note not due: problem lines only, again that day'
+Check (Test-ProblemNoteDue $warnZip $s '2026-12-11') 'note due: problem lines only, the next day'
+Check (-not (Test-ProblemNoteDue '' $s)) 'note not due: a quiet game (nothing queued)'
+$s.note = 'off'
+Check (-not (Test-ProblemNoteDue $crashZip $s)) 'note not due: note off'
+$s.note = ''; $s.send = 'off'
+Check (-not (Test-ProblemNoteDue $crashZip $s)) 'note not due: sending off'
+
+# the masking
+$nlog = New-Log 'longshot_log.7.txt' '77777777777777777777777777777777' @('[hos host] coop: player 2 joined: Saria')
+$nn = New-Object 'System.Collections.Generic.HashSet[string]'
+Get-ProblemLogNames @($nlog) $nn
+$typed = "Saria fell in the well at 192.168.1.20 and C:\Users\Testuser\game on TESTPC-01 crashed. invite code: ABCDE-FGHJK-LMNPQ. My server is myhost.duckdns.org! The end"
+$nl = @(Protect-ProblemNoteText $typed $nn 'Testuser' 'TESTPC-01')
+$nj = $nl -join ' '
+Check ($nl.Count -ge 1 -and @($nl | Where-Object { $_ -notmatch '^Note: ' -or $_.Length -gt 200 }).Count -eq 0) 'the note: "Note: " lines of at most 200 characters'
+Check ($nj -notmatch 'Saria' -and $nj -match '<name> fell') 'the note: a player''s name of the logs masked'
+Check ($nj -notmatch '192\.168' -and $nj -match '<lan-1>') 'the note: an IP address masked'
+Check ($nj -notmatch 'Testuser' -and $nj -notmatch 'TESTPC' -and $nj -match '<user>' -and $nj -match '<pc>') 'the note: user and PC names masked'
+Check ($nj -notmatch 'ABCDE' -and $nj -match '\(removed\)') 'the note: an invite code masked'
+Check ($nj -notmatch 'duckdns' -and $nj -match '\(a part with an address was left out\) The end') 'the note: a part with a host name left out, the rest kept'
+$long = @(Protect-ProblemNoteText (('word ' * 200) + 'TAIL') $null 'Testuser' 'TESTPC-01')
+Check ((($long -replace '^Note: ', '') -join ' ').Length -le 500 -and ($long -join ' ') -notmatch 'TAIL') 'the note: 500 characters at most'
+Check (@(Protect-ProblemNoteText "  `r`n`t  " $null).Count -eq 0) 'the note: only spaces is nothing'
+Check (((Protect-ProblemNoteText "a`r`nb`tc`ad" $null) -join '') -eq 'Note: a b cd') 'the note: line breaks and tabs a space, control characters out'
+
+# the note's zip
+$nz = New-ProblemNoteZip $kit3 $crashZip $typed 'kit: Squadala 0.14.1' 'Testuser' 'TESTPC-01' $nn ([datetime]'2026-12-10 11:00:00')
+Check ($nz -and (Split-Path -Leaf $nz) -match '^20261210-120001-[0-9a-f]{32}\.zip$' -and (Split-Path -Leaf $nz) -notmatch $rid) 'the note zip: its own id, named one second after its report (sorts after it)'
+$nf = if ($nz) { Read-ZipText $nz } else { @{} }
+$nlines = @("$($nf['problem-report.txt'])" -split "`r`n")
+Check (@($nf.Keys).Count -eq 1 -and $nlines[0] -eq "Squadala! problem report: player note for report $rid" -and $nlines[1] -eq 'Kit: kit: Squadala 0.14.1') 'the note zip: problem-report.txt only, the header names the report'
+Check ($nlines[2] -match '^Addresses, names, codes and passwords are masked' -and $nlines[3] -eq '' -and $nlines[4] -match '^Note: <name> fell') 'the note zip: the masking line, then the "Note: " lines'
+Check (@($nlines | Where-Object { $_ -match '^\d+x ' }).Count -eq 0) 'the note zip: no problem lines (nothing the bot counts)'
+Check ((Test-ProblemSendZip $nz 'Testuser' 'TESTPC-01') -eq '') 'the note zip passes the gate'
+$nz2 = New-ProblemNoteZip $kit3 $crashZip 'later' '' 'Testuser' 'TESTPC-01' $null ([datetime]'2026-12-10 13:00:00')
+Check ((Split-Path -Leaf $nz2) -match '^20261210-130000-') 'the note zip: named by its own time when that is later'
+Check ($null -eq (New-ProblemNoteZip $kit3 $crashZip '   ' '' 'Testuser' 'TESTPC-01')) 'an empty note: no zip'
+Remove-Item -LiteralPath $nz, $nz2 -Force
+New-TestZip "$g\note.zip" @{ 'problem-report.txt' = "Squadala! problem report: player note for report $rid`r`nKit: x`r`n`r`nNote: it broke at 203.0.113.9 for Testuser" }
+Check ((Test-ProblemSendZip "$g\note.zip" 'Testuser' 'TESTPC-01') -ne '') 'the gate stops a hand-made unmasked note'
+
+# the order: the report queued and its upload started BEFORE the window; then the note queued after it and sent
+$order = New-Object System.Collections.ArrayList
+$sentIds = New-Object System.Collections.ArrayList
+$startSend = { [void]$order.Add('send-started') }.GetNewClosure()
+$askSend = { [void]$order.Add('asked'); @{ Text = 'It froze when Saria opened the door.'; NoAsk = $false } }.GetNewClosure()
+$noGame = { $false }
+$upload = { param($z, $u, $i, $id) [void]$sentIds.Add($id); @{ Result = 'sent'; Why = 'report #9' } }.GetNewClosure()
+$r = Invoke-ProblemNote $kit3 $crashZip 'kit: x' $startSend $askSend $noGame $upload @($nlog) 'Testuser' 'TESTPC-01' 'https://reports.example.org/v1/problem-report'
+Check ($r.Due -and $r.Note -and ($order -join ',') -eq 'send-started,asked') 'the report''s upload starts before the window opens'
+Check ($sentIds.Count -eq 2 -and $sentIds[0] -eq $rid -and $sentIds[1] -ne $rid) 'the queue sends the report first, then the note'
+$sentNote = Join-Path (Join-Path $q3 'sent') (Split-Path -Leaf $r.Note)
+Check ((Test-Path -LiteralPath $sentNote) -and (Read-ZipText $sentNote)['problem-report.txt'] -match 'Note: It froze when <name> opened the door\.') 'the note sent, masked'
+# skip, time out, empty Send: nothing queued
+New-TestZip $crashZip @{ 'problem-report.txt' = $head; 'crash-record-1.txt' = 'x' }
+foreach ($a in @({ $null }, { @{ Text = ''; NoAsk = $false } }, { @{ Text = '   '; NoAsk = $false } })) {
+    $r = Invoke-ProblemNote $kit3 $crashZip '' { } $a $noGame { throw 'must not be called' } @($nlog) 'Testuser' 'TESTPC-01' 'https://reports.example.org/v1/problem-report'
+    Check ($r.Due -and -not $r.Note -and @(Get-ChildItem $q3 -Filter *.zip).Count -eq 1) "skip / time out / an empty box: no note ($a)"
+}
+# a game running again: the window waits for it
+$script:NoteWaitPoll = 0
+$polls = New-Object System.Collections.ArrayList
+$twice = { [void]$polls.Add(1); $polls.Count -le 2 }.GetNewClosure()
+$order.Clear()
+$r = Invoke-ProblemNote $kit3 $crashZip '' $startSend { [void]$order.Add('asked'); $null }.GetNewClosure() $twice { } @($nlog)
+Check ($polls.Count -eq 3 -and ($order -join ',') -eq 'send-started,asked') 'a game running: the window waits for it to close'
+$order.Clear()
+$always = { $true }
+Check (-not (Wait-ProblemNoGame $always 0 0)) 'a game still running at the cap: no window'
+$script:NoteWaitPoll = 10
+# Don't ask again: the note is off, with either button
+$r = Invoke-ProblemNote $kit3 $crashZip '' { } { @{ Skip = $true; NoAsk = $true } } $noGame { } @($nlog)
+Check ((Read-ProblemSendState (Get-ProblemSendStateFile $kit3)).note -eq 'off') '"Don''t ask again": the note is off'
+$r = Invoke-ProblemNote $kit3 $crashZip '' { throw 'must not start' } { throw 'must not ask' } $noGame { } @($nlog)
+Check ($null -eq $r) 'note off: no window, the queue is sent as before'
+[void](Set-ProblemNoteChoice $kit3 $true)
+Check ((Read-ProblemSendState (Get-ProblemSendStateFile $kit3)).note -eq 'on' -and (Read-ProblemSendState (Get-ProblemSendStateFile $kit3)).send -eq 'on') 'note on again; sending untouched'
+# a window that cannot open: no note, nothing else changes
+$r = Invoke-ProblemNote $kit3 $crashZip '' { } { throw 'no WinForms' } $noGame { throw 'must not be called' } @($nlog)
+Check ($r.Due -and -not $r.Note) 'the window fails: no note'
+# the real window closes itself while empty (1 s)
+if ([Environment]::UserInteractive) {
+    $t0 = Get-Date
+    $w = Read-ProblemNote $null 1 5
+    Check ($null -eq $w -and ((Get-Date) - $t0).TotalSeconds -lt 15) 'the real window: empty, it closes itself (skip)'
+}
+# Auto-send only from a kit whose version line holds a release tag
+foreach ($c in @(@('v0.14.1', $true), @('v0.14.1-rc2', $true), @('Squadala kit v0.14.1', $true), @('lane-0141', $false), @('', $false), @('v0.14', $false))) {
+    Check ((Test-ProblemReleaseVersion $c[0]) -eq $c[1]) "version '$($c[0])' sends by itself: $($c[1])"
+}
 
 Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 if ($failed) { Write-Host "$failed check(s) failed"; exit 1 }

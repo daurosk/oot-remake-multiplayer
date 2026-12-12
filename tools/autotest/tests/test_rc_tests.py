@@ -222,8 +222,8 @@ class Collect(Base):
         default group holds no needs_env or needs_boot test, a group never holds a test of another key, and no test
         is lost. A non-env test landing in an env group (or the reverse) fails here."""
         real = os.path.join(AUTOTEST, "ingame")
-        if not os.path.isfile(os.path.join(real, "test_party_hud.py")):
-            self.skipTest("no tools/autotest/ingame/test_party_hud.py on this branch yet")
+        self.assertTrue(os.path.isfile(os.path.join(real, "test_party_hud.py")),
+                        "tools/autotest/ingame/test_party_hud.py is gone: this test must not skip, rename it here too")
         marks = marker_dump(real, self.tmp)
         got = rt.collect(real, self.tmp)
         self.assertEqual({x["test"] for x in got}, set(marks))                       # the same tests

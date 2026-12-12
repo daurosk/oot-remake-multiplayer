@@ -25,7 +25,9 @@ int Neighbour(int f, Dir dir) {
 std::uint64_t GameKeys(std::uint64_t in, std::uint64_t down, std::uint64_t his, bool mixer, std::uint64_t* kept) {
     constexpr std::uint64_t kDirs = kUp | kDown | kLeft | kRight | kStickUp | kStickDown | kStickLeft | kStickRight;
     constexpr std::uint64_t kOurs = kB | kMinus;   // (the keys co-op may take: B leaves its mixer, - stays in it)
-    *kept = (*kept | (down & kOurs & ~his)) & in;   // (taken at its press, co-op's until let go)
+    // (taken at its press, co-op's until let go: also a move into a place with no option. A held direction pressed
+    // again and given to him (SnailPad's repeat) is no longer held back)
+    *kept = ((*kept & ~(down & his)) | (down & (kOurs | kDirs) & ~his)) & in;
     std::uint64_t pass = kDirs | kOurs | kPlus;
     if (mixer) pass &= ~kOurs;   // (B leaves co-op's mixer, not his screen; - does not close his screen from it)
     return in & pass & ~*kept;
@@ -42,7 +44,8 @@ void Driver::Open(const CoopLook::Look& look, std::uint16_t character) {
 std::uint64_t Driver::Pad(std::uint64_t down) {
     if (!active_) return down;
     std::uint64_t his = 0;
-    // (the d-pad and the stick: his graph moves his marker; we follow his rule)
+    // (the d-pad and the stick: his graph moves his marker; we follow his rule. From a place with an option, a move to
+    // one with none is an edge: that press is not given to him, so his marker stays with ours)
     const struct {
         std::uint64_t bits;
         Dir dir;
@@ -50,11 +53,13 @@ std::uint64_t Driver::Pad(std::uint64_t down) {
                  {kLeft | kStickLeft, Dir::kLeft}, {kRight | kStickRight, Dir::kRight}};
     for (const auto& m : moves) {
         if ((down & m.bits) == 0) continue;
+        const int to = Neighbour(focus_, m.dir);
+        if (to >= 0 && !Filled(to) && Filled(focus_)) continue;
         his |= down & m.bits;
-        if (const int to = Neighbour(focus_, m.dir); to >= 0) focus_ = to;
+        if (to >= 0) focus_ = to;
     }
     const std::size_t row = static_cast<std::size_t>(focus_ + 1);   // (the page's rows: its heading, then the six)
-    const bool has = row < page_.view().rows.size();   // (a page of fewer: his option past them does nothing)
+    const bool has = Filled(focus_);   // (a page of fewer: his option past them does nothing)
     if (has && (down & (kZL | kZR)) != 0) {
         page_.Select(row);
         page_.Press((down & kZR) != 0 ? CoopLookMenu::Input::kRight : CoopLookMenu::Input::kLeft);
@@ -83,6 +88,8 @@ std::string Capitalised(std::string s) {
     if (!s.empty() && s[0] >= 'a' && s[0] <= 'z') s[0] = static_cast<char>(s[0] - 'a' + 'A');
     return s;
 }
+
+bool Driver::Filled(int f) const { return static_cast<std::size_t>(f + 1) < page_.view().rows.size(); }
 
 Driver::Keys Driver::KeysNow() const {
     Keys k;

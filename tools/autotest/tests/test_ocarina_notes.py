@@ -14,16 +14,16 @@ NOTE_NUMBER = {"D": 4, "F": 7, "A": 11, "B": 13, "HighD": 16}
 
 
 class OcarinaNotesTest(unittest.TestCase):
-    def test_the_module_sends_the_note_the_game_plays(self):
-        # the module's NoteOf against the one table (read from the game: run epona-seen-keys-fec750ad)
+    def test_the_module_reads_no_pad_for_notes(self):
+        # design-ocarina-songs-heard phase 2: the note sent is the one the game emitted (any OcarinaKeyAssign layout),
+        # so the module has no key -> note table any more and its Frame reads no pad. The table here is test input.
         with open(os.path.join(ROOT, "lichii", "hook", "coop_ocarina_sound.cpp"), encoding="utf-8") as f:
             src = f.read()
-        body = re.search(r"std::uint8_t NoteOf\(std::uint64_t button\) \{(.*?)\n\}", src, re.S).group(1)
-        cases = dict(re.findall(r"case kButton([A-Z]+): return (\d+);", body))
-        self.assertEqual(set(cases), set(on.KEY_NOTE))
-        for key, note in on.KEY_NOTE.items():
-            with self.subTest(key=key):
-                self.assertEqual(int(cases[key]), NOTE_NUMBER[note], "%s plays %s in the game" % (key, note))
+        self.assertNotIn("NoteOf(", src)
+        self.assertNotIn("kButton", src)
+        frame = re.search(r"\nvoid Frame\(Core::System& system.*?\n\}\n", src, re.S).group(0)
+        self.assertNotIn("Buttons(", frame)
+        self.assertIn("out.notes", frame)
 
     def test_every_song_is_five_key_notes_and_maps_back(self):
         self.assertEqual(sorted(on.NOTE_KEY), sorted(NOTE_NUMBER))
@@ -32,17 +32,6 @@ class OcarinaNotesTest(unittest.TestCase):
                 self.assertEqual(len(notes), 6)
                 self.assertEqual([on.KEY_NOTE[k] for k in on.keys(song)], notes)
         self.assertEqual(on.keys("EponaSong"), ["X", "Y", "A", "X", "Y", "A"])
-
-    def test_every_song_s_keys_go_through_noteof_to_its_notes(self):
-        # keys(song) through the module's NoteOf (coop_ocarina_sound.cpp) are the song's notes, note by note
-        with open(os.path.join(ROOT, "lichii", "hook", "coop_ocarina_sound.cpp"), encoding="utf-8") as f:
-            body = re.search(r"std::uint8_t NoteOf\(std::uint64_t button\) \{(.*?)\n\}", f.read(), re.S).group(1)
-        noteof = {k: int(n) for k, n in re.findall(r"case kButton([A-Z]+): return (\d+);", body)}
-        for song, notes in on.SONGS.items():
-            with self.subTest(song=song):
-                self.assertEqual([noteof[k] for k in on.keys(song)], [NOTE_NUMBER[n] for n in notes])
-
-
 
 
 class SongStepTest(unittest.TestCase):

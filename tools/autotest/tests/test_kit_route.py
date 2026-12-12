@@ -30,7 +30,7 @@ class Walker:
     def __init__(self, client):
         self.c = client
 
-    def __call__(self, client, x, z, tolerance=0.5, max_frames=600, chunk=8):
+    def __call__(self, client, x, z, tolerance=0.5, max_frames=600, chunk=8, target_y=None):
         c = self.c
         c.walks.append((x, z))
         if c.scene_at == (x, z):

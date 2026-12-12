@@ -93,7 +93,7 @@ def stuck_note(data, x, z):
 def go_to(client, data, goal=None, x=None, z=None):
     """Walks to a named position of the scene's data (through its recorded routes), or to x, z. Stops on trouble:
     a scene change, a load, an event, hurt, a stuck walk. Returns arrived, reason, plan (the names), at (the waypoint
-    it was walking to), stuck_note, frames, state."""
+    it was walking to), stuck_note, blocked (walk_to's: what is in the way), frames, state."""
     st = pc.game_of(client.state())
     pos = st.get("pos")
     if not pos:
@@ -112,7 +112,8 @@ def go_to(client, data, goal=None, x=None, z=None):
     out = {"arrived": False, "reason": "", "plan": [w[0] for w in way], "at": None, "frames": 0, "note": note}
     for name, wx, wz in way:
         out["at"] = name
-        r = pc.walk_to(client, wx, wz, tolerance=ARRIVE_M, max_frames=LEG_FRAMES)
+        wy = ((data or {}).get("positions") or {}).get(name, {}).get("y") if goal is not None else None
+        r = pc.walk_to(client, wx, wz, tolerance=ARRIVE_M, max_frames=LEG_FRAMES, target_y=wy)
         frames += r.get("frames", 0)
         st = pc.game_of(r["state"]) if isinstance(r.get("state"), dict) else pc.game_of(client.state())
         out.update(frames=frames, state=st)
@@ -125,6 +126,8 @@ def go_to(client, data, goal=None, x=None, z=None):
             continue
         pos = st.get("pos") or [wx, 0, wz]
         out["stuck_note"] = stuck_note(data, pos[0], pos[2])
+        if r.get("blocked"):
+            out["blocked"] = r["blocked"]
         return dict(out, reason=why or "stopped")
     return dict(out, arrived=True, reason="arrived")
 

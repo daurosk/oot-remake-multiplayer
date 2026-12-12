@@ -581,3 +581,13 @@ TEST_CASE("pause world: the rows the game's animations show again are held by th
     // Solo / world held under the + menu: nothing hidden (0.12.0's pause, the game's own picture).
     CHECK(P::PicturePlan(P::PictureIn{false, K::kMenu, true, -1, plus, 0, false}).hide == 0);
 }
+
+// fix-tp-event (NEXT2-101): a map change event taken while the world runs under a menu ran there, ended with no load
+// and left a black screen. It is refused while the world runs under a menu, as the menu's hold keeps it in solo.
+TEST_CASE("pause world: the map change event waits for the menu to shut while the world runs under it") {
+    CHECK(P::RefuseMapChangeUnderMenu("Dm_SY_BancChangeGo", true));
+    CHECK_FALSE(P::RefuseMapChangeUnderMenu("Dm_SY_BancChangeGo", false));   // no menu, or the menu pauses the world
+    CHECK_FALSE(P::RefuseMapChangeUnderMenu("Dm_SY_BancChangeArrive", true)); // the arrival after a load
+    CHECK_FALSE(P::RefuseMapChangeUnderMenu("Dm_SY_BancChangeGoX", true));    // exact name only
+    CHECK_FALSE(P::RefuseMapChangeUnderMenu("", true));
+}

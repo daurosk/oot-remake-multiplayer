@@ -3,6 +3,7 @@
 // reports/design-restart-472.md phase 1): which restart a game makes, the block the kit's start file is given, and that
 // the header is the same file in the module and in the patch.
 #include <doctest/doctest.h>
+#include "coop_test_paths.hpp"
 
 #include <cwchar>
 #include <filesystem>

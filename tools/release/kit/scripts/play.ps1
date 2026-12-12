@@ -20,7 +20,9 @@ param(
     [switch]$Hookshot,
     [int]$RestartOf = 0,
     # (Start Squadala.bat -Repair: the Longshot 4 install's program written again and its game folder checked)
-    [switch]$Repair
+    [switch]$Repair,
+    # (Tools\Choose Game File.bat: Start Squadala.bat -ChooseGame, longshot-install.ps1 Select-SquadalaAnotherGame)
+    [switch]$ChooseGame
 )
 $ErrorActionPreference = 'Stop'
 # The marker the co-op module looks for: a game started without it (its own start file by hand) says in the chat to use
@@ -194,9 +196,10 @@ if ($Hookshot) {
     if ($v4) {
         $code = 1
         # (local co-op asked as the 0.13 start does below: never in the autotest's kit mode, never at a restart from the game's menu)
-        try { $code = Invoke-SquadalaV4Start $kit $v4 -Repair:$Repair -AskLocal:(-not $env:OOT_COOP_TEST_KIT -and $RestartOf -le 0) -Restart:($RestartOf -gt 0) } catch { Write-Host "Squadala could not be set up: $($_.Exception.Message)" -ForegroundColor Yellow }
+        try { $code = Invoke-SquadalaV4Start $kit $v4 -Repair:$Repair -AskLocal:(-not $env:OOT_COOP_TEST_KIT -and $RestartOf -le 0) -Restart:($RestartOf -gt 0) -ChooseGame:$ChooseGame } catch { Write-Host "Squadala could not be set up: $($_.Exception.Message)" -ForegroundColor Yellow }
         exit $code
     }
+    if ($ChooseGame) { Write-Host 'Choose Game File is for Squadala on Longshot 4: this kit builds the 0.13 game, which asks for a new game file at its next build (Build-Hookshot-Coop.bat -Game <your .nup>).' -ForegroundColor Yellow }
 }
 
 # Hookshot: the game as this kit wants it, with no step of the player's. Build-Hookshot-Coop runs by

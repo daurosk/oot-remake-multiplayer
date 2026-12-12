@@ -55,6 +55,24 @@ std::optional<std::string> CopyActorFor(std::string_view kind);
 // (CoopFormFoe_<X>) when PvP is on and `pack` has it; else the plain copy when `pack` has it; else none (their Link
 // copy stays). A kind with no Foe in the pack (Enemy_LikeLike: enemy_forms FOE_REFUSED) shows its plain copy.
 std::optional<std::string> CopyActorFor(std::string_view kind, bool pvp_on, const std::set<std::string>& pack);
+// Heroes vs Villains (docs/heroes-villains.md "The spirit"): a spirit's PLAYER_FORM kind and the fairy shown for it
+// on every game (tools/puppet_pack/spirit_fairy.py). CopyActorFor gives the fairy for that kind with no pack check
+// (no Foe, no FORM_MOVES); placed LiftFor metres over the player's place.
+inline constexpr std::string_view kSpiritKind = "Obj_Fairy";
+inline constexpr std::string_view kSpiritActor = "CoopSpiritFairy";
+inline std::optional<std::string> SpiritActorFor(std::string_view kind) {
+    if (kind != kSpiritKind) return std::nullopt;
+    return std::string(kSpiritActor);
+}
+inline float LiftFor(std::string_view actor) { return actor == kSpiritActor ? 1.0f : 0.0f; }
+// An enemy's copy has a BSA (its brain): live once that is read, and the caller moves it. The spirit's fairy is
+// stripped of it (docs/heroes-villains.md "The spirit": BSARef out): live once its actor is there, and the copy
+// director puts it at the Villain's place each frame (Copy::place), as it does our own fairy.
+inline bool HasBsa(std::string_view actor) { return actor != kSpiritActor; }
+// Whether the others' form copies are shown: the host's Enemy forms switch, or Heroes vs Villains (its spirits are sent as
+// forms and are drawn as copies, whatever the switch: with it off, which is the default, the Villain's Link stayed
+// drawn under the fairy).
+inline constexpr bool CopiesOn(bool forms_switch, bool hv_on) { return forms_switch || hv_on; }
 bool IsFoeActor(std::string_view actor);
 // The copy actors the installed pack has, from its manifest (coop_puppet.json "forms": tools/puppet_pack/build.py
 // lists each form's copy beside it, and its Foe from phase A3p): only the copies of kinds the hook knows
@@ -232,6 +250,10 @@ struct FoeHit {
 // - Bomb (Dodongo, Baby Dodongo bites) and every other kind: plain damage, no state.
 enum class HitStatus : std::uint8_t { none, frozen, burning };
 HitStatus HitStatusOf(std::string_view enemy, std::int32_t verb);
+// test-owner-fix-revert-proof-0141: the Foe hit that holds our Link in that state (coop_form_copies_game.cpp
+// NoteFoeStepHit, fix-owner8-form-attacks), moved here unchanged: HitStatusOf for a hit that landed (no miss), took
+// life, struck our Link (not our form) and left him alive; none otherwise.
+HitStatus HeldStatusOf(const FoeHit& h, std::string_view kind);
 std::string_view HitStatusName(HitStatus s);
 // The PVP_HURT it sends (attacker = that player; died at life 0: a form's last life downs our Link, D1): none for a
 // hit that took nothing or names no player, except a guarded touch (design-owner5c-u10): amount 0, flags guarded, so
@@ -278,6 +300,8 @@ class Copies {
 public:
     static constexpr std::uint64_t kStaleMs = 12000;  // no PLAYER_FORM this long: off (two repeats lost, and some)
     static constexpr std::uint64_t kMakeMs = 4000;    // a wanted copy not live this long: given up for its epoch
+                                                      // (in this scene of theirs and ours; the game side's Delay
+                                                      // holds it while the director still makes or queues it)
     void Form(const proto::PlayerForm& m, std::uint64_t now_ms);
     void Moves(const proto::FormMoves& m);
     void Forget(std::uint8_t player);  // PLAYER_LEFT
@@ -356,6 +380,7 @@ private:
         std::string wanted_actor;     // the actor wanted (a PvP switch changes it: made again)
         std::uint64_t wanted_ms = 0;  // since when (this epoch, this scene, this actor)
         std::uint32_t given_up = 0;   // the epoch given up (0 none)
+        std::string given_up_scene;   // our scene when it was (fix-hv-spirit-415-0141: another scene of ours asks again)
         bool live = false;
         bool held = false;            // HoldBack on: no ask, no place
         std::uint32_t held_newest = 0;  // the newest move's seq when the hold ended (After restarts below it)

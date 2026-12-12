@@ -23,6 +23,8 @@ button, so the copy is the last pane of the alignment pane's subtree, in pre-ord
 offset or index moves.
 """
 
+import struct
+
 from . import ui_pack
 from .ui_pack import read_layout, read_msbt, write_msbt  # noqa: F401  (the title's tests use them here)
 
@@ -78,11 +80,79 @@ ROWS_BY_LANGUAGE = {
 }
 
 
-def rows_for(rel):
+# The pages' footer keys (native-tabs P6): the game's own guide-key part (Common's PaGuideKey_00, text only: T_Guide_00
+# the words, T_Icon_00 the button letter in the icon font External_00, which sits in the same font archive as the
+# title's Normal) on the footer's line (MenuOverlay_00's A_FirstGuide_00 y), as the pause menu's Pa_Guide_NN. A part's
+# layout must be in its own archive (check_own_parts; title-toggle-0119-2 crashed with Common's), so KEY_LAYOUT is copied
+# INTO the Title archive (COPIES times, as the game stores its layouts) when the Common archive has it; with no Common
+# (a pack made without it) there are no keys and the module keeps its words. Copies of the last title button made
+# parts of KEY_LAYOUT under RootPane, stored hidden: the module shows the keys a page uses (CoopTitleNative::KeysFor).
+# (name, icon centre x, button letter, words key: KEY_WORDS / the game's ShortCut_01, None: no words)
+KEY_LAYOUT = "PaGuideKey_00"
+KEY_SIZE = (200.0, 200.0)       # (MenuOverlay_00's Pa_Guide_NN)
+KEY_Y = -1018.0                 # (the footer's guide line)
+KEY_PARENT = "RootPane"
+KEYS = (("Pa_CoopKeyB_00", 1794.0, "\ue041", "back"),
+        ("Pa_CoopKeyA_00", 1334.0, "\ue040", "select"),
+        ("Pa_CoopKeyY_00", 874.0, "\ue043", "refresh"),
+        ("Pa_CoopKeyZR_00", 414.0, "\ue047", "page"),
+        ("Pa_CoopKeyZL_00", -46.0, "\ue046", None))
+COPIES = 4                      # (every layout is stored four times in its archive)
+COMMON_ARCHIVE = "UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2.blarc.zs"   # (pause_menu.COMMON_ARCHIVE)
+GUIDE_MSG = "LayoutMsg/ShortCut_01.msbt"   # the game's own footer words: Select and Back
+GUIDE_LABELS = {"select": "Pa_Guide_00-T_Guide_00", "back": "Pa_Guide_02-T_Guide_00"}
+KEY_WORDS = {"select": "Select", "back": "Back", "refresh": "Refresh", "page": "Page"}
+KEY_WORDS_BY_LANGUAGE = {"CNzh": {"refresh": "刷新", "page": "页"}, "TWzh": {"refresh": "重新整理", "page": "頁"}}
+
+
+def _language(rel):
+    return rel.replace("\\", "/").rsplit("/", 1)[-1].split(".", 1)[0]
+
+
+def _game_words(guide):
+    """{key: words} of the game's own footer (ShortCut_01.msbt bytes, or None): a text with a tag (JPja's ruby) or one
+    that cannot be read is left out (English then)."""
+    out = {}
+    if not guide:
+        return out
+    try:
+        _, _, labels, texts = ui_pack.read_msbt(guide)
+    except (ui_pack.UiPackError, struct.error, IndexError):
+        return out
+    utf16 = guide[0x0c:0x0d] == b"\x01"
+    for key, label in GUIDE_LABELS.items():
+        i = labels.get(label)
+        if i is None or i >= len(texts):
+            continue
+        raw = texts[i]
+        try:
+            text = raw.decode("utf-16-le" if utf16 else "utf-8").split("\0", 1)[0]
+        except UnicodeDecodeError:
+            continue
+        if text and not any(ord(c) < 0x20 for c in text):
+            out[key] = text
+    return out
+
+
+def key_rows(rel, guide=None):
+    """The footer keys' labels ("<part>-T_Icon_00" the button letter, "<part>-T_Guide_00" the words) for a language's
+    message file: Select and Back the game's own words of that language (guide: its ShortCut_01.msbt), Refresh and Page
+    ours (English, or the Chinese tables' words)."""
+    words = dict(KEY_WORDS)
+    words.update(KEY_WORDS_BY_LANGUAGE.get(_language(rel), {}))
+    words.update(_game_words(guide))
+    rows = []
+    for name, _, icon, key in KEYS:
+        rows.append((name + "-T_Icon_00", icon))
+        rows.append((name + "-T_Guide_00", words[key] if key else " "))   # (a message is never empty)
+    return tuple(rows)
+
+
+def rows_for(rel, guide=None, keys=True):
     """The menu's rows for a language's message file ("Mals/CNzh.Product.110.sarc.zs"): that
-    language's words when it has them, the English above otherwise, and the live texts' placeholders."""
-    name = rel.replace("\\", "/").rsplit("/", 1)[-1]
-    return ROWS_BY_LANGUAGE.get(name.split(".", 1)[0], ROWS) + LIVE
+    language's words when it has them, the English above otherwise, the live texts' placeholders, and the footer
+    keys' labels (key_rows) when keys."""
+    return ROWS_BY_LANGUAGE.get(_language(rel), ROWS) + LIVE + (key_rows(rel, guide) if keys else ())
 
 
 TitleMenuError = ui_pack.UiPackError   # one error for the rows and the library they use
@@ -146,6 +216,52 @@ def add_menu(d):
     return add_list(add_marker(d))
 
 
+def add_keys(d):
+    """Title_00.buil (with the list) with the footer keys KEYS after it: copies of the last title button made parts of
+    KEY_LAYOUT (KEY_SIZE, scale 1) under KEY_PARENT on the footer's line, stored hidden. No title button (not
+    Pa_Button_NN). The archive must hold KEY_LAYOUT (make copies it in; check_own_parts refuses it otherwise)."""
+    panes, _ = read_layout(d)
+    names = [p[0] for p in panes]
+    if HINT not in names:
+        raise TitleMenuError("the layout has no %s (add_menu first)" % HINT)
+    if KEYS[0][0] in names:
+        raise TitleMenuError("the layout has the keys already")
+    if KEY_PARENT not in names:
+        raise TitleMenuError("the layout has no %s" % KEY_PARENT)
+    last = BUTTON % (FIRST_NEW - 1)
+    sx, sy = _xy(d, last)
+    return ui_pack.clone_parts(d, [ui_pack.Copy(last, name, (x - sx, KEY_Y - sy), parent=KEY_PARENT, hidden=True,
+                                                part_layout=KEY_LAYOUT, size=KEY_SIZE, scale=(1.0, 1.0))
+                                   for name, x, _, _ in KEYS], new_id=_new_id)
+
+
+def has_keys(d):
+    """Whether a Title_00.buil has the footer keys (a pack made with them)."""
+    try:
+        return d is not None and KEYS[0][0] in [p[0] for p in read_layout(d)[0]]
+    except (ui_pack.UiPackError, struct.error, IndexError):
+        return False   # (not a layout of the game's shape: no keys known)
+
+
+def _xy(d, name):
+    for p in read_layout(d)[0]:
+        if p.name == name:
+            return struct.unpack_from("<ff", d, p.record + 0x1c)
+    raise TitleMenuError("the layout has no %s" % name)
+
+
+def key_layout(reader, dicts):
+    """KEY_LAYOUT's bytes from the Common archive, or None when the romfs has no such archive or layout."""
+    from . import sarc
+    try:
+        raw = reader.read(COMMON_ARCHIVE)
+    except (OSError, KeyError):
+        return None
+    if raw is None:
+        return None
+    return dict(sarc.read_entries(dicts.decompress(raw))).get(KEY_LAYOUT + ".buil")
+
+
 # ---------------------------------------------------------------------------------------- MSBT
 
 def add_rows(msbt, rows=ROWS + LIVE):
@@ -200,7 +316,11 @@ def make(reader, dicts, recompress):
     olds = [data for name, data in entries if name == TITLE_LAYOUT]
     if not olds:
         raise TitleMenuError("%s has no %s" % (TITLE_ARCHIVE, TITLE_LAYOUT))
-    read, (entries, new) = entries, ui_pack.edit_entries(entries, TITLE_LAYOUT, add_menu)   # (every copy of the layout)
+    key = key_layout(reader, dicts)   # (None: no keys, the module's words)
+    if key is not None and not any(name == KEY_LAYOUT + ".buil" for name, _ in entries):
+        entries = entries + [(KEY_LAYOUT + ".buil", key)] * COPIES
+    edit = (lambda d: add_keys(add_menu(d))) if key is not None else add_menu
+    read, (entries, new) = entries, ui_pack.edit_entries(entries, TITLE_LAYOUT, edit)   # (every copy of the layout)
     ui_pack.check_own_parts(read, entries, TITLE_ARCHIVE)
     archive = sarc.write(entries, data_align=16)   # (as the game's own: 16)
     growth.append((TITLE_ARCHIVE, len(dicts.decompress(raw)), len(archive), True))
@@ -212,7 +332,7 @@ def make(reader, dicts, recompress):
         msgs = sarc.read_entries(plain)
         if not any(name == MSG_FILE for name, _ in msgs):
             continue
-        rows = rows_for(rel)
+        rows = rows_for(rel, dict(msgs).get(GUIDE_MSG), keys=key is not None)
         packed = sarc.write([(name, add_rows(data, rows) if name == MSG_FILE else data) for name, data in msgs],
                             data_align=16)
         growth.append((rel, len(plain), len(packed), True))

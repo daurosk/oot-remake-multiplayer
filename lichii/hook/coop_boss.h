@@ -42,6 +42,7 @@
 //   dungeon's scene: walking out of a beaten boss room is allowed.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -238,6 +239,10 @@ public:
     // For the debug overlay and tests.
     enum class Phase : std::uint8_t { none, waiting, intro, fight, outro, done };
     Phase phase() const { return phase_; }
+    // bsc-scenes-ledger: whether room `room`'s fight ended here while we were in its scene (its BOSS_ROOM defeated).
+    bool Defeated(std::uint8_t room) const {
+        return std::find(defeated_.begin(), defeated_.end(), room) != defeated_.end();
+    }
     // Our game played this room's intro itself this visit (it ended, not skipped to follow the others): ready to own
     // the boss though the game has not set the intro's HavePlayedEvent flag (Gohma's is not set by then;
     // big-run-0115 hs-boss-fix-gohma: the intro's owner read unready, and the server gave her to the other game).

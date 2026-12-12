@@ -304,3 +304,162 @@ TEST_CASE("Linux clipboard: a tool that hangs (no timeout program) is killed, an
     CHECK(copied->ok);
     CHECK(d.Clip() == "after");
 }
+
+namespace {
+
+// A stand-in for the game's SDL_SetClipboardText (SetSdlCopyForTest): what it got and on which thread.
+std::string g_sdl_clip;
+int g_sdl_calls = 0;
+bool g_sdl_takes = true;
+std::thread::id g_sdl_on;
+std::uint64_t g_take_during = 0;          // (a ticket the fake SDL asks Take for while it copies: the page's Tick)
+bool g_taken_during = false;
+std::optional<bool> FakeSdlCopy(const std::string& text) {
+    ++g_sdl_calls;
+    g_sdl_on = std::this_thread::get_id();
+    if (g_take_during != 0) {
+        g_taken_during = CoopClipboard::Take(g_take_during).has_value();
+    }
+    if (g_sdl_takes) {
+        g_sdl_clip = text;
+    }
+    return g_sdl_takes;
+}
+struct FakeSdl {
+    FakeSdl() {
+        g_sdl_clip.clear();
+        g_sdl_calls = 0;
+        g_sdl_takes = true;
+        g_take_during = 0;
+        g_taken_during = false;
+        CoopClipboard::SetSdlCopyForTest(FakeSdlCopy);
+    }
+    ~FakeSdl() {
+        CoopClipboard::SetSdlCopyForTest(nullptr);
+        g_take_during = 0;
+    }
+};
+
+// The jobs before it are done (they run in order): a paste asked after them, waited for.
+void JobsDone() {
+    REQUIRE(Wait(CoopClipboard::PasteLater()).has_value());
+}
+
+}  // namespace
+
+TEST_CASE("Linux clipboard: a copy on SDL's thread takes SDL's clipboard at once, and no tool runs") {
+    Desktop d("wayland-0", "");
+    const FakeSdl sdl;
+    const CoopClipboard::OnSdlThread sdl_thread;
+    const auto done = CoopClipboard::Take(CoopClipboard::CopyLater("ABCD-EFGH@relay"));
+    REQUIRE(done.has_value());   // (at once: no job)
+    CHECK(done->ok);
+    CHECK(std::string(done->way) == "SDL's clipboard");
+    CHECK(g_sdl_clip == "ABCD-EFGH@relay");
+    JobsDone();
+    CHECK(d.Clip() == "");   // (wl-copy never ran)
+    CHECK(CoopClipboard::Copy("SYNC"));
+    CHECK(g_sdl_clip == "SYNC");
+    CHECK(d.Clip() == "");
+}
+
+TEST_CASE("Linux clipboard: SDL refuses on its thread: the tools take it") {
+    Desktop d("wayland-0", "");
+    const FakeSdl sdl;
+    g_sdl_takes = false;
+    const CoopClipboard::OnSdlThread sdl_thread;
+    const auto done = Wait(CoopClipboard::CopyLater("TOOL-COPY"));
+    REQUIRE(done.has_value());
+    CHECK(done->ok);
+    CHECK(std::string(done->way) == "a clipboard tool");
+    CHECK(d.Clip() == "TOOL-COPY");
+    CHECK(g_sdl_calls == 1);   // (not asked again later)
+}
+
+TEST_CASE("Linux clipboard: a copy off SDL's thread that a tool takes never waits for SDL") {
+    Desktop d("wayland-0", "");
+    const FakeSdl sdl;
+    const auto done = Wait(CoopClipboard::CopyLater("WL-COPY"));
+    REQUIRE(done.has_value());
+    CHECK(done->ok);
+    CHECK(std::string(done->way) == "a clipboard tool");
+    CHECK(d.Clip() == "WL-COPY");
+    const CoopClipboard::OnSdlThread sdl_thread;
+    CoopClipboard::SdlTurn();
+    CHECK(g_sdl_calls == 0);
+}
+
+TEST_CASE("Linux clipboard: no tool: a copy off SDL's thread is kept and done on SDL's thread's next turn") {
+    Desktop d("", "");   // (no desktop for the tools: as Steam Deck Game Mode or none installed)
+    const FakeSdl sdl;
+    const std::uint64_t ticket = CoopClipboard::CopyLater("KEPT-CODE");
+    JobsDone();
+    CHECK_FALSE(CoopClipboard::Take(ticket).has_value());   // (the tools failed: waits for SDL's thread)
+    CoopClipboard::SdlTurn();                                // (not SDL's thread: nothing)
+    CHECK(g_sdl_calls == 0);
+    std::thread::id window;
+    std::thread([&window] {   // (the window's thread, as hos_coop_key's)
+        window = std::this_thread::get_id();
+        const CoopClipboard::OnSdlThread sdl_thread;
+        CoopClipboard::SdlTurn();
+    }).join();
+    CHECK(g_sdl_calls == 1);
+    CHECK(g_sdl_on == window);
+    CHECK(g_sdl_clip == "KEPT-CODE");
+    const auto done = CoopClipboard::Take(ticket);
+    REQUIRE(done.has_value());
+    CHECK(done->ok);
+    CHECK(std::string(done->way) == "SDL's clipboard");
+    CHECK_FALSE(CoopClipboard::Take(ticket).has_value());   // (given once)
+}
+
+TEST_CASE("Linux clipboard: a newer copy drops an older kept one (an old code never goes over a new one)") {
+    Desktop d("", "");
+    const FakeSdl sdl;
+    const std::uint64_t old_one = CoopClipboard::CopyLater("OLD");
+    JobsDone();
+    const std::uint64_t new_one = CoopClipboard::CopyLater("NEW");
+    const auto dropped = CoopClipboard::Take(old_one);
+    REQUIRE(dropped.has_value());
+    CHECK_FALSE(dropped->ok);
+    JobsDone();
+    const CoopClipboard::OnSdlThread sdl_thread;
+    CoopClipboard::SdlTurn();
+    CHECK(g_sdl_calls == 1);
+    CHECK(g_sdl_clip == "NEW");
+    const auto done = CoopClipboard::Take(new_one);
+    REQUIRE(done.has_value());
+    CHECK(done->ok);
+}
+
+TEST_CASE("Linux clipboard: no tool and SDL refuses: the copy fails (the page says why)") {
+    Desktop d("", "");
+    const FakeSdl sdl;
+    g_sdl_takes = false;
+    const std::uint64_t ticket = CoopClipboard::CopyLater("NOWHERE");
+    JobsDone();
+    const CoopClipboard::OnSdlThread sdl_thread;
+    CoopClipboard::SdlTurn();
+    const auto done = CoopClipboard::Take(ticket);
+    REQUIRE(done.has_value());
+    CHECK_FALSE(done->ok);
+    CHECK(std::string(done->way).empty());
+}
+
+TEST_CASE("Linux clipboard: a Take while SDL's thread copies a kept copy waits for SDL's result, never the tools' fail") {
+    Desktop d("", "");
+    const FakeSdl sdl;
+    const std::uint64_t ticket = CoopClipboard::CopyLater("BUSY-CODE");
+    JobsDone();
+    g_take_during = ticket;
+    std::thread([] {
+        const CoopClipboard::OnSdlThread sdl_thread;
+        CoopClipboard::SdlTurn();
+    }).join();
+    CHECK(g_sdl_calls == 1);
+    CHECK_FALSE(g_taken_during);   // (asked mid-copy: nothing yet)
+    const auto done = CoopClipboard::Take(ticket);
+    REQUIRE(done.has_value());
+    CHECK(done->ok);
+    CHECK(std::string(done->way) == "SDL's clipboard");
+}

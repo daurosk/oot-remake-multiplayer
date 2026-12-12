@@ -320,6 +320,35 @@ def append_row(tracker_path, build_row):
     return number
 
 
+def update_row(tracker_path, number, fn):
+    """Rewrite only the Report cell (the 5th) of row `number`: fn(old cell text) -> new cell text.
+
+    Keeps the BOM, the row's line ending and every other line as they are, and writes with _write_atomic. Returns
+    False and writes nothing when no row has that number or it has fewer than 5 cells (a person moved or reshaped
+    it); the caller then files its text as a new row instead."""
+    tracker_path = Path(tracker_path)
+    try:
+        raw = tracker_path.read_bytes()
+    except FileNotFoundError:
+        return False
+    bom = raw.startswith(b"\xef\xbb\xbf")
+    text = raw.decode("utf-8-sig")
+    lines = text.splitlines(keepends=True)
+    for i, line in enumerate(lines):
+        m = _ROW_RE.match(line)
+        if not m or int(m.group(1)) != number:
+            continue
+        body = line.rstrip("\r\n")
+        parts = re.split(r"(?<!\\)\|", body)   # "| a | b |" -> ["", " a ", " b ", ""]; an escaped \| stays in its cell
+        if len(parts) < 7:
+            return False
+        parts[5] = " " + fn(parts[5].strip()) + " "
+        lines[i] = "|".join(parts) + line[len(body):]
+        _write_atomic(tracker_path, "".join(lines), bom)
+        return True
+    return False
+
+
 def _write_atomic(path, text, bom):
     data = (b"\xef\xbb\xbf" if bom else b"") + text.encode("utf-8")
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".tracker-", suffix=".tmp")

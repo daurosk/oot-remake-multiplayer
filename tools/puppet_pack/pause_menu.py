@@ -1,14 +1,12 @@
 """The pause menu's pages of ours (issue #264, piece 4; docs/hookshot.md "The pause menu's
 Multiplayer page"): the - menu's tabs Multiplayer, Lobby and Mods and their page (0.11.9: co-op's
-one home), and Longshot Settings, opened from a button on the game's own System page; all in the
-game's own look. Made from the player's own game files, as the puppets are.
+one home), and Longshot Settings, a button on the game's own System page that opens Longshot's own
+menu (player report 261); all in the game's own look. Made from the player's own game files, as the puppets are.
 
 Writes into the puppet mod's romfs:
   UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2.blarc.zs
       MenuOverlay_00.buil (the tab strip): the - menu's tabs of ours (Pa_Category_04..06) and their page,
           Pa_CoopMinus_00: a part of the System page's layout where a shown + page sits (add_minus_page)
-      PlusMenu_00.buil (the pages): Pa_Settings_00, a copy of the System page where a page shows
-          (Longshot Settings: Longshot's options)
       PaSystemMenu_00.buil (the System page's own layout, which all three pages use): Pa_List_00..07,
           eight of the game's Options rows (PaOptionBtnLevel_00: a name on the left, a value
           between arrows on the right) down the right half, where the controller picture is: the
@@ -26,25 +24,17 @@ Writes into the puppet mod's romfs:
       Pa_System_00-Pa_Button_00-T_Btn_00)
 and grows those files' entries in the resource size table.
 
-The copies are stored hidden (ui_pack's Copy.hidden): the pages sit under N_InOut_00 at x 0, over
-every page, so only the co-op module shows them (and the buttons), and a game with an older module
-or none looks as it always did.
+The copies are stored hidden (ui_pack's Copy.hidden), so only the co-op module shows them (and the
+buttons), and a game with an older module or none looks as it always did. The System page's own code
+makes a button of every PaSystemMenu_00 button part, ours too.
 
-What the game does with them (read from the game's code):
-  - no code of the game binds Pa_Settings_00 (the menu binds its four pages by name), and the game
-    makes a page's buttons in that page's own code, so the copy has no game buttons of its own;
-    the System page's own code makes a button of every PaSystemMenu_00 button part, ours too;
-  - the co-op module (hookshot/src/coop_pause_tab_module.cpp) shows a page in System's place when
-    A is pressed on its button, and gives System back on B, L or R.
-
-Where the copies go (ui_pack.py's notes): the pages' pane does not reach the layout's last pane,
-so a copy under it would break the pane order. The page goes under N_InOut_00 (the pages' and the
-menu's In and Out), where the shown page sits: the pages are side by side on a strip (System at
-x 12840) that the menu slides, and the System page shows when the strip has slid by its x.
+PlusMenu_00.buil (the + menu's pages) is the game's own: the copy of the System page that Longshot
+Settings' old page of ours used (Pa_Settings_00) is no longer made (native-tabs P5c: that button opens
+Longshot's own menu). Its shown_page place is still where the - menu's page sits.
 """
 import struct
 
-from . import ui_pack
+from . import tab_layout, ui_pack
 
 COMMON_ARCHIVE = "UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2.blarc.zs"
 OVERLAY_LAYOUT = "MenuOverlay_00.buil"
@@ -76,18 +66,19 @@ GUIDE_ICON_LABEL = GUIDE_KEY + "-T_Icon_00"
 # test_coop_menu's real-romfs test reads it)
 GUIDE_ICON_SOURCE = ("LayoutMsg/PlusMenu_00.msbt", "Pa_System_00-Pa_SystemController_00-Pa_BtnA_00-T_IconR_00")
 SYSTEM_PAGE = "Pa_System_00"
-SETTINGS_PAGE = "Pa_Settings_00"
 PAGE_PARENT = "N_InOut_00"
 SYSTEM_LAYOUT = "PaSystemMenu_00.buil"
 ROW = "Pa_List_%02d"           # the game browser's rows (CoopPauseTab::kListRows: a header and kCells games)
 # 8: the eighth (Pa_List_07) is Longshot Settings' alone, its header and seven settings a page (a tester: "it
 # fits"); the Multiplayer page uses the first seven, and a module that knows only seven leaves it hidden.
-ROWS = 8
+ROWS = tab_layout.ROWS
 ROW_SOURCE = "Pa_Button_00"     # (a part of the page's own, in whose place each row is made)
 ROW_LAYOUT = "PaOptionBtnLevel_00"   # the game's Options row: T_Option_00 on the left, T_Text_00 between arrows
-ROW_SIZE = (1920.0, 126.0)      # its N_BtnWidth_00
-ROW_X = 540.0                   # the centre of the controller picture's half (2600 wide)
-ROW_TOP, ROW_STEP = 420.0, -172.0   # the Options screen's rows are about 172 apart (seen in a run, 2026-11-19)
+# The frame (design-native-tabs-redesign P1): every place of our page is tab_layout.py's table.
+ROW_SIZE = tab_layout.ROW_SIZE
+ROW_X = tab_layout.ROW_X
+ROW_TOP, ROW_STEP = tab_layout.ROW_TOP, tab_layout.ROW_STEP
+PANEL = tab_layout.PANEL_PANE       # the frame's one parent: a null pane at the root's (0, 0), scale 1, stored shown
 
 PauseMenuError = ui_pack.UiPackError
 
@@ -165,7 +156,7 @@ MINUS_PAGE_SOURCE = MINUS_SOURCE  # (a part of the strip's own, in whose place i
 
 def shown_page(pages_layout):
     """((x, y), (w, h)) of a shown + page in the frame of PlusMenu_00's root: where the System page sits once the
-    strip has slid to it (add_page's place, N_InOut_00's own place added), and the System page's size."""
+    strip has slid to it (x 0 under N_InOut_00, N_InOut_00's own place added), and the System page's size."""
     panes, _ = ui_pack.read_layout(pages_layout)
     p = next((p for p in panes if p.name == SYSTEM_PAGE), None)
     if p is None:
@@ -198,38 +189,23 @@ def add_minus_page(d, place, size):
                                new_id=_new_id)
 
 
-def add_page(d):
-    """PlusMenu_00.buil with Longshot Settings' page: a copy of the System page (Pa_System_00) under
-    N_InOut_00 where a shown page sits (the strip's slide taken off: x 0, the System page's y). (0.11.9, the
-    owner: one home per thing: co-op's pages are the - menu's, so the + menu has no Multiplayer page any more.)"""
-    panes, _ = ui_pack.read_layout(d)
-    names = {p.name for p in panes}
-    for name in (SYSTEM_PAGE, PAGE_PARENT):
-        if name not in names:
-            raise PauseMenuError("the layout has no %s" % name)
-    if SETTINGS_PAGE in names:
-        raise PauseMenuError("the layout has %s already" % SETTINGS_PAGE)
-    off = ui_pack.frame_offset(d, SYSTEM_PAGE, PAGE_PARENT)
-    move = (-_x(d, SYSTEM_PAGE), off[1])   # x: the page's place on the strip taken off (the strip itself sits at 0)
-    return ui_pack.clone_parts(d, [ui_pack.Copy(SYSTEM_PAGE, SETTINGS_PAGE, move, parent=PAGE_PARENT, hidden=True)],
-                               new_id=_new_id)
-
-
 def add_rows(d):
     """PaSystemMenu_00.buil with the game browser's list: ROWS of the game's Options rows
-    (ROW_LAYOUT) down the right half, ROW_STEP apart from ROW_TOP, stored hidden. Each is made in
+    (ROW_LAYOUT) under the frame's PANEL at tab_layout's SLOTS (and LIST7, Longshot Settings' eighth), stored hidden. Each is made in
     the place of the page's first button (Copy.part_layout); the page's own code binds its five
     Pa_Button_NN by name, so the rows are no buttons of the game's, and the module gives them their
     words (live texts) and their look."""
     panes, _ = ui_pack.read_layout(d)
     names = [p.name for p in panes]
-    if ROW_SOURCE not in names:
-        raise PauseMenuError("the layout has no %s" % ROW_SOURCE)
+    for name in (ROW_SOURCE, PANEL):
+        if name not in names:
+            raise PauseMenuError("the layout has no %s" % name)
     if ROW % 0 in names:
         raise PauseMenuError("the layout has the list already")
     sx, sy = _xy(d, ROW_SOURCE)
-    copies = [ui_pack.Copy(ROW_SOURCE, ROW % i, (ROW_X - sx, ROW_TOP + ROW_STEP * i - sy), hidden=True,
-                           part_layout=ROW_LAYOUT, size=ROW_SIZE) for i in range(ROWS)]
+    places = [(s.x, s.y) for s in tab_layout.SLOTS] + [(tab_layout.LIST7.x, tab_layout.LIST7.y)]
+    copies = [ui_pack.Copy(ROW_SOURCE, ROW % i, (x - sx, y - sy), parent=PANEL, hidden=True,
+                           part_layout=ROW_LAYOUT, size=ROW_SIZE) for i, (x, y) in enumerate(places)]
     return ui_pack.clone_parts(d, copies, new_id=_new_id)
 
 
@@ -280,9 +256,9 @@ HELP_SOURCE = "Pa_Button_04"   # (the page's last row: the help goes below it, i
 # lines began at -816 and the 4th (and part of the 3rd in some languages) ran off the screen's bottom, -1080, on every
 # page that shows a help (Multiplayer, Co-op settings, Commands, Lobby, Mods, co-op's menu). add_help refuses a layout
 # where kHelpLines lines would not fit between the last row and the bottom.
-HELP_BELOW = 150.0             # (the last row's centre to the first line's top: 90 to the row's bottom, then a gap)
-HELP_LINE = 85.5               # (a line of the caption's words, in the layout's units)
-HELP_LINES = 4                 # (CoopPauseTab::kHelpLines)
+HELP_BELOW = tab_layout.HELP_BELOW   # (the last button's centre to the first line's top)
+HELP_LINE = tab_layout.HELP_LINE     # (a line of the caption's words, in the layout's units)
+HELP_LINES = tab_layout.HELP_LINES   # (CoopPauseTab::kHelpLines)
 SCREEN_BOTTOM = -1080.0        # (the layout's bottom edge: 2160 high, y up from the centre)
 HELP_MARGIN = 40.0             # (kept free between the last line and the screen's bottom edge)
 HELP_SIZE = (1120.0, HELP_LINES * HELP_LINE)   # (the caption's width; kHelpLines lines: the words' own box)
@@ -323,10 +299,10 @@ def add_help(d):
 # The rows do not move. A part with no button pane (B_*), so the System page's own code makes no button of it.
 DECO = "Pa_CoopDeco_00"
 DECO_LAYOUT = "PaSlideListSeparator_00"
-DECO_SIZE = (1920.0, 118.0)    # (SystemOption_00's Pa_Separator_00)
-DECO_MARK = (342.0, 120.0)     # (its tallest pane, P_DecoMark_00; the lines 64 high: test_coop_menu reads the real one)
-DECO_SCALE = 0.36              # (the mark 43 high in the 46 between two rows)
-DECO_Y = ROW_TOP + ROW_STEP / 2.0
+DECO_SIZE = tab_layout.FOOT_LINE_SIZE
+DECO_MARK = tab_layout.FOOT_LINE_MARK   # (P_DecoMark_00; the lines 64 high: test_coop_menu reads the real one)
+DECO_SCALE = tab_layout.FOOT_LINE_SCALE
+DECO_Y = tab_layout.FOOT_LINE_Y        # (P1: the FOOT line, between slot 6 and FOOT)
 
 # Row 339b: the page's title ("Multiplayer", "Multiplayer - Join"...): the game's own item-name heading, PaActorInfo_00
 # (the Items / Collection / Equipment pages' Pa_Info_00: the name, PaActorName_00's T_Name_00, over its underline
@@ -348,15 +324,15 @@ TITLE_SIZE = (3184.0, 500.0)   # (PaItemMenu_00's Pa_Info_00)
 TITLE_LINE = 1380.0            # (P_Element_00, the underline: test_coop_menu reads the real one)
 TITLE_STACK = 150.0 + 64.0 + 160.0   # (N_Title_00, P_Element_00, Pa_Caption_00: the shown panes, the caption too)
 SCREEN_LEFT = -1920.0          # (the layout's left edge: 3840 wide, x right from the centre)
-TITLE_TOP = 870.0              # (kept clear under the strip's tabs)
+TITLE_TOP = tab_layout.TITLE_TOP   # (kept clear under the strip's tabs)
 COLUMN_WIDTH = 1080.0          # (P_SystemBg_00, the buttons' column panel: test_coop_menu reads the real one)
 # Row 374: the top of our column panel = the bottom edge of the tab strip's header band (MenuOverlay_00's
 # P_MenuHeader_00: y 40 under N_Header_00 at y 1000, 658 high: 1040 - 329 = 711; the same in the game's strip and in
 # Character Select's; test_coop_menu reads the real ones). The page is centred on the screen (shown_page: place 0, 0).
-COLUMN_TOP = 711.0
+COLUMN_TOP = tab_layout.COLUMN_TOP
 INFO_BOX = 1600.0              # (PaItemMenu_00's P_InfoDeco_00, the box the game draws its 1380 heading line in)
 TITLE_SCALE = COLUMN_WIDTH / INFO_BOX   # (0.675: the underline 931.5 of the panel's 1080, as 1380 of 1600)
-TITLE_Y = (TITLE_TOP + ROW_TOP + ROW_SIZE[1] / 2.0) / 2.0   # (centred in the band: 676.5)
+TITLE_Y = tab_layout.TITLE_Y   # (centred in the band: 676.5)
 
 
 def add_deco(d):
@@ -364,14 +340,14 @@ def add_deco(d):
     heading row and the next, scaled DECO_SCALE, stored hidden. Needs the list (add_rows)."""
     panes, _ = ui_pack.read_layout(d)
     names = [p.name for p in panes]
-    if ROW % 0 not in names:
-        raise PauseMenuError("the layout has no list (%s) for the heading's ornament" % (ROW % 0))
+    if ROW % 0 not in names or PANEL not in names:
+        raise PauseMenuError("the layout has no list (%s) for the foot line" % (ROW % 0))
     if DECO in names:
         raise PauseMenuError("the layout has %s already" % DECO)
     if DECO_MARK[1] * DECO_SCALE > -ROW_STEP - ROW_SIZE[1]:
         raise PauseMenuError("the heading's ornament does not fit between two rows")
     sx, sy = _xy(d, ROW_SOURCE)
-    return ui_pack.clone_parts(d, [ui_pack.Copy(ROW_SOURCE, DECO, (ROW_X - sx, DECO_Y - sy), hidden=True,
+    return ui_pack.clone_parts(d, [ui_pack.Copy(ROW_SOURCE, DECO, (ROW_X - sx, DECO_Y - sy), parent=PANEL, hidden=True,
                                                 part_layout=DECO_LAYOUT, size=DECO_SIZE,
                                                 scale=(DECO_SCALE, DECO_SCALE))], new_id=_new_id)
 
@@ -381,8 +357,6 @@ def add_title(d):
     centred on its x (ROW_SOURCE's) and TITLE_Y, scaled TITLE_SCALE, stored hidden. Needs the list (add_rows): its band is over the list's first row."""
     panes, _ = ui_pack.read_layout(d)
     names = [p.name for p in panes]
-    if ROW % 0 not in names:
-        raise PauseMenuError("the layout has no list (%s) for the title to go over" % (ROW % 0))
     if TITLE in names:
         raise PauseMenuError("the layout has %s already" % TITLE)
     if TITLE_STACK * TITLE_SCALE > TITLE_TOP - (ROW_TOP + ROW_SIZE[1] / 2.0):
@@ -486,9 +460,8 @@ def add_column(d, pages):
     RootPane's first child (drawn first: behind the buttons), stored hidden: the System page has its own behind it,
     so only the module shows ours (on our - page). The pane's colours and alpha are indices into its layout's own
     tables (root +0x1c8, +0x1e8): each is given the index of the same value in this layout's tables (none: refused)."""
-    from . import snail_layout, snail_uiedit
-    src = snail_uiedit.Editor(snail_layout.Layout(bytes(pages)))
-    dst = snail_uiedit.Editor(snail_layout.Layout(bytes(d)))
+    from . import snail_layout
+    src, dst = _editors(pages, d)
     for name in (COLUMN_SOURCE, SYSTEM_PAGE):
         if name not in src.names():
             raise PauseMenuError("the pages' layout has no %s" % name)
@@ -513,16 +486,6 @@ def add_column(d, pages):
     return snail_layout.build(dst.lay)
 
 
-def with_column(d, pages, log=print):
-    """d with the buttons' column's panel (add_column) when it can be made, else d as it is (0.12.0's page, said once):
-    the panel is a look only, never a reason for the pack to fail."""
-    try:
-        return add_column(d, pages)
-    except (PauseMenuError, AssertionError, KeyError, IndexError, ValueError, struct.error) as e:
-        log("pause menu: the - page's buttons stand on the backdrop, no column panel (%s: %s)" % (type(e).__name__, e))
-        return d
-
-
 # Owner 12-09 (owner8: "our native tabs are all not aligned properly"): the list's card. Row 339b showed the System page's
 # own card behind our list through its capture (PaSystemController_00: P_BG_00 under the capture C_Base_00, drawn by
 # P_Base_00 from _CapturePane_2), the one capture-drawn thing on our page. A capture does not follow the transform the
@@ -535,58 +498,113 @@ def with_column(d, pages, log=print):
 CARD = "P_CoopCard_00"
 CARD_LAYOUT = "PaSystemController_00.buil"   # (the System page's controls guide: its card under its capture)
 CARD_SOURCE = "P_BG_00"
-CARD_PAD = (200.0, 100.0)   # (x: the ZL / ZR icons stand 90 outside the rows' ends, 108 wide; y: the footer's
-                            # guide starts near -990, so the card ends clear of it)
+# P1 (the frame): the card is the picture at its native size (tab_layout.PANEL), the PANEL's first child.
 
 
-def card_rect():
-    """(x, y, w, h) of CARD in the System layout: centred on the list's rows (add_rows: ROWS rows, ROW_SIZE, ROW_STEP
-    apart from ROW_TOP at ROW_X), CARD_PAD beyond them on each side."""
-    top = ROW_TOP + ROW_SIZE[1] / 2.0
-    bottom = ROW_TOP + ROW_STEP * (ROWS - 1) - ROW_SIZE[1] / 2.0
-    w, h = ROW_SIZE[0] + 2.0 * CARD_PAD[0], top - bottom + 2.0 * CARD_PAD[1]
-    return ROW_X, (top + bottom) / 2.0, w, h
+_EDITOR_ERRORS = (KeyError, IndexError, ValueError, AssertionError, struct.error)
+
+
+def _editors(*layouts):
+    """snail_uiedit Editors of the layouts; a layout it cannot read raises PauseMenuError (the pack's refusal)."""
+    from . import snail_layout, snail_uiedit
+    try:
+        return [snail_uiedit.Editor(snail_layout.Layout(bytes(d))) for d in layouts]
+    except _EDITOR_ERRORS as e:
+        raise PauseMenuError("a layout the pane editor cannot read (%s: %s)" % (type(e).__name__, e)) from e
 
 
 def add_card(d, controller):
     """PaSystemMenu_00.buil with CARD: a copy of the System page's card picture (controller: CARD_LAYOUT's
-    CARD_SOURCE) at card_rect(), the RootPane's first child (drawn first: behind the list), stored hidden: only the
-    module shows it (on our - page, while the list shows a line)."""
-    from . import snail_layout, snail_uiedit
-    src = snail_uiedit.Editor(snail_layout.Layout(bytes(controller)))
-    dst = snail_uiedit.Editor(snail_layout.Layout(bytes(d)))
+    CARD_SOURCE) at its native size at tab_layout.PANEL, PANEL's first child (drawn first: behind the rows), stored
+    hidden: only the module shows it (on our - page). Needs the panel (add_panel)."""
+    from . import snail_layout
+    src, dst = _editors(controller, d)
     if CARD_SOURCE not in src.names():
         raise PauseMenuError("%s has no %s" % (CARD_LAYOUT, CARD_SOURCE))
+    if PANEL not in dst.names():
+        raise PauseMenuError("the layout has no %s for the card" % PANEL)
     if CARD in dst.names():
         raise PauseMenuError("the layout has %s already" % CARD)
     new = _copy_picture(src, dst, CARD_SOURCE, CARD)
-    x, y, w, h = card_rect()
-    if y + h / 2.0 >= COLUMN_TOP or y - h / 2.0 <= SCREEN_BOTTOM + HELP_MARGIN:
-        raise PauseMenuError("the list's card does not fit between the strip's header band and the screen's bottom")
+    r = tab_layout.PANEL
     view = new.view
-    view.pos, view.size, view.scale = (x, y), (w, h), (1.0, 1.0)
+    if tuple(view.size) != (r.w, r.h):
+        raise PauseMenuError("%s is %s, not the card's native %s" % (CARD_SOURCE, tuple(view.size), (r.w, r.h)))
+    view.pos, view.scale = (r.x, r.y), (1.0, 1.0)
     view.visible = False
-    dst.insert(TAB_ROOT, [new], at=1)
+    dst.insert(PANEL, [new], at=dst.names().index(PANEL) + 1)
     return snail_layout.build(dst.lay)
 
 
-def with_card(d, controller, log=print):
-    """d with the list's card (add_card) when it can be made, else d as it is (said once): the module then shows the
-    System page's captured card as before (or none)."""
-    if controller is None:
-        log("pause menu: the list keeps the captured card: no %s in the archive" % CARD_LAYOUT)
-        return d
-    try:
-        return add_card(d, controller)
-    except (PauseMenuError, AssertionError, KeyError, IndexError, ValueError, struct.error) as e:
-        log("pause menu: the list keeps the captured card (%s: %s)" % (type(e).__name__, e))
-        return d
+PANEL_SOURCE = "N_InOut_00"   # (a null pane of the System page's own, copied without its children for the panel)
 
 
-def _system_layout(d):
-    """The System page's own layout with the browser's list, our System button, the - page's help, the list
-    heading's ornament, the page's title and the Players rows' hearts."""
-    return add_hearts(add_title(add_deco(add_help(add_system_buttons(add_rows(d))))))
+def add_panel(d):
+    """PaSystemMenu_00.buil with PANEL: a null pane (a copy of PANEL_SOURCE alone) at the root's (0, 0), scale 1,
+    stored SHOWN (it draws nothing; its children are stored hidden), the root's last child, so the frame's panes go
+    under it (ui_pack.clone_parts: a new pane is the last). The game's System page and Longshot Settings never move it."""
+    from . import snail_layout
+    dst, = _editors(d)
+    if PANEL in dst.names():
+        raise PauseMenuError("the layout has %s already" % PANEL)
+    if PANEL_SOURCE not in dst.names() or TAB_ROOT not in dst.names():
+        raise PauseMenuError("the layout has no %s" % PANEL_SOURCE)
+    new = dst.clone(PANEL_SOURCE, PANEL)
+    if new.material is not None or new.typed is not None:
+        raise PauseMenuError("%s is not a null pane" % PANEL_SOURCE)
+    view = new.view
+    view.pos, view.scale = (0.0, 0.0), (1.0, 1.0)
+    view.visible = True
+    dst.insert(TAB_ROOT, [new])
+    return snail_layout.build(dst.lay)
+
+
+NOTE = tab_layout.NOTE_PANE
+NOTE_LAYOUT = "PaMenuMessage_00"   # (the game's message box: Key Items' "not open yet" note; our empty-state note)
+PAGE_KEYS = tab_layout.KEY_PANES
+PAGE_KEY_LAYOUTS = ("PaControllerKeyL_00", "PaControllerKeyR_00")   # (the System page's ZL / ZR keys' parts)
+
+
+def add_note(d):
+    """PaSystemMenu_00.buil with NOTE: a part of NOTE_LAYOUT under PANEL at tab_layout.NOTE, scaled to fit it, stored
+    hidden."""
+    names = [p.name for p in ui_pack.read_layout(d)[0]]
+    if PANEL not in names:
+        raise PauseMenuError("the layout has no %s for the note" % PANEL)
+    if NOTE in names:
+        raise PauseMenuError("the layout has %s already" % NOTE)
+    sx, sy = _xy(d, ROW_SOURCE)
+    r, k = tab_layout.NOTE, tab_layout.NOTE_SCALE
+    return ui_pack.clone_parts(d, [ui_pack.Copy(ROW_SOURCE, NOTE, (r.x - sx, r.y - sy), parent=PANEL, hidden=True,
+                                                part_layout=NOTE_LAYOUT, size=tab_layout.NOTE_SIZE, scale=(k, k))],
+                               new_id=_new_id)
+
+
+def add_page_keys(d):
+    """PaSystemMenu_00.buil with the paging keys (PAGE_KEYS): parts of the game's ZL / ZR keys under PANEL, each icon
+    inside FOOT's end (tab_layout.KEY_PARTS), stored hidden; the module hides their labels."""
+    names = [p.name for p in ui_pack.read_layout(d)[0]]
+    if PANEL not in names:
+        raise PauseMenuError("the layout has no %s for the paging keys" % PANEL)
+    if any(k in names for k in PAGE_KEYS):
+        raise PauseMenuError("the layout has the paging keys already")
+    sx, sy = _xy(d, ROW_SOURCE)
+    return ui_pack.clone_parts(d, [ui_pack.Copy(ROW_SOURCE, name, (x - sx, y - sy), parent=PANEL, hidden=True,
+                                                part_layout=lay, size=tab_layout.KEY_PART_SIZE)
+                                   for name, lay, (x, y) in zip(PAGE_KEYS, PAGE_KEY_LAYOUTS, tab_layout.KEY_PARTS)],
+                               new_id=_new_id)
+
+
+def frame_layout(d, pages, controller):
+    """THE frame (design-native-tabs-redesign P1), one build for the pack (make) and the merge (merge_tables): the
+    System page's own layout with our System button, the - page's help, title and hearts in the left column, the
+    column's panel (pages: PlusMenu_00.buil), then PANEL with the card (controller: PaSystemController_00.buil), the
+    8 rows, the foot line, the note and the paging keys under it, every place from tab_layout. Made whole or raises
+    (a layout that has any of it already raises too: never doubled)."""
+    if pages is None or controller is None:
+        raise PauseMenuError("the frame needs %s and %s" % (PAGES_LAYOUT, CARD_LAYOUT))
+    d = add_column(add_hearts(add_title(add_help(add_system_buttons(d)))), pages)
+    return add_page_keys(add_note(add_deco(add_rows(add_card(add_panel(d), controller)))))
 
 
 def _xy(d, name):
@@ -613,8 +631,8 @@ def build(romfs, out_romfs, dicts, table, write, recompress, log=print, strings=
     run.commit(files, growth)
     for rel, data in files.items():
         write(out_romfs, rel, data)
-    log("pause menu: the - menu's tabs, System's Multiplayer and Longshot Settings and their pages (%s, %s, %s; "
-        "%d languages)" % (OVERLAY_LAYOUT, PAGES_LAYOUT, SYSTEM_LAYOUT, len(files) - 1))
+    log("pause menu: the - menu's tabs and their page, System's Longshot Settings button (%s, %s; %d languages)"
+        % (OVERLAY_LAYOUT, SYSTEM_LAYOUT, len(files) - 1))
     return list(files)
 
 
@@ -628,7 +646,7 @@ def make(reader, dicts, recompress, strings=ui_pack.STRINGS, minus_page=True):
     raw = reader.read(COMMON_ARCHIVE)
     plain = dicts.decompress(raw)
     entries = sarc.read_entries(plain)
-    # (the tab strip, MenuOverlay_00, gets the - menu's tabs and their page; our other pages open from System's buttons)
+    # (the tab strip, MenuOverlay_00, gets the - menu's tabs and their page, placed where a shown + page sits)
     pages = [data for name, data in entries if name == PAGES_LAYOUT]
     if not pages:
         raise PauseMenuError("%s has no %s" % (COMMON_ARCHIVE, PAGES_LAYOUT))
@@ -637,8 +655,8 @@ def make(reader, dicts, recompress, strings=ui_pack.STRINGS, minus_page=True):
     overlay = (lambda d: add_guide_key(add_minus_page(add_tab(d), place, size))) if minus_page \
         else (lambda d: add_guide_key(add_tab(d)))   # (row 339b: the footer's A key last, found by name)
     controllers = [data for name, data in entries if name == CARD_LAYOUT]
-    system = lambda d: with_card(with_column(_system_layout(d), pages[0]), controllers[0] if controllers else None)
-    for layout, edit in ((OVERLAY_LAYOUT, overlay), (PAGES_LAYOUT, add_page), (SYSTEM_LAYOUT, system)):
+    system = lambda d: frame_layout(d, pages[0], controllers[0] if controllers else None)
+    for layout, edit in ((OVERLAY_LAYOUT, overlay), (SYSTEM_LAYOUT, system)):
         olds = [data for name, data in entries if name == layout]
         if not olds:
             raise PauseMenuError("%s has no %s" % (COMMON_ARCHIVE, layout))

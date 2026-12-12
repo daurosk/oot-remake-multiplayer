@@ -14,14 +14,22 @@
    (patch 0001's bridge_log), so the run's log holds the server's address and the players' nicknames. Both readers of the
    log (crash_lines and read_log) ask hos_coop_crash_private first and skip such a line.
 
-   A line as hos_log writes it: "[hos <thread>] [<level>] <text>" (the level tag only when not info); the module's own level
-   word ("warning: ", "error: ", "critical: ", hookshot/compat/common/logging.h) may lead the text. Co-op's text begins with
-   "coop:" (the module, patch 0001's bridge) or "coop voice:" (patch 0009). Plain C. */
+   A line as hos_log writes it: "[hos <thread>] [<level>] <text>" (the level tag only when not info); a held line
+   (patch 0084) "[hos <thread>] [held] <text>", and Longshot 4's crash writer puts "[longshot pre-crash] " before a
+   line. The module's own level word ("debug: ", "warning: ", "error: ", "critical: ", hookshot/compat/common/logging.h)
+   may lead the text. (fix-crash-privacy-filter) One rule, the same in patch-v4 0025's coop.rs: every leading "[...]"
+   tag skipped (any number), then every level word, then the text's family (the words before its first ':', within
+   HOS_COOP_CRASH_FAMILY_MAX characters) is co-op's when it holds the word "coop" (any case, a whole word): "coop:",
+   "coop voice:" (patch 0009), "fairy coop:", "coop camera:" (patch 0043) and any new co-op family alike; a family of
+   unknown words with "coop" in them is co-op's, which is the safe side. The module (lichii/hook/coop_log_quiet.h
+   CoopFamily) also starts every line it writes with "coop: ". Plain C. */
 #ifndef HOS_COOP_CRASH_H
 #define HOS_COOP_CRASH_H
 #include <string.h>
 
 #define HOS_COOP_CRASH_REPORT_PAGE "https://github.com/daurosk/oot-remake-multiplayer/blob/main/docs/setup.md#reporting-a-problem"
+
+#define HOS_COOP_CRASH_FAMILY_MAX 32   /* (Longshot's "thread %-24s lr ..." stack lines are never a family) */
 
 static inline const char *hos_coop_crash_skip_tag(const char *p) {   /* (one "[...] " at p, when there is one) */
     if (*p != '[') return p;
@@ -31,14 +39,30 @@ static inline const char *hos_coop_crash_skip_tag(const char *p) {   /* (one "[.
     return p;
 }
 
+static inline int hos_coop_crash_word_char(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+}
+
 static inline int hos_coop_crash_private(const char *line) {
-    const char *p = hos_coop_crash_skip_tag(hos_coop_crash_skip_tag(line));
-    static const char *const levels[] = {"warning: ", "error: ", "critical: "};
-    for (size_t i = 0; i < sizeof levels / sizeof *levels; i++)
-        if (!strncmp(p, levels[i], strlen(levels[i]))) {
-            p += strlen(levels[i]);
-            break;
-        }
-    return !strncmp(p, "coop:", 5) || !strncmp(p, "coop voice:", 11);
+    const char *p = line, *q;
+    while ((q = hos_coop_crash_skip_tag(p)) != p) p = q;   /* (every tag, the pre-crash mark too) */
+    static const char *const levels[] = {"debug: ", "warning: ", "error: ", "critical: "};
+    for (int more = 1; more;) {
+        more = 0;
+        for (size_t i = 0; i < sizeof levels / sizeof *levels; i++)
+            if (!strncmp(p, levels[i], strlen(levels[i]))) {
+                p += strlen(levels[i]);
+                more = 1;
+                break;
+            }
+    }
+    size_t n = 0;   /* (the family: the text before its first ':') */
+    while (n < HOS_COOP_CRASH_FAMILY_MAX && p[n] && p[n] != ':' && p[n] != '\n') n++;
+    if (p[n] != ':') return 0;
+    for (size_t i = 0; i + 4 <= n; i++)
+        if ((p[i] | 0x20) == 'c' && (p[i + 1] | 0x20) == 'o' && (p[i + 2] | 0x20) == 'o' && (p[i + 3] | 0x20) == 'p' &&
+            (i == 0 || !hos_coop_crash_word_char(p[i - 1])) && (i + 4 == n || !hos_coop_crash_word_char(p[i + 4])))
+            return 1;
+    return 0;
 }
 #endif

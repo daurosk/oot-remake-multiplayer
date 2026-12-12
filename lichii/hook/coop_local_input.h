@@ -45,8 +45,9 @@ constexpr std::uint64_t ControllerSlot(std::uint32_t index) {
 }
 
 // The controller local player k reads: Npad No.(k+1) is the manager's
-// controller k. Read from the code, not yet seen in a run: the research run's
-// log line ("local input: controller k is ...") proves it or not.
+// controller k. Read from the code, not yet seen in a run: the proof line
+// "coop: seen: local p<k+1> moved by pad <k>" (coop_seen.h LocalPad, written by
+// coop_local_game.cpp's PadProof) proves it in one.
 constexpr std::uint32_t ControllerFor(int player) { return static_cast<std::uint32_t>(player); }
 
 // Which Player actor belongs to which local player. Set on the calc thread,

@@ -342,16 +342,12 @@ function Invoke-PuppetPackStep([string]$exeDir) {
     # place asked for 2 minutes (nothing typed: the game starts without the pack, and the next start asks again).
     if ((-not $packFrom -or -not (Test-Path -LiteralPath $packFrom)) -and (Test-Path -LiteralPath $packTool)) {
         # First the usual places (pack-retry: the .nup moved to Downloads or the Desktop, a kit unzipped beside it).
+        # (owner 12-10, 0.14.1: the whole PC's usual places, kit-paths.ps1 Find-KitGameNupAnswer; several: picked from a list)
         $dumpCheck = Join-Path $kit 'tools\puppet_pack\dumpcheck.py'
-        $isGame = {
-            param($p)
-            $ErrorActionPreference = 'Continue'
-            & $python -I -B $dumpCheck --user-dir (Join-Path $kit 'emulator\user') --romfs $p *> $null
-            return $LASTEXITCODE -eq 0
-        }
-        $found = if ((Test-Path -LiteralPath $dumpCheck) -and (Test-Path -LiteralPath $python)) { Find-KitGameNup $packFrom $kit $isGame } else { '' }
+        $isGame = New-KitNupCheck $python $dumpCheck (Join-Path $kit 'emulator\user')
+        $found = if ((Test-Path -LiteralPath $dumpCheck) -and (Test-Path -LiteralPath $python)) { Find-KitGameNupAnswer $packFrom $kit $isGame 120 } else { '' }
         if ($found) {
-            Write-Host "  Found your game file: $found (saved in hookshot\game-files.txt)"
+            Write-Host "  (saved in hookshot\game-files.txt)"
             $packFrom = $found
             [System.IO.File]::WriteAllText((Join-Path $hs 'game-files.txt'), "$packFrom`n")
         }
@@ -805,21 +801,31 @@ if (-not $Game -and (-not $gameReady -or $Rebuild -or $CheckOnly)) {
             $refused = if (Test-Path -LiteralPath $gameRejected) { "$(Get-Content -LiteralPath $gameRejected -TotalCount 1)".Trim() } else { '' }
             if ($refused -and $refused -ieq $remembered) { $a = @{ Why = 'Longshot''s check refused it the last time.' } }
             if ($a.Why) { Write-Host "The game files from the last time cannot be taken: $($a.Why)" -ForegroundColor Yellow }
-            else { $Game = $remembered; Write-Host "Your game (from the last time): $Game" }
+            else {
+                $Game = $remembered; Write-Host "Your game (from the last time): $Game"
+                # (0.14.1: a newer .nup beside it, the kit or the kit's parent is asked about once; kit-paths.ps1
+                # Request-KitNewerNup, the answers in hookshot\game-file-answers.txt; game-files.txt keeps its format)
+                $dumpCheck = Join-Path $kit 'tools\puppet_pack\dumpcheck.py'
+                if ($remembered -like '*.nup' -and (Test-Path -LiteralPath $dumpCheck) -and (Test-Path -LiteralPath $python) -and (Get-Command Request-KitNewerNup -ErrorAction SilentlyContinue)) {
+                    $note = Join-Path $hs 'game-file-answers.txt'
+                    if (@(Find-KitNewerNups $remembered $kit $note).Count -gt 0) {
+                        $n = Request-KitNewerNup $remembered $kit (New-KitNupCheck $python $dumpCheck (Join-Path $kit 'emulator\user')) $note
+                        if ($n) { $a = Resolve-KitGameAnswer $n; if ($a.Why) { Write-Host "  Not taken: $($a.Why)" -ForegroundColor Yellow } else { $Game = $a.Path } }
+                    }
+                }
+            }
         }
     }
     if (-not $Game) {
-        # (the usual places first, as the puppet pack does: beside the kit, Downloads, the Desktop; the right game only)
+        # (the PC's usual places first, kit-paths.ps1 Find-KitGameNupAnswer: the right game only; several: picked from a list)
         $dumpCheck = Join-Path $kit 'tools\puppet_pack\dumpcheck.py'
         if ((Test-Path -LiteralPath $dumpCheck) -and (Test-Path -LiteralPath $python)) {
-            $isGame = {
-                param($p)
-                $ErrorActionPreference = 'Continue'
-                & $python -I -B $dumpCheck --user-dir (Join-Path $kit 'emulator\user') --romfs $p *> $null
-                return $LASTEXITCODE -eq 0
+            $isGame = New-KitNupCheck $python $dumpCheck (Join-Path $kit 'emulator\user')
+            $found = Find-KitGameNupAnswer '' $kit $isGame
+            if ($found) {
+                $a = Resolve-KitGameAnswer $found
+                if ($a.Why) { Write-Host "  Not taken: $($a.Why)" -ForegroundColor Yellow } else { $Game = $a.Path }
             }
-            $found = Find-KitGameNup '' $kit $isGame
-            if ($found -and -not (Resolve-KitGameAnswer $found).Why) { $Game = $found; Write-Host "Found your game: $Game" }
         }
     }
     if (-not $Game) {

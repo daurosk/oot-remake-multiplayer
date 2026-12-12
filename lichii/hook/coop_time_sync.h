@@ -34,6 +34,14 @@
 //   "Through the game's own function"): a jump is then the game's set itself,
 //   known at once and with its exact time, not a guess from two reads half an
 //   hour apart. The read's jump stays as a net for a jump no set named.
+// - clock-gate (NEXT130/131): a host whose game's clock gate holds its clock
+//   (SetGateMayHold, and the clock stood kRunningForUs) says "held" in its
+//   word. Its clock never moves, so a guest whose own gate is open would run
+//   away from it for good (the rules above wait for the host's clock to run:
+//   indoors it stands only for a while). A guest holds its clock to a held
+//   word: set when an hour off, nudged on every tick when a minute off. A
+//   held host takes no jump: the gate would pin its clock back, and the set
+//   would only remake its world.
 #pragma once
 
 #include <cstdint>
@@ -107,6 +115,11 @@ public:
     // cutscene, a talk). No nudge is made while one runs; a nudge still due
     // runs after it.
     void SetEvent(bool running) { in_event_ = running; }
+    // clock-gate: the game's clock gate may hold our clock (ClockGateMayHold of our flags). Present thread, before
+    // Tick. A host whose clock also stood kRunningForUs says "held".
+    void SetGateMayHold(bool may_hold) { gate_may_hold_ = may_hold; }
+    // Our last word went out held (host), or the host's last word was held (guest).
+    bool Held() const { return held_; }
     // Row 164 follow-up: our game is paused (a game menu in front, no event of ours). Present thread, before Tick,
     // same clock as Tick's now_us. A host back from a pause moves its own clock on by what it missed (only the
     // reads where a clock that ran before the pause stood), so the guests, whose clocks ran on, are not nudged back to it (their sky ran backwards after every pause).
@@ -140,6 +153,9 @@ private:
     std::optional<std::uint64_t> running_since_;  // our clock moved forward on every tick since
     std::optional<std::uint32_t> host_last_;  // the host's last plain TIME_OF_DAY
     bool host_running_ = false;  // its last two moved forward (not indoors, no time change)
+    bool gate_may_hold_ = false;  // SetGateMayHold
+    std::optional<std::uint64_t> stood_since_;  // our clock did not move on every tick since
+    bool held_ = false;  // Held()
     bool joined_ = false;  // the host's first plain TIME_OF_DAY was taken (or kept)
     std::optional<std::uint64_t> load_at_;  // our last save load
     bool rejoin_ = false;  // a guest after its load: take the host's clock as on joining
@@ -223,5 +239,10 @@ inline constexpr std::uint32_t kTradeStep = 0x26a2e01c;
 // at Ready and either Hyrule Field was never arrived at or the first adult
 // night's flag is set. nullopt when an input it needs was not read.
 std::optional<bool> ClockGateHolds(const GameTimeLocks& locks);
+
+// clock-gate: whether the gate may hold the clock: it holds, or it is not known
+// and an input that holds was read (NEXT130: the host's quest was not read,
+// Hyrule Field arrived 0). Sync says "held" only if the clock also stands.
+bool ClockGateMayHold(const GameTimeLocks& locks);
 
 } // namespace CoopTime

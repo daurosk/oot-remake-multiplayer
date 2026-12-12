@@ -83,7 +83,7 @@ public:
     void SetRows(std::uint8_t rows) { page_.SetRows(rows); }
     bool Active() const { return active_; }
     // One pad read's new presses while his screen shows: the presses his screen still gets (the d-pad and the stick;
-    // B and - unless the mixer is open); the rest are co-op's.
+    // B and - unless the mixer is open, and not a move into a place with no option); the rest are co-op's.
     std::uint64_t Pad(std::uint64_t down);
     // His screen's texts in the game's language (CoopI18n::Current); Shown(lang) in that one (nullptr: English).
     Texts Shown() const;
@@ -100,6 +100,8 @@ public:
     void SetKeysShown(bool on) { keys_shown_ = on; }
     bool KeysShown() const { return keys_shown_; }
     int Focus() const { return focus_; }
+    // Whether his focus marker has an option under it (his screen shows the marker only then).
+    bool MarkShown() const { return !active_ || Filled(focus_); }
     bool Editing() const { return page_.editing(); }
     // The page of six shown (1 first) and how many there are (0: none to show, a character with no options).
     int PageNo() const { return page_.GroupsOffered() == 0 ? 0 : static_cast<int>(page_.PageIndex()) + 1; }
@@ -108,6 +110,8 @@ public:
     std::optional<CoopLook::Look> TakeChange() { return page_.TakeChange(); }
 
 private:
+    bool Filled(int f) const;   // his place f (0..5) has an option on this page
+
     CoopLookMenu::Page page_;
     int focus_ = 0;
     bool active_ = false;

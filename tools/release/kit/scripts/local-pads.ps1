@@ -50,6 +50,18 @@ public static class KitPads {
         return keys;
     }
     public static ulong PathKey(string path) { return Twin(Base(Encoding.UTF8.GetBytes(path), null, 0, 0, 0), 0); }
+    // Longshot 4: the builder holds SDL and hands each game its pads with no path, SDL player index -1 and the name cut
+    // to 127 bytes on a character's edge (build_core pads.rs State, cut(name, 127); hos_sdl.c PAD_REMOTE), so the game's
+    // key is always the no-path one: "pad" + that name + USB ids + index -1.
+    public static byte[] BuilderName(byte[] name) {
+        if (name == null || name.Length <= 127) return name;
+        int n = 127;
+        while (n > 0 && (name[n] & 0xC0) == 0x80) n--;
+        var b = new byte[n];
+        Array.Copy(name, b, n);
+        return b;
+    }
+    public static ulong BuilderBase(byte[] name, ushort vendor, ushort product) { return Base(null, BuilderName(name), vendor, product, -1); }
 
     static uint U32(byte[] t, int o) { return BitConverter.ToUInt32(t, o); }
     static void Put(byte[] t, int o, byte[] v) { Array.Copy(v, 0, t, o, v.Length); }
@@ -192,6 +204,7 @@ public class KitPadSdl {
 
     IntPtr lib;
     public int Version;
+    public bool Builder;   // (Longshot 4: the keys as the builder's pads give them, KitPads.BuilderBase)
     DPP path, name; DHP vendor, product; DIP index; DBPI button; DV update, pump; DVP close;
     DPO list3; DVP free3; DBU isPad3; DPU open3; DUP id3;
     DI count2; DII isPad2; DPI open2; DII id2;
@@ -201,8 +214,9 @@ public class KitPadSdl {
         IntPtr p = GetProcAddress(lib, n);
         return p == IntPtr.Zero ? null : Marshal.GetDelegateForFunctionPointer(p, typeof(T)) as T;
     }
-    public static KitPadSdl Open(string dir, bool only2) {
-        foreach (int v in only2 ? new[] { 2 } : new[] { 3, 2 }) {
+    // only: 2 SDL2 only (HOS_SDL_VERSION=2), 3 SDL3 only (Longshot 4's builder), else SDL3 then SDL2.
+    public static KitPadSdl Open(string dir, int only) {
+        foreach (int v in only == 2 ? new[] { 2 } : only == 3 ? new[] { 3 } : new[] { 3, 2 }) {
             string f = System.IO.Path.Combine(dir, v == 3 ? "SDL3.dll" : "SDL2.dll");
             if (!System.IO.File.Exists(f)) continue;
             IntPtr h = LoadLibraryExW(f, IntPtr.Zero, 0x8);
@@ -278,7 +292,8 @@ public class KitPadSdl {
             if (gc == IntPtr.Zero) continue;
             byte[] pb = path != null ? Bytes(path(gc)) : new byte[0];
             byte[] nb = name != null ? Bytes(name(gc)) : new byte[0];
-            bases.Add(KitPads.Base(pb, nb, vendor != null ? vendor(gc) : (ushort)0, product != null ? product(gc) : (ushort)0, index != null ? index(gc) : -1));
+            ushort ve = vendor != null ? vendor(gc) : (ushort)0, pr = product != null ? product(gc) : (ushort)0;
+            bases.Add(Builder ? KitPads.BuilderBase(nb, ve, pr) : KitPads.Base(pb, nb, ve, pr, index != null ? index(gc) : -1));
             outp.Add(new KitPad { Id = id, Name = Encoding.UTF8.GetString(nb), HasPath = pb.Length > 0, A = button(gc, 0) != 0 || button(gc, 1) != 0 });
         }
         ulong[] keys = KitPads.Keys(bases.ToArray());
@@ -298,12 +313,21 @@ public class KitPadSdl {
 function Get-KitLocalPadText([uint64]$Key) { return ('{0:x16}' -f $Key) }
 
 # The game folder whose SDL the launcher reads (the one the games load): v4 profile 1's game folder, else the 0.13 game's.
+# Longshot 4: the folder of the SDL3.dll its builder loads (build_core pads.rs Sdl::load): beside the builder
+# (Longshot.exe, the install's version folder) first, else the game's program folder.
+function Get-KitLocalV4PadDir($Layout) {
+    foreach ($d in @($Layout.Version, $Layout.GameDir)) {
+        if ($d -and (Test-Path -LiteralPath (Join-Path $d 'SDL3.dll') -PathType Leaf)) { return $d }
+    }
+    return $Layout.GameDir
+}
+
 function Get-KitLocalPadDir([string]$Kit) {
     if ($script:KitLocalPadDir) { return $script:KitLocalPadDir }
     try {
         if (Test-KitLocalV4 $Kit) {
             $v4 = Get-KitV4Install
-            if ($v4) { $l = Get-KitV4Layout $v4; if ($l -and $l.GameDir) { return $l.GameDir } }
+            if ($v4) { $l = Get-KitV4Layout $v4; if ($l -and $l.GameDir) { return (Get-KitLocalV4PadDir $l) } }
         }
     } catch { }
     return (Join-Path $Kit 'hookshot\game')
@@ -316,7 +340,11 @@ function Get-KitLocalPadSdl([string]$Kit) {
     $script:KitLocalPadSdl = $null
     try {
         Initialize-KitLocalPads
-        $script:KitLocalPadSdl = [KitPadSdl]::Open((Get-KitLocalPadDir $Kit), ("$env:HOS_SDL_VERSION" -eq '2'))
+        # (Longshot 4: its builder's SDL3 (beside the builder, else in the game folder), the keys as the builder's pads give them to the game)
+        $v4 = $false; try { $v4 = [bool](Test-KitLocalV4 $Kit) } catch { }
+        $only = if ($v4) { 3 } elseif ("$env:HOS_SDL_VERSION" -eq '2') { 2 } else { 0 }
+        $script:KitLocalPadSdl = [KitPadSdl]::Open((Get-KitLocalPadDir $Kit), $only)
+        if ($script:KitLocalPadSdl) { $script:KitLocalPadSdl.Builder = $v4 }
     } catch { }
     return $script:KitLocalPadSdl
 }

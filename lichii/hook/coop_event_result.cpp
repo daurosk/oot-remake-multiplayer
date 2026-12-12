@@ -1040,6 +1040,22 @@ bool Setter::Want(const std::string& event, const std::string& scene, std::optio
     return true;
 }
 
+bool Setter::Repulse(const std::string& event, const std::string& scene, std::optional<std::array<float, 3>> link) {
+    if (AskerLines(event, scene).empty()) return false;
+    std::lock_guard lock(mutex_);
+    if (scene != scene_ || !applied_.contains(event)) return false;  // the first press: the played-flag path sets it
+    if (std::any_of(wanted_.begin(), wanted_.end(), [&](const Try& t) { return t.event == event; })) {
+        return true;  // being set or re-pulsed now
+    }
+    Try t;
+    t.event = event;
+    t.scene = scene;
+    t.link = link;
+    t.repulse = true;
+    wanted_.push_back(std::move(t));
+    return true;
+}
+
 void Setter::Visit(const std::string& scene, const std::function<bool(const std::string&)>& played) {
     std::lock_guard lock(mutex_);
     if (!scene.empty() && scene != scene_) {  // a new visit: the room loads again, nothing of ours is set in it
@@ -1053,14 +1069,15 @@ void Setter::Visit(const std::string& scene, const std::function<bool(const std:
     // The front may be mid-set on the calc thread: it ends there (Frame sees the scene or the played flag) so its
     // execute's after-call stays paired; only the ones behind it are dropped here.
     for (auto it = wanted_.size() > 1 ? wanted_.begin() + 1 : wanted_.end(); it != wanted_.end();) {
-        if (it->scene != scene_ || (played && played(it->event))) {
+        if (it->scene != scene_ || (!it->repulse && played && played(it->event))) {
             notes_.push_back("result: " + it->event + ": dropped (another scene, or our game played it)");
             it = wanted_.erase(it);
         } else {
             ++it;
         }
     }
-    if (!wanted_.empty() && (wanted_.front().scene != scene_ || (played && played(wanted_.front().event)))) {
+    if (!wanted_.empty() && (wanted_.front().scene != scene_ ||
+                             (!wanted_.front().repulse && played && played(wanted_.front().event)))) {
         wanted_.front().until_ms = 1;  // Frame ends it as timed out ("not set here")
     }
 }
@@ -1108,8 +1125,9 @@ bool Setter::EventRunning(CoopPuppet::Guest& guest, std::uint64_t main) {
 
 void Setter::End(const std::string& why, bool applied) {
     const Try& t = wanted_.front();
-    notes_.push_back("result: " + t.event + ": " + why);
-    if (t.scene == scene_) (applied ? applied_ : ended_).insert(t.event);
+    notes_.push_back("result: " + t.event + (t.repulse ? ": re-pulse: " : ": ") + why);
+    // A re-pulse's event is in applied_ already; one that fails is no given-up result (its first set stands).
+    if (t.scene == scene_ && !(t.repulse && !applied)) (applied ? applied_ : ended_).insert(t.event);
     wanted_.pop_front();
 }
 
@@ -1162,6 +1180,16 @@ std::optional<CoopPuppet::Call> Setter::Frame(CoopPuppet::Guest& guest, std::uin
         notes_.push_back(text);
         t.waited_from_ms = 0;
     }
+    if ((now_ms > t.until_ms || lines.empty()) && t.repulse) {
+        char text[200];
+        std::snprintf(text, sizeof text,
+                      "not done (%s; output %zu: %d set-bools of 0, %d of 1): this press does not move our room "
+                      "(probe: our asker's output did not take the 0, or did not stay 1)",
+                      t.asker == 0 ? "our asker not found" : t.zeroed ? "no 1 after the 0" : "no 0",
+                      t.output, t.zero_sets, t.sets);
+        End(text, false);
+        return std::nullopt;
+    }
     if (now_ms > t.until_ms || lines.empty()) {
         char text[200];
         std::snprintf(text, sizeof text,
@@ -1189,6 +1217,16 @@ std::optional<CoopPuppet::Call> Setter::Frame(CoopPuppet::Guest& guest, std::uin
         }
         return std::nullopt;  // not loaded yet: wait (until kTryMs)
     }
+    if (t.asker == 0 && t.repulse) {
+        t.asker = asker;
+        char text[240];
+        std::snprintf(text, sizeof text,
+                      "result: %s: re-pulse for another player's later press: our asker 0x%llx survived our set, its "
+                      "%.*s goes 0 then 1 (no replay)",
+                      t.event.c_str(), static_cast<unsigned long long>(asker), static_cast<int>(line->outputs.size()),
+                      line->outputs.data());
+        notes_.emplace_back(text);
+    }
     if (t.asker == 0) {
         t.asker = asker;
         char text[200];
@@ -1197,9 +1235,12 @@ std::optional<CoopPuppet::Call> Setter::Frame(CoopPuppet::Guest& guest, std::uin
                       line->outputs.data());
         notes_.emplace_back(text);
     }
-    // Row 165: our performers play the event's AS first (the room swaps them only at its load).
-    if (auto call = PlayStep(guest, t, main, now_ms)) return call;
-    if (t.play < PlaysOf(t.event, t.scene).size()) return std::nullopt;  // a play shows: read it next frame
+    // Row 165: our performers play the event's AS first (the room swaps them only at its load). Not again for a
+    // re-pulse: the room's outputs only.
+    if (!t.repulse) {
+        if (auto call = PlayStep(guest, t, main, now_ms)) return call;
+        if (t.play < PlaysOf(t.event, t.scene).size()) return std::nullopt;  // a play shows: read it next frame
+    }
     const auto outputs = SplitOutputs(line->outputs);
     if (t.output >= outputs.size()) {
         End(line->outputs.empty() ? "set (its performers' AS)" : "set (" + std::string(line->outputs) + ")", true);
@@ -1208,6 +1249,23 @@ std::optional<CoopPuppet::Call> Setter::Frame(CoopPuppet::Guest& guest, std::uin
     const std::uint32_t key = coop::protocol::flag_hash(outputs[t.output]);
     const auto plug = CoopLogicSet::BoolPlug(guest, asker, key);
     if (!plug) return std::nullopt;  // its logic not read yet: wait (until kTryMs)
+    if (t.repulse && !t.zeroed) {
+        // Issue 194 re-pulse: the falling edge first, so the room's ORPulse sees a new rise.
+        if (plug->value == std::uint8_t{0}) {
+            if (++t.ones >= kApplyFrames) {
+                t.zeroed = true;
+                t.ones = 0;
+                notes_.push_back("result: " + t.event + ": re-pulse: our asker's " + std::string(outputs[t.output]) +
+                                 " is 0");
+            }
+            return std::nullopt;
+        }
+        t.ones = 0;
+        if (!CoopLogicSet::WriteNode(guest, block_, main, asker, key, 0)) return std::nullopt;
+        ++t.zero_sets;
+        next_ = Next::execute;
+        return CoopLogicSet::Execute(main, block_);
+    }
     if (plug->value == std::uint8_t{1}) {
         if (++t.ones >= kApplyFrames) {
             notes_.push_back("result: " + t.event + ": our asker's " + std::string(outputs[t.output]) + " is 1");
@@ -1215,6 +1273,8 @@ std::optional<CoopPuppet::Call> Setter::Frame(CoopPuppet::Guest& guest, std::uin
             t.ones = 0;
             t.sets = 0;
             t.zeros_after_set = 0;
+            t.zeroed = false;
+            t.zero_sets = 0;
             if (t.output >= outputs.size()) End("set (" + std::string(line->outputs) + ")", true);
         }
         return std::nullopt;

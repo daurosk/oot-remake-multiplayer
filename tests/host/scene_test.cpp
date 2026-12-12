@@ -46,6 +46,23 @@ TEST_CASE("visibility") {
   CHECK(visibility(a, false, std::nullopt, 0) == Visibility::hide);
 }
 
+TEST_CASE("visibility: a crawlspace hides, a downed crawl and the get-up show (issue 86)") {
+  const std::string_view a = "KokiriForest_Child";
+  using coop::host::Activity;
+  using coop::host::activity_of;
+  CHECK(activity_of(std::string_view("Crouch")) == Activity::crawling);
+  CHECK(activity_of(std::string_view("CrouchLockOnMove")) == Activity::crawling);
+  CHECK(activity_of(std::string_view("CrouchLockOnMoveEnd")) == Activity::none);
+  CHECK(activity_of(std::string_view("LockOnMove")) == Activity::none);
+  CHECK(visibility(a, false, a, 0, std::string_view("Crouch")) == Visibility::hide);
+  CHECK(visibility(a, false, a, 0, std::string_view("CrouchLockOnMove")) == Visibility::hide);
+  CHECK(visibility(a, false, a, status::in_cutscene, std::string_view("CrouchLockOnMove")) == Visibility::hide);
+  CHECK(visibility(a, false, a, 0, std::string_view("CrouchLockOnMove"), true) == Visibility::show);
+  CHECK(visibility(a, false, a, 0, std::string_view("Crouch"), true) == Visibility::show);
+  CHECK(visibility(a, false, a, 0, std::string_view("CrouchLockOnMoveEnd")) == Visibility::show);
+  CHECK(coop::host::marker_shown(visibility(a, false, a, 0), true, true));
+}
+
 TEST_CASE("the same place in either era shows the puppet") {
   CHECK(std::string(coop::host::place_of("Graveyard_Adult")) == "Graveyard");
   CHECK(std::string(coop::host::place_of("Graveyard_Child")) == "Graveyard");

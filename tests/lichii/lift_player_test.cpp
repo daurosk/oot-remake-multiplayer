@@ -3,6 +3,7 @@
 // Native puppets phase 3: lifting another player, the rules (coop_lift_player.h,
 // docs/native-puppets.md "Lifting another player").
 #include <doctest/doctest.h>
+#include "coop_test_paths.hpp"
 
 #include <filesystem>
 #include <fstream>
@@ -2394,11 +2395,25 @@ std::string SourceOf(const char* file) {
 }
 }  // namespace
 
+TEST_CASE("lift player: a Heroes vs Villains spirit is not lifted (busy), as a form") {
+    CHECK_FALSE(FormedForLift(false, false));
+    CHECK(FormedForLift(true, false));
+    CHECK(FormedForLift(false, true));
+    const proto::LiftAsk ask{1, 2};
+    const Vec3 close_by{10.5f, 0.0f, 10.0f};
+    Victim v;
+    Local l = Here();
+    l.formed = FormedForLift(false, true);
+    CHECK(v.Ask(ask, l, close_by, 0).refusal == proto::LiftRefusal::busy);
+    CHECK(v.By() == 0);
+}
+
 TEST_CASE("carry-form: a form is not lifted from its start, not only once its copy is live") {
     // Coordinator #257 (designer gap on 7cfc5a1fa): OurFormOn is form_live, false for up to 4 s after the start; the
     // lifted game must say busy from the Session's start (s.on).
     const std::string glue = SourceOf("coop_lift_player_game.cpp");
-    CHECK(glue.find("local.formed = CoopEnemyFormsGame::OurFormStarted();") != std::string::npos);
+    CHECK(glue.find("local.formed = CoopLiftPlayer::FormedForLift(CoopEnemyFormsGame::OurFormStarted(), ") !=
+          std::string::npos);
     CHECK(glue.find("local.formed = CoopEnemyFormsGame::OurFormOn()") == std::string::npos);
     const std::string forms = SourceOf("coop_enemy_forms_game.cpp");
     const auto at = forms.find("bool OurFormStarted() noexcept {");
@@ -4249,6 +4264,14 @@ TEST_CASE("row 461: our Link in another player's hands does not take its own Pre
     CHECK(src.rfind("if (!t_own_call && crawl.IsOurs(x[0])) {", a) > src.rfind("HOS_COOP_WRAP_ACTION_VERB", a));
     const std::string puppet = SourceOf("coop_puppet.cpp");
     CHECK(puppet.find("== OurCarry::held &&\n           g_our_lifter_holds.load(") != std::string::npos);
+    // Row 548: a listed native copy's own PreAbyss is answered as taken on the same wrap, before the crawl, never for
+    // our own call; the wrap reads a copy's request even with boss actions off; the guard's BSA offset is the BSA's.
+    const auto k = src.find("copy_ask && CoopNativeGuard::CopySkipsVerb(copy_ask->verb)");
+    REQUIRE(k != std::string::npos);
+    CHECK(k < c);
+    CHECK(src.rfind("HOS_COOP_WRAP_ACTION_VERB", k) == src.rfind("HOS_COOP_WRAP_ACTION_VERB", a));
+    CHECK(src.find("!CoopFormCopiesGame::IsCopy(x[0]) && CoopNativeGuard::CopyOfBsa(x[0]) == 0)) {") < k);
+    CHECK(puppet.find("CoopNativeGuard::SetBsa(slot.number, bsa, local_bsa)") != std::string::npos);
 }
 
 

@@ -1,0 +1,6 @@
+# The Linux kit layout make_kit_linux.sh builds (design-kit-cleanup K6): clean, or old for the Linux bridge.
+# old: the flat top of 0.11.0-0.14.0 with the new update.sh (takes Squadala-<tag>-linux.sha256 and clean zips) and the
+# .zip.sha256 checksum every older updater takes. The bridge must be PUBLISHED before the first clean zip (design R2
+# item 5: an updater up to 0.14.0 only sees <zip>.sha256 and only installs a flat kit). Switch to clean in the release
+# after the bridge.
+layout=old

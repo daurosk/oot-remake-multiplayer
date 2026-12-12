@@ -10,8 +10,8 @@
 //
 // Each player sends their Link's state (PLAYER_SAMPLE component 11, coop/host/mirror_shield.hpp); the game's one reader
 // of it, main+0x3062350, runs in wrap HOS_COOP_WRAP_BOSS_SHIELD (hookshot/src/hos_coop_boss_shield.h, v3 patch 0083,
-// patches-v4 0037). At phase 1, when the target is another player's copy, its answer is that player's carried state.
-// Our own Link and every other actor keep the game's own answer.
+// patches-v4 0037). At phase 1 the answer is the fight's shield (Fight below): whichever player's shield is in its
+// cycle, whoever the target is. Any actor that is not a player keeps the game's own answer.
 
 #include <array>
 #include <atomic>
@@ -60,11 +60,69 @@ inline Table& TheTable() {
     return table;
 }
 
-// The wrap's phase-1 answer for a target that is player `copy`'s copy (0: not a copy: our Link, an enemy, a failed
-// read): their carried state, else the game's own `game`.
-inline std::uint32_t Answer(const Table& t, std::uint8_t copy, std::uint32_t game) {
-    if (copy == 0) return game;
-    return t.Get(copy).value_or(game);
+// fix-twinrova-phase1-stuck-0141 (docs/dungeons-boss.md, "Mirror Shield state"): the query reads ONE actor's shield, the
+// AI's target in the game that decides. A boss AI targets its own game's Link, so with Answer above alone a blast by any
+// other player (the beams are split shots: each player charges and fires their own shield, in their own game) never
+// reached the deciding manager: one hit, then the sisters circled forever (row 532, 12-08; with bpt-4 each player duels
+// one sister, so about half the blasts). The query now gets the FIGHT's shield: one player's whole cycle, the first
+// whose state leaves 0 (the target's own first), followed until it is back at 0 or that player is gone; then the next.
+// 0 is the neutral value (the game's own answer for "no shield"). With no shield active, the target's own value.
+//
+// Who a candidate is: kOurs our own Link, 1-16 a remote player (their carried state), CoopNativeGuard's seat numbers
+// (17-20) a local co-op seat's Link (a live read). 0: not a player (an enemy, a failed read).
+inline constexpr std::uint8_t kOurs = 0xff;
+struct Candidate {
+    std::uint8_t who = 0;
+    std::uint32_t state = 0;
+};
+inline constexpr std::size_t kMaxCandidates = 1 + kNumbers + 4;  // ours, players 1-16, 4 seats
+
+// One for the whole fight, shared by every thread that runs the query (the manager's, each sister's action
+// sequence, merged Twinrova's), so they all follow the same player's cycle.
+class Fight {
+public:
+    // c: this game's candidates now (n of them). target: who the query asks about (0: not a player). game: the game's
+    // own answer for the target (for our Link that IS our state; for a copy, the copy's own, never charged). Returns
+    // what the query gets.
+    std::uint32_t Answer(const Candidate* c, std::size_t n, std::uint8_t target, std::uint32_t game) {
+        if (target == 0) return game;  // not a player: the game's own, as before
+        const auto find = [&](std::uint8_t who) -> const Candidate* {
+            for (std::size_t i = 0; i < n; ++i) {
+                if (c[i].who == who) return &c[i];
+            }
+            return nullptr;
+        };
+        // Our own Link asked about: the game's own answer (the same chain the module reads, logged beside it).
+        const auto state = [&](const Candidate& k) { return k.who == kOurs && target == kOurs ? game : k.state; };
+        const std::uint8_t held = locked_.load(std::memory_order_acquire);
+        if (held != 0) {
+            if (const Candidate* k = find(held); k != nullptr && state(*k) != 0) return state(*k);
+        }
+        // The held cycle is over (back at 0, or that player is gone): the target's own first, then the first active.
+        const Candidate* pick = nullptr;
+        if (const Candidate* k = find(target); k != nullptr && state(*k) != 0) pick = k;
+        for (std::size_t i = 0; pick == nullptr && i < n; ++i) {
+            if (state(c[i]) != 0) pick = &c[i];
+        }
+        if (pick != nullptr) {
+            locked_.store(pick->who, std::memory_order_release);
+            return state(*pick);
+        }
+        locked_.store(0, std::memory_order_release);
+        const Candidate* own = find(target);
+        return own != nullptr ? state(*own) : game;
+    }
+    // Whose cycle the answers follow (0: nobody's shield is active).
+    std::uint8_t Held() const { return locked_.load(std::memory_order_acquire); }
+    void Clear() { locked_.store(0, std::memory_order_release); }
+
+private:
+    std::atomic<std::uint8_t> locked_{0};
+};
+
+inline Fight& TheFight() {
+    static Fight fight;
+    return fight;
 }
 
 // For the log (one line per change, coop_hookshot.cpp): who the manager asks about and what it is told.
@@ -72,10 +130,12 @@ struct Seen {
     std::uint8_t copy = 0;     // 0 our Link or another actor
     bool ours = false;         // the target is our own Link
     std::uint32_t answer = 0;  // what the query got
+    std::uint8_t held = 0;     // whose shield cycle it follows (Fight::Held: kOurs our Link, 0 nobody's)
     bool operator==(const Seen&) const = default;
 };
 inline std::uint64_t Pack(const Seen& s) {
-    return (std::uint64_t{1} << 63) | (std::uint64_t{s.ours} << 40) | (std::uint64_t{s.copy} << 32) | s.answer;
+    return (std::uint64_t{1} << 63) | (std::uint64_t{s.held} << 48) | (std::uint64_t{s.ours} << 40) |
+           (std::uint64_t{s.copy} << 32) | s.answer;
 }
 
 }  // namespace CoopBossShield

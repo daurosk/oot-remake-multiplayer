@@ -196,7 +196,13 @@ void BeforeMods(const fs::path& game, const fs::path& profile_given) {
         Say("coop: merge: the kit has no Python for " + Utf8(tool) + ": the mods' shared files are not merged again");
         return;
     }
-    std::vector<std::string> args{"-I", "-B", Utf8(tool), "--in-game", "--profile", Utf8(profile)};
+    // (HOS_COOP_MODS_START_MERGE_MS, fix-rc-menu-tabs-0141: 180 s cut the owner's first 0.14.1 starts (the whole merge
+    // again, ~115 s for one game, his two games at once about twice that); a cut merge left the menus unmerged: the
+    // pack's MenuOverlay_00 without Character Select's header (no Map tab) and no Common stamp (the Characters page
+    // held). 600 s now; only a first start after an update takes long, later starts find their stamps.)
+    // (-u: unbuffered, so a merge cut at its time limit still left its lines in the out file for the log; fix-rc-menu-tabs-0141:
+    // the owner's cut merges left it empty)
+    std::vector<std::string> args{"-I", "-B", "-u", Utf8(tool), "--in-game", "--profile", Utf8(profile)};
     for (const fs::path& r : {game, game.parent_path()}) {   // (the game's files, as the kit's start finds them)
         if (Exists(r / "romfs" / "Pack")) {
             args.push_back("--romfs");
@@ -221,11 +227,13 @@ void BeforeMods(const fs::path& game, const fs::path& profile_given) {
     }
     if (ran == 1) {
         LastWord(out, "ended " + std::to_string(code));
+        // (fix-local-coop-profile-files-0141: "failed"/"timed out", words the problem report keeps: a merge that did not
+        // finish leaves no heart list and no LiftableRef in a mod's Player_Child, and only its lines say why)
         Say("coop: merge: ended with " + std::to_string(code) + " after " + std::to_string(ms) + " ms" +
-            (code ? " (it said why above)" : ""));
+            (code ? " (failed: it said why above)" : ""));
     } else if (ran < 0) {
         LastWord(out, "cut after " + std::to_string(ms) + " ms");
-        Say("coop: merge: did not end in " + std::to_string(ms) + " ms and was stopped; the game starts with the mods as they are");
+        Say("coop: merge: did not end in " + std::to_string(ms) + " ms (timed out) and was stopped; the game starts with the mods as they are");
     } else {
         std::ofstream(out, std::ios::binary | std::ios::trunc) << "no python\n";
         Say("coop: merge: could not be started (" + Utf8(python) + "); the game starts with the mods as they are");

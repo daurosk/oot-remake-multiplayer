@@ -156,7 +156,7 @@ $hb = [IO.File]::ReadAllText((Join-Path $release 'kit\scripts\hookshot-build.ps1
 Check (-not $hb.Contains('function Read-TimedLine') -and $hb.Contains("'console-mode.ps1'")) 'hookshot-build.ps1 uses console-mode.ps1''s questions'
 Check (-not ($hb -match 'Read-Host\)')) 'hookshot-build.ps1 asks no path with a bare Read-Host'
 Check (([regex]::Matches($hb, 'Read-KitPath \d+ \{')).Count -eq 4) 'all four path questions use Read-KitPath'
-Check ($hb.Contains('Resolve-KitGameAnswer') -and $hb.Contains('Save-KitGameRejected') -and $hb.Contains("Find-KitGameNup '' `$kit")) 'hookshot-build.ps1 says why game files are refused, remembers it, looks in the usual places'
+Check ($hb.Contains('Resolve-KitGameAnswer') -and $hb.Contains('Save-KitGameRejected') -and $hb.Contains("Find-KitGameNupAnswer '' `$kit")) 'hookshot-build.ps1 says why game files are refused, remembers it, looks in the usual places'
 Check (-not $hb.Contains("Fail 'No game files given")) 'an empty game answer is asked again, not a stop'
 $fail = $hb.Substring($hb.IndexOf('Save-KitGameRejected $Game $why'))
 $fail = $fail.Substring(0, $fail.IndexOf('Fail "'))

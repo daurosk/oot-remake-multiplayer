@@ -250,7 +250,7 @@ void OnEvent(const coop::net::Event& event, coop::net::Client& client) {
             LOG_INFO(Core, "coop: lobby: the server checks the host's randomizer seed first (up to {} s)", k->wait_s);
         } else if (k) {
             g.seen.held = true;   // (the Lobby tab says so: row 208)
-            g.Line(WaitingLine(k->wait_s));
+            g.Line(WaitingLine());
             LOG_INFO(Core, "coop: lobby: waiting for the host to let this game in (up to {} s)", k->wait_s);
         }
         return;

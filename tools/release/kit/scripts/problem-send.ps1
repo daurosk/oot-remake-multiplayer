@@ -10,6 +10,8 @@
 #   -AfterGame     that hidden window (-GamePid, -GameStart).
 #   -SendPending   send what is queued (a hidden window from -AtStart).
 #   on | off       problem-report.cmd on / off: off turns sending off too; send turns sending (and reports) on.
+#   note on | off  problem-report.cmd note on / off: the "What happened?" window after a sent crash or stuck-load report
+#                  (owner 2026-12-10; design-auto-report-description-0141): the player's line goes as a second upload.
 #
 # The queue: logs\problem-send\<id>.zip, each zip sent once (the bot answers a resend 'already received'); a sent zip is
 # kept in logs\problem-send\sent\ (the newest 10), and the last result is one line in logs\problem-send\result.txt.
@@ -17,7 +19,8 @@
 # as the masking leaves it (masking it again changes nothing, and no address, host, user or PC name is left in it). A zip
 # that fails stays here and is never sent.
 # Dot-source it for its functions (tools\release\tests\problem_send_test.ps1).
-param([Parameter(Position = 0)][ValidateSet('on', 'off', 'send', 'nosend')][string]$Turn, [switch]$AtStart,
+param([Parameter(Position = 0)][ValidateSet('on', 'off', 'send', 'nosend', 'note')][string]$Turn,
+      [Parameter(Position = 1)][ValidateSet('on', 'off')][string]$Value, [switch]$AtStart,
       [int]$Watch = 0, [switch]$AfterGame, [int]$GamePid = 0, [long]$GameStart = 0, [switch]$SendPending)
 
 # How long a start waits for the answer (no key: yes, owner 2026-12-08)
@@ -33,6 +36,16 @@ $script:SendMaxDays = 30
 $script:SendKept = 10
 $script:SendNames = '^(?:problem-report\.txt|crash-record-[1-3]\.txt)$'
 $script:SendMaxCrashBytes = 64 * 1024
+# The player's note (design-auto-report-description-0141 4.4): at most this many characters typed, "Note: " lines of at
+# most NoteLine characters; the window closes itself (= skip) after NoteIdleSeconds while empty, NoteCapSeconds at most.
+$script:NoteMaxChars = 500
+$script:NoteLine = 200
+$script:NoteIdleSeconds = 120
+$script:NoteCapSeconds = 900
+# A game started again before the window opens: no window over a game; checked every NoteWaitPoll s, NoteWaitCap s at most.
+$script:NoteWaitPoll = 10
+$script:NoteWaitCap = 6 * 3600
+$script:NoteGames = @('longshot', 'hookshot', 'longshot-game', 'lichii')
 
 function Get-ProblemSendDir([string]$Kit) { Join-Path $Kit 'logs\problem-send' }
 function Get-ProblemSendStateFile([string]$Kit) { Join-Path $Kit 'logs\problem-send.json' }
@@ -127,7 +140,7 @@ function Update-ProblemSendAddress([string]$Kit, [scriptblock]$Fetch = $null, [s
 # The answer ('' = never asked, on, off), this install's random id (made when the player says yes; 32 hex digits,
 # nothing about the PC or the player), and the crash records already in a report.
 function Read-ProblemSendState([string]$Path) {
-    $s = @{ send = ''; install = ''; crashes = @(); asked = ''; ask = 0 }
+    $s = @{ send = ''; install = ''; crashes = @(); asked = ''; ask = 0; note = ''; note_day = '' }
     # (none yet: never asked. Not read and caught: a start's transcript logged the caught error as a TerminatingError in
     # every start-log.txt, a false lead in a player's zip; Discord 2026-12-09, fix-discord-u16)
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $s }
@@ -138,6 +151,8 @@ function Read-ProblemSendState([string]$Path) {
         if ($j.crashes) { $s.crashes = @($j.crashes | ForEach-Object { "$_" }) }
         if ($j.asked) { $s.asked = "$($j.asked)" }
         if ("$($j.ask)" -match '^\d{1,3}$') { $s.ask = [int]"$($j.ask)" }
+        if ($j.note -in @('on', 'off')) { $s.note = $j.note }
+        if ("$($j.note_day)" -match '^\d{4}-\d{2}-\d{2}$') { $s.note_day = "$($j.note_day)" }
     } catch { }
     $s
 }
@@ -146,6 +161,7 @@ function Write-ProblemSendState([string]$Path, [hashtable]$State) {
     $dir = Split-Path -Parent $Path
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
     $json = [ordered]@{ send = $State.send; install = $State.install; asked = $State.asked; ask = [int]$State.ask
+        note = "$($State.note)"; note_day = "$($State.note_day)"
         crashes = @($State.crashes | Select-Object -Last 200) } | ConvertTo-Json -Depth 4
     $tmp = "$Path.new"
     [System.IO.File]::WriteAllText($tmp, $json, (New-Object System.Text.UTF8Encoding $false))
@@ -210,16 +226,115 @@ function Set-ProblemSendChoice([string]$Kit, [bool]$On) {
     $s
 }
 
-# Longshot's crash records (crash-<UTC>.txt in the game's pending folder, Get-KitCrashPendingDir, as coop_problem_ask.h reads them; not the
-# "unclean-" ones) that no report had yet, oldest first, at most 3.
-function Get-ProblemCrashRecords([string[]]$GameDirs, [string[]]$Known) {
+# Longshot's crash records (crash-<UTC>.txt in the game's pending folder, Get-KitCrashPendingDir, as coop_problem_ask.h reads them; an
+# "unclean-" one only when its 'log_tail_device_lost: yes' flag says the log ended in a lost GPU device: tooling-devlost-send-0141) and the module's stuck-load records (stuck-<UTC>.txt in coop-stuck beside pending: a load that never
+# ended, fix-stuck-load-0141) that no report had yet, oldest first, at most 3.
+function Get-ProblemCrashRecords([string[]]$GameDirs, [string[]]$Known, [string]$Version = '', $Installed = $null,
+                                 [System.Collections.ArrayList]$Old = $null) {
     $found = @()
     foreach ($d in $GameDirs) {
         $p = Get-KitCrashPendingDir $d
         $found += @(Get-ChildItem -LiteralPath $p -Filter 'crash-*.txt' -File -ErrorAction SilentlyContinue |
             Where-Object { $_.Name -match '^crash-\d{8}T\d{6}Z' -and $Known -notcontains $_.Name })
+        $found += @(Get-ChildItem -LiteralPath $p -Filter 'unclean-*.txt' -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '^unclean-\d{8}T\d{6}Z' -and $Known -notcontains $_.Name -and (Test-ProblemUncleanDevLost $_.FullName) })
+        $found += @(Get-ChildItem -LiteralPath (Join-Path (Split-Path -Parent $p) 'coop-stuck') -Filter 'stuck-*.txt' -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '^stuck-\d{8}T\d{6}Z' -and $Known -notcontains $_.Name })
     }
-    @($found | Sort-Object Name | Select-Object -Last 3)
+    # (0.14.1: only this kit's game's records; an older one is counted in $Old, not sent)
+    $cur = @()
+    foreach ($f in $found) {
+        if (Test-ProblemCrashCurrent $f $Version $Installed) { $cur += $f } elseif ($null -ne $Old) { [void]$Old.Add($f) }
+    }
+    @($cur | Sort-Object { $_.Name -replace '^(crash|stuck|unclean)-', '' } | Select-Object -Last 3)
+}
+
+# An unclean-<UTC>.txt record (the game ended without its own exit) whose 'log_tail_device_lost:' line says yes: the log's end
+# shows the GPU device was lost, so it is a crash in all but name. Any other unclean record (a closed window, a power cut) is no
+# problem and is not sent. Only that one line is read (the record is data).
+function Test-ProblemUncleanDevLost([string]$Path) {
+    try {
+        foreach ($l in @(Get-Content -LiteralPath $Path -TotalCount 200 -ErrorAction Stop)) {
+            if ($l -match '^\s*log_tail_device_lost:\s*(\S+)') { return ($Matches[1] -ieq 'yes') }
+        }
+    } catch { }
+    $false
+}
+
+# Whether a crash record was made by this kit's game: its 'version:' line is the installed version ($Version, the kit's
+# VERSION.txt line, may hold it among other words), or it was made (its 'when:' line, else the UTC stamp in its name) at or
+# after $Installed (the kit's install time). A record that says nothing of either, in a kit with no known install time, is kept.
+function Test-ProblemCrashCurrent($File, [string]$Version, $Installed) {
+    $ver = ''; $when = $null
+    try {
+        foreach ($l in @(Get-Content -LiteralPath $File.FullName -TotalCount 60 -ErrorAction Stop)) {
+            if (-not $ver -and $l -match '^\s*version:\s*(.+?)\s*$') { $ver = $Matches[1] }
+            elseif ($null -eq $when -and $l -match '^\s*when:\s*(.+?)\s*$') {
+                $t = [datetime]::MinValue
+                if ([datetime]::TryParse($Matches[1], [System.Globalization.CultureInfo]::InvariantCulture,
+                        [System.Globalization.DateTimeStyles]'AdjustToUniversal, AssumeUniversal', [ref]$t)) { $when = $t }
+            }
+        }
+    } catch { }
+    if ($ver -and $Version -and $Version.IndexOf($ver, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true }
+    if ($null -eq $when -and $File.Name -match '^(?:crash|stuck|unclean)-(\d{8})T(\d{6})Z') {
+        $t = [datetime]::MinValue
+        if ([datetime]::TryParseExact($Matches[1] + $Matches[2], 'yyyyMMddHHmmss', [System.Globalization.CultureInfo]::InvariantCulture,
+                [System.Globalization.DateTimeStyles]'AdjustToUniversal, AssumeUniversal', [ref]$t)) { $when = $t }
+    }
+    if ($null -ne $Installed -and $null -ne $when) { return ($when -ge ([datetime]$Installed).ToUniversalTime()) }
+    -not ($ver -and $Version)
+}
+
+# A stuck load's missing files (fix-stuck-load-0141): Longshot's 'fs: OpenFile(...): not found' lines between the last
+# 'scene load began' and the module's 'coop: stuck load: a scene load' line, in the newest log that has one. Raw (the
+# caller masks them); at most 40.
+$script:StuckFsMax = 40
+function Get-ProblemStuckFsLines([string[]]$Logs) {
+    foreach ($log in @($Logs | Sort-Object { (Get-Item -LiteralPath $_ -ErrorAction SilentlyContinue).LastWriteTime } -Descending)) {
+        $lines = @()
+        try { $lines = @(Get-Content -LiteralPath $log -ErrorAction Stop) } catch { continue }
+        $stuck = -1
+        for ($i = $lines.Count - 1; $i -ge 0; $i--) { if ($lines[$i] -match 'coop: stuck load: a scene load') { $stuck = $i; break } }
+        if ($stuck -lt 0) { continue }
+        $from = 0
+        for ($i = $stuck; $i -ge 0; $i--) { if ($lines[$i] -match 'scene load began') { $from = $i; break } }
+        return @($lines[$from..$stuck] | Where-Object { $_ -match 'fs: OpenFile\(.*\): not found' } | Select-Object -First $script:StuckFsMax)
+    }
+    @()
+}
+
+# A 'device lost' / 'Vulkan fatal' crash record (tooling-devlost-context-0141): the 40 lines of that run's log before its last
+# 'device lost' line (that line included) and the log's GPU / driver / VRAM lines (at most 6), raw (the caller masks them).
+# The run is the one with the record's run_id, else the log the record names. Only the record's reason:/run_id:/log: lines are
+# read (player text is data). Empty for another reason or no such log.
+$script:DevLostTail = 40
+$script:DevLostGpuMax = 6
+function Get-ProblemDevLostLines([string]$Record, [string[]]$Logs) {
+    $reason = ''; $runId = ''; $logName = ''
+    try {
+        foreach ($l in @(Get-Content -LiteralPath $Record -TotalCount 200 -ErrorAction Stop)) {
+            if (-not $reason -and $l -match '^\s*reason:\s*(.*?)\s*$') { $reason = $Matches[1] }
+            if (-not $runId -and $l -match 'run_id:\s*([0-9a-f]{16,})') { $runId = $Matches[1] }
+            if (-not $logName -and $l -match '^\s*log:\s*(.+?)\s*$') { $logName = ($Matches[1] -split '[\\/]')[-1] }
+        }
+    } catch { return @{ Tail = @(); Gpu = @() } }
+    if ($reason -notmatch '(?i)device[ _]lost|vulkan fatal' -and -not ((Split-Path -Leaf $Record) -like 'unclean-*' -and (Test-ProblemUncleanDevLost $Record))) { return @{ Tail = @(); Gpu = @() } }
+    $pick = $null
+    foreach ($log in @($Logs)) {
+        $head = ''
+        try { $head = (Get-Content -LiteralPath $log -TotalCount 400 -ErrorAction Stop) -join "`n" } catch { continue }
+        if ($runId -and $head -match "run_id:\s*$runId") { $pick = $log; break }
+        if ($logName -and -not $pick -and (Split-Path -Leaf $log) -eq $logName) { $pick = $log }
+    }
+    if (-not $pick) { return @{ Tail = @(); Gpu = @() } }
+    $lines = @()
+    try { $lines = @(Get-Content -LiteralPath $pick -ErrorAction Stop) } catch { return @{ Tail = @(); Gpu = @() } }
+    $end = $lines.Count - 1
+    for ($i = $lines.Count - 1; $i -ge 0; $i--) { if ($lines[$i] -match '(?i)device[ _]lost|vulkan fatal') { $end = $i; break } }
+    $from = [Math]::Max(0, $end - $script:DevLostTail)
+    $gpu = @($lines | Where-Object { $_ -match '(?i)\bGPU\b|\bVRAM\b|\bdriver\b' } | Select-Object -First $script:DevLostGpuMax)
+    @{ Tail = @($lines[$from..$end]); Gpu = $gpu }
 }
 
 # A crash record, masked as a problem line is: Protect-LogText, players' names (those in $Names, from the sessions' logs,
@@ -250,7 +365,7 @@ function Get-ProblemCrashText([string]$Path, [hashtable]$Mask, [string]$UserName
 # one when only a crash is new) and the new crash records as crash-record-<n>.txt. $null when there is nothing new.
 function New-ProblemSendZip([string]$ReportZip, [System.IO.FileInfo[]]$Crashes, [string]$OutZip, [string]$Version = '',
                             [string]$UserName = $env:USERNAME, [string]$PcName = $env:COMPUTERNAME,
-                            [System.Collections.Generic.HashSet[string]]$Names = $null) {
+                            [System.Collections.Generic.HashSet[string]]$Names = $null, [int]$OldCrashes = 0, [string[]]$StuckFs = @(), [string[]]$Logs = @()) {
     if (-not $ReportZip -and @($Crashes).Count -eq 0) { return $null }
     $stage = Join-Path ([System.IO.Path]::GetTempPath()) ("coop-send-" + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $stage -Force | Out-Null
@@ -266,12 +381,32 @@ function New-ProblemSendZip([string]$ReportZip, [System.IO.FileInfo[]]$Crashes, 
             $lines = @("Squadala! problem report: 0 new problem(s) from 0 session(s), $(@($Crashes).Count) crash record(s)",
                 "Kit: $(Protect-LogText $Version $mask $UserName $PcName)",
                 'Addresses, names, codes and passwords are masked (as collect-logs masks them). Sent by the kit.', '')
+            if ($OldCrashes -gt 0) { $lines += "$OldCrashes older crash record(s) of earlier game versions were not sent." }
             [System.IO.File]::WriteAllText($report, ($lines -join "`r`n") + "`r`n", (New-Object System.Text.UTF8Encoding $false))
         }
         $n = 0
         foreach ($c in @($Crashes)) {
             $n++
             $text = "$($c.Name -replace '-\d+-\d+(?=\.txt$)', '')`r`n" + (Get-ProblemCrashText $c.FullName $mask $UserName $PcName $Names)
+            if ($c.Name -like 'stuck-*') {   # (fix-stuck-load-0141: which files that load waited for, masked as the rest)
+                $text += "Longshot's 'fs: ... not found' lines of that load: $(@($StuckFs).Count)`r`n"
+                foreach ($l in @($StuckFs)) {
+                    $m = Protect-ProblemNames (Protect-LogText $l $mask $UserName $PcName) $Names
+                    if (Test-ProblemHasAddress $m) { $m = '(a line with an address was left out)' }
+                    $text += $m + "`r`n"
+                }
+            }
+            $dl = Get-ProblemDevLostLines $c.FullName $Logs   # (tooling-devlost-context-0141)
+            if (@($dl.Tail).Count) {
+                foreach ($grp in @(@("The log's last $(@($dl.Tail).Count) line(s) up to the 'device lost' line:", $dl.Tail), @("The log's GPU / driver lines: $(@($dl.Gpu).Count)", $dl.Gpu))) {
+                    $text += $grp[0] + "`r`n"
+                    foreach ($l in @($grp[1])) {
+                        $m = Protect-ProblemNames (Protect-LogText $l $mask $UserName $PcName) $Names
+                        if (Test-ProblemHasAddress $m) { $m = '(a line with an address was left out)' }
+                        $text += $m + "`r`n"
+                    }
+                }
+            }
             [System.IO.File]::WriteAllText((Join-Path $stage "crash-record-$n.txt"), $text, (New-Object System.Text.UTF8Encoding $false))
         }
         $dir = Split-Path -Parent $OutZip
@@ -382,11 +517,11 @@ function Write-ProblemSendResult([string]$Kit, [string]$Text) {
 # Sends the queue, oldest first, once each: a zip the gate stops or the bot refuses is moved to held\ (never sent); one
 # that could not go stays for the next try (each start and each game's end), until $SendMaxTries or $SendMaxDays. With a
 # 'retry' the rest waits too (no network now). Returns the results (tests).
-function Send-ProblemQueue([string]$Kit, [string]$Url = (Get-ProblemSendUrl $Kit), [scriptblock]$Send = $null) {
+function Send-ProblemQueue([string]$Kit, [string]$Url = (Get-ProblemSendUrl $Kit), [scriptblock]$Send = $null, [int]$LockSeconds = 5) {
     $dir = Get-ProblemSendDir $Kit
     $sf = Get-ProblemSendStateFile $Kit
     $results = @()
-    $lock = Enter-ProblemSendLock 5 'queue'
+    $lock = Enter-ProblemSendLock $LockSeconds 'queue'
     if (-not $lock) { return $results }
     try {
         $state = Read-ProblemSendState $sf
@@ -436,6 +571,10 @@ function Send-ProblemQueue([string]$Kit, [string]$Url = (Get-ProblemSendUrl $Kit
     $results
 }
 
+# A kit sends by itself only when its VERSION.txt line holds a release tag (v0.14.1, v0.14.1-rc2): a dev/test build
+# ('lane-0141', no version) writes its local report and sends nothing (problem-report.cmd -Now by hand still can).
+function Test-ProblemReleaseVersion([string]$Version) { return [bool]($Version -match '(?<![\w.])v\d+\.\d+\.\d+(?!\.\d)') }
+
 # The report of the sessions since the last one (problem-report.ps1's New-ProblemReport, which also writes its
 # coop-report-<date>.zip as before) and the new crash records, queued as logs\problem-send\<date>-<id>.zip. Returns the
 # queued zip or $null (a quiet session: nothing). $Logs, $GameDirs: tests.
@@ -456,13 +595,18 @@ function Add-ProblemSendReport([string]$Kit, [string]$Version = '', [string[]]$L
         $sf = Get-ProblemSendStateFile $Kit
         $ss = Read-ProblemSendState $sf
         $names = New-Object 'System.Collections.Generic.HashSet[string]'
-        $report = New-ProblemReport $Logs $rs (Join-Path $Kit 'logs') $Version $UserName $PcName $names
-        $crashes = @(Get-ProblemCrashRecords $GameDirs $ss.crashes)
+        $installed = Get-ProblemInstalled $Kit
+        $report = New-ProblemReport $Logs $rs (Join-Path $Kit 'logs') $Version $UserName $PcName $names $installed
+        $old = New-Object System.Collections.ArrayList
+        $crashes = @(Get-ProblemCrashRecords $GameDirs $ss.crashes $Version $installed $old)
         # (a crash record is masked with every player's name in the logs, also those of sessions read before)
         if ($crashes) { Get-ProblemLogNames $Logs $names }
         $out = Join-Path (Get-ProblemSendDir $Kit) ((Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + (New-ProblemSendId) + '.zip')
-        $zip = New-ProblemSendZip $(if ($report) { $report.Zip } else { '' }) $crashes $out $Version $UserName $PcName $names
+        $stuckFs = if (@($crashes | Where-Object { $_.Name -like 'stuck-*' }).Count) { @(Get-ProblemStuckFsLines $Logs) } else { @() }
+        $zip = New-ProblemSendZip $(if ($report) { $report.Zip } else { '' }) $crashes $out $Version $UserName $PcName $names $old.Count $stuckFs $Logs
         Write-ProblemState $rf $rs
+        # (an older record is known from now on: counted in one zip's header at most, never read again)
+        if ($old.Count) { $ss.crashes = @($ss.crashes) + @($old | ForEach-Object { $_.Name }); Write-ProblemSendState $sf $ss }
         if ($crashes) {
             $ss.crashes = @($ss.crashes) + @($crashes | ForEach-Object { $_.Name }); Write-ProblemSendState $sf $ss
             # (which crash records this zip holds: once the bot took it, Add-ProblemSentCrashes tells the game)
@@ -470,6 +614,200 @@ function Add-ProblemSendReport([string]$Kit, [string]$Version = '', [string[]]$L
         }
         $zip
     } finally { Exit-ProblemSendLock $lock }
+}
+
+# ---- The player's note (owner 2026-12-10: "an option for players to type a description of what happened";
+# design-auto-report-description-0141, Windows phase). After a report this -AfterGame queued, a small kit window asks
+# "What happened? (optional)". The line goes as a SECOND upload in the same queue: a zip with only problem-report.txt,
+# header "Squadala! problem report: player note for report <id32>", the Kit: line, the masking line, then "Note: " lines.
+# Its own report id; its name sorts after the report's, so the queue (oldest first, a retry stops the rest) sends the
+# report first. The report is queued and its upload started BEFORE the window opens: the note never delays it.
+
+# Due: a report holding a crash or stuck-load record (crash-record-N.txt) always; one with problem lines only once a day
+# (note_day, set here); never with the note or sending off. Read from the zip's own entries, before -SendPending starts
+# (the queue moves the zip to sent\ once uploaded). $State is changed (note_day); the caller writes it.
+function Test-ProblemNoteDue([string]$Zip, [hashtable]$State, [string]$Today = (Get-Date -Format 'yyyy-MM-dd')) {
+    if (-not $Zip -or -not (Test-Path -LiteralPath $Zip -PathType Leaf)) { return $false }
+    if ($State.send -ne 'on' -or $State.note -eq 'off') { return $false }
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+    $crash = $false
+    $z = [System.IO.Compression.ZipFile]::OpenRead($Zip)
+    try { $crash = @($z.Entries | Where-Object { $_.FullName -match '^crash-record-\d+\.txt$' }).Count -gt 0 } finally { $z.Dispose() }
+    if ($crash) { return $true }
+    if ($State.note_day -eq $Today) { return $false }
+    $State.note_day = $Today
+    $true
+}
+
+# The note turned on or off (problem-report.cmd note on|off, or the window's "Don't ask again").
+function Set-ProblemNoteChoice([string]$Kit, [bool]$On) {
+    $sf = Get-ProblemSendStateFile $Kit
+    $lock = Enter-ProblemSendLock 30
+    try {
+        $s = Read-ProblemSendState $sf
+        $s.note = if ($On) { 'on' } else { 'off' }
+        Write-ProblemSendState $sf $s
+        $s
+    } finally { Exit-ProblemSendLock $lock }
+}
+
+# The typed text as "Note: " lines: control characters out, line breaks and tabs a space, trimmed, $NoteMaxChars at
+# most; then each sentence masked as a log line is (Protect-LogText, one mask state over the note, then the players'
+# names of the logs); a sentence still holding an address after that is left out. Lines of at most $NoteLine
+# characters, cut at spaces. @() when nothing is left.
+function Protect-ProblemNoteText([string]$Text, [System.Collections.Generic.HashSet[string]]$Names = $null,
+                                 [string]$UserName = $env:USERNAME, [string]$PcName = $env:COMPUTERNAME) {
+    if ($null -eq $Names) { $Names = New-Object 'System.Collections.Generic.HashSet[string]' }
+    $t = "$Text" -replace '[\r\n\t]+', ' ' -replace '[\x00-\x1f\x7f]', ''
+    $t = ($t -replace ' {2,}', ' ').Trim()
+    if ($t.Length -gt $script:NoteMaxChars) { $t = $t.Substring(0, $script:NoteMaxChars).TrimEnd() }
+    if (-not $t) { return @() }
+    $mask = New-MaskState
+    $parts = foreach ($s in ($t -split '(?<=[.!?])\s+')) {
+        if (-not $s) { continue }
+        $m = Protect-ProblemNames (Protect-LogText $s $mask $UserName $PcName) $Names
+        if (Test-ProblemHasAddress $m) { '(a part with an address was left out)' } else { $m }
+    }
+    $all = (@($parts) -join ' ').Trim()
+    $width = $script:NoteLine - 'Note: '.Length
+    $lines = New-Object System.Collections.Generic.List[string]
+    $cur = ''
+    foreach ($w in ($all -split ' ')) {
+        if (-not $w) { continue }
+        while ($w.Length -gt $width) {   # (one word longer than a line: cut it)
+            if ($cur) { $lines.Add($cur); $cur = '' }
+            $lines.Add($w.Substring(0, $width)); $w = $w.Substring($width)
+        }
+        if (-not $cur) { $cur = $w } elseif ($cur.Length + 1 + $w.Length -le $width) { $cur += ' ' + $w } else { $lines.Add($cur); $cur = $w }
+    }
+    if ($cur) { $lines.Add($cur) }
+    @($lines | ForEach-Object { "Note: $_" })
+}
+
+# The note's zip, queued beside the report it names: logs\problem-send\<time>-<new id>.zip, its time never earlier than
+# the report zip's + 1 s (Sort-Object Name keeps the report first). $null when the masked note is empty.
+function New-ProblemNoteZip([string]$Kit, [string]$ReportZip, [string]$Text, [string]$Version = '',
+                            [string]$UserName = $env:USERNAME, [string]$PcName = $env:COMPUTERNAME,
+                            [System.Collections.Generic.HashSet[string]]$Names = $null, [datetime]$Now = (Get-Date)) {
+    $leaf = Split-Path -Leaf $ReportZip
+    if ($leaf -notmatch '^(\d{8}-\d{6})-([0-9a-f]{32})\.zip$') { return $null }
+    $target = $Matches[2]
+    $after = [datetime]::ParseExact($Matches[1], 'yyyyMMdd-HHmmss', [Globalization.CultureInfo]::InvariantCulture).AddSeconds(1)
+    $note = @(Protect-ProblemNoteText $Text $Names $UserName $PcName)
+    if ($note.Count -eq 0) { return $null }
+    $when = if ($Now -lt $after) { $after } else { $Now }
+    $out = Join-Path (Get-ProblemSendDir $Kit) ($when.ToString('yyyyMMdd-HHmmss', [Globalization.CultureInfo]::InvariantCulture) + '-' + (New-ProblemSendId) + '.zip')
+    $lines = @("Squadala! problem report: player note for report $target",
+        "Kit: $(Protect-LogText $Version (New-MaskState) $UserName $PcName)",
+        'Addresses, names, codes and passwords are masked (as collect-logs masks them). Sent by the kit.', '') + $note
+    $stage = Join-Path ([System.IO.Path]::GetTempPath()) ("coop-note-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $stage -Force | Out-Null
+    try {
+        [System.IO.File]::WriteAllText((Join-Path $stage 'problem-report.txt'), ($lines -join "`r`n") + "`r`n", (New-Object System.Text.UTF8Encoding $false))
+        $dir = Split-Path -Parent $out
+        if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+        Write-LogZip $stage $out
+        $out
+    } finally { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
+# The window (design 4.2/4.3): @{ Text; NoAsk } with Send (an empty box: Text ''), $null with Skip, Esc, closing it or
+# the time running out (NoAsk still kept). "Don't ask again" turns the note off with either button. It closes itself
+# after $IdleSeconds while the box is empty, $CapSeconds at most. $Ask: tests (no window).
+function Read-ProblemNote([scriptblock]$Ask = $null, [int]$IdleSeconds = $script:NoteIdleSeconds, [int]$CapSeconds = $script:NoteCapSeconds) {
+    if ($Ask) { return (& $Ask) }
+    Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+    [System.Windows.Forms.Application]::EnableVisualStyles()
+    $form = New-Object System.Windows.Forms.Form
+    $form.Text = 'Squadala! problem report'
+    $form.StartPosition = 'CenterScreen'
+    $form.TopMost = $true
+    $form.FormBorderStyle = 'FixedDialog'
+    $form.MaximizeBox = $false; $form.MinimizeBox = $false
+    $form.ClientSize = New-Object System.Drawing.Size(460, 236)
+    $l1 = New-Object System.Windows.Forms.Label
+    $l1.Text = 'A problem report from your last game was sent to the Squadala team. What happened? (optional)'
+    $l1.SetBounds(12, 10, 436, 36)
+    $l2 = New-Object System.Windows.Forms.Label
+    $l2.Text = 'Please leave out names. Names, addresses and codes from the logs are masked. 500 characters at most.'
+    $l2.SetBounds(12, 48, 436, 32)
+    $box = New-Object System.Windows.Forms.TextBox
+    $box.Multiline = $true; $box.AcceptsReturn = $false; $box.WordWrap = $true; $box.ScrollBars = 'Vertical'
+    $box.MaxLength = $script:NoteMaxChars
+    $box.SetBounds(12, 84, 436, 96)
+    $no = New-Object System.Windows.Forms.CheckBox
+    $no.Text = "Don't ask again"
+    $no.SetBounds(12, 196, 200, 24)
+    $send = New-Object System.Windows.Forms.Button
+    $send.Text = 'Send'; $send.DialogResult = 'OK'; $send.SetBounds(276, 194, 80, 28)
+    $skip = New-Object System.Windows.Forms.Button
+    $skip.Text = 'Skip'; $skip.DialogResult = 'Cancel'; $skip.SetBounds(368, 194, 80, 28)
+    $form.Controls.AddRange(@($l1, $l2, $box, $no, $send, $skip))
+    $form.AcceptButton = $send; $form.CancelButton = $skip
+    $start = Get-Date
+    $timer = New-Object System.Windows.Forms.Timer
+    $timer.Interval = 1000
+    $timer.add_Tick({
+        $s = ((Get-Date) - $start).TotalSeconds
+        if ($s -ge $CapSeconds -or (-not $box.Text.Trim() -and $s -ge $IdleSeconds)) { $timer.Stop(); $form.DialogResult = 'Abort'; $form.Close() }
+    }.GetNewClosure())
+    $form.add_Shown({ $form.Activate(); $box.Focus() }.GetNewClosure())
+    try {
+        $timer.Start()
+        $r = $form.ShowDialog()
+        $noAsk = [bool]$no.Checked
+        if ("$r" -eq 'OK') { return @{ Text = $box.Text; NoAsk = $noAsk } }
+        if ($noAsk) { return @{ Skip = $true; NoAsk = $true } }
+        $null
+    } finally { $timer.Stop(); $timer.Dispose(); $form.Dispose() }
+}
+
+# A game of the kit running (a relaunch right after a crash): the window waits for it to close (no window over a game).
+# $false when one still runs after $CapSeconds (then no window). $Running: tests.
+function Wait-ProblemNoGame([scriptblock]$Running = $null, [int]$PollSeconds = $script:NoteWaitPoll, [int]$CapSeconds = $script:NoteWaitCap) {
+    if (-not $Running) { $Running = { @(Get-Process -Name $script:NoteGames -ErrorAction SilentlyContinue).Count -gt 0 } }
+    $end = (Get-Date).AddSeconds($CapSeconds)
+    while (& $Running) {
+        if ((Get-Date) -ge $end) { return $false }
+        Start-Sleep -Seconds $PollSeconds
+    }
+    $true
+}
+
+# -AfterGame's note step, after Add-ProblemSendReport queued $Zip: $null when no note is due (the caller sends the queue
+# as before). Due: the report's upload starts first ($StartSend: a hidden -SendPending window), then no game running,
+# then the window; a note is queued and the queue sent here (waiting up to 60 s for the first window's queue lock; no
+# lock: the note waits in the queue for the next game end or start). Any error: no note, nothing else changes.
+# Returns @{ Due = $true; Note = <zip or $null> }. $StartSend, $Ask, $Running, $Send, $Logs: tests.
+function Invoke-ProblemNote([string]$Kit, [string]$Zip, [string]$Version = '', [scriptblock]$StartSend = $null,
+                            [scriptblock]$Ask = $null, [scriptblock]$Running = $null, [scriptblock]$Send = $null,
+                            [string[]]$Logs = $null, [string]$UserName = $env:USERNAME, [string]$PcName = $env:COMPUTERNAME,
+                            [string]$Url = $null) {
+    $sf = Get-ProblemSendStateFile $Kit
+    $due = $false
+    $lock = Enter-ProblemSendLock 30
+    try {
+        $s = Read-ProblemSendState $sf
+        $day = $s.note_day
+        $due = Test-ProblemNoteDue $Zip $s
+        if ($s.note_day -ne $day) { Write-ProblemSendState $sf $s }
+    } finally { Exit-ProblemSendLock $lock }
+    if (-not $due) { return $null }
+    if ($StartSend) { & $StartSend } else { Start-ProblemSendHidden @('-SendPending') }
+    $result = @{ Due = $true; Note = $null }
+    if (-not (Wait-ProblemNoGame $Running)) { return $result }
+    $answer = $null
+    try { $answer = Read-ProblemNote $Ask } catch { return $result }
+    if ($answer -and $answer.NoAsk) { try { [void](Set-ProblemNoteChoice $Kit $false) } catch { } }
+    if (-not $answer -or $answer.Skip -or -not "$($answer.Text)".Trim()) { return $result }
+    $names = New-Object 'System.Collections.Generic.HashSet[string]'
+    try { if ($null -eq $Logs) { $Logs = @(Get-ProblemLogs $Kit) }; Get-ProblemLogNames $Logs $names } catch { }
+    $result.Note = New-ProblemNoteZip $Kit $Zip $answer.Text $Version $UserName $PcName $names
+    if ($result.Note) {
+        if ($null -eq $Url) { $Url = Get-ProblemSendUrl $Kit }
+        try { [void](Send-ProblemQueue $Kit $Url $Send 60) } catch { }
+    }
+    $result
 }
 
 # A hidden PowerShell window running this script with $Arguments (it never holds the start or the game up).
@@ -487,16 +825,21 @@ $ErrorActionPreference = 'Stop'
 # Dot-sourcing a script binds ITS param() block in this scope: problem-report.ps1's own -Turn and -AtStart (defaults: none)
 # replaced this script's, so -AtStart (start.ps1 5b, hookshot-build.ps1) and send/nosend/off did nothing at all from
 # 0.11.9 on: no player was ever asked and nothing was ever sent (fix-auto-reports). This script's own are kept.
-$ownTurn = $Turn; $ownAtStart = [bool]$AtStart
+$ownTurn = $Turn; $ownAtStart = [bool]$AtStart; $ownValue = $Value
 . (Join-Path $PSScriptRoot 'problem-report.ps1')
-$Turn = $ownTurn; $AtStart = $ownAtStart
+$Turn = $ownTurn; $AtStart = $ownAtStart; $Value = $ownValue
 $kit = if ($env:OOT_COOP_KIT) { $env:OOT_COOP_KIT } else { Split-Path -Parent $PSScriptRoot }
 $version = ''
 try { $version = (Get-Content -LiteralPath (Join-Path $kit 'VERSION.txt') -TotalCount 1 -ErrorAction Stop) } catch { }
 $sendState = Read-ProblemSendState (Get-ProblemSendStateFile $kit)
 
 if ($Turn) {
-    if ($Turn -in 'send', 'nosend') {
+    if ($Turn -eq 'note') {
+        if (-not $Value) { Write-Host 'scripts\problem-report.cmd note on (or off): ask "What happened?" after a sent crash report, or not.'; return }
+        [void](Set-ProblemNoteChoice $kit ($Value -eq 'on'))
+        if ($Value -eq 'on') { Write-Host 'After a crash or a stuck load is reported, the kit asks what happened (optional; masked, sent with the report).' }
+        else { Write-Host 'The kit no longer asks what happened after a report. scripts\problem-report.cmd note on asks again.' }
+    } elseif ($Turn -in 'send', 'nosend') {
         [void](Set-ProblemSendChoice $kit ($Turn -eq 'send'))
         if ($Turn -eq 'send') { Write-Host 'Sending is on: after a game with a co-op problem or a crash, its masked report goes to the Squadala! team.' }
         else { Write-Host 'Sending is off: reports stay on this PC (scripts\problem-report.cmd still makes one when you ask).' }
@@ -508,7 +851,7 @@ if ($Turn) {
 }
 
 if ($Watch) {
-    if ($sendState.send -ne 'on') { return }
+    if ($sendState.send -ne 'on' -or -not (Test-ProblemReleaseVersion $version)) { return }
     $p = Get-Process -Id $Watch -ErrorAction SilentlyContinue
     if (-not $p) { return }
     $started = 0
@@ -516,6 +859,8 @@ if ($Watch) {
     Start-ProblemSendHidden @('-AfterGame', '-GamePid', "$Watch", '-GameStart', "$started")
     return
 }
+
+if (($AfterGame -or $SendPending) -and -not (Test-ProblemReleaseVersion $version)) { return }   # a dev/test kit sends nothing by itself
 
 if ($AfterGame) {
     # Wait for this game (the same process: its start time too, as a process id is reused) to close, a crash too.
@@ -528,8 +873,13 @@ if ($AfterGame) {
     }
     # Longshot's crash watcher writes its record just after the game ends; the log is closed by then too.
     Start-Sleep -Seconds 20
-    try { [void](Add-ProblemSendReport $kit $version) } catch { }
-    try { [void](Send-ProblemQueue $kit) } catch { }
+    $queued = $null
+    try { $queued = Add-ProblemSendReport $kit $version } catch { }
+    # The player's note (design-auto-report-description-0141): when due, the report's upload starts in its own hidden
+    # window first, then "What happened?" opens; not due (or any error): the queue is sent here as before.
+    $note = $null
+    if ($queued) { try { $note = Invoke-ProblemNote $kit $queued $version } catch { } }
+    if (-not $note) { try { [void](Send-ProblemQueue $kit) } catch { } }
     return
 }
 
@@ -551,7 +901,7 @@ if ($AtStart) {
         if ($yes) { Write-Host 'Sending is on. scripts\problem-report.cmd off turns it off.' }
         else { Write-Host 'Not sent. scripts\problem-report.cmd send turns sending on later.' }
     }
-    if ($sendState.send -ne 'on') {
+    if ($sendState.send -ne 'on' -or -not (Test-ProblemReleaseVersion $version)) {   # (a dev/test kit: the local report only)
         & (Join-Path $PSScriptRoot 'problem-report.ps1') -AtStart
         return
     }

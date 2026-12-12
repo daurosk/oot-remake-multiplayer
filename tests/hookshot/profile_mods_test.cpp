@@ -135,6 +135,13 @@ struct ProfileEnv {
 #endif
     }
 };
+void SetEnvVar(const char* name, const char* value) {
+#ifdef _WIN32
+    _putenv_s(name, value != nullptr ? value : "");
+#else
+    if (value != nullptr) setenv(name, value, 1); else unsetenv(name);
+#endif
+}
 }  // namespace
 
 TEST_CASE("profile mods: the puppet pack's folder and row name, v4 by LONGSHOT_PROFILE, else v3 (design-v4-kit-mods P2)") {
@@ -149,6 +156,39 @@ TEST_CASE("profile mods: the puppet pack's folder and row name, v4 by LONGSHOT_P
         CHECK(CoopProfileMods::PackName() == "coop-puppet");   // (the row name: NameOf of "path": "mods/coop-puppet")
         CHECK(CoopProfileMods::PackDir(game) == std::filesystem::path("prof") / "mods" / "coop-puppet");
     }
+}
+
+TEST_CASE("profile mods: no pack where the game reads it is said as that, with the kit's why (fix-v4-pack-missing-0141)") {
+    const std::filesystem::path root = ModTestDir("pack-missing");
+    std::filesystem::remove_all(root);
+    const std::filesystem::path profile = root / "prof";
+    std::filesystem::create_directories(profile / "mods");
+    const std::string prof = profile.string();
+    ProfileEnv v4(prof.c_str());
+    const std::filesystem::path game = root / "game";
+    // (no folder, no why from the kit)
+    SetEnvVar(CoopProfileMods::kPackWhyEnv, nullptr);
+    std::string line = CoopProfileMods::PackMissingLine(game);
+    CHECK_FALSE(CoopProfileMods::PackPresent(game));
+    CHECK(line.find("no puppet pack at <profile>/mods/coop-puppet (Longshot 4): no such folder") != std::string::npos);
+    CHECK(line.find("said nothing of it") != std::string::npos);
+    CHECK(line.find(prof) == std::string::npos);   // (no user's folder names)
+    // (the folder without its manifest, a whole pack waiting, the kit's why)
+    std::filesystem::create_directories(profile / "mods" / "coop-puppet");
+    std::filesystem::create_directories(profile / "mods" / "_coop-puppet.new");
+    std::ofstream(profile / "mods" / "_coop-puppet.new" / "coop_puppet.json") << "{}";
+    SetEnvVar(CoopProfileMods::kPackWhyEnv, "no Python for the pack tool\nline two");
+    line = CoopProfileMods::PackMissingLine(game);
+    CHECK(line.find("without its coop_puppet.json") != std::string::npos);
+    CHECK(line.find("_coop-puppet.new") != std::string::npos);
+    CHECK(line.find("the kit's start said: no Python for the pack tool line two") != std::string::npos);
+    CHECK(line.find('\n') == std::string::npos);
+    // (the pack in place: nothing said)
+    std::ofstream(profile / "mods" / "coop-puppet" / "coop_puppet.json") << "{}";
+    CHECK(CoopProfileMods::PackPresent(game));
+    CHECK(CoopProfileMods::PackMissingLine(game).empty());
+    SetEnvVar(CoopProfileMods::kPackWhyEnv, nullptr);
+    std::filesystem::remove_all(root);
 }
 
 TEST_CASE("profile mods: the module's pack readers look where the game reads the pack (fix-form-menu-access)") {

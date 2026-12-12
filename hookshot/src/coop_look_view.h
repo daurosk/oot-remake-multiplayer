@@ -151,7 +151,9 @@ std::optional<Shot> Framed(const Vec3& game_eye, const Vec3& game_target, const 
 // learned. First a probe (Aim's picture meanwhile): a few frames turning the camera a little from where it was,
 // to see which way its eye goes and by how much. Then each frame the camera is given the angles that put its eye
 // in the orbit's direction, from the offsets seen so far. A camera that does not follow (no view seen, or the eye
-// turning the wrong amount, or off by too much for too long) is put back and left alone until the page is left.
+// turning the wrong amount, or off by too much for too long) is put back and tried again while the page stays open:
+// at once when a view is seen again after none was (a load or a stall: the view hook not called), else after
+// kRetryCalls camera calls, doubled each time, kRetries times an opening; then left alone until the page is left.
 // The angles it had are put back when the page is left. Not thread-safe: the caller's lock.
 class Steer {
 public:
@@ -171,6 +173,10 @@ public:
     static constexpr double kLostYaw = 20.0;
     static constexpr double kLostElevation = 25.0;
     static constexpr int kLostFrames = 45;
+    // Given up on (not for want of a view): tried again after this many camera calls, doubled each try, this many
+    // times an opening of the page (about 2, 4 and 8 s at 30 frames).
+    static constexpr int kRetryCalls = 60;
+    static constexpr int kRetries = 3;
     // While driven, the game's eye counts as blocked (a wall or a ceiling at the lens: rock, a dark frame, his
     // tunic filling it; camera-check-2, the Bottom of the Well) when it is nearer its target than kBlockedMin
     // metres, or than kBlockedShare of the free distance. It is clear again only kClearMargin times further (so
@@ -201,8 +207,11 @@ public:
     // The view hook, each frame the page is asked: counts the frames with no Command since the last one.
     void Viewed();
     // The camera's update is wanted (patch 0043, the wake, hos_coop_turn.h): the page is asked, the orbit wants a
-    // direction, and the camera was not given up on. Changes nothing.
-    bool WantsCamera(bool asked) const { return asked && want_.has_value() && phase_ != Phase::lost; }
+    // direction, and the camera was not given up on for good (a try still to come needs the camera's calls).
+    // Changes nothing.
+    bool WantsCamera(bool asked) const {
+        return asked && want_.has_value() && (phase_ != Phase::lost || RetryPending());
+    }
     // The view hook (the game's thread): the eye and target the game's camera placed this frame.
     void Observe(const Vec3& game_eye, const Vec3& game_target);
     // The view hook: where the orbit wants the eye seen from the game's target, or none (no picture now), and how
@@ -238,7 +247,11 @@ private:
     std::optional<Angles> Step(Angles now, int state, bool asked);
     void Watch(int state, bool asked);
     std::optional<Angles> Restore();
-    void Lose(const std::string& why);
+    void Lose(const std::string& why, bool no_view = false);
+    // Given up on, and still to be tried again this opening.
+    bool RetryPending() const { return lost_no_view_ || tries_ < kRetries; }
+    // In Phase::lost: true when the steer starts again now (a view seen again, or its wait over).
+    bool Retry();
     std::optional<Angles> Drive();
     void Say(std::string line);
     // The elevation the camera is given now: the orbit's, raised by lift_ (no higher than kLiftTo).
@@ -263,6 +276,10 @@ private:
     std::optional<Gate> gate_now_, gate_said_;
     int gate_calls_ = 0;
     int since_turn_ = 0;   // the view hook's frames since the last Command
+    int lost_calls_ = 0;   // camera calls since it was given up on
+    int tries_ = 0;        // tries again after a camera that did not follow, this opening
+    bool lost_no_view_ = false;   // given up for want of a view: tried again when one is seen
+    std::string lost_said_;       // the last reason said this opening (each reason once)
 };
 
 // What the page shows, for the log (0.11.1: adult Link got the flat picture

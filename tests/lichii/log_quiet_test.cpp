@@ -68,3 +68,44 @@ TEST_CASE("log quiet: the gate fails open past its shape table") {
     CHECK(gate.Write("coop: npc-anim: Npc_new", 0));
     CHECK(gate.Write("coop: npc-anim: Npc_new", 1));  // not tracked: written
 }
+
+TEST_CASE("log quiet: the perception pattern has its writer (coop_dbno_game.cpp's \"coop: dbno: \" + Crawl's note)") {
+    CHECK(Classify("coop: dbno: the game's perception emitter off for player 2's puppet: they are paused") == Kind::summary);
+}
+
+TEST_CASE("crash privacy: every module line starts with \"coop: \" (fix-crash-privacy-filter, CoopFamily)") {
+    using CoopLogQuiet::CoopFamily;
+    CHECK(CoopFamily("coop: player 2 'Mido' joined") == "coop: player 2 'Mido' joined");
+    CHECK(CoopFamily("warning: coop: server refused") == "warning: coop: server refused");
+    CHECK(CoopFamily("debug: coop: digest: t=1") == "debug: coop: digest: t=1");
+    CHECK(CoopFamily("coop voice: x") == "coop voice: x");
+    CHECK(CoopFamily("fairy coop: P2 fairy at 1 2 3") == "coop: fairy coop: P2 fairy at 1 2 3");
+    CHECK(CoopFamily("debug: fairy coop: puppet: P2 steps: 5") == "debug: coop: fairy coop: puppet: P2 steps: 5");
+    CHECK(CoopFamily("fairy Npc_Navi: Saria") == "coop: fairy Npc_Navi: Saria");
+    CHECK(CoopFamily("restart: the Squadala window's question answered no") ==
+          "coop: restart: the Squadala window's question answered no");
+    CHECK(CoopFamily("warning:     - Skipping \"coop puppet\": main is too small") ==
+          "warning: coop:     - Skipping \"coop puppet\": main is too small");
+    CHECK(CoopFamily("error: debug: chat") == "error: debug: coop: chat");
+    CHECK(CoopFamily("") == "coop: ");
+    CHECK(CoopFamily("coopx: y") == "coop: coopx: y");
+    // Out: marked first (the tables read "fairy coop: "), then the family; the bridge strips "debug: " after.
+    CHECK(CoopLogQuiet::Out("fairy coop: puppet: P2 steps: 5 frames (5 moving)", 0) ==
+          "debug: coop: fairy coop: puppet: P2 steps: 5 frames (5 moving)");
+    CHECK(CoopLogQuiet::Out("coop: player joined", 0) == "coop: player joined");
+}
+
+namespace {
+// Made before the module's gate (a static of this file, constructed at start), so destroyed after it at exit: its
+// destructor logs as a late thread would. With a function-local static gate that line touched a destroyed mutex.
+struct LateLogger {
+    ~LateLogger() { (void)CoopLogQuiet::Out("coop: frame: 1 of 2 (at exit)", 999'999); }
+} g_late_logger;
+}  // namespace
+
+TEST_CASE("crash privacy: the module's gate is one object for good (leaked: a log at exit finds it whole)") {
+    CoopLogQuiet::SummaryGate& a = CoopLogQuiet::Gate();
+    CHECK(&a == &CoopLogQuiet::Gate());
+    CHECK(CoopLogQuiet::Out("coop: frame: 5 of 6", 0) == "coop: frame: 5 of 6");
+    CHECK(CoopLogQuiet::Out("coop: frame: 7 of 8", 1) == "debug: coop: frame: 7 of 8");   // (the same gate held it)
+}

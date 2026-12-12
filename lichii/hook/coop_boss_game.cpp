@@ -24,11 +24,14 @@
 #include "coop_boss_native.h"
 #include "coop_event_refused.h"  // design-pause-run-v2 phase 3: BossEventHolds
 #include "coop_boss_scenes.h"
+#include "coop_boss_watch.h"
 #include "coop_live_events.h"
 #include "coop_session_gate.h"
 #include "coop_objects.h"
 #include "coop_objects_sync.h"  // fix-527-boss phase 1: EntryCounts, TheOurRoom
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <chrono>
@@ -51,6 +54,7 @@
 #include "coop_flags.h"
 #include "coop_puppet.h"
 #include "coop_svc.h"
+#include "coop_frame_top.h"
 
 namespace CoopBoss {
 namespace {
@@ -670,6 +674,62 @@ Glue& TheGlue() {
     return glue;
 }
 
+// bsc-watch (design-boss-sync-complete phase 1): how far each boss copy is from its owner (coop_boss_watch.h).
+std::mutex watch_mutex;
+CoopBossWatch::Watch& TheWatch() {
+    static CoopBossWatch::Watch watch;
+    return watch;
+}
+
+// bsc-scenes-ledger: the fight of our scene, as BOSS_SCENE's boss index: its dungeon boss room's, else Ganondorf's or
+// Ganon's death scene (CoopBossBeaten::DeathScene).
+std::optional<std::uint8_t> FightOfScene(const std::optional<std::string>& scene) {
+    if (!scene) return std::nullopt;
+    for (const auto& room : CoopBoss::Rooms()) {
+        if (room.scene == *scene) return room.index;
+    }
+    for (const std::uint8_t b : {std::uint8_t{8}, std::uint8_t{9}}) {
+        if (CoopBossBeaten::DeathScene(b) == std::optional<std::string_view>(*scene)) return b;
+    }
+    return std::nullopt;
+}
+
+// One step per new walk (none in solo: no walk is shared there), with each copy's brain verbs from the native table.
+void Watch(bool event_running, const std::optional<std::string>& scene) {
+    auto walk = CoopObjects::TakeBossWatch();
+    if (!walk) {
+        return;
+    }
+    if (!walk->reads.empty()) {
+        for (const auto& v : CoopBossNative::TheTable().CopyBrainVerbs()) {
+            for (auto& r : walk->reads) {
+                if (r.key == v.actor) {
+                    r.verb_ours = v.ours;
+                    r.verb_owner = v.owner;
+                }
+            }
+        }
+    }
+    // bsc-scenes-ledger: each fight's intro / death as our game ran them, and its end here (the end line's fields).
+    const auto fight = FightOfScene(scene);
+    for (auto& r : walk->reads) {
+        r.fight = fight;
+    }
+    std::array<CoopBossWatch::Scenes, CoopBossScenes::kBossCount> scenes{};
+    const auto beaten = CoopBossBeaten::TheRecord().Rooms();
+    for (std::size_t i = 0; i < scenes.size(); ++i) {
+        const auto b = static_cast<std::uint8_t>(i);
+        scenes[i].intro = TheGlue().scenes.IntroRan(b);
+        scenes[i].outro = TheGlue().scenes.OutroRan(b);
+        scenes[i].beaten = i < 8 ? TheGlue().sync.Defeated(b)
+                                 : std::find(beaten.begin(), beaten.end(), b) != beaten.end();
+    }
+    std::lock_guard lock(watch_mutex);
+    for (const auto& line : TheWatch().Step(walk->at_us, event_running, walk->reads, scenes)) {
+        LOG_INFO(Core, "coop: {}", line);
+    }
+}
+
 } // namespace
 
 void Frame(Core::System& system, std::uint64_t main_base, const std::optional<std::string>& scene,
@@ -690,6 +750,7 @@ void Frame(Core::System& system, std::uint64_t main_base, const std::optional<st
     }
     CoopBossNative::TheTable().SetEvent(boss_event);
     TheGlue().Frame(system, main_base, scene, position, event_running, shut_in, session, server_now_us);
+    Watch(event_running, scene);
 }
 
 bool Fighting() {
@@ -736,6 +797,8 @@ void OnEvent(const coop::net::Event& event) {
         // it gets its beaten set at a scene outside the boss's (coop_boss_beaten.h, coop_hook.cpp).
         if (const auto room = CoopBossBeaten::ProvenDeath(event.message);
             room && CoopBossBeaten::TheRecord().Add(*room)) {
+            // fix-283: the slow presents of the next 10 s say which part of our frame work (coop_frame_top.h)
+            CoopFrameTop::TheWindow().Open(CoopFrameTop::Why::boss_kill, CoopFrameTop::NowUs());
             LOG_INFO(Core, "coop: boss: the group beat the boss of room {}: kept for this session", *room);
         }
     }
@@ -749,6 +812,10 @@ void ForgetFights() {
     g.readiness.Reset();
     g.max_life_cap.reset();
     CoopBossBeaten::TheRecord().Clear();  // bosses beaten after that save are alive again (G2, as #52)
+    {
+        std::lock_guard lock(watch_mutex);
+        TheWatch().Forget();  // bsc-watch: those fights' tallies end without a line
+    }
     LOG_INFO(Core, "coop: boss: the host loaded a save: the fights this session knew are forgotten");
 }
 

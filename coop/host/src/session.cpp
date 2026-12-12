@@ -1,5 +1,6 @@
 #include "coop/host/session.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <utility>
 
@@ -35,6 +36,7 @@ FrameReport Session::frame(const std::optional<PlayerReading>& reading, FlagStor
     // this session lives. Turned off again, nothing is pushed or pulled: sharing comes back with a new session.
     if (client_.race()) race_ = true;
     inbox.swap(inbox_);
+    if (std::exchange(reset_lost_, false)) reset_owed_ = true;
   }
 
   // What the network thread handed over, in the order it came. receive()
@@ -50,11 +52,17 @@ FrameReport Session::frame(const std::optional<PlayerReading>& reading, FlagStor
           if (watcher_) {
             if (watcher_->role() != FlagRole::host) watcher_->set_role(FlagRole::host);
             // Also when we were host already: after a reconnect the server
-            // needs our table again.
-            watcher_->request_snapshot();
+            // needs our table again. Row 669: as FLAG_RESET when our save load's was refused in the drop (a
+            // FLAG_SNAPSHOT only adds what the server lacks: the guests would keep the group's older values).
+            if (std::exchange(reset_owed_, false)) {
+              watcher_->request_table_reset();
+            } else {
+              watcher_->request_snapshot();
+            }
           }
           break;
         case Control::become_player:
+          reset_owed_ = false;  // row 669: the new host's save is the group's now
           // Only on a real change: set_role drops a snapshot being held.
           if (watcher_ && watcher_->role() != FlagRole::player) {
             watcher_->set_role(FlagRole::player);
@@ -106,7 +114,11 @@ FrameReport Session::frame(const std::optional<PlayerReading>& reading, FlagStor
     report.holding = watcher_->holding();
     report.hold_timeout = watcher_->take_hold_timeout();
     report.window_for = watcher_->window_for();
+    report.window_hold = watcher_->window_hold();
+    report.window_held_for = watcher_->window_held_for();
+    report.window_held_by = watcher_->window_held_by();
     report.host_reset = watcher_->take_reset();
+    report.table_owed = watcher_->table_owed();
     report.received = watcher_->take_received();
     if (const auto seen = watcher_->take_save_load()) {
       report.save_load = true;
@@ -187,14 +199,24 @@ void Session::service() {
   client_.service(0);
   while (auto event = client_.next_event()) {
     handle(*event);
-    if (on_event_) on_event_(*event, client_);
+    if (!on_event_) continue;
+    // Row 544: the game's handlers run under the network lock, on the pump: one that waits on the game is seen.
+    const auto from = std::chrono::steady_clock::now();
+    on_event_(*event, client_);
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - from);
+    if (ms.count() >= kSlowHoldMs) {
+      note_slow_hold(static_cast<std::uint32_t>(ms.count()),
+                     "service: the handlers of event " + std::to_string(static_cast<int>(event->kind)));
+    }
   }
 }
 
 void Session::send(Outbound& out) {
   if (auto* message = std::get_if<protocol::Message>(&out)) {
     if (const auto* reset = std::get_if<protocol::FlagReset>(message)) {
-      client_.send_flag_reset(reset->flags);  // false when we no longer host
+      // False when we no longer host, or not connected. Row 669: refused in a drop, it is not lost: the
+      // reconnect's table goes out as FLAG_RESET instead (frame(), Control::become_host).
+      if (!client_.send_flag_reset(reset->flags) && client_.state() != net::State::connected) reset_lost_ = true;
     } else {
       client_.send(*message);
     }
@@ -261,6 +283,19 @@ void Session::handle(const net::Event& event) {
     default:
       break;
   }
+}
+
+bool Session::send_in_order(const protocol::Message& message) {
+  std::lock_guard lock(net_mutex_);
+  // A reconnect frame() has not taken yet (WELCOME's reset or HOST's role still in the inbox, or the HOST not in):
+  // its table (request_snapshot / request_table_reset) is not queued yet and must go first. Refused: asked again.
+  if (!client_.is_host() ||
+      std::any_of(inbox_.begin(), inbox_.end(), [](const Inbound& in) { return std::holds_alternative<Control>(in); })) {
+    return false;
+  }
+  for (auto& out : outbox_) send(out);
+  outbox_.clear();
+  return client_.send(message);
 }
 
 void Session::wait(std::uint32_t max_ms) {

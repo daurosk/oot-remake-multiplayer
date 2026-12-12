@@ -1007,6 +1007,37 @@ TEST_CASE("host sampler: row 307's AS variables ride on the sample, and a change
   CHECK(d.samples[0].as_vars->bits == 0);
 }
 
+TEST_CASE("host sampler: build-pvp-shield-block-p1's guard rides on the sample, and a change of it alone is sent") {
+  Sampler s;
+  auto r = at(1.0f);
+  r.guard_state = 0;
+  auto d = decode(s.frame(r, kStart));
+  REQUIRE(d.samples.size() == 1);
+  CHECK(d.samples[0].guard_state == std::optional<std::uint8_t>(0));
+  // Standing still, nothing changed: nothing new (after the first still frame).
+  std::uint64_t t = kStart;
+  for (int i = 0; i < 30; ++i) {
+    t += kFrameUs;
+    (void)s.frame(r, t);
+  }
+  t += kFrameUs;
+  CHECK(decode(s.frame(r, t)).samples.empty());
+  // The shield raised while standing still: sent at once.
+  r.guard_state = proto::kGuardStateGuarding;
+  t += kFrameUs;
+  d = decode(s.frame(r, t));
+  REQUIRE(d.samples.size() == 1);
+  CHECK(d.samples[0].guard_state == std::optional<std::uint8_t>(proto::kGuardStateGuarding));
+  // Held up: nothing new; lowered: sent.
+  t += kFrameUs;
+  CHECK(decode(s.frame(r, t)).samples.empty());
+  r.guard_state = 0;
+  t += kFrameUs;
+  d = decode(s.frame(r, t));
+  REQUIRE(d.samples.size() == 1);
+  CHECK(d.samples[0].guard_state == std::optional<std::uint8_t>(0));
+}
+
 TEST_CASE("host sampler: a change of row 324's WaitServiceType alone is sent") {
   Sampler s;
   auto r = at(1.0f);

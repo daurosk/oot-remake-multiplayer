@@ -139,7 +139,7 @@ void Box::Sent(bool ok) {
     if (ok) {
         Close();
     } else {
-        failed_ = true;  // not connected, or text the protocol refuses: stays open
+        failed_ = true;  // not connected, or text the protocol refuses: stays open (CoopHook::SendTypedChat says why)
     }
 }
 

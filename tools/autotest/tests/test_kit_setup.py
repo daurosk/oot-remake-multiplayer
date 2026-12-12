@@ -110,6 +110,27 @@ class Apply(unittest.TestCase):
         self.assertEqual(c.log, [("give", "bombs"), ("flag", "PlayerStatus.Life", 12), ("warp", "S", None)])
         self.assertEqual(len(done), 3)
 
+    def test_wear_is_sent_as_a_wear_line(self):
+        c = Fake()
+        ks.apply(c, {"items": ["Weapon_Sword_Kokiri"], "warp": {"scene": "S"}})
+        self.assertEqual(c.log, [("give", "Weapon_Sword_Kokiri"), ("warp", "S", None),
+                                 ("act", "wear weapon Weapon_Sword_Kokiri")])
+
+    def test_a_warp_with_an_event_on_writes_nothing_and_says_why(self):
+        # NEXT86: a talk left at its choices keeps `event` true and the next preset's warp failed after 60 s
+        c = Fake()
+        c.state = lambda: {"max_life": 40, "event": True, "screen": {"name": "talk"}}
+        with self.assertRaises(ValueError) as e:
+            ks.apply(c, {"hearts": 3, "warp": {"scene": "S"}})
+        self.assertIn("a talk is open", str(e.exception))
+        self.assertEqual(c.log, [])
+        c.state = lambda: {"max_life": 40, "event": True, "screen": {"name": "game"}}   # a cutscene: the event route
+        ks.apply(c, {"warp": {"scene": "S"}})
+        self.assertEqual(c.log, [("warp", "S", None)])
+        c.log.clear()
+        c.state = lambda: {"max_life": 40, "event": True}
+        ks.apply(c, {"hearts": 3})   # no warp: an event does not matter
+
     def test_a_refusal_says_which_step_and_what_was_done(self):
         c = Fake(fail_on="flag")
         with self.assertRaises(RuntimeError) as e:
@@ -152,7 +173,7 @@ class Presets(unittest.TestCase):
             calls = ks.plan(ks.load_preset(name))
             kinds = [c[0] for c in calls]
             self.assertEqual(kinds.count("warp"), 1, name)
-            self.assertTrue(all(k == "place" for k in kinds[kinds.index("warp") + 1:]), name)   # only a place after it
+            self.assertTrue(all(k in ("wear", "place") for k in kinds[kinds.index("warp") + 1:]), name)   # a wear, a place
             scene, start = calls[kinds.index("warp")][1], calls[kinds.index("warp")][2]
             self.assertIn('{"%s", "%s"' % (scene, start), starts, name)
             for c in calls:
@@ -161,6 +182,18 @@ class Presets(unittest.TestCase):
                                   text, (name, c))
                 elif c[0] == "flag" and not c[1].startswith(("PlayerStatus.", "DungeonInfo.")):
                     self.assertIn(c[1], text, (name, c))
+
+    def test_every_preset_wears_the_sword_and_shield_it_gives_after_the_warp(self):
+        # NEXT86: no sword was equipped after a preset, so `fight` slashes did nothing
+        for name in ks.presets():
+            spec = ks.load_preset(name)
+            calls = ks.plan(spec)
+            wears = {c[1]: c[2] for c in calls if c[0] == "wear"}
+            items = spec["items"]
+            self.assertEqual(wears["weapon"], next(i for i in items if i.startswith("Weapon_Sword_")), name)
+            self.assertEqual(wears["shield"], next(i for i in items if i.startswith("Weapon_Shield_")), name)
+            kinds = [c[0] for c in calls]
+            self.assertGreater(kinds.index("wear"), kinds.index("warp"), name)
 
     def test_the_gohma_preset_walks_in_through_the_door_not_the_rush_room(self):
         # A free-play warp into the boss rush's GohmaStage left both games black, with no control and no camera

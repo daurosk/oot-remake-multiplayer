@@ -460,7 +460,15 @@ keyboard of its own. These layouts of `Common` can frame one (pane names, kind 1
 - The tab strip's sounds: the pause menu's graph plays `mc_TabToRight` or `mc_TabToLeft` on `MenuOverlay_00` with
   `SeqOneShotStartSound` (vtable `0x84be15f8`), chosen by `SeqMenuTabChangeDirectionSelector` (`0x84bef960`, slot 39
   `f_83322e90`: ToRight, ToLeft, PlusMinusChange or NoChange). (checked)
-- Still open: a cancel, close or error sound name.
+- Each screen's sound user knows only its own names (row 424, the sound link file read 2026-12-11: its users are keyed
+  by the CRC32 of `UI_` + the screen's RSDB `UIScreen` name; a name a user does not have is silent). `UI_Title_00`:
+  `mc_button_on`, `button_decide`, `Pa_Button_00_decide`, `mc_Title_Active`. `UI_PlusMenu_00`: `button_on`,
+  `button_decide`, `button_noeffect`, `Slide_L`, `Slide_R`. `UI_MenuOverlay_00`: `open`, `close_Direct`,
+  `mc_TabToRight`, `mc_TabToLeft`. `UI_SystemOption_00`: `button_on`, `button_decide`, `close_Direct`,
+  `button_noeffect`, `button_check`, `button_uncheck`. `UI_ImportantMenu_00`: `mc_CursorMove`, `mc_OpenDetail`,
+  `mc_ReturnFromDetail`. `UI_MessageDialog_00`: `button_on`, `button_decide`, `button_decide_Cancel`, `close`.
+  Co-op's `CoopMenu_00` has no user. So a refused press is `button_noeffect` (Options, the + pages); the title and
+  the + pages have no back sound; co-op's acts map per screen in `CoopMenuNav::SoundOn`. (checked)
 - Co-op's own lists use one cursor model, `hookshot/src/coop_menu_nav.h` (menu-polish-01113): a press moves at once, a
   held Up or Down again after 400 ms and then every 90 ms (the typing keys' timing), never round from the last line
   to the first while held (only a fresh press goes round, on a list that goes round), headings and notes are stepped

@@ -36,6 +36,10 @@ std::mutex g_mutex;   // everything below
 Tab g_tab;
 int g_max_players = 0;            // the host's coop-options.ini max_players, read when the tab shows
 std::uint64_t g_refreshed_ms = 0;
+// native-tabs P3: MenuInput called by NativeTick (the - menu's Lobby tab: the pad, the mouse) rather than Hookshot's
+// window; the game's main thread only (both run there).
+bool g_native_call = false;
+std::atomic<bool> g_to_multiplayer{false};   // TakeToMultiplayer
 
 std::uint64_t NowMs() {
     return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -110,11 +114,19 @@ Lobby Read(int max_players) {
         } else if (since == 0) {
             since_ms.store(since = now);
         }
+        // (design-host-approval-unanswered P2: the held join's clock, from the first look at it held)
+        static std::atomic<std::uint64_t> held_ms{0};
+        std::uint64_t held_since = held_ms.load();
+        if (!seen.held) {
+            held_ms.store(0);
+        } else if (held_since == 0) {
+            held_ms.store(held_since = now);
+        }
         if (!seen.refused.empty()) {
             l.waiting = CoopTitleMenu::RefusedLine(seen.refused);   // the full reason: the chat and the log
         } else if (starting) {
             st.answer[sizeof st.answer - 1] = '\0';
-            const Waiting w = WaitingText(st.state, st.answer, seen.held, now - since);
+            const Waiting w = WaitingText(st.state, st.answer, seen.held, now - (seen.held ? held_since : since));
             l.waiting = w.line;
             l.waiting_next = w.next;
         }
@@ -208,6 +220,10 @@ void Carry(std::optional<Request> r) {
         break;
     }
     case Request::Kind::kSeen: CoopChatHistory::Saw(r->ms); break;
+    case Request::Kind::kMultiplayer:   // (L8: the - menu's tab jumps; the window shows the tab's note instead)
+        if (g_native_call) g_to_multiplayer = true;
+        LOG_INFO(Core, "coop: lobby tab: Host or join a game{}", g_native_call ? ": the Multiplayer tab" : "");
+        break;
     }
     Refresh(true);
 }
@@ -259,7 +275,9 @@ void NativeTick() {
             MenuTurn(arg);
             continue;
         }
+        g_native_call = true;
         MenuInput(event, arg, 0);
+        g_native_call = false;
         if (event == HOS_COOP_MENU_SHOW || event == HOS_COOP_MENU_HIDE) {
             g_native_shown = event == HOS_COOP_MENU_SHOW;
             std::lock_guard lock(g_mutex);
@@ -303,6 +321,7 @@ bool MenuChar(std::uint32_t cp) {
 
 bool MenuSetTyped(const std::vector<std::uint32_t>& text) {
     std::lock_guard lock(g_mutex);
+    if (g_tab.typing()) g_tab.SetPadTyping(false);   // (the window's text field: a keyboard)
     return g_tab.SetTyped(text);
 }
 
@@ -312,6 +331,7 @@ bool MenuKey(std::uint32_t vk) {
         std::lock_guard lock(g_mutex);
         if (!g_tab.typing()) return false;
         if (vk == 0x70 || vk == 0x2D) return false;   // F1, Insert: Hookshot's (the menu closes)
+        g_tab.SetPadTyping(false);   // (L1, L2: typed with a keyboard: no letter rows, its words in the help)
         switch (vk) {
         case 0x0D: g_tab.Press(Input::kDecide); break;
         case 0x1B: g_tab.Press(Input::kBack); break;
@@ -327,6 +347,15 @@ bool MenuKey(std::uint32_t vk) {
 bool KeysTaken() {
     std::lock_guard lock(g_mutex);
     return g_tab.typing();
+}
+
+bool PadKeysTaken() {
+    std::lock_guard lock(g_mutex);
+    return g_tab.typing() && g_tab.pad_typing();
+}
+
+bool TakeToMultiplayer() {
+    return g_to_multiplayer.exchange(false);
 }
 
 void MenuTurn(int dir) {
@@ -353,6 +382,18 @@ bool MenuInput(int event, int arg, int arg2) {
     std::optional<Request> request;
     {
         std::lock_guard lock(g_mutex);
+        // (native-tabs P3, L1 / L2: the device Say something is typed with. Hookshot's window and a click: a keyboard;
+        // the - menu's pad: the pad, and while a keyboard typed, its first press only brings the letter rows back)
+        if (!g_native_call || event == HOS_COOP_MENU_CLICK) {
+            if (event != HOS_COOP_MENU_SELECT) g_tab.SetPadTyping(false);
+        } else if (g_tab.typing() && !g_tab.pad_typing() &&
+                   (event == HOS_COOP_MENU_UP || event == HOS_COOP_MENU_DOWN || event == HOS_COOP_MENU_LEFT ||
+                    event == HOS_COOP_MENU_RIGHT || event == HOS_COOP_MENU_CONFIRM || event == HOS_COOP_MENU_BACK)) {
+            g_tab.SetPadTyping(true);
+            return true;
+        } else if (!g_tab.typing() && event == HOS_COOP_MENU_CONFIRM) {
+            g_tab.SetPadTyping(true);   // (A on Say something: the letter rows)
+        }
         switch (event) {
         case HOS_COOP_MENU_UP: g_tab.Press(Input::kUp); break;
         case HOS_COOP_MENU_DOWN: g_tab.Press(Input::kDown); break;

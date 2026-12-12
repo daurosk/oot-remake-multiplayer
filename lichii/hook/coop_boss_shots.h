@@ -5,15 +5,21 @@
 // No emulator code: tested in tests/lichii/boss_native_test.cpp.
 //
 // Twinrova's bullets are split shots (coop_enemy_shots.h IsSplitShot): every game keeps its own copy boss's bullet,
-// and the owner's is not sent as an object. A copy fired only when its own AI ran the owner's move in time. After
-// hand-overs its AI is out of phase with the owner's (NEXT49: 4 of 11 copy attacks fired no bullet).
+// and the owner's is not sent as an object. Before rows 222/286 a copy fired only when its own AI ran the owner's
+// move in time; after hand-overs its AI was out of phase with the owner's (NEXT49: 4 of 11 copy attacks fired no
+// bullet).
 //
 // Her bullets are made once at room load, each through a create request whose handle the game keeps, and stay kept
-// (actor state 3) until her AI wakes one (state 4): no create and no call of the shoot code in the fight (NEXT65,
+// (actor state 3) until her Shooter wakes one (state 4): no create and no call of the shoot code in the fight (NEXT65,
 // NEXT66). What wakes it is her Shooter component (prepare, shoot, request sleep), which also moves the actor's
 // flags, the actor manager's queue and the Shooter's own record. A write of the state alone leaves those three in the
-// old state, so there is none here. The copy's wake through the game's own calls is not in yet (what it needs is
-// read in game first). Until then the copy's own AI fires its own bullets, as before. So:
+// old state, so there is none anywhere in co-op.
+// A copy's bullets are woken on the owner's word by coop_boss_shooter_table.h (rows 222, 286; patch 0045's wraps, on
+// unless LICHII_COOP_BOSS_SHOOTER=0): a copy's own AI calls of the three verbs are refused and the owner's calls are
+// run with the game's own functions, for every part of every listed boss, not only hers. A copy's own AI still runs
+// them only before the owner's first list came, in a hookshot.exe without those wraps, or with that switch off. This
+// file wakes nothing: it counts what came of it on her bullets (a missing one is a shot the shooter table did not make
+// here; its `boss shots:` line says why: refused, no template, not prepared, dropped). So:
 // - Every game keeps the handles of its Twinrova bullets as they are made (CREATE_REQUEST, KeepBullet) and reads
 //   each one's actor at the next frames, before the game's take clears the handle's slot (NEXT68: read later, none
 //   gave an actor). Looked for from the first session on (the caller is added then): a rejoin in her room has them,
@@ -22,7 +28,7 @@
 //   before every use, and a gone state (7 to 11) or another actor in its place drops the bullet.
 // - The owner's game counts each wake of one of them as a shot and sends the bullets awake now, with their places,
 //   in the boss's samples (OBJECT_SAMPLE component 29, coop::protocol::BossShots).
-// - A copy game counts the owner's shots once each and pairs them with its own AI's wakes (Counts): which of the
+// - A copy game counts the owner's shots once each and pairs them with its own bullets' wakes (Counts): which of the
 //   owner's shots had no bullet here, and which of ours the owner never fired.
 // Hand-over: the new owner's own AI fires from then on; a game made a copy starts again from the new owner's.
 // Probe (#374, check-376-374-v4): while she is listed (an owner or a copy, never solo) each change of a known bullet's
@@ -83,7 +89,7 @@ struct Counts {
     std::uint64_t owner_kept = 0;  // our boss's wakes (sent)
     std::uint64_t seen = 0;        // a copy: the owner's shots that came (each seq once)
     std::uint64_t unseen = 0;      // a copy: the owner's shots in no list that came (began and ended between two)
-    std::uint64_t own = 0;         // a copy: its own AI's wakes
+    std::uint64_t own = 0;         // a copy: its bullets' wakes (the owner's shots made here, coop_boss_shooter_table.h)
     std::uint64_t paired = 0;      // a copy: the owner's shots with an own wake of the same name within kPairUs
     std::uint64_t missing = 0;     // a copy: the owner's shots with none
     std::uint64_t extra = 0;       // a copy: own wakes with no owner's shot

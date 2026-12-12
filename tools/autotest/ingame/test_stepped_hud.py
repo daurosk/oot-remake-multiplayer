@@ -22,7 +22,6 @@ Sources of every value:
 - HUD_ON: coop_hookshot.cpp PartyStep ("coop: party hud: on the game's HUD"); the tags' lines and the view checks:
   test_regress_ui.py (TAGS_ON, TAGS_NO_MEMORY, TAGS_DIST, camera_behind_each, other_in_view, seen_not).
 """
-import time
 
 import pytest
 
@@ -51,8 +50,8 @@ def hold_running_other(pair, x, other):
     fades out 500 ms after its last sample (coop/presence presence.hpp Settings show_delay 100 + extrapolate 150 +
     fade 250 ms; coop/overlay overlay.cpp skip(Why::faded): no marker, no tag), which is that rule, not hud-fresh-0121
     (stepped-hud-53d40ab3-2 FAIL 00:19 11-28: both held 4967 ms, A party_hud shown 1, name_tags shown 0)."""
-    t0 = time.monotonic()
-    while time.monotonic() - t0 < HOLD_S:
+    t0 = pair.wall.now()
+    while pair.wall.now() - t0 < HOLD_S:
         pair.call(other, "step", frames=CHUNK)
 
 

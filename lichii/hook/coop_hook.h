@@ -133,6 +133,10 @@ bool CurrentMapView(MapView& out);
 // is refused (empty, too long, control characters); then nothing is added.
 // The server does not echo chat, so a sent line is added here as "you: ...".
 bool SendChat(const std::string& text);
+// A line the player typed (the chat box, the co-op window): SendChat, and when it is not sent a notice in the chat
+// says why (CoopChat::NotSentLine: not connected, still joining, reconnecting, co-op off, the line refused) and the
+// log names it. With no session the notice still shows (ChatLines). False when not sent.
+bool SendTypedChat(const std::string& text);
 // The last chat lines and room notices (coop_chat.h), oldest first; text and
 // when it came.
 struct ChatLine {

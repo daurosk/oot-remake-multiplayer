@@ -22,7 +22,9 @@
 #include <vector>
 
 #include "coop/protocol/codec.hpp"
+#include "boss_parts.hpp"
 #include "coop/protocol/messages.hpp"
+#include "heroes_villains.hpp"
 #include "world.hpp"
 
 namespace coop::protocol {
@@ -146,7 +148,9 @@ struct SessionConfig {
   // (protocol::kSameNetworkPassword) is taken from a private address only
   // (is_same_network). Off: everyone needs the join password, as before.
   bool same_network_open = false;
-  std::uint64_t approve_wait_us = 60'000'000;
+  // How long a held joiner waits for the host's answer: 10 min (kMaxKnockWaitSeconds), so a host in a cutscene, the
+  // opening or a load still gets to answer (it was 60 s; design-host-approval-unanswered).
+  std::uint64_t approve_wait_us = 600'000'000;
   std::size_t max_held_joins = 8;
   // Seed gate (docs/seed-gate.md): a joiner is let in only when the randomizer seeds its HELLO names
   // are the host's exactly (coop/protocol/mod_world.hpp join_check); any other is refused with wrong_world and what
@@ -224,6 +228,13 @@ struct SessionConfig {
   // two players behind one address cannot push each other out by name.
   // 0: never take over.
   std::uint64_t rejoin_stale_us = 1'000'000;
+  // A restarted game has lost its rejoin token. It takes its old place without
+  // one when it shows the old player's player key, from the same address, and
+  // the old one has been quiet this long (more than rejoin_stale_us: a second
+  // game on the same PC with the same coop.ini shares key and address, but a
+  // live game is never this quiet, while a restart takes far longer).
+  // 0: only the token takes over.
+  std::uint64_t rejoin_key_stale_us = 3'000'000;
   // Most shared objects (enemies, projectiles) the server keeps track of.
   // Objects past it are not owned by anyone and nothing about them is
   // relayed; each one turned away is counted in object_table_full.
@@ -310,6 +321,11 @@ struct SessionConfig {
   float boss_near_m = 15.0f;
   float boss_near_margin_m = 4.0f;
   std::uint64_t boss_near_hold_us = 0;
+  // Issue 150 (lane-2 NEXT2-54): after a boss's event in its owner's game (Gohma's find, 'C01'..'C03') her fight
+  // has begun there, but no hit marks it yet. For this long after the event no near player or chase asks her away
+  // (another game's copy ran its own AI through the event and is still in her ceiling wait); her first attack's end
+  // passes her on by a turn. 0: off.
+  std::uint64_t boss_after_event_hold_us = 15'000'000;
   // Boss turns (every player fights the boss): its AI fights only its
   // owner's Link, so in a fight the boss takes turns. Once one owner has had
   // it boss_turn_us (from the fight's start or the last change of owner), it
@@ -341,6 +357,10 @@ struct SessionConfig {
   // samples read no attacks (no attack_read: an older build) keeps its boss, as before the turns. A boss in a
   // phase with no attack (Phantom Ganon in his paintings, Gohma on the ceiling) is never handed over there.
   std::uint64_t boss_turn_edge_us = 1'000'000;
+  // design-boss-part-targets S2: the per-boss turn table (boss_turns.hpp turn_rule). A boss root's turns (next_turn) and
+  // an own part's rotation (boss_parts.hpp, its root's row) read it. false: the default row for every boss (one attack
+  // end, boss_turn_us, no part edges): the way back if a row's number is wrong.
+  bool boss_turn_table = true;
   // Never mid-attack (enemy survey, 2026-11-21): while an enemy's owner says its attack runs, no rule but a turn
   // (which waits for the attack's end) and an unfit owner moves it: not a nearer player, not a chase, not the
   // near rule. A grab or hold (Like Like, Redead, Wallmaster, Floormaster, Dead Hand, a Bubble) stays on the
@@ -506,6 +526,8 @@ struct Stats {
   std::uint64_t joins_denied = 0;      // ... the host turned away
   std::uint64_t joins_unanswered = 0;  // ... turned away: no answer in approve_wait_us, or the host left
   std::uint64_t joins_remembered = 0;  // let in without asking: a player key the host said to remember
+  std::uint64_t joins_let_in_before = 0;  // let in without asking: a player key the host let in before in this hosting
+  std::uint64_t joins_replaced = 0;   // held joiners turned away: a new knock came from the same address
   std::uint64_t join_answers_stray = 0;  // JOIN_ALLOW not from the host, or for no open knock
   std::uint64_t chat_muted = 0;      // CHAT from a player the host muted: dropped
   std::uint64_t voice_muted = 0;     // VOICE_FRAME from a player the host muted: dropped
@@ -528,6 +550,8 @@ struct Stats {
   // HELLOs for a quiet player's name from its address refused because the
   // connection showed no rejoin token, or a wrong one.
   std::uint64_t rejoin_no_token = 0;
+  // ... of rejoined: took the place without the token, by the old player's key (rejoin_key_stale_us).
+  std::uint64_t rejoined_by_key = 0;
   // REJOIN_CLAIMs after HELLO (a joined player's, or a second one): dropped.
   std::uint64_t stray_rejoin_claim = 0;
   // JOIN_PROOFs that did not match the join password (each one refused).
@@ -583,6 +607,7 @@ struct Stats {
   std::uint64_t boss_to_grabbed = 0;    // row 232: a boss asked over to a game whose Link its summoned piece holds
   std::uint64_t carried_to_holder = 0;  // row 306: a non-boss asked over to the game whose Link holds it
   std::uint64_t boss_turns = 0;          // a boss asked over to the next player's turn (boss_turn_us)
+  std::uint64_t boss_part_moves = 0;     // design-boss-part-targets S1: an own part asked over (pick_part_owner)
   std::uint64_t keyed_dropped = 0;       // protocol 18: keyed values (components 25-28) not kept, list full
   std::uint64_t enemy_turns = 0;         // a plain enemy asked over to the next player's turn (enemy_turns)
   std::uint64_t boss_from_cutscene = 0;  // a boss asked away from an owner in a cutscene of its own
@@ -593,6 +618,8 @@ struct Stats {
   std::uint64_t back_to_logic = 0;      // row 212: asked back to a game whose logic made it
   std::uint64_t boss_to_ready = 0;       // a boss asked from a game that has not played its intro to one that has
   std::uint64_t boss_to_finder = 0;      // row 303: a boss in its pre-battle wait asked to the player whose copy claims it
+  std::uint64_t boss_kept_after_event = 0;  // issue 150 (NEXT2-54): ticks a boss just out of its owner's event was kept (boss_after_event_hold_us)
+  std::uint64_t boss_kept_in_event = 0;  // issue 150: ticks a boss playing its owner's event (its intro) was not asked away by a near player or a chase
   std::uint64_t boss_stalled = 0;       // row 149: a boss held one move boss_stall_us: its fight lock freed
   std::uint64_t parts_to_root = 0;      // row 149: a fresh group member given its root's owner at the link
   std::uint64_t damage_dropped = 0;     // DAMAGE with no owner, or from it
@@ -625,6 +652,12 @@ struct Stats {
   std::uint64_t pvp_strikes_relayed = 0;  // PVP_STRIKE passed on to its victim
   std::uint64_t pvp_strikes_dropped = 0;  // PvP off, not native, other scene, no fresh place, not its object
   std::uint64_t pvp_strikes_flood = 0;    // past kPvpStrikesPerSecond from one attacker
+  // Heroes vs Villains (docs/heroes-villains.md).
+  std::uint64_t hv_hits_dropped = 0;      // PVP_STRIKE / PVP_HIT between one side, or from or to a spirit
+  std::uint64_t hv_dropped = 0;           // POSSESS_STATE not the sender's possession; ROUND_STATE not the host's
+  std::uint64_t hv_takes = 0;
+  std::uint64_t hv_take_refused = 0;
+  std::uint64_t kept_by_possession = 0;   // a hand-over refused: a Villain holds the enemy
   std::uint64_t horse_hits_relayed = 0;   // HORSE_HIT passed on to the horse's player
   std::uint64_t horse_hits_dropped = 0;   // no fresh ride, other scene, ridden with PvP off, to itself
   std::uint64_t horse_hits_flood = 0;     // past kHorseHitsPerSecond from one hitter
@@ -890,6 +923,8 @@ class Session {
     std::uint64_t paused_since = 0;
     std::uint64_t dead_since = 0;
     std::uint64_t cutscene_since = 0;  // in_cutscene since (0: not)
+    std::string boss_room_scene;       // Heroes vs Villains: its last BOSS_ROOM's dungeon ("": left or beaten)
+    std::uint64_t boss_room_us = 0;
     // DBNO_STATE as the player last said it: a downed player owns no enemy.
     protocol::DbnoState dbno = protocol::DbnoState::up;
     // It entered a scene and has not been sent that scene's spawns yet.
@@ -905,6 +940,12 @@ class Session {
     // comes back to it or to its siblings.
     std::optional<ConnectionId> parent;
     std::uint8_t seat = 0;
+    // The boss room its game says it is in (BOSS_ROOM; coop_boss.h's index),
+    // and the BOSS_DIFFICULTY it was last told. boss_room_of: that room's scene (BOSS_ROOM's), so a scene change
+    // into it keeps the room (issue 402: a load into the boss room sends BOSS_ROOM before the first sample).
+    std::optional<std::uint8_t> boss_room;
+    std::string boss_room_of;
+    protocol::BossDifficulty boss_told;
     // The Lobby: the player key its HELLO had (none: an old build). While
     // held: the one it came with.
     std::optional<protocol::PlayerKey> player_key;
@@ -945,6 +986,12 @@ class Session {
     std::optional<protocol::ObjectId> root;  // the group it follows
     std::set<protocol::ObjectId> members;    // the objects that follow it
     std::uint64_t fight_until = 0;           // kept on the root for a group
+    // Ambush protection (Heroes vs Villains), timed by the host's own seconds: the last fight, the last time it
+    // chased a Hero, and the owner that last said its enemy targets its Link.
+    std::uint64_t fought_at = 0;
+    std::uint64_t hero_chase_at = 0;
+    std::optional<ConnectionId> owner_targets;
+    std::uint64_t event_hold_until = 0;      // issue 150: a boss just out of its owner's event stays until then
     // The player the distance rule would give it to, and since when.
     std::optional<ConnectionId> candidate;
     std::uint64_t candidate_since = 0;
@@ -958,6 +1005,9 @@ class Session {
     // one of them (ask_handover refuses the others; run_ownership asks it back; its owner leaving gives it to
     // another of them, or removes it when none is left).
     std::set<ConnectionId> own_logic;
+    // Heroes vs Villains: the Villain's game that took it. Owned only by that game until it is released
+    // (ask_handover refuses every other; run_ownership leaves it alone).
+    std::optional<ConnectionId> possessed_by;
     // A HANDOVER_ASK the owner has not answered yet.
     struct Ask {
       ConnectionId to = 0;
@@ -982,6 +1032,7 @@ class Session {
     std::optional<std::int32_t> hit_base;
     std::int64_t hit_sum = 0;
     std::uint64_t hit_at = 0;
+    std::uint64_t hero_hit_at = 0;  // a Hero's DAMAGE on it while a Villain is in it; 0: none
     std::uint64_t owner_hit_at = 0;  // the owner's own hit (its samples' life fell); 0: none
     std::uint64_t orphan_since = 0;  // a made enemy its owner stopped listing
     std::uint64_t first_at = 0;      // when it was first listed or spawned (part_fresh_us)
@@ -1016,6 +1067,14 @@ class Session {
     bool attacking = false;           // in its attack sequence
     std::uint16_t attack_epoch = 0;   // the epoch those two are of
     std::uint64_t attack_ended_at = 0;  // its newest attack's end in that epoch; 0: none
+    // design-boss-part-targets S1: its attack ends since its last change of owner (reset by change_owner and by a
+    // new epoch in its samples), for an own part's rotation (the root's turn_rule count).
+    std::uint32_t attack_ends = 0;
+    // design-boss-part-targets 6a: a group root's owner says a joined order is out to its parts (object_state::
+    // parts_join, its latest sample of this epoch; a new owner's first sample says it again). join_hold: set with it,
+    // cleared once the bit is gone and no own part of the root is mid-attack (the parts' rotation waits for that).
+    bool parts_join = false;
+    bool join_hold = false;
     // Row 215: its finish was logged (a boss root at life 0 or in its death, kept by its owner's game); cleared
     // when it is no longer in one (a refill for its next phase), so the next finish logs again.
     bool finish_noted = false;
@@ -1084,8 +1143,16 @@ class Session {
   // but `except` (the joiner, told already; the leaver). Nothing when the
   // values in force are the ones told before, as with the host's own choice.
   void tell_difficulty_change(ConnectionId except);
+  void tell_difficulty_all();  // the same to every player
+  // The players the automatic difficulty counts: in Heroes vs Villains the Heroes only (at least 1).
+  std::size_t scaled_players() const;
   // SessionConfig::difficulty with its custom values kept within the sliders' ends.
   protocol::DifficultyChoice lobby_difficulty() const;
+  // Boss values fixed at fight start (docs/protocol.md, "Difficulty").
+  bool in_boss_room(const Connection& c, std::uint8_t boss_room) const;  // its game's, for a split-screen player
+  std::size_t counted_players(std::uint8_t boss_room) const;
+  void on_boss_hit(const Connection& c);
+  void tell_boss_difficulty();
   void on_mods(ConnectionId id, Connection& c, protocol::Message& message, std::uint64_t now_us);
   // Seed gate (SessionConfig::seed_gate): the gate for a joiner against the host now; what REFUSED wrong_world says of
   // the host; the joiners who wait for the host's seed check, admitted or refused again (after the host's MOD_LIST,
@@ -1117,7 +1184,12 @@ class Session {
   // holds for that name whatever key comes with it.
   bool lobby_banned(const std::string& id, const std::string& nickname,
                     std::optional<std::uint32_t> address) const;
-  void on_pvp_hit(ConnectionId id, Connection& c, protocol::Message& message);
+  void on_pvp_hit(ConnectionId id, Connection& c, protocol::Message& message, std::uint64_t now_us);
+  // Heroes vs Villains (docs/heroes-villains.md): sides, takes and rounds in hv_.
+  void on_possess_ask(ConnectionId id, Connection& c, const protocol::PossessAsk& m, std::uint64_t now_us);
+  void hv_send(const HvResult& r);
+  // PvP between two players: the side rules with the mode on, else PvP on.
+  bool pvp_between(std::uint8_t attacker, std::uint8_t victim, std::uint64_t now_us) const;
   void on_dbno_mode(ConnectionId id, Connection& c, const protocol::DbnoMode& m);
   void on_dbno_revive(ConnectionId id, Connection& c, protocol::Message& message);
   void on_boss_heart(ConnectionId id, Connection& c, const protocol::BossHeart& m);
@@ -1180,16 +1252,23 @@ class Session {
   // `why`: the rule that asks, for the 'hand-over:' log line (change_owner).
   bool ask_handover(const protocol::ObjectId& oid, Object& o, ConnectionId to,
                     std::uint64_t now_us, std::string why);
-  // SH5 (design-boss-sync-adult1): the player a boss part with object_group::own_owner should have. Keeps `owner`
-  // while it is fit, has the part loaded, is ready for the root's fight, and is not holding 2+ of this root's own
-  // parts while a fit player holds none; else the fit, loaded, ready, not busy player of o.present holding the fewest
-  // (lowest number on a tie); none: the root's owner. Never tied to the root's owner otherwise.
-  std::optional<ConnectionId> part_owner(const Object& o, ConnectionId owner, std::uint64_t now_us) const;
+  // SH5 (design-boss-sync-adult1) + design-boss-part-targets S1: the player a boss part with object_group::own_owner
+  // should have, and why. Fills boss_parts::View (fit = not unfit, not unfit for a fight, loaded, ready for the root's
+  // fight; held counts this root's own parts, an asked one for the player it goes to) and asks pick_part_owner: the
+  // owner is kept while fit (even out: not with 2+ while a fit player holds none); at the part's own attack end,
+  // after its root's turn_rule count and time, it goes round; unfit or no owner: the fewest held, nearest, lowest
+  // number; nobody fit: the root's owner. Never tied to the root's owner otherwise. to: none when no root.
+  boss_parts::Pick part_owner(const Object& o, ConnectionId owner, std::uint64_t now_us) const;
+  // Its probe line: `boss part: <root actor> part <member actor> -> player <n> (<why>)`, one per hand-over asked.
+  void log_part_move(const Object& o, ConnectionId to, const std::string& why);
   // Row 215: a boss root whose owner's last state says it is at life 0 or plays its death (anim::IsDeath).
   static bool boss_finishing(const Object& o);
   // Row 303: a boss whose owner's last state plays its wait before the fight (anim::IsPreBattle: Gohma's
   // 'Pre_Battle_*' on the ceiling, her 'Sleep'), at a life above 0.
   static bool pre_battle(const Object& o);
+  // Issue 150: a boss whose owner's last state plays an event's animation (anim::IsEvent: Gohma's intro
+  // 'C01-Enemy_DungeonBoss_Gohma-A-0'), at a life above 0: its owner's game runs that event's boss now.
+  static bool plays_event(const Object& o);
   // Row 215: no boss changes owner in its finish (at life 0 or in its death): the game that runs the finish keeps
   // it to the end, whatever rule asks (hitter, turns, near, chase, unfit owner, unready). True: `o` (a boss or a
   // boss's part) stays. A part may still go to its boss's own owner (the group together). Only an owner that
@@ -1286,7 +1365,13 @@ class Session {
   std::size_t fighting_enemies(ConnectionId owner, std::uint64_t now_us) const;
   // Boss turns (boss_turn_us): the player whose turn it is now, if a boss
   // root in its fight is due for one at a calm moment.
-  std::optional<ConnectionId> next_turn(Object& o, ConnectionId owner, std::uint64_t now_us);
+  // design-boss-part-targets S2/S3: what a turn was due to, for its log line.
+  struct TurnNote {
+    bool part_edge = false;          // S3: a plain part's attack end (Bongo Bongo's hands), not the root's own
+    std::uint32_t attack_ends = 0;   // attack ends with this owner (the root's, plus its plain parts' under S3)
+    std::uint32_t per_turn = 1;      // the row's attack_ends_per_turn
+  };
+  std::optional<ConnectionId> next_turn(Object& o, ConnectionId owner, std::uint64_t now_us, TurnNote* note = nullptr);
   // Boss turns: the owner's attack edge from a sample of `epoch` (Object::attack_*).
   void note_attack(Object& o, std::uint16_t epoch, const protocol::ObjectState& sample, std::uint64_t now_us);
   // Not handed to `to` yet (counted): `to` gave `o` up less than
@@ -1380,6 +1465,33 @@ class Session {
   // told, so its game gets their beaten sets (G2, #241). Forgotten when the host loads a save and when the session
   // empties.
   std::map<std::pair<std::uint8_t, std::string>, protocol::BossScene> boss_beaten_;
+  // bsc-scenes-ledger (design-boss-sync-complete phase 2): per boss fight (BOSS_SCENE's boss index; BOSS_ROOM's room
+  // is the same index for the eight dungeon bosses), which games got its intro, its death (outro) and its end, from
+  // the messages the games already send: BOSS_ROOM (every game in the room: in_room, intro_start/intro_end while the
+  // intro or fight is on there, defeated) and BOSS_SCENE (intro_start/intro_end from the intro's starter, outro_start
+  // from the death's, outro_end from every game whose own death event ended). After a proven death (outro_start) the
+  // fight closes kLedgerAfterEndUs after the first outro_end (at most kLedgerOutroMaxUs after the death) with one
+  // "boss end:" line and a "missing" line per player that lacks one, when 2+ players were in it. Intro and beaten are
+  // judged only where a BOSS_ROOM of it came (Ganondorf and Ganon have no room: their death alone). A player who
+  // leaves is dropped from it. Closed bosses take nothing more until the host loads a save or the session empties.
+  struct BossLedger {
+    struct Mark {
+      bool intro = false, outro = false, beaten = false;
+    };
+    std::string scene;          // BOSS_ROOM's dungeon, else BOSS_SCENE's scene
+    bool room = false;          // a BOSS_ROOM of it came
+    std::uint64_t close_at = 0;  // 0: no proven death yet
+    std::map<std::uint8_t, Mark> players;  // by player number
+  };
+  static constexpr std::uint64_t kLedgerAfterEndUs = 30'000'000;
+  static constexpr std::uint64_t kLedgerOutroMaxUs = 120'000'000;
+  static constexpr std::size_t kMaxLedgers = 16;
+  static constexpr std::uint8_t kLedgerRooms = 8;  // BOSS_ROOM rooms that are BOSS_SCENE's boss index
+  void ledger_take(const Connection& c, const protocol::Message& message, std::uint64_t now_us);
+  void ledger_close(std::uint64_t now_us);
+  void ledger_forget();
+  std::map<std::uint8_t, BossLedger> boss_ledger_;
+  std::set<std::uint8_t> boss_ledger_closed_;
   // Difficulty (protocol/difficulty.hpp): the lobby's (SessionConfig::difficulty, automatic by default) until the
   // host chooses; the host's choice then stays whoever joins or leaves, a new host included. The lobby's again
   // when the session empties (lobby_difficulty). `difficulty_set_by_` is DIFFICULTY's set_by; `difficulty_told_`
@@ -1387,12 +1499,16 @@ class Session {
   protocol::DifficultyChoice difficulty_;
   std::uint8_t difficulty_set_by_ = 0;
   protocol::DifficultyValues difficulty_told_;
+  // The boss fights on now: boss room -> the players counted at its first hit.
+  std::map<std::uint8_t, std::size_t> boss_fights_;
   std::uint8_t ngplus_ = 0;  // (Navi) New Game+ level (set_ngplus)
   // The host's last MOD_SETTINGS (docs/protocol.md, "Mods"): kept when the
   // host leaves until the new host sends its own; forgotten when the session
   // empties.
   std::optional<protocol::ModSettings> mod_settings_;
   bool race_ = false;  // race mode (coop/protocol/race.hpp): on until the session empties
+  HeroesVillains hv_;  // Heroes vs Villains: the host's settings from MOD_SETTINGS; reset when the session empties
+  std::size_t hv_villains_ = 0;  // the Villains the difficulty was last counted without
   // Every shared flag value the host has sent, by key. Kept when
   // the host leaves; forgotten when the session empties.
   std::map<protocol::FlagKey, protocol::FlagEntry> flags_;

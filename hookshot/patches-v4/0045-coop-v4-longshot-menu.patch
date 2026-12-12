@@ -1,0 +1,59 @@
+coop: v4 Longshot Settings opens the Insert menu (v3 0037): game_insert_menu_show through the bridge's host_sym
+
+Base: Longshot v4.1.0 + patches-v4 0001-0044. Apply with: git apply hookshot/patches-v4/0045-coop-v4-longshot-menu.patch
+
+The pause menu's System page has the co-op button Longshot Settings (oot-remake-multiplayer hookshot/src
+coop_pause_tab_module.cpp OpenLongshotMenu). On v3 it opens Longshot's own menu through hos_coop_menu_wanted's
+HOS_COOP_MENU_WANT_LONGSHOT (v3 patch 0037, gpu/vk/vk_menu.cpp). v4 has no hos_coop_menu tabs, so nothing reads that
+answer and the button only made its sound. v4's Insert menu already has the open the game needs
+(api::services::menu_input Menu::open, "as its key opens it": once, an open one stays open; its test
+the_game_s_open_opens_it_once_and_leaves_an_open_one) but nothing outside its tests calls it. This patch gives it a C name,
+game_insert_menu_show, and hands it to the module in HosCoopApi.host_sym's table. The menu's Mutex makes it safe from
+any thread; the open is made at the menu's next begin (the next present).
+
+diff --git a/game/crates/longshot-game/src/menu_input.rs b/game/crates/longshot-game/src/menu_input.rs
+index 6cb659117..8cb6a826b 100644
+--- a/game/crates/longshot-game/src/menu_input.rs
++++ b/game/crates/longshot-game/src/menu_input.rs
+@@ -15,6 +15,13 @@ pub extern "C" fn game_insert_menu_open() -> c_int {
+     c_int::from(menu::is_open())
+ }
+ 
++/// (co-op patch-v4 0045) Opens the Insert menu as its key opens it (`Menu::open`: once, an open one stays open): the
++/// co-op pause menu's Longshot Settings button, through the bridge's host_sym. Any thread.
++#[unsafe(no_mangle)]
++pub extern "C" fn game_insert_menu_show() {
++    menu::with(menu::Menu::open);
++}
++
+ /// `MKW_UI_BEGIN_*` (`gpu/vk/vk_api.h`).
+ const BEGIN_FRONT: u32 = 1;
+ const BEGIN_OFFSCREEN: u32 = 2;
+diff --git a/game/game.h b/game/game.h
+index 0fabff912..6871aee69 100644
+--- a/game/game.h
++++ b/game/game.h
+@@ -1206,6 +1206,9 @@ void game_settings_changed(char *out, size_t cap);
+ // Whether the Insert menu is open, 1 or 0. Any thread.
+ int game_insert_menu_open(void);
+ 
++// (co-op patch-v4 0045) Opens the Insert menu as its key opens it (an open one stays open). Any thread.
++void game_insert_menu_show(void);
++
+ // A present's start, before the renderer takes the UI's keys: the menu's keys and buttons taken and acted on
+ // (`flags`: `MKW_UI_BEGIN_*`). `MKW_UI_SHELL_*`; `reserved`: eight words, a bit a virtual-key code that is the game's
+ // this present.
+diff --git a/host/coop_bridge.c b/host/coop_bridge.c
+index 4a94d173b..aa2dc5485 100644
+--- a/host/coop_bridge.c
++++ b/host/coop_bridge.c
+@@ -230,6 +230,9 @@ static const struct { const char *name; void *fn; } host_syms[] = {
+     {"hos_coop_pad_info", (void *)hos_coop_pad_info},                 /* (patch-v4 0029: host/nn_hid.c) */
+     {"hos_coop_pad_read", (void *)hos_coop_pad_read},
+     {"hos_coop_pad_take", (void *)hos_coop_pad_take},
++    /* (patch-v4 0045) the pause menu's Longshot Settings button opens the Insert menu (game/game.h; v3's patch 0037
++       HOS_COOP_MENU_WANT_LONGSHOT has no reader in v4: no hos_coop_menu tabs there) */
++    {"game_insert_menu_show", (void *)game_insert_menu_show},
+ };
+ /* (patch-v4 0024, design-longshot4-p4 2.5) The renderer (longshot_vk, a library of its own) reads a texture's storage
+    through host/coop_texture.c's overlay, found by name in the executable (gpu/vk/vk_texture.cpp coop_texture::fns). On

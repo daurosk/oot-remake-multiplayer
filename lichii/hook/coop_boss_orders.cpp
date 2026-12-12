@@ -95,6 +95,16 @@ void Table::Note(std::string text) {
     }
 }
 
+void Table::NoteVerb(Entry& e, Verb verb) {
+    if ((e.noted_verbs & verb) != 0) {
+        return;
+    }
+    e.noted_verbs = static_cast<std::uint8_t>(e.noted_verbs | verb);
+    Note("orders: " + e.member.name + " root " + (e.member.role == Role::owner ? "ours" : "copy") + " part " +
+         (e.member.part_role == Role::owner ? "ours" : "copy") + ": " +
+         (verb == kKept ? "kept" : verb == kSkipped ? "skipped" : "put in"));
+}
+
 void Table::Forget(Entry& e) {
     e.owner_came = false;
     e.delivered = 0;
@@ -133,6 +143,9 @@ void Table::Publish(std::span<const Member> members) {
                      " skipped order(s) of our own manager put in first");
                 e.replay.assign(skipped.begin(), skipped.end());
             }
+        }
+        if (seen && (e.member.role != m.role || e.member.part_role != m.part_role)) {
+            e.noted_verbs = 0;  // (S4's probe line again for the new roles)
         }
         e.member = m;
         next.emplace(m.actor, std::move(e));
@@ -175,6 +188,7 @@ bool Table::OnReceive(std::uint64_t node, std::uint64_t actor, std::uint32_t typ
             e.mine.recent.erase(e.mine.recent.begin());
         }
         ++counts_.owner_kept;
+        NoteVerb(e, kKept);
         if (o.seq == 1) {
             Note(e.member.name + ": battle orders: our manager's first order (" + Hex(type) + ") is sent");
         }
@@ -188,6 +202,7 @@ bool Table::OnReceive(std::uint64_t node, std::uint64_t actor, std::uint32_t typ
     std::erase_if(e.own_skipped, [type](const BossOrder& o) { return o.type == type; });
     e.own_skipped.push_back(BossOrder{0, type, payload});
     ++counts_.copy_skipped;
+    NoteVerb(e, kSkipped);
     return true;
 }
 
@@ -203,13 +218,59 @@ std::optional<BossOrders> Table::OwnerOrders(std::uint64_t actor) const {
     return it->second.mine;
 }
 
+std::optional<coop::protocol::BossPartOrders> Table::RootOrders(std::uint64_t root) const {
+    std::lock_guard lock(mutex_);
+    if (!on_ || root == 0) {
+        return std::nullopt;
+    }
+    coop::protocol::BossPartOrders out;
+    for (const auto& [actor, e] : entries_) {
+        if (e.kind != Kind::orders || e.member.root != root || !e.member.part_index ||
+            e.member.role != Role::owner || e.mine.seq == 0) {
+            continue;
+        }
+        const std::uint8_t to = *e.member.part_index;
+        const bool twice = std::any_of(out.parts.begin(), out.parts.end(),
+                                       [to](const coop::protocol::BossPartOrder& p) { return p.to == to; });
+        if (twice || out.parts.size() >= coop::protocol::kMaxBossPartOrders) {
+            continue;  // (two parts of one name on one root: the first only, as the wire takes each `to` once)
+        }
+        out.parts.push_back({to, e.mine});
+    }
+    if (out.parts.empty()) {
+        return std::nullopt;
+    }
+    std::sort(out.parts.begin(), out.parts.end(),
+              [](const coop::protocol::BossPartOrder& a, const coop::protocol::BossPartOrder& b) { return a.to < b.to; });
+    return out;
+}
+
+void Table::ReceiveRoot(std::uint64_t root, const coop::protocol::BossPartOrders& orders) {
+    std::lock_guard lock(mutex_);
+    if (!on_ || root == 0) {
+        return;
+    }
+    for (const coop::protocol::BossPartOrder& p : orders.parts) {
+        for (auto& [actor, e] : entries_) {
+            if (e.kind == Kind::orders && e.member.root == root && e.member.part_index == p.to &&
+                e.member.role == Role::copy && !p.orders.recent.empty()) {
+                ReceiveEntry(e, p.orders);
+                break;  // (each `to` names one part: RootOrders sends the first of a name)
+            }
+        }
+    }
+}
+
 void Table::Receive(std::uint64_t actor, const BossOrders& orders) {
     std::lock_guard lock(mutex_);
     const auto it = entries_.find(actor);
     if (!on_ || it == entries_.end() || it->second.member.role != Role::copy || orders.recent.empty()) {
         return;
     }
-    Entry& e = it->second;
+    ReceiveEntry(it->second, orders);
+}
+
+void Table::ReceiveEntry(Entry& e, const BossOrders& orders) {
     if (e.kind == Kind::tiles) {
         ReceiveTiles(e, orders);  // never Plan, queue, queued_up_to or owner_came
         return;
@@ -307,6 +368,7 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
                     e.delivered = e.queue.front().seq;
                     e.queue.pop_front();
                     ++counts_.delivered;
+                    NoteVerb(e, kPutIn);
                 }
             }
             break;

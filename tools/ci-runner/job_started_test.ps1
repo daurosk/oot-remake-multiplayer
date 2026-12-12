@@ -10,6 +10,8 @@ $good = @{ GITHUB_EVENT_NAME = 'push'; GITHUB_REPOSITORY = 'daurosk/oot-remake-m
            GITHUB_ACTOR = 'daurosk'; GITHUB_TRIGGERING_ACTOR = 'daurosk'; GITHUB_REF = 'refs/heads/main' }
 function Job($change) { $e = $good.Clone(); foreach ($k in $change.Keys) { $e[$k] = $change[$k] }; Test-OotCiJob -Env $e }
 Ok 'push to main'          (Job @{})
+Ok 'push to dev'           (Job @{ GITHUB_REF = 'refs/heads/dev' })
+Ok 'push to dev-x refused' (-not (Job @{ GITHUB_REF = 'refs/heads/dev-x' }))
 Ok 'push to integrate-p13' (Job @{ GITHUB_REF = 'refs/heads/integrate-p13' })
 Ok 'tag'                   (Job @{ GITHUB_REF = 'refs/tags/v0.10.1' })
 Ok 'pull_request refused'  (-not (Job @{ GITHUB_EVENT_NAME = 'pull_request'; GITHUB_REF = 'refs/pull/9/merge' }))

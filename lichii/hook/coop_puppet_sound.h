@@ -25,9 +25,13 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <array>
+#include <deque>
 #include <functional>
 #include <optional>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace CoopPuppet {
 class Guest;
@@ -71,20 +75,102 @@ inline constexpr std::uint64_t kHandle = 0x6b0;  // 8 bytes
 inline constexpr std::uint64_t kAsset = 0x6b8;   // 8 bytes
 inline constexpr std::uint64_t kText = 0x6c0;    // the asset name
 inline constexpr std::uint64_t kTextCapacity = 0x38;  // to 0x6f8 (then coop_link_sound.h's handle)
+
+// design-ocarina-songs-heard phase 1: the long Ocarina sounds (a song played back, later the jingle) get their own
+// cells after CoopPuppet::block's old end (0xb88): kLongVoices handles, one asset and one text cell. The long-voice
+// player makes one search+emit at a time per puppet, so one asset+text pair serves its voices. Not the notes'
+// shared 0x6b8/0x6c0 (a playback sounds beside a note).
+inline constexpr std::uint64_t kLongHandle = 0xb88;   // kLongVoices handles of 8 bytes
+inline constexpr std::size_t kLongVoices = 3;
+inline constexpr std::uint64_t kLongAsset = 0xba0;    // 8 bytes
+inline constexpr std::uint64_t kLongText = 0xba8;     // the asset name
+inline constexpr std::uint64_t kLongTextCapacity = 0x38;
+inline constexpr std::uint64_t kLongEnd = 0xbe0;      // = CoopPuppet::block::kSize
+static_assert(kLongHandle + 8 * kLongVoices == kLongAsset && kLongAsset + 8 == kLongText &&
+              kLongText + kLongTextCapacity == kLongEnd);
 }  // namespace block
+
+// The puppets' blocks (design-ocarina-songs-heard 3): an emit whose asset cell lies inside one is a replay of
+// ours (another player's note or song started by this module), never one of our own game's, so it is never sent.
+// kBlocksMax bases, 0 = free; set on the calc thread, read by the emit wrap on any game thread (atomics, no lock).
+// A block is never freed today (CoopPuppet's slots only grow), so RemoveBlock has no caller yet.
+inline constexpr std::size_t kBlocksMax = 8;
+// Lists `base` (already listed: true). False: all kBlocksMax in use, not listed.
+bool AddBlock(std::uint64_t base);
+void RemoveBlock(std::uint64_t base);
+// Whether `cell` is inside a listed block: base <= cell < base + CoopPuppet::block::kSize.
+bool InBlock(std::uint64_t cell);
+void ClearBlocks();  // tests
+
+// A user's running sounds (its +0x28 list): each event's address and its asset's name, at most kMaxEvents.
+std::vector<std::pair<std::uint64_t, std::string>> Events(CoopPuppet::Guest& guest, std::uint64_t user);
+
+struct State;
+// design-ocarina-songs-heard phase 1, the receiver: OCARINA_SOUND for one player, played on the game's own
+// "Ocarina" user (the one the notes use) on up to block::kLongVoices voices.
+inline constexpr std::uint64_t kLongLongestMs = 20000;  // a start whose stop never came is stopped after this
+inline constexpr float kLongKillDistance = 40.0f;       // a sounding voice is stopped past this (heard to 30)
+inline constexpr std::size_t kLongQueueMax = 8;
+struct LongEvent {
+    std::uint8_t id = 0;     // CoopOcarinaSound::kOcarinaSounds id; 0 with stop_all
+    std::uint8_t what = 0;   // coop::protocol::ocarina_sound::start / stop / stop_all
+    std::uint64_t at_ms = 0; // received (steady ms)
+};
+struct LongState {
+    enum class Step : std::uint8_t { none, search, emit, kill };
+    struct Voice {
+        std::uint8_t id = 0;          // 0: free
+        std::uint64_t started_ms = 0;
+    };
+    std::array<Voice, block::kLongVoices> voices{};
+    std::deque<LongEvent> queue;      // received, not yet done (oldest first)
+    Step step = Step::none;           // the next call
+    Step pending = Step::none;        // the call made, until FinishLong
+    std::size_t voice = 0;            // the voice the step is for
+    std::uint8_t want = 0;            // the id being started
+    std::uint64_t want_ms = 0;
+    std::string why;                  // why the voice being killed stops (its log line)
+    std::uint64_t user = 0;           // the Ocarina user the search was made on
+    bool user_said = false;           // "P<n>'s sounds go to user ..." logged
+    bool sounding() const {
+        for (const auto& v : voices) if (v.id != 0) return true;
+        return false;
+    }
+};
+// A received OCARINA_SOUND (the oldest goes when kLongQueueMax wait).
+void PushLong(LongState& state, const LongEvent& event);
+// The next call for this player's long sounds, if any. `hear`: a start may begin (the player is shown, within
+// kHearDistance); `silence`: sounding voices are stopped (hidden, or past kLongKillDistance) with `silence_why`.
+// `notes` gives the Ocarina user (found once, as for the notes); `own_user`: the user our own game's notes went to
+// (CoopOcarinaSound::OwnOcarinaUser, 0 not seen), named once in the line on where these sounds go.
+std::optional<CoopPuppet::Call> NextLong(LongState& state, State& notes, CoopPuppet::Guest& guest,
+                                         std::uint64_t main_base, std::uint64_t actor, std::uint64_t block,
+                                         std::uint64_t now_ms, bool hear, bool silence,
+                                         const std::string& silence_why, std::uint64_t own_user,
+                                         const std::string& who, const std::function<void(const std::string&)>& say);
+void FinishLong(LongState& state, std::uint64_t result, std::uint64_t now_ms, const std::string& who,
+                const std::function<void(const std::string&)>& say);
+// Whether `at` is within `metres` of `from` (unknown `at`: false).
+bool Within(const std::optional<std::array<float, 3>>& at, const std::array<float, 3>& from, float metres);
 
 // What the puppet's player asks for: the newest OCARINA_NOTE.
 struct Wanted {
     std::uint8_t note = 0;      // 0 let go, 1..19 CoopOcarinaSound's table
     std::uint32_t serial = 0;   // goes up with each received note; 0 none yet
     std::uint64_t at_ms = 0;    // when it was received (steady ms)
+    // Phase 4 (OCARINA_BEND): the held note's bend and vibrato. Every OCARINA_NOTE starts at rest (a new Wanted).
+    std::int8_t pitch = 0;
+    std::uint8_t vibrato = 0;
 };
 
 // One puppet's sound state, kept in the director's slot (the calc thread).
 struct State {
-    enum class Step : std::uint8_t { none, kill, search, emit };
+    enum class Step : std::uint8_t { none, kill, search, emit, pitch };
     std::uint64_t actor = 0;     // the puppet these are for; a new one starts silent
     std::uint32_t serial_done = 0;
+    // When the note taken was received: a player who left and came back counts from serial 0 again, so a note
+    // with the old serial but a new time is new.
+    std::uint64_t at_done = 0;
     std::uint8_t want = 0;       // the note being started
     std::uint8_t sounding = 0;   // emitted; its handle may still play
     Step step = Step::none;      // the next call
@@ -103,7 +189,25 @@ struct State {
     std::string playing;         // the names last logged (debug)
     std::uint64_t named_user = 0;  // the sound user whose list name was last logged (debug, row 319)
     std::uint64_t playing_ms = 0;
+    // Phase 4: the bend on the sounding note's voice (PitchCall).
+    float phase = 0.0f;          // the vibrato's, as the game's this+0x80
+    std::uint64_t pitch_ms = 0;  // the last SetPitch (one a frame); 0 none on this voice
+    bool pitched = false;        // the voice's ratio is not 1 (a rest call is owed)
+    std::int8_t last_pitch = 0;  // what the last SetPitch was for (the director's first-heard line)
+    std::uint8_t last_vibrato = 0;
+    float last_ratio = 1.0f;
 };
+
+// design-ocarina-songs-heard phase 4: the game's own SetPitch (main+0x2931e90, CoopOcarinaSound::bend::kSetPitch)
+// on the puppet's note voice (block::kHandle), as game::OcarinaSound's update does on its own note every frame:
+// ratio CoopOcarinaSound::BendRatio, the vibrato phase stepped by the frame's time. One call a frame while the
+// note sounds and is bent or vibrates; one call with ratio 1 when it comes back to rest; none at rest (nearly every
+// frame). A stale handle is the game's to refuse (the same check as the kill). Never on the long voices (playback
+// is never bent). The call's bend and ratio are kept in last_pitch / last_vibrato / last_ratio.
+inline constexpr std::uint64_t kPitchDtMostMs = 100;  // a longer gap steps the vibrato as one frame of 100 ms
+inline constexpr std::uint64_t kPitchEveryMs = 8;      // at most one call in this time (a frame is 16 or 33 ms)
+std::optional<CoopPuppet::Call> PitchCall(State& state, std::int8_t pitch, std::uint8_t vibrato,
+                                          std::uint64_t main_base, std::uint64_t block, std::uint64_t now_ms);
 
 // A note older than this when the puppet can play it is not played (the
 // puppet was made later, or loading held it up); a let-go still is.
@@ -177,6 +281,11 @@ bool StillOcarinaUser(CoopPuppet::Guest& guest, std::uint64_t main_base, std::ui
 std::string DescribeModule(CoopPuppet::Guest& guest, std::uint64_t module);
 // The checks FindUser makes on a candidate (debug: logged for the puppet's own user).
 bool LooksLikeUser(CoopPuppet::Guest& guest, std::uint64_t user);
+// The game's "Ocarina" user for this puppet's sounds, found once and cached in `state` (checked again with
+// StillOcarinaUser each time), with the lines the notes always said. `own`: the puppet's own sound user (the last
+// place looked). 0: none (state.ocarina_looked set; looked for again on a later call).
+std::uint64_t FindOcarinaUser(State& state, CoopPuppet::Guest& guest, std::uint64_t main_base, std::uint64_t own,
+                              const std::string& who, const std::function<void(const std::string&)>& say);
 inline constexpr std::uint64_t kSystemScan = 0x400;
 inline constexpr int kSystemListSteps = 4096;
 inline constexpr int kListSteps = 2048;

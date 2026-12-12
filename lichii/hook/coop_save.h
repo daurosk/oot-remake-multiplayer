@@ -62,15 +62,28 @@ SaveRequest TakeSaveRequest();
 // The test commands' `autosave` (rejoin-host-273-2): our game asked for its own autosave with the same call, at the
 // game-thread step. False when it cannot be: no file played, or a runtime with no such call (the emulator).
 bool AskOwnAutoSave();
+// row 583: our game refused the guests' autosave ask for its cooldown after its own save, and that cooldown outlasts
+// the round's window (Hookshot measured it): the round ends at once with our save on disk (save::Planner's
+// end_round_cooldown), so the guests do not wait the whole window for nothing.
+void EndSaveRoundCooldown();
+// row 600/620: our game will save soon for the guests' ask (its gate took it, or only its player state refuses: a
+// talk or a cutscene): the round waits past its first 6 s, up to save::Planner::kFreshSaveCapUs (extend_round).
+void NoteSaveTaken();
+// row 620: our game's own autosave-off Bool refuses the ask (gate step 2): the round ends at once with our save on
+// disk (save::Planner::end_round_off).
+void NoteSaveOff();
 // rejoin-host-273-2: the title's slot fixes (rows 239/240/241) written into the folder the game already mounted
 // (Longshot 3.1 plays a work copy made at the mount): RestageDue says the folder is to be mounted again, and the
 // title's step calls RestageSaveFolder when the game is not reading its save list (the list is then re-read).
 bool RestageDue();
 void RestageSaveFolder();
 // The Lobby tab's "Resync from host" (a guest; save::resync_check): taken at the next OnFrame, which asks the host
-// again; the chat says how it goes. CanResync: the row is shown (a connected guest on a switchable folder).
-void RequestResync();
+// again; the chat says how it goes. CanResync: the row can be pressed (a live guest of the session, on a switchable
+// folder, not keeping its own race save); ResyncHeld: why not ("" it can), the line the press would say. RequestResync
+// is true when the ask was taken (the row's note says so only then).
+bool RequestResync();
 bool CanResync();
+std::string ResyncHeld();
 
 // The host's save has been written whole into this game's co-op folder and (Hookshot) the game plays from it now:
 // a title menu may load it. Before that a guest's game stays on its own folder.

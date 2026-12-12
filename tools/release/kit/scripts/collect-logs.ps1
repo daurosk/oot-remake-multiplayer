@@ -33,7 +33,9 @@ function Copy-Shared([string]$From, [string]$To, [bool]$Binary, [long]$GameLogCa
     # Opens with read/write sharing so a log the emulator still writes can be read.
     # Text is masked on the way; only the copy is written. A game log ($GameLogCap 0 or more) is thinned and cut to
     # $GameLogCap characters on the way (log-mask.ps1 Compress-KitGameLog).
+    # Gives back the characters the copy kept before masking (a game log's share of the budget below), 0 for a binary file.
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $To) | Out-Null
+    $kept = [long]0
     $in = [System.IO.File]::Open($From, 'Open', 'Read', 'ReadWrite, Delete')
     try {
         if ($Binary) {
@@ -43,9 +45,11 @@ function Copy-Shared([string]$From, [string]$To, [bool]$Binary, [long]$GameLogCa
             $reader = New-Object System.IO.StreamReader($in, $utf8, $true)
             $text = $reader.ReadToEnd()
             if ($GameLogCap -ge 0) { $text = Compress-KitGameLog $text $GameLogCap }
+            $kept = [long]$text.Length
             [System.IO.File]::WriteAllText($To, (Protect-LogText $text $mask), $utf8)
         }
     } finally { $in.Dispose() }
+    $kept
 }
 
 $picked = @()
@@ -229,25 +233,33 @@ if ($WithCrashDumps) {
 # /bugreport upload (Discord takes 10 MB; 48 MB of log text zips to about 7 MB). The newest log first: the newest of
 # each folder up to 20 MB, a run before it (the numbered copies, name.1 to name.4) up to 6 MB, each at
 # least 1 MB, all of them 48 MB; each copy is thinned first (log-mask.ps1 Compress-KitGameLog).
-$logCaps = @{}
-$logBudget = [long]48MB
+# fix-collect-logs-budget: the game logs are copied first, newest first, and each takes from the budget what its copy
+# kept (thinned, then cut to its cap), not its whole cap: a 6 MB thinned newest log leaves 42 MB to the runs before it.
+# OOT_COOP_LOG_UNIT (tests only): the bytes of one "MB" here, so a small log can run over a small budget.
+$logUnit = [long]1MB
+if ($env:OOT_COOP_LOG_UNIT -match '^[1-9]\d{0,9}$') { $logUnit = [long]$env:OOT_COOP_LOG_UNIT }
+$logBudget = 48 * $logUnit
 $gamePicks = @(for ($i = 0; $i -lt $picked.Count; $i += 2) {
     if ((Test-KitGameLogPath $picked[$i + 1]) -and (Test-Path -LiteralPath $picked[$i] -PathType Leaf)) {
         [pscustomobject]@{ I = $i; At = (Get-Item -LiteralPath $picked[$i] -Force).LastWriteTimeUtc }
     }
 })
-foreach ($g in @($gamePicks | Sort-Object At -Descending)) {
-    $base = if ($picked[$g.I + 1] -match '\.\d+\.(txt|log)$') { [long]6MB } else { [long]20MB }
-    $logCaps[$g.I] = [Math]::Max([long]1MB, [Math]::Min($base, $logBudget))
-    $logBudget -= $logCaps[$g.I]
-}
+$isGameLog = @{}
+$copyOrder = @(@($gamePicks | Sort-Object At -Descending) | ForEach-Object { $isGameLog[$_.I] = $true; $_.I })
+$copyOrder += @(for ($i = 0; $i -lt $picked.Count; $i += 2) { if (-not $isGameLog.ContainsKey($i)) { $i } })
 $found = 0
 Write-Host 'Copying the files (addresses and names are masked in each):'
-for ($i = 0; $i -lt $picked.Count; $i += 2) {
+foreach ($i in $copyOrder) {
     if (Test-Path -LiteralPath $picked[$i]) {
         $size = try { (Get-Item -LiteralPath $picked[$i] -Force).Length } catch { 0 }
         Write-Host "  $($picked[$i + 1]) ($(Format-KitSize $size))"
-        Copy-Shared $picked[$i] (Join-Path $stage $picked[$i + 1]) ($picked[$i + 1] -like 'emulator\crash_dumps\*' -or $picked[$i + 1] -like '*.dmp') $(if ($logCaps.ContainsKey($i)) { $logCaps[$i] } else { -1 })
+        $cap = -1
+        if ($isGameLog.ContainsKey($i)) {
+            $base = if ($picked[$i + 1] -match '\.\d+\.(txt|log)$') { 6 * $logUnit } else { 20 * $logUnit }
+            $cap = [Math]::Max($logUnit, [Math]::Min($base, $logBudget))
+        }
+        $kept = Copy-Shared $picked[$i] (Join-Path $stage $picked[$i + 1]) ($picked[$i + 1] -like 'emulator\crash_dumps\*' -or $picked[$i + 1] -like '*.dmp') $cap
+        if ($cap -ge 0) { $logBudget -= [Math]::Min([long]$kept, $cap) }
         $found++
     } else {
         Write-Host "Missing: $(Protect-LogText $picked[$i] $mask)"

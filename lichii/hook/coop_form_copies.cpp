@@ -19,6 +19,9 @@ std::optional<std::string> CopyActorFor(std::string_view kind) {
 }
 
 std::optional<std::string> CopyActorFor(std::string_view kind, bool pvp_on, const std::set<std::string>& pack) {
+    if (auto spirit = SpiritActorFor(kind)) {
+        return spirit;  // (a Heroes vs Villains spirit: the fairy, never a Foe)
+    }
     const auto plain = CopyActorFor(kind);
     if (!plain) {
         return std::nullopt;
@@ -186,6 +189,14 @@ HitStatus HitStatusOf(std::string_view enemy, std::int32_t verb) {
     return HitStatus::none;
 }
 
+HitStatus HeldStatusOf(const FoeHit& h, std::string_view kind) {
+    const HitStatus status = HitStatusOf(kind, h.verb);
+    if (status != HitStatus::none && !h.miss && h.amount > 0 && !h.on_form && h.life_after.value_or(1) > 0) {
+        return status;
+    }
+    return HitStatus::none;
+}
+
 std::string_view HitStatusName(HitStatus s) {
     switch (s) {
     case HitStatus::none: return "none";
@@ -343,6 +354,11 @@ std::vector<Copies::Want> Copies::Plan(const std::optional<std::string>& scene, 
                                        const std::set<std::uint8_t>& pvp) {
     std::vector<Want> out;
     for (auto& [number, p] : players_) {
+        if (p.given_up != 0 && scene && *scene != p.given_up_scene) {
+            // fix-hv-spirit-415-0141: we went elsewhere (a load, an area change, a late join's first scene) since the
+            // give-up: their copy is tried again, as their own scene change does (Form).
+            p.given_up = 0;
+        }
         std::optional<std::string> actor;
         if (p.form && p.form->on && scene && p.form->scene == *scene && now_ms - p.heard_ms < kStaleMs &&
             p.given_up != p.form->epoch) {
@@ -364,6 +380,7 @@ std::vector<Copies::Want> Copies::Plan(const std::optional<std::string>& scene, 
         Want w{number, p.form->epoch, *actor, IsFoeActor(*actor)};
         if (!p.live && now_ms - p.wanted_ms >= kMakeMs) {
             p.given_up = p.form->epoch;
+            p.given_up_scene = *scene;
             p.wanted = false;
             if (gave_up != nullptr) {
                 gave_up->push_back(w);

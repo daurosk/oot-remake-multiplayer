@@ -4,6 +4,7 @@
 // at the start, keys taken, hooks, settings, crashes switched off, and API
 // version 2's menu screens (choose, reload, hold only inside on_screen).
 #include <doctest/doctest.h>
+#include "coop_test_paths.hpp"
 
 #include <cstddef>
 #include <cstdint>

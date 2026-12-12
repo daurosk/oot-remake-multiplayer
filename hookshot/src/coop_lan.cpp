@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "coop_lan.h"
+#include "coop_version_names.h"
 
 #include <algorithm>
 #include <cctype>
@@ -147,7 +148,7 @@ std::vector<Heard> List::Now(std::uint64_t now_ms) const {
 
 std::string RowText(const Heard& h, int my_protocol) {
     std::string t = h.game.name + "'s game";
-    if (h.game.protocol != my_protocol) return t + " (other version)";
+    if (h.game.protocol != my_protocol) return t + CoopVersionNames::Cell(h.game.protocol, my_protocol);
     if (h.game.max > 0 && h.game.players >= h.game.max) return t + " (full)";
     if (h.game.max > 0) return t + " (" + std::to_string(h.game.players) + "/" + std::to_string(h.game.max) + ")";
     return t;

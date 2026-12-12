@@ -972,6 +972,15 @@ def _members(data):
     return out, entries
 
 
+def menus_first(files):
+    """fix-rc-menu-tabs-0141 (owner, 0.14.1 rc: the - menu opened on the Map with no Map tab, and L never reached
+    Characters): the game's start merge (coop_start_merge_module.cpp) is cut at its time limit, and the layout archives
+    and the layout category table came after all seventeen Mals archives, so a cut start left the pack's MenuOverlay_00
+    (no Character Select header: the strip's slot 3, the Map, hidden) and no Common stamp (the Characters page held).
+    The UI files go first, in their own order; the rest keep theirs."""
+    return sorted(files, key=lambda rel: 0 if rel.startswith("UI/") else 1)
+
+
 def merge_members(root, romfs, say=print):
     """The pack's menu archives (build.py --title-rows / --pause-tab: each language's Mals archive, the Title and Common
     layout archives) where another mod ships the same file and wins it (the Character Select mod: Mals/USen, Mals/EUen,
@@ -1000,6 +1009,7 @@ def merge_members(root, romfs, say=print):
     if CATEGORY_FILE not in files and any(os.path.isfile(os.path.join(p, "romfs", *CATEGORY_FILE.split("/")))
                                           for _, p in order):
         files.append(CATEGORY_FILE)
+    files = menus_first(files)
     codec = Codec(romfs)
     failed, fit = 0, {}
     touched = set()
@@ -1172,10 +1182,14 @@ def pack_edit(rel, name, theirs, ours=None):
                 raise ui_pack.UiPackError("no %s to place the - menu's page by" % pause_menu.PAGES_LAYOUT)
             place, size = pause_menu.shown_page(pages[0])
             edit = lambda d: pause_menu.add_guide_key(pause_menu.add_minus_page(pause_menu.add_tab(d), place, size))
-        elif name == pause_menu.PAGES_LAYOUT:
-            edit = pause_menu.add_page
         elif name == pause_menu.SYSTEM_LAYOUT:
-            edit = pause_menu._system_layout
+            # (P1: the same frame as the pack's own build, from the winner's pages and controller picture)
+            pages = theirs.get(pause_menu.PAGES_LAYOUT) or []
+            controllers = theirs.get(pause_menu.CARD_LAYOUT) or []
+            if not pages or not controllers:
+                raise ui_pack.UiPackError("no %s / %s to build the - page's frame from"
+                                          % (pause_menu.PAGES_LAYOUT, pause_menu.CARD_LAYOUT))
+            edit = lambda d: pause_menu.frame_layout(d, pages[0], controllers[0])
         else:
             return None
         return [edit(d) for d in theirs[name]]
@@ -1185,9 +1199,14 @@ def pack_edit(rel, name, theirs, ours=None):
     if rel == title_menu.TITLE_ARCHIVE:
         if name != title_menu.TITLE_LAYOUT:
             return None
-        return [title_menu.add_menu(d) for d in theirs[name]]
+        # (the footer keys only when the pack's own title has them: then its KEY_LAYOUT copies, a member only the pack
+        # has, are carried into the winner's archive too)
+        keys = title_menu.has_keys((ours or [None])[0])
+        edit = (lambda d: title_menu.add_keys(title_menu.add_menu(d))) if keys else title_menu.add_menu
+        return [edit(d) for d in theirs[name]]
     if rel.startswith("Mals/") and name == title_menu.MSG_FILE:
-        return [title_menu.add_rows(d, title_menu.rows_for(rel)) for d in theirs[name]]
+        guide = (theirs.get(title_menu.GUIDE_MSG) or [None])[0]
+        return [title_menu.add_rows(d, title_menu.rows_for(rel, guide)) for d in theirs[name]]
     if rel.startswith("Mals/") and name.endswith(".msbt"):
         ours = ui_pack.load_strings(ui_pack.language_of(rel)).get(name)
         if not ours:
@@ -2470,6 +2489,31 @@ def self_model(data, age):
     return tunic_extra.model_names(out, "green", names, letter=tunic.SELF_LETTER)
 
 
+# Row 606: the stamp line of a model that names neither the game's tunic texture nor co-op's own ('own <the file>').
+MODELS_OWN = "own"
+
+
+def model_state(data):
+    """"game": the model names the game's tunic texture (renamed by self_model); "ours": it names co-op's own already
+    (self_model's output, whose stamp was lost); "own": neither, the mod names tunic textures of its own (an OOTRR app
+    seed's tunic colour: Angin_Tile_L_Alb, OOTRR randomizer/cosmetics/src/colors.rs LINK_TILE)."""
+    if data.count(tunic.TILE.encode() + b"\0"):
+        return "game"
+    if data.count(tunic.tile_name("green", tunic.SELF_LETTER).encode() + b"\0"):
+        return "ours"
+    return "own"
+
+
+def game_model(data, age):
+    """self_model undone: co-op's own tunic names back to the game's (the mod's own model as it shipped)."""
+    out = tunic.rename(data, tunic.tile_name("green", tunic.SELF_LETTER), tunic.TILE, at_least=1, at_most=1)
+    out = tunic.rename(out, tunic.dark_name("green", tunic.SELF_LETTER), tunic.DARK, at_least=0, at_most=1)
+    for n, ages in tunic_extra.EXTRA.items():
+        if age in ages:
+            out = tunic.rename(out, tunic_extra.extra_name(n, "green", tunic.SELF_LETTER), n, at_least=0, at_most=1)
+    return out
+
+
 def put_back_models(root, name, path, say=print):
     """A mod's own Link models back where merge_self_models wrote them (a file changed since, a new copy of the mod,
     keeps its own), and its kept folder gone. Returns the models put back; None when the mod keeps none."""
@@ -2477,15 +2521,19 @@ def put_back_models(root, name, path, say=print):
     if not os.path.isdir(models_keep):
         return None
     back = []
+    written = False
     for rel in SELF_MODELS.values():
         kept = os.path.join(models_keep, *rel.split("/"))
         stamp = read_text(kept + ".txt")
         target = os.path.join(path, "romfs", *rel.split("/"))
         out = next((l[4:] for l in (stamp or "").split("\n") if l.startswith("out ")), None)
+        written = written or out is not None
         if os.path.isfile(kept) and out and os.path.isfile(target) and out == file_line(root, target):
             shutil.copyfile(kept, target)
             back.append(rel)
     shutil.rmtree(models_keep)
+    if not written:
+        return back   # (only models that name their own tunic textures, row 606: nothing was written, nothing to say)
     say(f"Your Link's colours: {name}'s own {', '.join(back)} back." if back else
         f"Your Link's colours: {name} has other Link models than the ones written: left as they are.")
     return back
@@ -2521,6 +2569,7 @@ def merge_self_models(root, romfs, say=print):
     for name, path in order:
         if is_pack(name):
             continue
+        own_names = []   # (this mod's models that name tunic textures of their own: said once for the mod)
         for age, rel in SELF_MODELS.items():
             target = os.path.join(path, "romfs", *rel.split("/"))
             if not os.path.isfile(target):
@@ -2528,19 +2577,36 @@ def merge_self_models(root, romfs, say=print):
             kept = os.path.join(path, MODELS_KEEP, *rel.split("/"))
             stamp_path = kept + ".txt"
             stamp = read_text(stamp_path)
-            if stamp is not None and os.path.isfile(kept) and f"out {file_line(root, target)}" in stamp.split("\n"):
-                continue   # (done at an earlier start, and still the file written)
+            line = file_line(root, target)
+            stamped = (stamp or "").split("\n")
+            if f"{MODELS_OWN} {line}" in stamped or (os.path.isfile(kept) and f"out {line}" in stamped):
+                continue   # (done at an earlier start, and still the file written or the mod's own told of)
             try:
-                if stamp is None or not os.path.isfile(kept):   # (the mod's own: the first start with it)
-                    os.makedirs(os.path.dirname(kept), exist_ok=True)
-                    shutil.copyfile(target, kept + ".tmp")
-                    os.replace(kept + ".tmp", kept)
-                elif f"out {file_line(root, target)}" not in stamp.split("\n"):
-                    shutil.copyfile(target, kept + ".tmp")   # (a new copy of the mod: its own again)
-                    os.replace(kept + ".tmp", kept)
-                with open(kept, "rb") as f:
+                with open(target, "rb") as f:   # (the mod's own, or our output whose stamp is gone: told apart below)
                     raw = f.read()
-                data = codec.pack(self_model(codec.unpack(raw), age), raw)
+                model = codec.unpack(raw)
+                state = model_state(model)
+                if state == "own":
+                    # (row 606: an OOTRR app seed with a tunic colour points Link's models at its own recoloured tile,
+                    # Angin_Tile_L_Alb: the seed chose the tunic's look, nothing here to rename; a stamp naming the
+                    # file keeps later starts silent until it changes, and no kept copy: nothing was written)
+                    if os.path.isfile(kept):
+                        os.remove(kept)   # (an older copy of the mod's: the file it was kept for is gone)
+                    os.makedirs(os.path.dirname(kept), exist_ok=True)
+                    write_atomic(stamp_path, f"{MODELS_HEAD}\n{MODELS_OWN} {line}\n".encode("utf-8"))
+                    own_names.append(rel)
+                    continue
+                if state == "ours":
+                    # (our own output from an earlier start whose stamp or kept copy was lost: the model already names
+                    # your own tunic textures. Kept as the mod's own is the game's names put back, never our output, so
+                    # --undo or the pack off leaves no name of textures no mod has; nothing written, nothing said)
+                    os.makedirs(os.path.dirname(kept), exist_ok=True)
+                    write_atomic(stamp_path, f"{MODELS_HEAD}\nout {line}\n".encode("utf-8"))
+                    write_atomic(kept, codec.pack(game_model(model, age), raw))
+                    continue
+                data = codec.pack(self_model(model, age), raw)
+                os.makedirs(os.path.dirname(kept), exist_ok=True)
+                write_atomic(kept, raw)   # (the mod's own: the first start with it, or a new copy of the mod)
                 # (the stamp names the model about to be written BEFORE it is written, as the tables' stamps: stopped
                 # in between, the model is still the mod's own and the next start keeps it as that; written the other
                 # way round, the next start found the named model with no stamp and took it for the mod's own)
@@ -2553,6 +2619,10 @@ def merge_self_models(root, romfs, say=print):
                 failed += 1
                 say(f"Your Link's colours: {name}'s {rel} could not be given co-op's own tunic names ({e}): with it "
                     "on, your Link's tunic colour does not change.")
+        if own_names:
+            say(f"Your Link's colours: {name}'s Link wears its own tunic textures ({', '.join(own_names)}): your tunic "
+                "colour from Customize Link does not show on your own Link while it is on; the other players still "
+                "see it.")
     return failed
 
 

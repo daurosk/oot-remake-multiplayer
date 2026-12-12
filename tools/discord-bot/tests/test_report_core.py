@@ -91,6 +91,33 @@ class AppendRow(TempDir):
         self.assertEqual(p.read_text(encoding="utf-8"), "| 1 | r |\n")
 
 
+class UpdateRow(TempDir):
+    """update_row: only row N's Report cell changes; the BOM, line endings and every other line stay as they were."""
+
+    def test_only_that_cell(self):
+        p = Path(self.dir) / "t.md"
+        text = ("# head\r\n\r\n| # | a | b | c | Report | e | f | g |\r\n|---|---|---|---|---|---|---|---|\r\n"
+                "| 9 | x | y | z | old \\| pipe | NEW | - | - |\r\n| 10 | x | y | z | ten | NEW | - | - |\r\n"
+                "| 11 | x | y | z | eleven | DONE | w | 3 |\r\n\r\nnotes after the table\r\n")
+        p.write_bytes(b"\xef\xbb\xbf" + text.encode())
+        self.assertTrue(core.update_row(p, 10, lambda c: c + " + note"))
+        self.assertTrue(core.update_row(p, 9, lambda c: c + " + 2"))
+        raw = p.read_bytes()
+        self.assertTrue(raw.startswith(b"\xef\xbb\xbf"))
+        want = (text.replace("| ten |", "| ten + note |")
+                .replace("| old \\| pipe |", "| old \\| pipe + 2 |"))
+        self.assertEqual(raw[3:].decode(), want)
+
+    def test_missing_row_writes_nothing(self):
+        p = Path(self.dir) / "t.md"
+        p.write_text("| 1 | a | b |\n", encoding="utf-8")
+        before = p.read_bytes()
+        self.assertFalse(core.update_row(p, 2, lambda c: "x"))
+        self.assertFalse(core.update_row(p, 1, lambda c: "x"))     # fewer than 5 cells
+        self.assertEqual(p.read_bytes(), before)
+        self.assertFalse(core.update_row(Path(self.dir) / "none.md", 1, lambda c: "x"))
+
+
 class Folders(TempDir):
     def test_folder_name(self):
         self.assertEqual(core.folder_name("Bean.Seller", WHEN), "bean.seller-20261116-210509")

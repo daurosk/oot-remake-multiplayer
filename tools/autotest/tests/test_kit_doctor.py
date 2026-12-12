@@ -367,5 +367,87 @@ class Cli(unittest.TestCase):
             self.assertIn("game A", [x["name"] for x in json.loads(out_json)])
 
 
+
+def v4_home(d, name="A", module=True):
+    """A Longshot 4 home as the kit's install makes it (install.json, version folder, player 1's profile)."""
+    home = os.path.join(d, name)
+    ver = os.path.join(home, "longshot-4.1.0")
+    touch(ver, "Longshot.exe" if kd.hookshot.WINDOWS else "Longshot")
+    touch(home, "profile", "profile.json")
+    if module:
+        touch(ver, "squadala", kd.DLL)
+    with open(os.path.join(home, "install.json"), "w", encoding="utf-8-sig") as f:
+        json.dump({"version_dir": ver, "cache": os.path.join(d, "cache")}, f)
+    return home
+
+
+class FakeBuilder:
+    def __init__(self, pid=40, code=None):
+        self.pid, self.returncode = pid, code
+
+    def poll(self):
+        return self.returncode
+
+
+class V4Start(unittest.TestCase):
+    """hookshot.py run starts a Longshot 4 home (the kit's v4 layout): its builder, then the game it starts."""
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.d = self.dir.name
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def test_a_home_is_found_and_a_v3_folder_is_not(self):
+        hs3 = os.path.join(self.d, "v3")
+        touch(hs3, "longshot.exe")
+        self.assertIsNone(kd.hookshot.v4_install(hs3))
+        inst = kd.hookshot.v4_install(v4_home(self.d))
+        self.assertEqual(inst["profile"], os.path.join(self.d, "A", "profile"))
+        self.assertEqual(inst["cache"], os.path.join(self.d, "cache"))
+
+    def test_the_builder_plays_the_profile_and_the_game_is_its_child(self):
+        inst = kd.hookshot.v4_install(v4_home(self.d))
+        seen = {}
+
+        def popen(argv, cwd, env, **kw):
+            seen.update(argv=argv, cwd=cwd, env=env)
+            return FakeBuilder(40)
+        children = iter([[], [(77, 12, "x"), (41, 40, "C:/build/longshot-game.exe")]])
+        game = lambda b: kd.hookshot.v4_game(b, children=lambda: next(children), sleep=lambda s: None)
+        p = kd.hookshot.v4_start(inst, {"HOS_CONTROL": "pipe-A"}, os.path.join(self.d, "game-out-A.txt"),
+                                 lambda line: None, popen=popen, game=game)
+        self.assertEqual(seen["argv"], [inst["program"], "play", "--profile", inst["profile"], "--output", "user"])
+        self.assertEqual(seen["cwd"], inst["version"])
+        self.assertEqual((seen["env"]["SQUADALA_HOME"], seen["env"]["LONGSHOT_CACHE"], seen["env"]["HOS_CONTROL"]),
+                         (inst["home"], inst["cache"], "pipe-A"))
+        self.assertEqual((p.pid, p.image), (41, "C:/build/longshot-game.exe"))
+
+    def test_a_builder_that_ends_first_is_said(self):
+        with self.assertRaisesRegex(RuntimeError, "ended .exit 3. before it started the game"):
+            kd.hookshot.v4_game(FakeBuilder(40, 3), children=lambda: [], sleep=lambda s: None)
+
+    def test_the_watchdog_adopts_the_game_by_its_own_exe(self):
+        with open(os.path.join(self.d, "session.json"), "w") as f:
+            json.dump({"started": 0, "max_s": 0, "games": {"A": {"folder": os.path.join(self.d, "A")}}}, f)
+        with open(os.path.join(self.d, "pids.json"), "w") as f:
+            json.dump({"games": {"A": 41}, "server": None, "images": {"A": "C:/build/longshot-game.exe"}}, f)
+
+        class Job:
+            calls = []
+
+            def add(self, pid, image, when):
+                self.calls.append((pid, image))
+                return True
+        job = Job()
+        live.adopt(self.d, job)
+        self.assertEqual(job.calls, [(41, "C:/build/longshot-game.exe")])
+
+    def test_the_doctor_checks_a_v4_home(self):
+        r = kd.Report()
+        kd.check_game(r, "A", v4_home(self.d, "A"))
+        kd.check_game(r, "B", v4_home(self.d, "B", module=False))
+        self.assertEqual(levels(r), {"game A": "OK", "game B": "FAIL"})
+
 if __name__ == "__main__":
     unittest.main()

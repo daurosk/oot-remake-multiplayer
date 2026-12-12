@@ -63,7 +63,9 @@ Decision Decide(const HeartView& view) {
     }
     if (!view.list) {
         d.kind = Kind::refused;
-        d.reason = "no one-time list with heart lines (start the game from the kit again)";
+        // (fix-local-coop-profile-files-0141: the why, not a guess: row 543's game WAS started from the kit)
+        d.reason = "no one-time list with heart lines (" +
+                   (view.list_why.empty() ? std::string("start the game from the kit again") : view.list_why) + ")";
         return d;
     }
     if (!view.max_life || !view.piece_count) {
@@ -107,7 +109,8 @@ std::string LogLine(const HeartView& view, const Decision& decision) {
     return out + "waits";
 }
 
-Check::Out Check::Frame(coop::host::FlagStore& game, std::optional<bool> seed_served, const CoopPickups::OneTime* list) {
+Check::Out Check::Frame(coop::host::FlagStore& game, std::optional<bool> seed_served, const CoopPickups::OneTime* list,
+                        std::string_view list_why) {
     Out out;
     if (!armed_) return out;
     if (!seed_served) {
@@ -122,6 +125,7 @@ Check::Out Check::Frame(coop::host::FlagStore& game, std::optional<bool> seed_se
     view.seed_served = *seed_served;
     view.mod_list = list != nullptr && !list->served.empty();
     view.list = list != nullptr && !list->hearts.empty();
+    if (!view.list) view.list_why = std::string(list_why);
     view.max_life = ReadInt(game, kMaxLifeHash);
     view.piece_count = ReadInt(game, kPieceCountHash);
     if (view.list) view.taken = Count(game, list->hearts);

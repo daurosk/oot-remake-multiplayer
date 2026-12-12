@@ -40,6 +40,13 @@ CONTENT_TYPES = ("application/zip", "application/x-zip-compressed")
 # The kit's own file names (problem-send.ps1 / problem_report.py): nothing else is taken.
 ALLOWED_NAMES = re.compile(r"^(?:problem-report\.txt|crash-record-[1-3]\.txt)$")
 _HEX32 = re.compile(r"^[0-9a-f]{32}$")
+_FOLDER = re.compile(r"^auto-[0-9a-f]{8}-[0-9]{8}-[0-9]{6}(?:-[0-9]+)?$")   # save_upload's folder names only
+_TAG = re.compile(r"^[0-9a-f]{8}$")
+# A player note (docs/problem-reports.md, "The note"): a second upload holding only problem-report.txt, whose first
+# line names the report it is about; the note is its "Note: " lines (so a "3x ..." inside it is never a problem line).
+NOTE_HEADER = re.compile(r"^Squadala! problem report: player note for report ([0-9a-f]{32})$")
+NOTE_LIMIT = 500                               # characters of a note kept (as the kit caps it)
+NOTE_CELL_LIMIT = 300                          # of those, shown in the tracker's Report cell
 
 
 class Refused(Exception):
@@ -238,30 +245,66 @@ class Limits:
 
 class SeenIds:
     """Report ids already filed (player-logs/auto-intake.json): the kit sends a report again when it did not get the
-    answer, and that resend is answered 'already received' instead of being filed twice."""
+    answer, and that resend is answered 'already received' instead of being filed twice.
+
+    "rows" keeps, for each filed id still in "seen", its tracker row: [number, folder name, install tag], so a player
+    note naming that id (parse_note) joins that row. "noted" keeps the ids that already got a note (one note per
+    report). Both are capped as "seen" is (SEEN_KEPT); a file written before 0.14.1 (only "seen") still loads."""
 
     def __init__(self, path):
         self.path = Path(path)
         self.ids = []
+        self.rows = {}
+        self.noted = []
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
             self.ids = [i for i in raw.get("seen", []) if isinstance(i, str) and _HEX32.match(i)]
-        except (OSError, ValueError, AttributeError):
+            ids = set(self.ids)
+            rows = raw.get("rows") or {}
+            if isinstance(rows, dict):
+                for k, v in rows.items():
+                    if (k in ids and isinstance(v, list) and len(v) == 3 and isinstance(v[0], int)
+                            and isinstance(v[1], str) and _FOLDER.match(v[1]) and isinstance(v[2], str)
+                            and _TAG.match(v[2])):
+                        self.rows[k] = list(v)
+            self.noted = [i for i in raw.get("noted", []) if isinstance(i, str) and _HEX32.match(i)][-SEEN_KEPT:]
+        except (OSError, ValueError, AttributeError, TypeError):
             pass
         self._set = set(self.ids)
+        self._noted = set(self.noted)
 
     def __contains__(self, report_id):
         return report_id in self._set
 
-    def add(self, report_id):
-        if report_id in self._set:
+    def row(self, report_id):
+        """(number, folder name, install tag) of the row filed for this id, or None."""
+        r = self.rows.get(report_id)
+        return tuple(r) if r else None
+
+    def has_note(self, report_id):
+        return report_id in self._noted
+
+    def add(self, report_id, number=None, folder=None, install=None, note_for=None):
+        """Remember an upload's id (and its row when it made one); note_for: the report id its note named."""
+        changed = False
+        if report_id not in self._set:
+            self.ids.append(report_id)
+            self.ids = self.ids[-SEEN_KEPT:]
+            self._set = set(self.ids)
+            if number is not None:
+                self.rows[report_id] = [int(number), str(folder), install_tag(install)]
+            self.rows = {k: v for k, v in self.rows.items() if k in self._set}
+            changed = True
+        if note_for and note_for not in self._noted:
+            self.noted.append(note_for)
+            self.noted = self.noted[-SEEN_KEPT:]
+            self._noted = set(self.noted)
+            changed = True
+        if not changed:
             return
-        self.ids.append(report_id)
-        self.ids = self.ids[-SEEN_KEPT:]
-        self._set = set(self.ids)
         tmp = self.path.with_suffix(".tmp")
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp.write_text(json.dumps({"seen": self.ids}), encoding="utf-8")
+        tmp.write_text(json.dumps({"seen": self.ids, "rows": self.rows, "noted": self.noted}), encoding="utf-8")
         os.replace(tmp, self.path)
 
 
@@ -303,10 +346,10 @@ def description_file(number, when, install, report_id, version, files):
     return "\n".join(out)
 
 
-def save_upload(logs_dir, tracker_path, when, install, report_id, data, files):
+def save_upload(logs_dir, tracker_path, when, install, report_id, data, files, note_about=None, note=None):
     """Saves one upload as report_core.save_report saves a /bugreport: the folder auto-<install>-<time>/ with
     problem-report.zip and description.txt first, then the tracker row (removed again on an error). Returns
-    (number, folder)."""
+    (number, folder). With note (a player note that joins no row): the row is format_note_row's."""
     version = report_version(files["problem-report.txt"])
     folder = core.unique_dir(logs_dir, core.folder_name(f"auto-{install_tag(install)}", when))
     rel = f"player-logs/{folder.name}"
@@ -314,7 +357,11 @@ def save_upload(logs_dir, tracker_path, when, install, report_id, data, files):
     try:
         (folder / "problem-report.zip").write_bytes(data)
         desc.write_text(description_file(None, when, install, report_id, version, files), encoding="utf-8")
-        number = core.append_row(tracker_path, lambda n: format_row(n, when, install, version, files, rel))
+        if note is None:
+            number = core.append_row(tracker_path, lambda n: format_row(n, when, install, version, files, rel))
+        else:
+            number = core.append_row(tracker_path,
+                                     lambda n: format_note_row(n, when, install, version, note_about, note, rel))
     except BaseException:
         shutil.rmtree(folder, ignore_errors=True)
         raise
@@ -338,3 +385,87 @@ def dev_post_text(files, limit=1500):
     if len(body) > limit:
         body = body[: limit - 3] + "..."
     return body
+
+
+def parse_note(files):
+    """A player note upload -> (the report id it names, the note text cleaned and capped), or None when the upload is
+    a problem report (anything but a lone problem-report.txt whose first line is the note header)."""
+    if set(files) != {"problem-report.txt"}:
+        return None
+    lines = re.split(r"\r?\n", files["problem-report.txt"])   # only real line ends (not splitlines' \x0b, \x1c ...)
+    m = NOTE_HEADER.match(lines[0].strip()) if lines else None
+    if not m:
+        return None
+    note = " ".join(n.group(1).strip() for l in lines[1:] if (n := re.match(r"^Note: ?(.*)$", l)))
+    note = core.clean_description(re.sub(r"\s+", " ", note), NOTE_LIMIT)
+    return m.group(1), note or "(empty note)"
+
+
+def format_note_cell(note):
+    """What a note adds to its report's Report cell: quoted like the rest, no backticks, no pipes, capped."""
+    return f" Player note (untrusted): `{core.table_cell(core.no_backticks(note), NOTE_CELL_LIMIT)}`"
+
+
+def note_description(when, note_id, note):
+    """What a note adds to its report's description.txt: our facts, then the note in a fenced untrusted block."""
+    return "\n".join([
+        "",
+        f"Player note received (UTC): {when.astimezone(_dt.timezone.utc):%Y-%m-%d %H:%M:%S} (upload id {note_id})",
+        f"{core.UNTRUSTED_LABEL} (player note):",
+        "```text",
+        core.no_backticks(note),
+        "```",
+        "",
+    ])
+
+
+def format_note_row(number, when, install, version, about, note, logs_rel):
+    """A row for a note that could not join its report's row: what it is about, then the note quoted."""
+    quoted = core.table_cell(core.no_backticks(note), NOTE_LIMIT)
+    report = f"{about}. {core.UNTRUSTED_LABEL}: `{quoted}` (logs: {logs_rel})"
+    reported = f"{when.astimezone(_dt.timezone.utc):%m-%d %H:%M} UTC (kit auto-send)"
+    cells = [str(number), reported, f"auto-{install_tag(install)}", version or "?", report, STATUS_NEW, "-", "-"]
+    return "| " + " | ".join(cells) + " |"
+
+
+def file_upload(logs_dir, tracker_path, seen, when, install, report_id, data, files):
+    """Files one checked upload; the bot calls it under its lock. Returns a dict:
+    kind "duplicate" (id seen before, or a 2nd note for one report: nothing filed), "report" (a new row),
+    "joined" (a note added to its report's row + description.txt: the caller gives the rate-limit slots back),
+    "note-row" (a note whose report this bot does not have, from another install, or whose row was moved: a new row);
+    with number, folder and note (the note text, or None)."""
+    if report_id in seen:
+        return {"kind": "duplicate", "number": None, "folder": None, "note": None}
+    parsed = parse_note(files)
+    if parsed and seen.has_note(parsed[0]):
+        seen.add(report_id)
+        return {"kind": "duplicate", "number": None, "folder": None, "note": parsed[1]}
+    if parsed:
+        target, note = parsed
+        row = seen.row(target)
+        if row and row[2] == install_tag(install):
+            number, folder_name, _tag = row
+            if core.update_row(tracker_path, number, lambda cell: cell + format_note_cell(note)):
+                folder = Path(logs_dir) / folder_name
+                try:
+                    if folder.is_dir():
+                        with open(folder / "description.txt", "a", encoding="utf-8") as f:
+                            f.write(note_description(when, report_id, note))
+                except OSError:
+                    pass  # the row has the note; description.txt is the copy
+                seen.add(report_id, note_for=target)
+                return {"kind": "joined", "number": number, "folder": folder, "note": note}
+            about = f"Player note for auto report #{number} (its row was not found)"
+        else:
+            about = "Player note for a report the bot does not have"
+        if core.over_budget(core.stored_size(logs_dir), len(data)):
+            raise Refused(503, "the report box is full; try again later", retry_after=3600)
+        number, folder = save_upload(logs_dir, tracker_path, when, install, report_id, data, files,
+                                     note_about=about, note=note)
+        seen.add(report_id, number, folder.name, install, note_for=target)
+        return {"kind": "note-row", "number": number, "folder": folder, "note": note}
+    if core.over_budget(core.stored_size(logs_dir), len(data)):
+        raise Refused(503, "the report box is full; try again later", retry_after=3600)
+    number, folder = save_upload(logs_dir, tracker_path, when, install, report_id, data, files)
+    seen.add(report_id, number, folder.name, install)
+    return {"kind": "report", "number": number, "folder": folder, "note": None}

@@ -672,3 +672,67 @@ TEST_CASE("local game: split screen's own start seats the keyboard for player 1 
     CHECK(CoopLocalGame::SplitSeats(2, {keys}).empty());
     CHECK(CoopLocalGame::SplitSeats(1, {keys, a, b}).empty());
 }
+
+TEST_CASE("local game: the pad proof fires once after its reads were turned and it moved over half a metre") {
+    using CoopLocalGame::PadProof;
+    const CoopPuppet::Vec3 start{10.0f, 0.0f, 20.0f};
+    const CoopPuppet::Vec3 near{10.3f, 0.0f, 20.3f};    // 0.42 m
+    const CoopPuppet::Vec3 far{10.6f, 0.0f, 20.0f};     // 0.6 m
+    const CoopPuppet::Vec3 fell{10.0f, -5.0f, 20.0f};   // straight down: not a pad
+
+    SUBCASE("turned and moved: once, then never again for that pick") {
+        PadProof p;
+        p.Actor(0x9000);
+        CHECK_FALSE(p.Saw(start, true));   // (the first place)
+        CHECK(p.Saw(far, true));
+        CHECK_FALSE(p.Saw(far, true));
+        CHECK_FALSE(p.Saw(start, true));
+        // A new Player (a new scene) of the same pick: not again.
+        CHECK(p.Actor(0xa000));
+        CHECK_FALSE(p.Saw(start, true));
+        CHECK_FALSE(p.Saw(far, true));
+    }
+    SUBCASE("never without its reads turned") {
+        PadProof p;
+        p.Actor(0x9000);
+        CHECK_FALSE(p.Saw(start, false));
+        CHECK_FALSE(p.Saw(far, false));
+        CHECK(p.Saw(far, true));   // (turned later: the move from its first place counts)
+    }
+    SUBCASE("never under half a metre, nor for a fall, nor with no Player or no place") {
+        PadProof p;
+        CHECK_FALSE(p.Saw(start, true));   // (no Player yet)
+        p.Actor(0x9000);
+        CHECK_FALSE(p.Saw(std::nullopt, true));
+        CHECK_FALSE(p.Saw(start, true));
+        CHECK_FALSE(p.Saw(near, true));
+        CHECK_FALSE(p.Saw(fell, true));
+        CHECK_FALSE(p.Actor(0x9000));   // (the same Player: no change)
+    }
+    SUBCASE("a new Player starts from its own first place") {
+        PadProof p;
+        p.Actor(0x9000);
+        CHECK_FALSE(p.Saw(start, true));
+        CHECK(p.Actor(0xa000));
+        CHECK_FALSE(p.Saw(far, true));   // (its first place)
+        CHECK_FALSE(p.Saw(far, true));
+        CHECK(p.Saw(start, true));
+    }
+    SUBCASE("again after a new pad pick") {
+        PadProof p;
+        p.Actor(0x9000);
+        CHECK_FALSE(p.Saw(start, true));
+        CHECK(p.Saw(far, true));
+        p.Pick();
+        p.Actor(0x9000);
+        CHECK_FALSE(p.Saw(far, true));
+        CHECK(p.Saw(start, true));
+    }
+}
+
+TEST_CASE("local game: solo never writes the pad proof line") {
+    World w;
+    CoopLocalGame::Game game(w.Deps());
+    for (int i = 0; i < 3; i++) game.See(InPlay());
+    for (const auto& line : w.log) CHECK(line.find("seen: local") == std::string::npos);
+}

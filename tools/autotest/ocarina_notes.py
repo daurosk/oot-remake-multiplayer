@@ -3,8 +3,8 @@
 KEY_NOTE: which note the game plays for each key, read from the game itself, not guessed. Run epona-seen-keys-fec750ad
 (2026-11-26, lane 1, scenario hs-ocarina-keys, LICHII_COOP_DEBUG_SOUND=1): each key emitted exactly one Ocarina_<note> and
 its own Ocarina_Finger_<key> (coord-multiplayer/offline/epona-seen/hs-ocarina-keys/keys.txt). It is the N64 layout:
-A = D, C-down = F, C-left = B, C-up = high D, C-right = A. The module's NoteOf (lichii/hook/coop_ocarina_sound.cpp) must
-send the same notes: tests/test_ocarina_notes.py checks it. Three runs before this one played songs from guessed keys
+A = D, C-down = F, C-left = B, C-up = high D, C-right = A (the default OcarinaKeyAssign layout). The module no longer
+uses it (design-ocarina-songs-heard phase 2: it sends the note the game emitted); scenarios use it to press songs. Three runs before this one played songs from guessed keys
 and none was a song.
 
 SONGS: each song as notes, as Ocarina of Time writes them (the game's songbook, "Check songbook"). A song is proven in

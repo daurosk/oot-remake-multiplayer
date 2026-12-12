@@ -2523,6 +2523,31 @@ class MergeMembersTest(unittest.TestCase):
         self.assertIn("Both changed MenuOverlay_00.buil: co-op's part made on", line)
         self.assertIn("Both changed Y.buil:", line)
 
+    def test_a_mod_that_changes_the_system_layout_keeps_it_and_gets_co_ops_frame(self):
+        # collect-menu-nits A3: a folder mod that ships PaSystemMenu_00.buil wins Common over the pack. The pack's frame
+        # (help, title, column, card, rows, note, keys: pause_menu.frame_layout) is made on HIS layout, from his
+        # archive's pages and controller picture: both changes kept, never his alone or ours alone.
+        from unittest import mock
+        pm = mt.pause_menu
+        common = pm.COMMON_ARCHIVE
+        game = {pm.PAGES_LAYOUT: b"game pages", pm.CARD_LAYOUT: b"game card", pm.SYSTEM_LAYOUT: b"game system",
+                pm.OVERLAY_LAYOUT: b"game strip"}
+        self.put(os.path.join(self.romfs, *common.split("/")), self.archive(game))
+        self.put(os.path.join(self.pack, "romfs", *common.split("/")), self.archive(
+            dict(game, **{pm.SYSTEM_LAYOUT: b"pack system", pm.OVERLAY_LAYOUT: b"pack strip"})))
+        self.put(os.path.join(self.mod, "romfs", *common.split("/")), self.archive(
+            dict(game, **{pm.SYSTEM_LAYOUT: b"his system", pm.CARD_LAYOUT: b"his card"})))
+        with mock.patch.object(pm, "frame_layout", lambda d, pages, card: d + b"+frame(" + pages + b"," + card + b")"):
+            failed, _ = self.merge()
+        self.assertEqual(failed, 0)
+        raw = read(os.path.join(self.mod, "romfs", *common.split("/")))
+        got = sarc.read(zstandard.ZstdDecompressor().decompressobj().decompress(raw))
+        self.assertEqual(got[pm.SYSTEM_LAYOUT], b"his system+frame(game pages,his card)")   # his panes, then ours
+        self.assertEqual(got[pm.OVERLAY_LAYOUT], b"pack strip")   # (he left the strip as the game has it: the pack's)
+        self.assertEqual(got[pm.CARD_LAYOUT], b"his card")
+        line = next(l for l in self.lines if common in l)
+        self.assertIn("Both changed %s: co-op's part made on" % pm.SYSTEM_LAYOUT, line)
+
     def test_a_seeds_title_layout_gets_co_ops_title_rows_made_on_it(self):
         # compat-0119: an OOTRR 0.8 seed points Title_00.buil at its own logo; the seed's alone lost co-op's title rows.
         from unittest import mock
@@ -2554,6 +2579,85 @@ class MergeMembersTest(unittest.TestCase):
         got = self.served()["LayoutMsg/Title_00.msbt"]
         self.assertTrue(got.startswith(b"seed T+rows:"), got)
         self.assertEqual(got, b"seed T+rows:" + str(len(mt.title_menu.rows_for(MALS))).encode())
+
+    def _title_keys_merge(self, pack_keys):
+        # native-tabs P6 (review CHANGES 1): real layouts, no mocks. The pack's Title_00 (rows, keys when pack_keys) and
+        # its PaGuideKey_00 copies, a seed's own Title_00 (a button moved) without either.
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import test_title_menu as ttm
+        tm = mt.title_menu
+        title = tm.TITLE_ARCHIVE
+        game = ttm.make_layout()
+        seed = bytearray(game)
+        button = next(p for p in tm.read_layout(game)[0] if p.name == "Pa_Button_00")
+        struct.pack_into("<f", seed, button.record + 0x1c, 123.0)   # (the seed's change: not the game's copy)
+        seed = bytes(seed)
+        made = tm.add_menu(game)
+        if pack_keys:
+            made = tm.add_keys(made)
+        key = tm.KEY_LAYOUT + ".buil"
+        self.put(os.path.join(self.romfs, *title.split("/")), self.archive([(tm.TITLE_LAYOUT, game)] * 2))
+        pack = [(tm.TITLE_LAYOUT, made)] * 2 + ([(key, ttm.make_layout())] * tm.COPIES if pack_keys else [])
+        self.put(os.path.join(self.pack, "romfs", *title.split("/")), self.archive(pack))
+        before = [(tm.TITLE_LAYOUT, seed)] * 2
+        self.put(os.path.join(self.mod, "romfs", *title.split("/")), self.archive(before))
+        failed, _ = self.merge()
+        self.assertEqual(failed, 0)
+        raw = read(os.path.join(self.mod, "romfs", *title.split("/")))
+        entries = sarc.read_entries(zstandard.ZstdDecompressor().decompressobj().decompress(raw))
+        return tm, before, entries, key, seed
+
+    def test_a_seeds_title_layout_gets_the_packs_footer_keys_and_their_layout(self):
+        tm, before, entries, key, seed = self._title_keys_merge(pack_keys=True)
+        names = [n for n, _ in entries]
+        self.assertEqual(names.count(key), tm.COPIES)                    # the key part's layout carried in
+        ui_pack.check_own_parts(before, entries, tm.TITLE_ARCHIVE)        # (no part without its layout)
+        layouts = [d for n, d in entries if n == tm.TITLE_LAYOUT]
+        self.assertEqual(len(layouts), 2)
+        for d in layouts:
+            panes, _ = tm.read_layout(d)
+            got = [p.name for p in panes]
+            for name, _, _, _ in tm.KEYS:
+                self.assertEqual(got.count(name), 1)                     # each of the 5 keys exactly once
+            self.assertEqual(got.count(tm.MARKER), 1)
+            self.assertEqual(tm._xy(d, "Pa_Button_00")[0], 123.0)        # the seed's own change kept
+            self.assertEqual(dict(ui_pack.part_layouts(d))[tm.KEYS[0][0]], tm.KEY_LAYOUT)
+        self.assertIn("Both changed Title_00.buil: co-op's part made on", next(l for l in self.lines if tm.TITLE_ARCHIVE in l))
+        self.merge()   # the next start: the same archive, the keys still once
+        raw = read(os.path.join(self.mod, "romfs", *tm.TITLE_ARCHIVE.split("/")))
+        again = sarc.read_entries(zstandard.ZstdDecompressor().decompressobj().decompress(raw))
+        self.assertEqual(again, entries)
+
+    def test_a_seeds_title_layout_gets_no_keys_from_a_pack_without_them(self):
+        tm, before, entries, key, seed = self._title_keys_merge(pack_keys=False)
+        self.assertNotIn(key, [n for n, _ in entries])
+        ui_pack.check_own_parts(before, entries, tm.TITLE_ARCHIVE)
+        layouts = [d for n, d in entries if n == tm.TITLE_LAYOUT]
+        self.assertEqual(len(layouts), 2)
+        for d in layouts:
+            self.assertFalse(tm.has_keys(d))
+            self.assertEqual([p.name for p in tm.read_layout(d)[0]].count(tm.MARKER), 1)   # the rows still made
+
+    def test_a_seeds_title_messages_get_the_key_labels_in_the_seeds_own_words(self):
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import test_title_menu as ttm
+        tm = mt.title_menu
+        msg = ttm.make_msbt(["0000"], ["seed"])
+        guide = ttm.make_msbt(["Pa_Guide_00-T_Guide_00", "Pa_Guide_02-T_Guide_00"], ["Choose", "Return"])
+        made = mt.pack_edit(MALS, tm.MSG_FILE, {tm.MSG_FILE: [msg], tm.GUIDE_MSG: [guide]})
+        self.assertEqual(len(made), 1)
+        _, _, labels, texts = tm.read_msbt(made[0])
+        text = lambda l: texts[labels[l]].decode("utf-8").rstrip("\0")
+        self.assertEqual(text("Pa_CoopKeyA_00-T_Guide_00"), "Choose")   # the seed's ShortCut_01 words
+        self.assertEqual(text("Pa_CoopKeyB_00-T_Guide_00"), "Return")
+        self.assertEqual(text("Pa_CoopKeyY_00-T_Guide_00"), "Refresh")
+        self.assertEqual(text("0000"), "seed")
+        for name, _, _, _ in tm.KEYS:
+            self.assertEqual(sum(1 for l in labels if l == name + "-T_Guide_00"), 1)
+        # (no ShortCut_01 in the winner or the game: the English words)
+        made = mt.pack_edit(MALS, tm.MSG_FILE, {tm.MSG_FILE: [msg]})
+        _, _, labels, texts = tm.read_msbt(made[0])
+        self.assertEqual(texts[labels["Pa_CoopKeyA_00-T_Guide_00"]].decode("utf-8").rstrip("\0"), "Select")
 
     def test_a_title_layout_that_cannot_take_the_rows_keeps_the_winners(self):
         title = mt.title_menu.TITLE_ARCHIVE
@@ -2649,6 +2753,30 @@ class MergeMembersTest(unittest.TestCase):
         self.assertEqual(read(os.path.join(self.mods, self.HAND, "romfs", *MALS.split("/"))), before)
         mt.undo(self.mods, say=self.lines.append)
         self.assertEqual(read(os.path.join(self.mods, self.HAND, "romfs", *MALS.split("/"))), seed)
+
+    def test_a_seed_that_wins_common_keeps_co_ops_frame_on_the_mods_system_layout(self):
+        # collect-menu-nits A3 with a seed: a Mods-tab seed wins Common, a folder mod under it ships PaSystemMenu_00.
+        # The frame is made on that mod's layout (the copy served), the seed's own members kept.
+        from unittest import mock
+        pm = mt.pause_menu
+        common = pm.COMMON_ARCHIVE
+        game = {pm.PAGES_LAYOUT: b"game pages", pm.CARD_LAYOUT: b"game card", pm.SYSTEM_LAYOUT: b"game system"}
+        self.put(os.path.join(self.romfs, *common.split("/")), self.archive(game))
+        self.put(os.path.join(self.pack, "romfs", *common.split("/")), self.archive(
+            dict(game, **{pm.SYSTEM_LAYOUT: b"pack system"})))
+        self.put(os.path.join(self.mod, "romfs", *common.split("/")), self.archive(
+            dict(game, **{pm.SYSTEM_LAYOUT: b"his system"})))
+        self.put(os.path.join(self.mods, self.HAND, "romfs", *common.split("/")), self.archive(
+            dict(game, **{"Seed.buil": b"seed only", pm.PAGES_LAYOUT: b"seed pages"})))
+        with mock.patch.object(pm, "frame_layout", lambda d, pages, card: d + b"+frame(" + pages + b"," + card + b")"):
+            self.assertEqual(self.merge()[0], 0)
+        raw = read(os.path.join(self.mods, self.HAND, "romfs", *common.split("/")))
+        got = sarc.read(zstandard.ZstdDecompressor().decompressobj().decompress(raw))
+        self.assertEqual(got[pm.SYSTEM_LAYOUT], b"his system+frame(seed pages,game card)")
+        self.assertEqual(got["Seed.buil"], b"seed only")
+        self.assertEqual(got[pm.PAGES_LAYOUT], b"seed pages")
+        line = next(l for l in self.lines if common in l and self.HAND in l)
+        self.assertIn("Both changed %s: co-op's part made on" % pm.SYSTEM_LAYOUT, line)
 
     def test_a_seed_that_wins_common_keeps_co_ops_tabs_on_the_character_mods_strip(self):
         # Row 346 (owner 11-29, 0.12.0): a Mods-tab seed wins UI/Layout2Archive/Common with the Character Select mod
@@ -3238,6 +3366,87 @@ class SelfModelsTest(unittest.TestCase):
         self.put(os.path.join(self.top, "romfs", *mt.SELF_MODELS["Child"].split("/")), self.child)
         mt.merge_self_models(self.mods, "", self.lines.append)
         self.assertEqual(self.lines, [])
+
+    def keep_of(self, mod, age):
+        return os.path.join(mod, mt.MODELS_KEEP, *mt.SELF_MODELS[age].split("/"))
+
+    def test_a_model_that_names_your_own_tunic_textures_already_is_left_and_its_game_names_kept(self):
+        # (row 606 candidate A: an earlier start's output, its stamp and kept copy lost: a mod folder copied, a move)
+        mt.merge_self_models(self.mods, "", self.lines.append)
+        done = {m: (self.model(m, "Child"), self.model(m, "Adult")) for m in (self.top, self.under)}
+        for m in (self.top, self.under):
+            shutil.rmtree(os.path.join(m, mt.MODELS_KEEP))
+        self.lines = []
+        self.assertEqual(mt.merge_self_models(self.mods, "", self.lines.append), 0)
+        self.assertEqual(self.lines, [])   # (no "could not be given", no line at all)
+        for m in (self.top, self.under):
+            self.assertEqual((self.model(m, "Child"), self.model(m, "Adult")), done[m])   # (nothing written)
+            self.assertEqual(read(self.keep_of(m, "Child")), self.child)   # (the game's names kept, not our output)
+            self.assertEqual(read(self.keep_of(m, "Adult")), self.adult)
+            self.assertTrue(os.path.isfile(self.keep_of(m, "Child") + ".txt"))
+        self.assertEqual(mt.merge_self_models(self.mods, "", self.lines.append), 0)   # (the second start: silent)
+        self.assertEqual(self.lines, [])
+        mt.undo(self.mods, say=self.lines.append)   # (--undo: the mod's own names back, never co-op's left)
+        for m in (self.top, self.under):
+            self.assertEqual(self.model(m, "Child"), self.child)
+            self.assertEqual(self.model(m, "Adult"), self.adult)
+            self.assertFalse(os.path.isdir(os.path.join(m, mt.MODELS_KEEP)))
+
+    def own_tunic_mod(self):
+        # (row 606 candidate B, proven: an OOTRR 0.9.1 app seed with a tunic colour names its own Link tile)
+        for m in (self.top, self.under):
+            shutil.rmtree(os.path.join(m, "romfs"))
+        child = self.child.replace(b"Angin_Tile_A_Alb\x00", b"Angin_Tile_L_Alb\x00")
+        adult = self.adult.replace(b"Angin_Tile_A_Alb\x00", b"Angin_Tile_L_Alb\x00")
+        self.put(os.path.join(self.top, "romfs", *mt.SELF_MODELS["Child"].split("/")), child)
+        self.put(os.path.join(self.top, "romfs", *mt.SELF_MODELS["Adult"].split("/")), adult)
+        return child, adult
+
+    def test_a_model_with_its_own_tunic_textures_is_said_once_plainly(self):
+        child, adult = self.own_tunic_mod()
+        self.assertEqual(mt.merge_self_models(self.mods, "", self.lines.append), 0)
+        self.assertEqual(len(self.lines), 1)   # (one line for the mod, both models in it)
+        self.assertIn("OoT Character Select's Link wears its own tunic textures", self.lines[0])
+        self.assertIn(mt.SELF_MODELS["Child"], self.lines[0])
+        self.assertIn(mt.SELF_MODELS["Adult"], self.lines[0])
+        self.assertNotIn("could not", self.lines[0])
+        self.assertEqual((self.model(self.top, "Child"), self.model(self.top, "Adult")), (child, adult))
+        self.assertFalse(os.path.isfile(self.keep_of(self.top, "Child")))   # (no kept copy: nothing renamed)
+        self.assertFalse(os.path.isfile(self.keep_of(self.top, "Adult")))
+        self.lines = []
+        self.assertEqual(mt.merge_self_models(self.mods, "", self.lines.append), 0)   # (the second start: silent)
+        self.assertEqual(self.lines, [])
+        newer = child + b"new\x00"   # (a changed file: said again)
+        self.put(os.path.join(self.top, "romfs", *mt.SELF_MODELS["Child"].split("/")), newer)
+        mt.merge_self_models(self.mods, "", self.lines.append)
+        self.assertEqual(len(self.lines), 1)
+        self.assertIn(mt.SELF_MODELS["Child"], self.lines[0])
+        self.assertNotIn(mt.SELF_MODELS["Adult"], self.lines[0])
+        self.lines = []
+        mt.undo(self.mods, say=self.lines.append)   # (--undo: the files as they are, the stamps gone, nothing said)
+        self.assertEqual((self.model(self.top, "Child"), self.model(self.top, "Adult")), (newer, adult))
+        self.assertFalse(os.path.isdir(os.path.join(self.top, mt.MODELS_KEEP)))
+        self.assertFalse(any("Link's colours" in l for l in self.lines))
+
+    def test_the_line_of_own_tunic_textures_is_no_problem_line(self):
+        import importlib.util
+        here = os.path.dirname(os.path.abspath(__file__))
+        path = os.path.join(here, "..", "..", "release", "kit", "linux-longshot", "scripts", "problem_report.py")
+        spec = importlib.util.spec_from_file_location("problem_report_606", path)
+        pr = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(pr)
+        self.own_tunic_mod()
+        mt.merge_self_models(self.mods, "", self.lines.append)
+        self.assertFalse(pr.is_problem("[hos sead::MainThread] coop: merge: " + self.lines[0]))
+        self.assertTrue(pr.is_problem("[hos sead::MainThread] coop: merge: Your Link's colours: X's Model/a could not be "
+                                      "given co-op's own tunic names (expected 1..1): with it on, your Link's tunic "
+                                      "colour does not change."))   # (a real failure stays counted)
+
+    def test_a_model_with_two_of_the_games_tunic_names_is_still_a_failure(self):
+        twice = self.child + b"Angin_Tile_A_Alb\x00"
+        self.put(os.path.join(self.top, "romfs", *mt.SELF_MODELS["Child"].split("/")), twice)
+        self.assertGreaterEqual(mt.merge_self_models(self.mods, "", self.lines.append), 1)
+        self.assertTrue(any("could not be given" in l for l in self.lines))
 
 
 class MergeGameDataUnderContentsTest(MergeGameDataTest):
@@ -4057,6 +4266,21 @@ class ProfileGameNupTest(unittest.TestCase):
         mt._profile["dir"] = self.profile
         self.assertIsNotNone(mt.write_mark(self.mods, self.cs, NAME))
         self.assertIn("pack ", read(os.path.join(self.cs, mt.MARK)).decode())
+
+
+
+class MenusFirstTest(unittest.TestCase):
+    """fix-rc-menu-tabs-0141: a start merge cut at its time limit has merged the menus' layouts and category table."""
+
+    def test_ui_files_first_order_kept(self):
+        files = ["Mals/CNzh.Product.110.sarc.zs", "Mals/USen.Product.110.sarc.zs",
+                 "UI/Layout2Archive/Title.Product.100.Nin_Ounce_NVN2.blarc.zs",
+                 "UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2.blarc.zs",
+                 "Pack/Actor/Player_Child.pack.zs", mt.CATEGORY_FILE]
+        self.assertEqual(mt.menus_first(files), [
+            "UI/Layout2Archive/Title.Product.100.Nin_Ounce_NVN2.blarc.zs",
+            "UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2.blarc.zs", mt.CATEGORY_FILE,
+            "Mals/CNzh.Product.110.sarc.zs", "Mals/USen.Product.110.sarc.zs", "Pack/Actor/Player_Child.pack.zs"])
 
 
 if __name__ == "__main__":

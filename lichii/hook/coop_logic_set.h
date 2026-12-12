@@ -122,18 +122,18 @@ inline bool StoreInput(CoopPuppet::Guest& guest, const CoopLogicProbe::Plug& plu
 // Stores 1 into the input `plug` (CanSetInput). False when it cannot.
 inline bool SetInput(CoopPuppet::Guest& guest, const CoopLogicProbe::Plug& plug) { return StoreInput(guest, plug, 1); }
 
-// Fills our node block so the execute sets `actor`'s plug `key` to 1. False when a write fails.
+// Fills our node block so the execute sets `actor`'s plug `key` to `value` (the node's value byte; 1 everywhere but
+// the issue 194 re-pulse, which puts a 0 first). False when a write fails.
 inline bool WriteNode(CoopPuppet::Guest& guest, std::uint64_t block, std::uint64_t main, std::uint64_t actor,
-                      std::uint32_t key) {
+                      std::uint32_t key, std::uint8_t value = 1) {
     const std::uint64_t vtable = main + addr::kVtable;
     const std::uint64_t owner = block + addr::kOwner;
     const std::uint64_t holder = block + addr::kHolder;
     const std::uint64_t value_at = block + addr::kValueByte;
     const std::uint8_t flags = 2;
-    const std::uint8_t one = 1;
     return guest.Write(block, &vtable, 8) && guest.Write(block + addr::kNodeOwner, &owner, 8) &&
            guest.Write(block + addr::kNodeFlags, &flags, 1) && guest.Write(block + addr::kNodeKey, &key, 4) &&
-           guest.Write(block + addr::kNodeValue, &value_at, 8) && guest.Write(value_at, &one, 1) &&
+           guest.Write(block + addr::kNodeValue, &value_at, 8) && guest.Write(value_at, &value, 1) &&
            guest.Write(owner + 8, &holder, 8) && guest.Write(holder + addr::kHolderActor, &actor, 8);
 }
 

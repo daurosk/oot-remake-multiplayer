@@ -44,6 +44,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hookshot  # noqa: E402  (the same folder)
 import kit_tools  # noqa: E402
 import lanes  # noqa: E402  (the same folder; it brings tools/hookshot/hs.py)
+import session_activity  # noqa: E402  (a client of a game's bridge keeps the idle watchdog off)
 
 TAGS = ("A", "B")
 PIPE = "coop-live"   # without a lane
@@ -168,6 +169,41 @@ def session_tags(s):
     return [x for x in TAGS if x in (s.get("games") or {})]
 
 
+# The boot of a `start` given none (no --boot-a, --boot-b or --load): each game past the title, a child at Kakariko's
+# well (the scripts take the title themselves, so no load script).
+DEFAULT_BOOT = {x: os.path.join(os.path.dirname(os.path.abspath(__file__)), "scenarios", "live-kakariko-child.%s.txt" % x)
+                for x in ("A", "B")}
+
+
+def boot_scripts(a):
+    """(boot A, boot B, no_load) of a start: the given ones, or Kakariko as a child when none was given."""
+    if not (a.boot_a or a.boot_b or a.load):
+        return DEFAULT_BOOT["A"], DEFAULT_BOOT["B"], True
+    return a.boot_a, a.boot_b, a.no_load
+
+
+def kept_switches(a):
+    """What the boot's A script gives the session beyond its own arguments, kept for the relaunch and `server start`
+    (a later start of a game or the server is the same session, with the same switches): ([K=V of its `#! switches`
+    header, both games], [coop_server arguments of its `#! server` header]). hookshot.py run reads the header only for
+    the A script it is given, so a `relaunch` of a game without it, or a `server start` after a `server stop`, lost
+    them (mcp-tools-plan 2.4: a relaunched game ran with its cheats off)."""
+    boot_a = boot_scripts(a)[0]
+    switches = ["%s=%s" % kv for kv in hookshot.header_switches(boot_a)] if boot_a else []
+    return switches, (hookshot.header_server_args(boot_a) if a.server else [])
+
+
+def bridge_keys(s):
+    """The bridges of the session's games (the control pipe, the play-test port): a client of one counts as a tester
+    command for the idle watchdog (session_activity.py)."""
+    keys = []
+    for g in (s.get("games") or {}).values():
+        keys.append(session_activity.pipe_key(g["pipe"]))
+        if g.get("playtest_port"):
+            keys.append(session_activity.port_key(g["playtest_port"]))
+    return keys
+
+
 def runner_argv(a, games, port, pipe, d):
     """hookshot.py run's arguments for the boot. No --lane: the watchdog holds the lane lock for the whole session (the
     runner would let it go when the boot ends, with the games still open). No --server: the games use their coop.ini
@@ -184,11 +220,12 @@ def runner_argv(a, games, port, pipe, d):
              "--password", SERVER_PASSWORD, "--scenario-timeout", str(a.boot_timeout)]
     if a.no_restore:
         argv.append("--no-restore")
-    if a.boot_a and "A" in games:
-        argv += ["--script-a", a.boot_a]
-    if a.boot_b and "B" in games:
-        argv += ["--script-b", a.boot_b]
-    if a.no_load:
+    boot_a, boot_b, no_load = boot_scripts(a)
+    if boot_a and "A" in games:
+        argv += ["--script-a", boot_a]
+    if boot_b and "B" in games:
+        argv += ["--script-b", boot_b]
+    if no_load:
         argv.append("--no-load")
     elif a.load:
         argv += ["--load", a.load]
@@ -294,12 +331,14 @@ def start(a):
             os.remove(f)
         except OSError:
             pass
-    s = {"started": time.time(), "dir": d, "lane": a.lane, "port": port, "booted": False,
+    switches, server_args = kept_switches(a)   # (after check_runner: the scripts are there and parse)
+    s = {"started": time.time(), "dir": d, "lane": a.lane, "port": port, "booted": False, "restore": not a.no_restore,
          "max_s": int(a.max_minutes * 60), "idle_s": int(a.idle_minutes * 60), "lock_wait": a.lock_wait,
          "games": {}, "offsets": {}, "planned": {},
          "runner": {"game_a": games.get("A") and os.path.abspath(games["A"]),
                     "game_b": games.get("B") and os.path.abspath(games["B"]), "port": port, "pipe": pipe,
-                    "server": a.server and os.path.abspath(a.server), "env": list(a.env),
+                    "server": a.server and os.path.abspath(a.server), "env": switches + list(a.env),
+                    "server_args": server_args,
                     "host_in_game": bool(getattr(a, "host_in_game", False)),
                     "display": getattr(a, "display", None), "boot_timeout": a.boot_timeout, "password": SERVER_PASSWORD,
                     "playtest": playtest_base(a.lane) if getattr(a, "playtest", False) else 0}}
@@ -340,6 +379,7 @@ def start(a):
         s["offsets"][x] = os.path.getsize(log) if os.path.exists(log) else 0
     s["booted"] = True
     save(d, s)
+    session_activity.register(bridge_keys(s), d)
     touch(d)
     out = {"ok": code == 0, "session": d, "lane": a.lane, "lock": lock, "port": port,
            "boot": "played" if code == 0 else "FAILED (see steps.txt): the session is closed",
@@ -669,8 +709,8 @@ def server_cmd(a, alive=None, killer=None, popen=None, sleep=time.sleep, holder=
         proc = (popen or lanes.hs.popen_quiet)(sargs, stdout=so, stderr=subprocess.STDOUT, env=env)
     write_pids(d, server=proc.pid)
     plan(d, "server", None)
-    sleep(1)
     if holder and hasattr(proc, "poll"):
+        hookshot.server_settle(proc, int(r["port"]), sargs, holder=holder, sleep=sleep)
         try:
             hookshot.server_alive(proc, so.name, int(r["port"]), sargs, holder=holder)
         except RuntimeError as e:
@@ -678,6 +718,90 @@ def server_cmd(a, alive=None, killer=None, popen=None, sleep=time.sleep, holder=
             return {"error": str(e)}
     return {"server": "started", "pid": proc.pid, "port": r["port"], "args": extra,
             "out": os.path.basename(so.name)}
+
+
+CLIENT_NAME = re.compile(r"^[A-Za-z0-9_-]{1,12}$")
+CLIENT_MAX = 4   # third players in one session at most (16 players in a game, two of them the games)
+
+
+def client_exe(r, given=None):
+    """coop_test (the headless co-op client, tools/coop_test) for a third player: the one given, else the one built beside
+    the session's server (build/server/coop_server -> build/tools/coop_test/coop_test): one build folder, so the
+    firewall rule that lets its server through is the one that lets this one connect. None when there is none."""
+    exe = "coop_test.exe" if lanes.hs.WINDOWS else "coop_test"
+    cands = [given] if given else []
+    if r.get("server"):
+        cands.append(os.path.join(os.path.dirname(os.path.dirname(r["server"])), "tools", "coop_test", exe))
+    return next((os.path.abspath(c) for c in cands if c and os.path.isfile(c)), None)
+
+
+def write_clients(d, clients, images=None):
+    """pids.json's third players: {name: pid} (a pid of None: gone) and {name: exe} for the watchdog's job."""
+    p = read_json(os.path.join(d, "pids.json"), {}) or {}
+    c, im = dict(p.get("clients") or {}), dict(p.get("client_images") or {})
+    for n, pid in clients.items():
+        if pid:
+            c[n] = pid
+            im[n] = (images or {}).get(n) or im.get(n)
+        else:
+            c.pop(n, None)
+            im.pop(n, None)
+    p["clients"], p["client_images"] = c, im
+    write_json(os.path.join(d, "pids.json"), p)
+
+
+def client_pids(d):
+    return {n: int(v) for n, v in ((read_json(os.path.join(d, "pids.json"), {}) or {}).get("clients") or {}).items() if v}
+
+
+def client_cmd(a, alive=None, killer=None, popen=None, sleep=time.sleep):
+    """A third player (or more): `start` runs a coop_test client that joins the session's server with the session's own
+    join password, as a player named --name (default p3) who stands where a new player starts and sends its
+    presence; `stop` ends it (the server sees the player leave). Stop and start again in the middle of a fight to leave
+    and join. The two games stay the only ones with a bridge: a client has no game, only the traffic of a player. Not
+    in a session with no server (--host-in-game: the games host themselves). A session's end ends the clients."""
+    alive = alive or lanes.hs.pid_alive
+    killer = killer or kill
+    d = os.path.abspath(a.session)
+    s = open_session(d)
+    r = s.get("runner")
+    if not r:
+        raise SystemExit("this session was started by an older live.py: no server settings kept")
+    name = a.name
+    if not CLIENT_NAME.match(name):
+        return {"error": "client name %r: 1 to 12 letters, digits, - or _" % name}
+    pid = client_pids(d).get(name)
+    if a.action == "stop":
+        if pid and alive(pid):
+            killer(pid)
+        write_clients(d, {name: None})
+        touch(d)
+        return {"client": name, "pid": pid, "how": "stopped" if pid else "was not running"}
+    if pid and alive(pid):
+        return {"error": "client %s still runs (pid %d): live.py client stop first" % (name, pid)}
+    if not r.get("server"):
+        return {"error": "this session started no server (the games host themselves): no client can join"}
+    spid = game_pids(d)[1]
+    if not spid or not alive(spid):
+        return {"error": "the server is not running: live.py server start first"}
+    live_n = len([n for n, p in client_pids(d).items() if alive(p)])
+    if live_n >= CLIENT_MAX:
+        return {"error": "%d clients run already (the most): stop one first" % live_n}
+    exe = client_exe(r, getattr(a, "exe", None))
+    if not exe:
+        return {"error": "no coop_test beside the session's server: build it (tools/coop_test) or give --exe"}
+    n = len([f for f in os.listdir(d) if f.startswith("client-out-%s-" % name)])
+    argv = [exe, "--connect", "127.0.0.1:%d" % r["port"], "--clients", "1", "--seconds", str(a.seconds),
+            "--name", name, "--password", r.get("password", SERVER_PASSWORD), "--report-every", "0"]
+    with open(os.path.join(d, "client-out-%s-%d.txt" % (name, n)), "w") as so:
+        proc = (popen or lanes.hs.popen_quiet)(argv, stdout=so, stderr=subprocess.STDOUT)
+    write_clients(d, {name: proc.pid}, {name: exe})
+    sleep(1)
+    if hasattr(proc, "poll") and proc.poll() is not None:
+        write_clients(d, {name: None})
+        return {"error": "the client exited at once (code %s): see %s" % (proc.poll(), so.name)}
+    touch(d)
+    return {"client": name, "pid": proc.pid, "server": "127.0.0.1:%d" % r["port"], "out": os.path.basename(so.name)}
 
 
 def relaunch_argv(r, d, x, boot=None, no_load=False, restore=False, env=()):
@@ -849,6 +973,21 @@ def _close_games(d, s, out, alive, quit, killer, wait, clock, sleep):
     if server and alive(server):
         killer(server)
         out["server"] = "killed"
+    for n, p in sorted(client_pids(d).items()):
+        if alive(p):
+            killer(p)
+            out["client " + n] = "killed"
+    session_activity.unregister(bridge_keys(s), d)
+    if s.get("lane") and s.get("restore", True):
+        # (a tool or the tester changed an ini during the session: /difficulty writes coop-difficulty.ini, a menu pick
+        # coop-options.ini, a host coop.ini: the lane's next run, by hand or by a tool that keeps files, starts clean)
+        try:
+            import lane_files
+            out["lane_files"] = "; ".join(
+                "%s: %s" % (x, lane_files.restore(s["games"][x]["folder"], os.path.join(d, "lane-kept-close-%s" % x)))
+                for x in session_tags(s) if s["games"][x].get("folder"))
+        except OSError as e:
+            out["lane_files"] = "NOT put back: %s" % e
     if s.get("dll"):
         try:
             out["dll"] = restore_dlls(s)
@@ -869,15 +1008,21 @@ def adopt(d, job):
     except OSError:
         return {}
     games, server = game_pids(d)
+    images = (read_json(os.path.join(d, "pids.json"), {}) or {}).get("images") or {}
     want = {}
     for x, p in games.items():
         folder = ((s.get("games") or {}).get(x) or {}).get("folder")
-        if p and folder:
+        if p and folder and images.get(x):
+            want[p] = images[x]   # (a Longshot 4 home: the game runs from its build folder, hookshot.py v4_start)
+        elif p and folder:
             want[p] = os.path.join(hookshot.exe_dir(folder), "longshot.exe" if lanes.hs.WINDOWS else "longshot")
         elif p:
             want[p] = None   # (no folder known: never put in)
     if server:
         want[server] = (s.get("runner") or {}).get("server")
+    cimages = (read_json(os.path.join(d, "pids.json"), {}) or {}).get("client_images") or {}
+    for n, p in client_pids(d).items():
+        want[p] = cimages.get(n)   # (a third player's coop_test: no image known, never put in)
     # (each pid keeps the pids.json write it was FIRST named in: a later rewrite, e.g. a game relaunch, must not let a
     # reused pid of a dead server pass the time check as the other lane's server, same exe: review-tests-153-7 nit)
     if getattr(job, "named", None) is None:
@@ -1025,8 +1170,8 @@ def main(argv=None):
                          "LICHII_COOP_TEST_HOST, on 127.0.0.1 only) and B joins it on 127.0.0.1 (hookshot.py run "
                          "--host-in-game; rows 260, 292); `server start` and `relaunch` refuse such a session")
     st.add_argument("--port", type=int, help="default %d (a lane: its own)" % PORT)
-    st.add_argument("--boot-a")
-    st.add_argument("--boot-b")
+    st.add_argument("--boot-a", help="default (no --boot-a, --boot-b or --load): scenarios/live-kakariko-child.A.txt")
+    st.add_argument("--boot-b", help="default: scenarios/live-kakariko-child.B.txt")
     st.add_argument("--load", help="a load script (A until play); default: the boot scripts load")
     st.add_argument("--no-load", action="store_true", help="the boot scripts take the title themselves")
     st.add_argument("--no-restore", action="store_true", help="keep the copies' saves (default: their baseline)")
@@ -1053,6 +1198,12 @@ def main(argv=None):
     sv.add_argument("action", choices=["stop", "start"])
     sv.add_argument("--server-arg", action="append", default=[],
                     help="(start) one more coop_server argument for this start only, e.g. --server-arg=--same-network-open")
+    cl = sub.add_parser("client", help="a third player: a coop_test client joins the session's server; stop it to leave")
+    cl.add_argument("--session", required=True)
+    cl.add_argument("action", choices=["start", "stop"])
+    cl.add_argument("--name", default="p3", help="the player's name and this client's name (default p3)")
+    cl.add_argument("--seconds", type=int, default=0, help="(start) how long it stays, 0 until stopped or the session ends")
+    cl.add_argument("--exe", help="(start) coop_test (default: the one built beside the session's server)")
     rl = sub.add_parser("relaunch", help="start a game that quit (or crashed) again; it joins the session's server")
     rl.add_argument("--session", required=True)
     rl.add_argument("player", choices=TAGS)
@@ -1096,7 +1247,8 @@ def main(argv=None):
     began = time.time()
     try:
         out = {"start": start, "do": do, "state": state, "shot": shot, "checkpoint": checkpoint, "stop": stop,
-               "watchdog": watchdog, "quit": quit_one, "server": server_cmd, "relaunch": relaunch}[a.cmd](a)
+               "watchdog": watchdog, "quit": quit_one, "server": server_cmd, "client": client_cmd,
+               "relaunch": relaunch}[a.cmd](a)
     except (Exception, SystemExit) as e:
         log_call(a, False, "%s: %s" % (e.__class__.__name__, e), began)
         raise

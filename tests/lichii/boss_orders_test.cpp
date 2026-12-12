@@ -811,3 +811,109 @@ TEST_CASE("floor tiles: an old copy's Plan takes nothing of a tile order") {
     o.recent.push_back(BossOrder{1, addr::kTypeTileFall, TilePayload(3, 0, MaskOf({0}))});
     CHECK(Plan(o, 0).empty());
 }
+
+// design-boss-part-targets S4 (phase 3): the deciding game is the part's ROOT's owner's.
+namespace {
+constexpr std::uint64_t kManager = 0x1200000;
+Member PartOf(std::uint64_t actor, const char* name, Role root_role, Role part_role, std::uint8_t root_owner,
+              std::uint8_t index) {
+    return Member{actor, root_role, root_owner, name, part_role, kManager, index};
+}
+}  // namespace
+
+TEST_CASE("S4: root ours (part ours or a copy): our manager's orders run, kept per part, sent in the root's samples") {
+    for (const Role part_role : {Role::owner, Role::copy}) {
+        INFO(static_cast<int>(part_role));
+        Table t;
+        t.SetOn(true);
+        const std::vector<Member> members{PartOf(kKotake, "Enemy_Kotake", Role::owner, part_role, 1, 1),
+                                          PartOf(kKoume, "Enemy_Koume", Role::owner, part_role, 1, 0)};
+        t.Publish(members);
+        CHECK_FALSE(t.RootOrders(kManager));  // none given yet
+        CHECK_FALSE(t.OnReceive(kNodeKotake, kKotake, addr::kTypeState, PayloadOf(3), false));
+        CHECK_FALSE(t.OnReceive(kNodeKoume, kKoume, addr::kTypeInterval, PayloadOf(0), false));
+        CHECK_FALSE(t.OnReceive(kNodeKotake, kKotake, addr::kTypeState, PayloadOf(4), false));
+        const auto root = t.RootOrders(kManager);
+        REQUIRE(root);
+        REQUIRE(root->parts.size() == 2);
+        CHECK(root->parts[0].to == 0);  // by part index
+        CHECK(root->parts[0].orders.seq == 1);
+        CHECK(root->parts[1].to == 1);
+        CHECK(root->parts[1].orders.seq == 2);
+        CHECK(root->parts[1].orders.recent.back() == Order(2, addr::kTypeState, 4));
+        // Component 23 too (the part's own samples: sent only by the part's owner, as today).
+        CHECK(t.OwnerOrders(kKotake));
+        CHECK_FALSE(t.RootOrders(kKotake));  // a part is no root
+        CHECK(t.GetCounts().owner_kept == 3);
+        const auto notes = t.TakeNotes();
+        const std::string want = std::string("orders: Enemy_Kotake root ours part ") +
+                                 (part_role == Role::owner ? "ours" : "copy") + ": kept";
+        CHECK(std::count(notes.begin(), notes.end(), want) == 1);  // once per entry, verb and roles
+    }
+}
+
+TEST_CASE("S4: root a copy, part ours: our manager's orders run until the root owner's come, then those are put in") {
+    Table t;
+    FakeGuest g;
+    g.Node(kNodeKotake, kKotake);
+    t.SetOn(true);
+    const std::vector<Member> members{PartOf(kKotake, "Enemy_Kotake", Role::copy, Role::owner, 2, 1)};
+    t.Publish(members);
+    CHECK_FALSE(t.OnReceive(kNodeKotake, kKotake, addr::kTypeState, PayloadOf(1), false));  // before: ours runs
+    CHECK_FALSE(t.OwnerOrders(kKotake));  // the decider is the root's game: nothing of ours is sent
+    CHECK_FALSE(t.RootOrders(kManager));
+    // Another root's orders, or another part index: not ours to take.
+    t.ReceiveRoot(0x9999, coop::protocol::BossPartOrders{{{1, BossOrders{1, {Order(1, addr::kTypeState, 5)}}}}});
+    t.ReceiveRoot(kManager, coop::protocol::BossPartOrders{{{0, BossOrders{1, {Order(1, addr::kTypeState, 5)}}}}});
+    CHECK(Frame(t, g).empty());
+    t.ReceiveRoot(kManager, coop::protocol::BossPartOrders{
+                                {{0, BossOrders{1, {Order(1, addr::kTypeState, 9)}}},
+                                 {1, BossOrders{2, {Order(1, addr::kTypeState, 5), Order(2, addr::kTypeInterval, 0)}}}}});
+    CHECK(t.OnReceive(kNodeKotake, kKotake, addr::kTypeState, PayloadOf(1), false));  // ours: skipped now
+    auto calls = Frame(t, g);
+    REQUIRE(calls.size() == 3);  // malloc + the two orders, in order
+    CHECK(g.Get<std::uint32_t>(kBlock + addr::kMessageType) == addr::kTypeInterval);
+    // The same orders by component 23 as well (a part whose owner is its root's): taking both is taking one.
+    t.Receive(kKotake, BossOrders{2, {Order(1, addr::kTypeState, 5), Order(2, addr::kTypeInterval, 0)}});
+    CHECK(Frame(t, g).empty());
+    CHECK(t.GetCounts().delivered == 2);
+    const auto notes = t.TakeNotes();
+    CHECK(std::count(notes.begin(), notes.end(), std::string("orders: Enemy_Kotake root copy part ours: skipped")) == 1);
+    CHECK(std::count(notes.begin(), notes.end(), std::string("orders: Enemy_Kotake root copy part ours: put in")) == 1);
+}
+
+TEST_CASE("S4: root a copy, part a copy: as today, by component 23 or the root's samples") {
+    Table t;
+    FakeGuest g;
+    g.Node(kNodeKoume, kKoume);
+    t.SetOn(true);
+    const std::vector<Member> members{PartOf(kKoume, "Enemy_Koume", Role::copy, Role::copy, 2, 0)};
+    t.Publish(members);
+    CHECK_FALSE(t.OnReceive(kNodeKoume, kKoume, addr::kTypeState, PayloadOf(1), false));  // names its node, runs
+    t.Receive(kKoume, BossOrders{1, {Order(1, addr::kTypeState, 5)}});
+    t.ReceiveRoot(kManager, coop::protocol::BossPartOrders{{{0, BossOrders{1, {Order(1, addr::kTypeState, 5)}}}}});
+    CHECK(Frame(t, g).size() == 2);  // malloc + the one order, once
+    CHECK(t.OnReceive(kNodeKoume, kKoume, addr::kTypeState, PayloadOf(1), false));
+}
+
+TEST_CASE("S4: the decider changes with the root's owner: a hand-over of the root restarts the part's entry") {
+    Table t;
+    t.SetOn(true);
+    std::vector<Member> members{PartOf(kKotake, "Enemy_Kotake", Role::owner, Role::owner, 1, 1)};
+    t.Publish(members);
+    CHECK_FALSE(t.OnReceive(kNodeKotake, kKotake, addr::kTypeState, PayloadOf(1), false));
+    REQUIRE(t.RootOrders(kManager));
+    members[0] = PartOf(kKotake, "Enemy_Kotake", Role::copy, Role::owner, 2, 1);  // the root went to player 2
+    t.Publish(members);
+    CHECK_FALSE(t.RootOrders(kManager));  // no longer ours to send
+    CHECK_FALSE(t.OnReceive(kNodeKotake, kKotake, addr::kTypeState, PayloadOf(1), false));  // runs until theirs come
+}
+
+TEST_CASE("S4: Ganondorf's tiles entry never goes into the root's part orders") {
+    Table t;
+    t.SetOn(true);
+    const std::vector<Member> members{Member{0x2000000, Role::owner, 1, std::string(kTileBoss), Role::owner, kManager, 0}};
+    t.Publish(members);
+    CHECK_FALSE(t.OnReceive(0x5000000, 0x2000000, addr::kTypeState, PayloadOf(1), false));
+    CHECK_FALSE(t.RootOrders(kManager));
+}

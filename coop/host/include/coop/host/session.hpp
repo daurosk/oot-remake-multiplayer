@@ -35,11 +35,14 @@
 // game made meanwhile are found at the first connected frame.
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <mutex>
 #include <optional>
+#include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -89,10 +92,18 @@ struct FrameReport {
   // How long (1/60 s) the watcher's load window has been open; 0 when closed. Our own changes are not sent
   // while it is: the hook logs one that stays open for a minute (rows 106/107).
   std::uint64_t window_for = 0;
+  // Row 645: what holds it now (FlagWatcher::window_hold: `settle` = our Link is back, changes sent again) and how
+  // long its hold of our changes ran, by what last (window_held_for / window_held_by).
+  FlagWatcher::WindowHold window_hold = FlagWatcher::WindowHold::none;
+  std::uint64_t window_held_for = 0;
+  FlagWatcher::WindowHold window_held_by = FlagWatcher::WindowHold::none;
   std::size_t queued = 0;               // messages and flag lists queued to send
   // The host's save load reached this game this frame (FlagWatcher::
   // take_reset): drop session-wide state the save undoes (docs/flags.md, "Saves").
   bool host_reset = false;
+  // Row 669: the host's table is still to go out (a reconnect's FLAG_SNAPSHOT, or a refused save load's
+  // FLAG_RESET sent again): what must come after it (BOSS_ALIVE) waits.
+  bool table_owed = false;
   // Values other players' changes wrote into our game this frame (the chat
   // notices, coop/host/notify.hpp).
   std::vector<FlagWatcher::Received> received;
@@ -174,11 +185,31 @@ class Session {
   // Ends a wait() early (to stop the network thread).
   void wake();
 
+  // Row 669: sends `message` now, after everything frame() queued before it (our save load's FLAG_RESET goes
+  // first, as docs/protocol.md asks of BOSS_ALIVE). False when the client refused it (not connected), when we do
+  // not host, or while a reconnect's reset or role change waits for frame() (its table goes first). Any thread.
+  bool send_in_order(const protocol::Message& message);
+
   // Runs `f(client)` under the network lock. Any thread.
+  // Row 544: a hold of the network lock over kSlowHoldMs (the pump waits on it) is kept with its caller's file and
+  // line for take_slow_hold.
   template <typename F>
-  decltype(auto) with_client(F&& f) {
+  decltype(auto) with_client(F&& f, const char* file = __builtin_FILE(), int line = __builtin_LINE()) {
     std::lock_guard lock(net_mutex_);
+    const HoldTimer timer(*this, file, line);
     return f(client_);
+  }
+
+  // Row 544: the longest hold of the network lock over kSlowHoldMs since the last call (a with_client caller's
+  // file:line, or "service: <event>" for a handler the network thread ran under it), or none. Any thread.
+  static constexpr std::uint32_t kSlowHoldMs = 500;
+  struct SlowHold {
+    std::uint32_t ms = 0;
+    std::string where;
+  };
+  std::optional<SlowHold> take_slow_hold() {
+    std::lock_guard lock(slow_hold_mutex_);
+    return std::exchange(slow_hold_, std::nullopt);
   }
   // Runs `f(presence)` under the presence lock. Any thread; frame() does not
   // take it, so the emulator thread can use this to draw (Presence::shown
@@ -360,7 +391,37 @@ class Session {
   bool reset_sampler_ = false;
   bool scene_readable_ = true;  // set_scene_readable
   bool title_up_ = false;       // set_title_up
+  bool reset_owed_ = false;     // row 669: our FLAG_RESET was refused; the reconnect's table goes as FLAG_RESET
   PlayerReader::DrawnState drawn_state_{};  // frame(GameMemory&)'s readers share it
+
+  // Row 544: with_client's hold timer (net_mutex_ held while it lives).
+  class HoldTimer {
+   public:
+    HoldTimer(Session& session, const char* file, int line)
+        : session_(session), file_(file), line_(line), from_(std::chrono::steady_clock::now()) {}
+    ~HoldTimer() {
+      const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - from_);
+      if (ms.count() >= kSlowHoldMs) {
+        std::string at = file_ != nullptr ? file_ : "?";
+        if (const auto cut = at.find_last_of("/\\"); cut != std::string::npos) at.erase(0, cut + 1);
+        session_.note_slow_hold(static_cast<std::uint32_t>(ms.count()), at + ":" + std::to_string(line_));
+      }
+    }
+    HoldTimer(const HoldTimer&) = delete;
+    HoldTimer& operator=(const HoldTimer&) = delete;
+
+   private:
+    Session& session_;
+    const char* file_;
+    int line_;
+    std::chrono::steady_clock::time_point from_;
+  };
+  void note_slow_hold(std::uint32_t ms, std::string where) {
+    std::lock_guard lock(slow_hold_mutex_);
+    if (!slow_hold_ || ms > slow_hold_->ms) slow_hold_ = SlowHold{ms, std::move(where)};
+  }
+  std::mutex slow_hold_mutex_;  // a leaf lock: nothing is taken under it
+  std::optional<SlowHold> slow_hold_;
 
   // Guarded by net_mutex_.
   std::mutex net_mutex_;
@@ -369,6 +430,7 @@ class Session {
   net::Client& client_;
   std::vector<Outbound> outbox_;
   std::vector<Inbound> inbox_;
+  bool reset_lost_ = false;  // row 669: send() had our FLAG_RESET refused while not connected (frame() takes it)
   std::function<void(const net::Event&, net::Client&)> on_event_;
   std::function<std::uint64_t()> game_frame_age_us_;  // SessionSettings::game_frame_age_us
   bool sharing_ = false;  // set once, before any thread starts

@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Heroes vs Villains step 3 (docs/heroes-villains.md "The spirit"): a Villain in no enemy is a spirit, in the game.
+// The rules are CoopHvSpirit's (coop_hv_spirit.h); this file hands them the game, the pad and the session:
+// - our Link hidden and no-hit (the form anchor's Hide, CoopFormAnchor::Anchor::BeginHidden) and unseen by enemies
+//   (the game's perception switch, as down but not out's unseen, with a key of our own);
+// - the pad: the sticks, ZL and the pause buttons go to the game; X rises, B sinks, the forms button hops; A only
+//   when the game's A would crawl or climb (SpiritPad);
+// - flight: our Link's gravity scale 0 and his speed CoopHvSpirit::Velocity each frame, gravity 1 again after;
+// - Spirit::Step each frame (hops through CoopTeleport::Beside, a fall's life put back);
+// - doors (Obj_Door*, Obj_SwitchShutter*: DoorCandidate) passed through with CoopBoss::MoveLink;
+// - a fairy on every game: PLAYER_FORM kind "Obj_Fairy" (CoopFormCopies::kSpiritKind), and our own one.
+#pragma once
+
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <utility>
+
+#include "coop/protocol/messages.hpp"
+#include "coop_enemy_forms_game.h"
+#include "coop_hv_spirit.h"
+
+namespace Core {
+class System;
+}
+namespace coop::host {
+class Session;
+}
+
+namespace CoopHvSpiritGame {
+
+namespace pad = CoopEnemyFormsGame::pad;
+
+// What a spirit's pad gives the game: the stick directions, the camera stick (and its press), ZL and the pause
+// buttons; A only when `a_reaches` (CoopHvSpirit::AReachesGame). X, B (rise, sink), the forms button (hop), Y, R,
+// the items and the shield are never the game's.
+inline constexpr std::uint64_t kSpiritPassed =
+    pad::plus | pad::minus | pad::zl | pad::stick_r | pad::stick_l_dirs | pad::stick_r_dirs;
+inline std::uint64_t SpiritPad(std::uint64_t buttons, bool a_reaches) {
+    return buttons & (kSpiritPassed | (a_reaches ? pad::a : 0));
+}
+
+// The pad's flight asks: X up, B down, the forms button a hop.
+struct Asks {
+    bool up = false;
+    bool down = false;
+    bool hop = false;
+};
+inline Asks AsksOf(std::uint64_t buttons) {
+    return {(buttons & pad::x) != 0, (buttons & pad::b) != 0, (buttons & pad::stick_l) != 0};
+}
+
+// An actor of the objects walk a spirit may pass through (docs/heroes-villains.md U12: the candidates).
+inline bool DoorCandidate(std::string_view name) {
+    return name.starts_with("Obj_Door") || name.starts_with("Obj_SwitchShutter");
+}
+inline bool BossDoor(std::string_view name) {
+    return DoorCandidate(name) && name.find("Boss") != std::string_view::npos;
+}
+
+// A door from its actor's place (+0x31c) and rotation rows (+0x328): through it is the actor's forward (the third
+// column, as CoopFormCopies::YawDegrees reads it), along the ground. None: no forward along the ground.
+inline std::optional<CoopHvSpirit::Door> DoorOf(const std::array<float, 3>& at, const std::array<float, 9>& rows,
+                                                bool boss) {
+    const float fx = rows[2], fz = rows[8];
+    const float len = std::sqrt(fx * fx + fz * fz);
+    if (!std::isfinite(len) || len < 0.1f) {
+        return std::nullopt;
+    }
+    CoopHvSpirit::Door d;
+    d.foot = {at[0], at[1], at[2]};
+    d.face_x = fx / len;
+    d.face_z = fz / len;
+    d.boss = boss;
+    return d;
+}
+
+// Any thread: we are a spirit now (the mode on, our side Villain, no form on), as of the last Frame.
+bool Active() noexcept;
+// The pad thread, before CoopEnemyFormsGame::OnPad (coop_hookshot.cpp): a spirit's buttons (SpiritPad); the asks
+// are kept for Frame. Not a spirit: `buttons` as they are.
+std::uint64_t OnPad(std::uint64_t buttons, const std::int32_t stick[4]) noexcept;
+// The objects walk (coop_objects.cpp), each walk: the actors and their names; the door candidates are kept.
+void NoteActors(const std::unordered_map<std::uint64_t, std::pair<std::string, std::uint64_t>>& names);
+// Present thread, each frame, after CoopEnemyFormsGame::Frame (its SetOurs(false) is overridden here while a spirit).
+// `free`: the game runs, our Link is in no event or menu. `session` null: not connected.
+void Frame(Core::System& system, std::uint64_t main_base, const std::optional<std::string>& scene,
+           const std::optional<coop::protocol::Vec3>& position, std::optional<coop::protocol::Age> age, bool free,
+           coop::host::Session* session, std::uint64_t server_now_us);
+
+}  // namespace CoopHvSpiritGame

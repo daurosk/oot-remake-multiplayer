@@ -2,6 +2,7 @@
 // Row 407: the puppet pack's manifests are read once and kept (lichii/hook/coop_manifest_cache.h), so the game's
 // present thread's 10 s character check no longer reads and parses the 16 MB coop_puppet.json each time.
 #include <doctest/doctest.h>
+#include "coop_test_paths.hpp"
 
 #include <chrono>
 #include <filesystem>

@@ -71,6 +71,24 @@ struct LockDoorFlag {
 // Shared as the named flags are (Merge).
 std::span<const LockDoorFlag> LockDoorFlags();
 
+// A Song of Time sign's saved Bool (sot-blocks, sync-coverage "Song of Time blocks"): one per
+// Obj_SongOfTimeSign_A_01 placement with isSaveGameData, named
+// "IsSongOfTimeSymbolChangeState.<the sign placement's Hash, decimal>", a member of the GameDataList struct
+// IsSongOfTimeSymbolChangeState (13 members, one per sign in the game). The sign's AI
+// (AI/Obj_SongOfTimeSign_A_01.root) reads it for its state and, when Link plays the Song of Time at it, writes
+// the new state; the sign's linked Obj_SongOfTimeBlock_A_01 blocks appear or go with it. Unshared, a block
+// another player had moved stayed where it was in every other game. A sign without isOnceOnly toggles on every
+// play, so its Bool goes both ways (room state, as the switches).
+struct SongOfTimeFlag {
+    std::uint32_t hash;  // the Bool
+    const char* scene;   // Banc folder
+    std::uint64_t sign;  // the sign placement's Hash
+    bool once;           // isOnceOnly: the song changes it once, it never goes back
+};
+
+// Shared as the named flags are (Merge).
+std::span<const SongOfTimeFlag> SongOfTimeFlags();
+
 // One lock placement and its door's Bool. A door has one or two locks.
 struct LockDoor {
     std::uint64_t lock;  // the lock placement's Hash

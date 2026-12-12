@@ -704,41 +704,352 @@ function Test-KitPackAsked([string]$Note, [string]$Key) {
     } catch { return $false }
 }
 
-# The game file (.nup) when hookshot\game-files.txt names none or one that is gone (pack-retry: players whose
-# pack was never made because the .nup moved): the usual places, the folder the remembered file was in first,
-# then the kit, the kit's parent, Downloads and the Desktop (each with one level of subfolders). $Check says
-# whether a file is the game (dumpcheck.py: the right title and version, from its header). The one with the
-# remembered file's name wins; else the only good one. '' when none or several (the caller asks then).
-function Find-KitGameNup([string]$Remembered, [string]$Kit, [scriptblock]$Check, [string[]]$Places = $null) {
-    if ($null -eq $Places) {
-        $Places = @()
-        if ($Remembered) { try { $Places += Split-Path -Parent $Remembered } catch { } }
-        $Places += $Kit
-        try { $Places += Split-Path -Parent $Kit } catch { }
-        $Places += Join-Path $env:USERPROFILE 'Downloads'
-        try { $Places += [Environment]::GetFolderPath('Desktop') } catch { }
+# --- The game file (.nup) found on the PC before anyone is asked (owner 12-10, 0.14.1) ---
+# Every kit question for the .nup (the 0.14 start Resolve-SquadalaGame, the pack retry and the build in
+# hookshot-build.ps1, make-puppet-pack.cmd) first calls Find-KitGameNupAnswer: one good file is used and named, several
+# are listed to pick from, none asks as before. One place list (Get-KitNupPlaces), one search (Find-KitGameNups).
+
+# Folders the search never enters (system, programs, other programs' data, caches): names, any level.
+$script:KitNupSkipDirs = @('windows', 'program files', 'program files (x86)', 'programdata', 'appdata', 'system volume information',
+    'recovery', 'perflogs', 'node_modules', 'windowsapps', 'msocache', 'intel', 'amd', 'nvidia')
+
+# The places the game file is looked for, in order: @{ Path; Depth } (Depth: levels of folders below it looked into).
+# The remembered file's folder; this kit, its parent, every kit in kits.txt and their parents; Downloads, Desktop and
+# Documents (where Windows says they are: a folder OneDrive moved is followed); the game-list folders of every emulator
+# whose config the PC has (the kit's emulator\user, %APPDATA% / %LOCALAPPDATA% \<emulator>\config\qt-config.ini
+# Paths\gamedirs, \<emulator>\Config.json game_dirs as Ryujinx writes); the Longshot installs and their profiles
+# (longshot-find.ps1 Find-LongshotInstalls, when dot-sourced); then the root of every ready fixed or removable drive.
+# $Drives: tests ($null = the PC's). No guessed folder names: each place is from an API or a file the PC has.
+function Get-KitNupPlaces([string]$Remembered, [string]$Kit, $Drives = $null) {
+    $out = New-Object System.Collections.ArrayList
+    $add = { param($d, [int]$depth) if ("$d".Trim()) { [void]$out.Add([pscustomobject]@{ Path = "$d".Trim(); Depth = $depth }) } }
+    if ($Remembered) { try { & $add (Split-Path -Parent $Remembered) 2 } catch { } }
+    $kits = @()
+    if ($Kit) { $kits += $Kit }
+    try {
+        $lad = if (Get-Command Get-LongshotLocalAppData -ErrorAction SilentlyContinue) { Get-LongshotLocalAppData } else { $env:LOCALAPPDATA }
+        $list = if ($lad) { Join-KitPath $lad 'OoT-Coop\kits.txt' } else { '' }
+        if ($list -and (Test-Path -LiteralPath $list -PathType Leaf)) { $kits += @(Get-Content -LiteralPath $list | ForEach-Object { "$_".Trim() } | Where-Object { $_ }) }
+    } catch { }
+    foreach ($k in $kits) {
+        if (-not (Test-KitPathDrive $k)) { continue }
+        & $add $k 2
+        try { & $add (Split-Path -Parent $k) 2 } catch { }
     }
-    $seen = @{}
-    $good = @()
-    foreach ($place in $Places) {
-        if (-not $place -or -not (Test-Path -LiteralPath $place -PathType Container)) { continue }
-        $files = @(Get-ChildItem -LiteralPath $place -Filter '*.nup' -File -Depth 1 -ErrorAction SilentlyContinue)
-        foreach ($f in $files) {
-            $key = $f.FullName.ToLowerInvariant()
-            if ($seen.ContainsKey($key)) { continue }
-            $seen[$key] = $true
-            $ok = $false
-            try { $ok = [bool](& $Check $f.FullName) } catch { }
-            if ($ok) { $good += $f }
+    # Downloads: the shell's own record of it (User Shell Folders, the Downloads known folder), else <profile>\Downloads.
+    $dl = ''
+    try { $dl = "$((Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders' -ErrorAction Stop).'{374DE290-123F-4565-9164-39C4925E467B}')" } catch { }
+    if (-not $dl -and $env:USERPROFILE) { $dl = Join-KitPath $env:USERPROFILE 'Downloads' }
+    & $add $dl 2
+    foreach ($sf in 'Desktop', 'MyDocuments', 'UserProfile') { try { & $add ([Environment]::GetFolderPath($sf)) 2 } catch { } }
+    foreach ($d in @(Get-KitEmulatorGameDirs $Kit)) { & $add $d 2 }
+    if (Get-Command Find-LongshotInstalls -ErrorAction SilentlyContinue) {
+        try {
+            foreach ($i in @(Find-LongshotInstalls)) {
+                if ($i.Version) { & $add ([string]$i.Version) 1 }
+                if ($i.Profile) { & $add ([string]$i.Profile) 1 }
+            }
+        } catch { }
+    }
+    if ($null -eq $Drives) {
+        $Drives = @()
+        try {
+            foreach ($dr in [System.IO.DriveInfo]::GetDrives()) {
+                try { if (($dr.DriveType -eq 'Fixed' -or $dr.DriveType -eq 'Removable') -and $dr.IsReady) { $Drives += $dr.RootDirectory.FullName } } catch { }
+            }
+        } catch { }
+    }
+    foreach ($r in $Drives) { & $add $r 2 }
+    return $out.ToArray()
+}
+
+# The game-list folders of the emulators this PC has: qt-config.ini (Paths\gamedirs\N\path, as dumpcheck.py game_dirs
+# reads it) of the kit's emulator and of every %APPDATA% / %LOCALAPPDATA% folder that has <folder>\config\qt-config.ini,
+# and game_dirs of every <folder>\Config.json there (Ryujinx). Only files that are there are read; nothing named by guess.
+function Get-KitEmulatorGameDirs([string]$Kit) {
+    $inis = @(); $jsons = @()
+    if ($Kit) { $inis += Join-KitPath $Kit 'emulator\user\config\qt-config.ini' }
+    foreach ($root in @($env:APPDATA, $env:LOCALAPPDATA)) {
+        if (-not $root) { continue }
+        try {
+            foreach ($d in [System.IO.Directory]::GetDirectories($root)) {
+                $inis += Join-KitPath $d 'config\qt-config.ini'
+                $jsons += Join-KitPath $d 'Config.json'
+            }
+        } catch { }
+    }
+    $out = @()
+    foreach ($ini in $inis) {
+        try {
+            if (-not [System.IO.File]::Exists($ini)) { continue }
+            foreach ($l in [System.IO.File]::ReadAllLines($ini)) {
+                if ($l.Trim() -match '^Paths\\gamedirs\\\d+\\path=(.+)$' -and $Matches[1] -notin 'SDMC', 'UserNAND', 'SysNAND') { $out += ($Matches[1].Trim() -replace '/', '\') }
+            }
+        } catch { }
+    }
+    foreach ($j in $jsons) {
+        try {
+            if (-not [System.IO.File]::Exists($j) -or (New-Object System.IO.FileInfo($j)).Length -gt 4MB) { continue }
+            $t = [System.IO.File]::ReadAllText($j)
+            if ($t -notmatch '"game_dirs"') { continue }
+            foreach ($d in @(($t | ConvertFrom-Json).game_dirs)) { if ($d) { $out += ("$d" -replace '/', '\') } }
+        } catch { }
+    }
+    return $out
+}
+
+# Every good game file in $Places (Get-KitNupPlaces when $null; a plain string is a place 2 levels deep), in place order:
+# @( @{ Path; Size; Date } ). Names only (*.nup), each checked by $Check (dumpcheck.py: the right title and version, from
+# the file's header): $true = the game; a string = why not (kept in $script:KitNupWhy when it is the only .nup found).
+# Fast and safe: never a folder in KitNupSkipDirs, starting with '.' or '$', or a junction / link (no loops); no cloud
+# placeholder (OneDrive files not on this PC: never downloaded by a look); every error skipped; the whole search stops at
+# $BudgetMs ($Clock: tests; $script:KitNupBudgetHit says it stopped) and what was found by then is used. Read only.
+# The same file twice (same size: the same game version, so the same file) counts once; one with the remembered file's
+# name comes first.
+function Find-KitGameNups([string]$Remembered, [string]$Kit, [scriptblock]$Check, $Places = $null, [int]$BudgetMs = 10000, [scriptblock]$Clock = $null) {
+    $script:KitNupBudgetHit = $false
+    $script:KitNupWhy = ''
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    if (-not $Clock) { $Clock = { $watch.ElapsedMilliseconds } }
+    if ($null -eq $Places) { $Places = Get-KitNupPlaces $Remembered $Kit }
+    $dirSeen = @{}; $fileSeen = @{}
+    $good = New-Object System.Collections.ArrayList
+    $whys = @(); $looked = 0
+    $skip = $script:KitNupSkipDirs
+    :places foreach ($pl in @($Places)) {
+        if ($null -eq $pl) { continue }
+        $root = if ($pl -is [string]) { $pl } else { [string]$pl.Path }
+        $depth = if ($pl -is [string]) { 2 } else { [int]$pl.Depth }
+        if (-not $root -or -not (Test-KitPathDrive $root)) { continue }
+        $queue = New-Object System.Collections.Queue
+        $queue.Enqueue(@($root, 0))
+        while ($queue.Count -gt 0) {
+            if ((& $Clock) -ge $BudgetMs) { $script:KitNupBudgetHit = $true; break places }
+            $item = $queue.Dequeue()
+            $dir = [string]$item[0]; $level = [int]$item[1]
+            try {
+                $di = New-Object System.IO.DirectoryInfo($dir)
+                if (-not $di.Exists) { continue }
+                if ($level -gt 0 -and ([int]$di.Attributes -band 0x400)) { continue }   # (a junction or link: never followed)
+                $key = $di.FullName.TrimEnd('\').ToLowerInvariant()
+                $left = $depth - $level
+                if ($dirSeen.ContainsKey($key) -and $dirSeen[$key] -ge $left) { continue }
+                $scanFiles = -not $dirSeen.ContainsKey($key)
+                $dirSeen[$key] = $left
+                if ($scanFiles) {
+                    $files = @()
+                    try { $files = @($di.GetFiles('*.nup')) } catch { }
+                    foreach ($f in $files) {
+                        if ($f.Extension -ine '.nup') { continue }   # (*.nup also matches *.nupkg in Windows' own search)
+                        if ([int]$f.Attributes -band 0x441000) { continue }   # (offline / recall on open or access: cloud placeholder)
+                        $fk = $f.FullName.ToLowerInvariant()
+                        if ($fileSeen.ContainsKey($fk)) { continue }
+                        $fileSeen[$fk] = $true
+                        if ((& $Clock) -ge $BudgetMs) { $script:KitNupBudgetHit = $true; break places }
+                        $looked++
+                        $r = $false
+                        try { $r = & $Check $f.FullName } catch { }
+                        if ($r -is [array]) { $r = $r[-1] }
+                        if ($r -eq $true) { [void]$good.Add([pscustomobject]@{ Path = $f.FullName; Size = $f.Length; Date = $f.LastWriteTime }) }
+                        elseif ($r -is [string] -and $r) { $whys += $r }
+                    }
+                }
+                if ($level -lt $depth) {
+                    $subs = @()
+                    try { $subs = @($di.GetDirectories()) } catch { }
+                    foreach ($s in $subs) {
+                        $n = $s.Name.ToLowerInvariant()
+                        if ($n.StartsWith('.') -or $n.StartsWith('$') -or $skip -contains $n) { continue }
+                        if ([int]$s.Attributes -band 0x400) { continue }
+                        $queue.Enqueue(@($s.FullName, ($level + 1)))
+                    }
+                }
+            } catch { }
         }
     }
-    if (-not $good) { return '' }
-    if ($Remembered) {
-        $leaf = Split-Path -Leaf $Remembered
-        $same = @($good | Where-Object { $_.Name -ieq $leaf })
-        if ($same.Count -eq 1) { return $same[0].FullName }
+    if ($looked -eq 1 -and $good.Count -eq 0 -and $whys.Count -eq 1) { $script:KitNupWhy = $whys[0] }
+    $list = @($good.ToArray())
+    if ($Remembered -and $list.Count -gt 1) {
+        $leaf = ''
+        try { $leaf = Split-Path -Leaf $Remembered } catch { }
+        if ($leaf) { $list = @($list | Where-Object { [System.IO.Path]::GetFileName($_.Path) -ieq $leaf }) + @($list | Where-Object { [System.IO.Path]::GetFileName($_.Path) -ine $leaf }) }
     }
-    if ($good.Count -eq 1) { return $good[0].FullName }
+    $sizes = @{}
+    $out = @()
+    foreach ($g in $list) {
+        if ($sizes.ContainsKey([string]$g.Size)) { continue }
+        $sizes[[string]$g.Size] = $true
+        $out += $g
+    }
+    return $out
+}
+
+# The one game file Find-KitGameNups found when it found exactly one (after the remembered name and same-file rules),
+# else '' (none, or several the caller asks about). The pack retry's and the build's quiet look before 0.14.1.
+function Find-KitGameNup([string]$Remembered, [string]$Kit, [scriptblock]$Check, $Places = $null) {
+    $f = @(Find-KitGameNups $Remembered $Kit $Check $Places)
+    if ($f.Count -eq 1) { return [string]$f[0].Path }
+    if ($f.Count -gt 1 -and $Remembered) {
+        $leaf = ''
+        try { $leaf = Split-Path -Leaf $Remembered } catch { }
+        $same = @($f | Where-Object { [System.IO.Path]::GetFileName($_.Path) -ieq $leaf })
+        if ($same.Count -eq 1) { return [string]$same[0].Path }
+    }
+    return ''
+}
+
+# One game file from what the search found: one -> it, said ("Found your game file: <path>"); several -> a numbered list
+# (path, size, date), Enter = 1, a number, or another .nup dragged in; a window nobody sits at (input redirected, or the
+# question timed out after $Seconds) -> number 1, said. '' when $Found is empty. $ReadLine / $Redirected: tests.
+# $List (Choose Game File, Request-KitNewerNup's menu way): one found is listed and asked about too.
+function Select-KitGameNup($Found, [int]$Seconds = 0, $ReadLine = $null, $Redirected = $null, [switch]$List) {
+    $f = @($Found | Where-Object { $_ })
+    if ($f.Count -eq 0) { return '' }
+    if ($f.Count -eq 1 -and -not $List) { Write-Host "Found your game file: $($f[0].Path)"; return [string]$f[0].Path }
+    if ($List) { Write-Host 'Game files (.nup) found on this PC:' } else { Write-Host 'Found more than one copy of your game file (.nup):' }
+    for ($i = 0; $i -lt $f.Count; $i++) {
+        $when = ''
+        try { $when = ([datetime]$f[$i].Date).ToString('yyyy-MM-dd') } catch { }
+        Write-Host ('  {0}. {1}  ({2:N1} GB, {3})' -f ($i + 1), $f[$i].Path, ([double]$f[$i].Size / 1GB), $when)
+    }
+    if ($null -eq $Redirected) { $Redirected = $true; try { $Redirected = [Console]::IsInputRedirected } catch { } }
+    if ($Redirected -and -not $ReadLine) { Write-Host "No one to ask in this window: number 1 is used ($($f[0].Path))."; return [string]$f[0].Path }
+    for ($try = 0; $try -lt 20; $try++) {
+        Write-Host "Type the number of the one to use and press Enter (Enter alone = 1), or drag another .nup into this window:"
+        $script:KitLineTimedOut = $false
+        $a = if ($ReadLine) { "$(& $ReadLine)" } elseif (Get-Command Read-KitPath -ErrorAction SilentlyContinue) { "$(Read-KitPath $Seconds { param($p) $p -like '*.nup' })" } else { "$(Read-Host)" }
+        $a = $a.Trim().Trim('"').Trim()
+        if (-not $a) {
+            if ($script:KitLineTimedOut) { Write-Host "No answer: number 1 is used ($($f[0].Path))." }
+            return [string]$f[0].Path
+        }
+        $n = 0
+        if ([int]::TryParse($a, [ref]$n) -and $n -ge 1 -and $n -le $f.Count) { return [string]$f[$n - 1].Path }
+        $isFile = $false
+        try { $isFile = Test-Path -LiteralPath $a -PathType Leaf } catch { }
+        if ($isFile -and $a -like '*.nup') { return $a }
+        if ($isFile) { Write-Host "  $a is not a .nup game file." -ForegroundColor Yellow }
+        else { Write-Host "  Not one of the numbers 1 to $($f.Count), and no file at $a." -ForegroundColor Yellow }
+    }
+    return [string]$f[0].Path
+}
+
+# The look every .nup question makes first: "Looking for your game file..." then Find-KitGameNups and Select-KitGameNup.
+# '' when nothing good was found (said in one line; the only .nup found being another version: dumpcheck's words) and
+# the caller asks as before. $Places / $ReadLine / $Redirected: tests.
+function Find-KitGameNupAnswer([string]$Remembered, [string]$Kit, [scriptblock]$Check, [int]$Seconds = 0, $Places = $null, $ReadLine = $null, $Redirected = $null) {
+    Write-Host 'Looking for your game file (.nup) on this PC...'
+    $found = @()
+    try { $found = @(Find-KitGameNups $Remembered $Kit $Check $Places) } catch { }
+    if ($found.Count -eq 0) {
+        if ($script:KitNupWhy) { Write-Host "  The only .nup found is not the one co-op needs: $(("$($script:KitNupWhy)" -replace '^\s*-\s*', ''))" -ForegroundColor Yellow }
+        else { Write-Host '  No game file found on this PC.' }
+        return ''
+    }
+    return (Select-KitGameNup $found $Seconds $ReadLine $Redirected)
+}
+
+# The .nup check every finder uses: dumpcheck.py --romfs <file> with $Python. $true = the game; else dumpcheck's lines.
+function New-KitNupCheck([string]$Python, [string]$DumpCheck, [string]$UserDir) {
+    return {
+        param($p)
+        $ErrorActionPreference = 'Continue'
+        $o = @(& $Python -I -B $DumpCheck --user-dir $UserDir --romfs $p 2>&1 | ForEach-Object { "$_" })
+        if ($LASTEXITCODE -eq 0) { return $true }
+        return [string](($o | Where-Object { $_ -match '^\s*-\s' }) -join ' ')
+    }.GetNewClosure()
+}
+
+# A new game file beside the stored one (0.14.1; player report 12-10: a fresh .nup put on the PC was ignored while the
+# old one was still there, and only an edit of profile.json or deleting the old file changed it). At each start with a
+# good stored .nup only three folders are looked at, names, size and date, no subfolders and no check program (a few
+# ms): the stored file's own folder, the kit folder and its parent. A .nup there that is not the stored one, is newer
+# than it and was not answered before is checked ($Check: New-KitNupCheck) and asked about once (Request-KitNewerNup).
+# The answers ($Note, beside the stored answer, never in it: profile.json and game-files.txt keep their format): one
+# line per file, "<path lower case><TAB><size><TAB><write time, UTC ticks>", so a file replaced later is new again.
+function Get-KitNupAnswerKey($File) { return ('{0}' + [char]9 + '{1}' + [char]9 + '{2}') -f $File.FullName.ToLowerInvariant(), $File.Length, $File.LastWriteTimeUtc.Ticks }
+function Get-KitNupNewTime($File) { if ($File.CreationTimeUtc -gt $File.LastWriteTimeUtc) { return $File.CreationTimeUtc }; return $File.LastWriteTimeUtc }
+function Add-KitNupAnswer([string]$Note, $File) {
+    try {
+        $d = Split-Path -Parent $Note
+        if ($d -and -not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
+        [System.IO.File]::AppendAllText($Note, (Get-KitNupAnswerKey $File) + "`n")
+    } catch { }
+}
+# The new .nup files beside $Stored (FileInfo, newest first): see above. Never a junction's target or a subfolder, never a
+# cloud placeholder (not on this PC yet), never a drive that is gone; @() when $Stored is no file.
+function Find-KitNewerNups([string]$Stored, [string]$Kit, [string]$Note = '') {
+    $out = New-Object System.Collections.ArrayList
+    try {
+        if (-not $Stored -or -not (Test-KitPathDrive $Stored)) { return @() }
+        $s = New-Object System.IO.FileInfo($Stored)
+        if (-not $s.Exists) { return @() }
+        $answered = @{}
+        if ($Note -and (Test-Path -LiteralPath $Note -PathType Leaf)) {
+            foreach ($l in [System.IO.File]::ReadAllLines($Note)) { if ($l.Trim()) { $answered[$l.Trim()] = $true } }
+        }
+        $dirs = @($s.DirectoryName)
+        if ($Kit) { $dirs += $Kit; try { $dirs += (Split-Path -Parent $Kit) } catch { } }
+        $seen = @{}; $fileSeen = @{}
+        foreach ($d in $dirs) {
+            if (-not $d -or -not (Test-KitPathDrive $d)) { continue }
+            try {
+                $di = New-Object System.IO.DirectoryInfo($d)
+                if (-not $di.Exists) { continue }
+                $k = $di.FullName.TrimEnd('\').ToLowerInvariant()
+                if ($seen.ContainsKey($k)) { continue }
+                $seen[$k] = $true
+                foreach ($f in @($di.GetFiles('*.nup'))) {
+                    if ($f.Extension -ine '.nup') { continue }   # (*.nup also matches *.nupkg in Windows' own search)
+                    if ([int]$f.Attributes -band 0x441000) { continue }   # (cloud placeholder: never opened)
+                    if ($f.FullName -ieq $s.FullName -or $fileSeen.ContainsKey($f.FullName.ToLowerInvariant())) { continue }
+                    # (newer: written or put there after the stored file; a copy made in Explorer keeps the old file's
+                    # write time but gets a new creation time, so a fresh copy beside the old one counts too)
+                    if ((Get-KitNupNewTime $f) -le $s.LastWriteTimeUtc) { continue }
+                    if ($answered.ContainsKey((Get-KitNupAnswerKey $f))) { continue }
+                    $fileSeen[$f.FullName.ToLowerInvariant()] = $true
+                    [void]$out.Add($f)
+                }
+            } catch { }
+        }
+    } catch { }
+    return @($out.ToArray() | Sort-Object { Get-KitNupNewTime $_ } -Descending)
+}
+# The one question per new file: "Found another game file: <path> (<GB>, <date>). Use it?" Y -> its path (the caller
+# stores it as every answer is stored and builds from it); Enter or anything else -> kept, remembered in $Note, never asked
+# again; no answer in $Seconds -> kept, asked again next start. A file the check names as another game or version is said
+# in the check's own words and remembered, never offered. A start nobody sits at (input redirected) is never asked
+# and nothing is checked or remembered. '' when the stored file stays. $ReadLine / $Redirected: tests.
+function Request-KitNewerNup([string]$Stored, [string]$Kit, [scriptblock]$Check, [string]$Note, [int]$Seconds = 60, $ReadLine = $null, $Redirected = $null) {
+    if (-not $Stored -or -not $Check -or -not $Note) { return '' }
+    if ($null -eq $Redirected) { $Redirected = $true; try { $Redirected = [Console]::IsInputRedirected } catch { } }
+    if ($Redirected -and -not $ReadLine) { return '' }
+    foreach ($f in @(Find-KitNewerNups $Stored $Kit $Note)) {
+        $r = $false
+        try { $r = & $Check $f.FullName } catch { }
+        if ($r -is [array]) { $r = $r[-1] }
+        if ($r -ne $true) {
+            # (only the check's own reason is remembered: a check that could not run asks again next start)
+            if ($r -is [string] -and $r.Trim()) {
+                Write-Host "Another .nup beside your game file is not the one co-op needs: $(($r -replace '^\s*-\s*', ''))" -ForegroundColor Yellow
+                Add-KitNupAnswer $Note $f
+            }
+            continue
+        }
+        Write-Host ('Found another game file: {0} ({1:N1} GB, {2}).' -f $f.FullName, ($f.Length / 1GB), (Get-KitNupNewTime $f).ToLocalTime().ToString('yyyy-MM-dd HH:mm'))
+        Write-Host "  The one you use now: $Stored"
+        Write-Host 'Use the new one? Type Y and press Enter to use it (Enter alone = keep the one you have):'
+        $script:KitLineTimedOut = $false
+        if (-not $ReadLine -and -not (Get-Command Read-TimedLine -ErrorAction SilentlyContinue)) {
+            $cm = Join-Path $PSScriptRoot 'console-mode.ps1'
+            if (Test-Path -LiteralPath $cm) { . $cm }
+        }
+        $a = if ($ReadLine) { "$(& $ReadLine)" } elseif (Get-Command Read-TimedLine -ErrorAction SilentlyContinue) { "$(Read-TimedLine $Seconds)" } else { "$(Read-Host)" }
+        if ($a.Trim().Trim('"') -match '^(?i)y(es)?$') { Write-Host "  Using $($f.FullName) from now on."; return $f.FullName }
+        if ($script:KitLineTimedOut) { Write-Host '  Kept the one you have (asked again at the next start).'; return '' }
+        Add-KitNupAnswer $Note $f
+        Write-Host '  Kept the one you have. Not asked about that file again (Tools\Choose Game File.bat picks another one any time).'
+    }
     return ''
 }
 
@@ -4751,6 +5062,9 @@ $script:KitLocalDirsNotLinked = @('user', 'logs', 'local-players', 'nucleus-play
 # (as tools/nucleus/OoTCoop.js Game.FileSymlinkCopyInstead)
 $script:KitLocalCopied = @('longshot_options.ini', 'language.txt', 'longshot_pipeline_states.bin', 'longshot_compute_variants.bin',
     'longshot_computes.bin', 'longshot_module_ids.bin', 'mkw_vk_pipelines.stamp', 'longshot_prepared.bin', 'longshot_pipelines.bin.built')
+# The player's own files in a 0.13 game folder (longshot-install.ps1 Test-SquadalaV3Keep: never removed by the 0.14 disk clean-up).
+$script:KitV3PlayerFiles = @('coop.ini', 'coop-options.ini', 'coop-player.ini', 'player-key.txt', 'longshot_options.ini',
+    'language.txt', 'control.json', 'game-files.txt')
 function Get-KitV3OptionsFile([string]$Folder) { return (Join-Path $Folder 'longshot_options.ini') }
 function Get-KitV3GameLog([string]$Folder) { return (Join-Path $Folder 'logs\longshot_log.txt') }
 

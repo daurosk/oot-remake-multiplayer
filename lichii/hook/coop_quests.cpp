@@ -31,16 +31,38 @@ namespace {
 //   - DoorOfTime (time travel stays each game's own, docs/flags.md), AllSage
 //     (the Chamber of Sages; its Step01_00_01 to _03 are not in an order),
 //     Defeat_Ganon and EscapeFromCrumblingGanonCastle (the final battle).
-//   - for now, SageOfShadow, SageOfSpirit and SageOfWater: their RawValues
-//     look out of order or branched (GotGlassTruth before GetGlassTruth,
-//     Step07 before Step07_pre00, Step07_1_Safety), and with the max rule a
-//     wrong order skips a step. Back in once checked against their event flows.
-//     (Checked for the mid-bosses: the RawValues are the RSDB order, but the
-//     game sets SageOfSpirit Step07_00 at the adult's arrival whenever it
-//     plays, so a max would still move steps the wrong way. The steps a
-//     mid-boss's death gives, Dark Link's SageOfWater Step07_1 and the Iron
-//     Knuckle's SageOfSpirit Step08_01, are raised by CoopQuest from the
-//     shared death records instead: coop_quest.cpp, "Mid-bosses".)
+//
+// SageOfShadow, SageOfSpirit and SageOfWater are shared since
+// fix-quests-sage-sync (reports/fix-quests-sage-sync.md), checked against every
+// event flow and room logic that sets or reads them:
+//   - the game orders their steps by RawValue (the RSDB order): every
+//     <quest>_IsAfter_<step>_Exp is "the Enum's place is after the step's"
+//     (SubEvent_FindRichard_IsAfter_NotReady_Exp exists, so strictly after),
+//     so the max rule is the game's own order;
+//   - Shadow's branch: the Nocturne scene sets GotGlassTruth with the Lens in
+//     the pouch, else GoToDungeon, which the Lens's room (Bottom of the Well
+//     Room 06) moves to GetGlassTruth; the temple's arrival sets MeetBoss from
+//     either with the Lens (a shared item). GotGlassTruth and GetGlassTruth
+//     both mean "the Lens got, go to the temple": neither is skipped work;
+//   - Spirit's only exact-step checks are the arrivals (Step02 -> Step03 in the
+//     Wasteland, Step07 or Step07_pre00 -> Step07_00 at the temple for an
+//     adult): a game raised past them is past what they set. Every other
+//     setter only moves forward (gated "not after") or plays once;
+//   - Water's temple door sets Step06 at every entry (CoopStory::StepFloors
+//     mends it); the host keeps the higher step and writes it back;
+//   - the steps while a fight runs (RSDB IsMiniGame / IsBossBattle: Dark
+//     Link's Step07_00, Morpha's Step07_1_Safety and Step07_2, the Iron
+//     Knuckle's Step08, Twinrova's Step09 and Step09_01, Bongo Bongo's ship,
+//     BeforeBossRoom and DefeatBoss; some carry a safety setting,
+//     SageOfWater_MiddleBoss) are each game's own (Quest::own): read as the
+//     step below, never written to a game elsewhere, and a game in one is not
+//     written to until it leaves. The step a boss's death sets (Water Step08,
+//     Shadow GoToWarpPoint, Spirit Step10: CoopBossBeaten's "step after the
+//     boss") is shared, as Get_StoneOfForest's and SageOfFire's are: a host
+//     save past the kill must never read as before it (CoopBossBeaten's
+//     HostReset would put the boss back in every guest). The mid-boss
+//     deaths' steps (Step07_1, Step08_01) also come from CoopQuest's
+//     death-record rules (coop_quest.cpp, "Mid-bosses").
 //
 // Get_StoneOfFire (the Goron Ruby) is shared since issue 60: its RawValues are
 // the RSDB row's steps in the story's order (KokiriForestFire before
@@ -72,8 +94,17 @@ const std::vector<Quest>& Table() {
           "KokiriForestIn", "SariaMelodyGet", "SariaMelodyPlay", "DodongoCavernOpne", "DungeonStart",
           "BossBattle", "EscapeDungeon", "Complete"},
          1},  // floor: Ready (the manager's own, never a scene's)
+        {0x19189e9du, "SageOfSpirit",
+         {"NotReady", "Ready", "Step01", "Step02", "Step03", "Step04", "Step05", "Step05_01", "Step05_02",
+          "Step05_03", "Step06", "Step07", "Step07_pre00", "Step07_00", "Step08", "Step08_01", "Step09",
+          "Step09_01", "Step10", "Complete"},
+         0, false, {"Step08", "Step09", "Step09_01"}},
         {0x3372689bu, "Meet_DekuTree", {"NotReady", "Ready", "Step01", "Step02", "Step03", "Complete"}},
         {0x44063c4eu, "SubEvent_GetMelodySun", {"NotReady", "Ready", "GetMelodySun", "Complete"}},
+        {0x560a64afu, "SageOfWater",
+         {"NotReady", "Ready", "Step00", "Step01", "Step03", "Step04", "Step05", "Step06", "Step07",
+          "Step07_00", "Step07_1", "Step07_1_Safety", "Step07_2", "Step08", "Complete"},
+         0, false, {"Step07_00", "Step07_1_Safety", "Step07_2"}},
         {0x5bca02a6u, "Get_StoneOfWater",
          {"NotReady", "Ready", "Step01", "Step02", "Step03", "Step03_Impa", "Step04", "Step05",
           "Step05_01", "Step06", "Step07", "Step08", "Step09", "Step10", "Step11", "Step12", "Step13",
@@ -85,6 +116,10 @@ const std::vector<Quest>& Table() {
         {0x7a5b9537u, "SubEvent_GetStormSong",
          {"NotReady", "Ready", "ReadyForGetStormSong", "step02", "step03", "BeforeBossRoom", "step04",
           "step05", "Complete"}},
+        {0x7a91dbd5u, "SageOfShadow",
+         {"NotReady", "Ready", "GoToDungeon", "GotGlassTruth", "GetGlassTruth", "MeetBoss", "BattleOnShip",
+          "BeforeBossRoom", "DefeatBoss", "GoToWarpPoint", "Complete"},
+         0, false, {"BattleOnShip", "BeforeBossRoom", "DefeatBoss"}},
         {0x7d776b61u, "Get_StoneOfForest",
          {"NotReady", "Ready", "GoInside", "MeetBoss", "GoToBossRoom", "DefeatBoss", "GoToWarpPoint",
           "Complete"}},
@@ -157,6 +192,17 @@ std::optional<std::int32_t> Rank(const Quest& quest, std::uint32_t value) {
     return std::nullopt;
 }
 
+bool OwnStep(const Quest& quest, std::int32_t rank) {
+    if (rank < 0 || static_cast<std::size_t>(rank) >= quest.steps.size()) return false;
+    const std::string_view name = quest.steps[static_cast<std::size_t>(rank)];
+    return std::any_of(quest.own.begin(), quest.own.end(), [&](const char* s) { return name == s; });
+}
+
+std::int32_t Shown(const Quest& quest, std::int32_t rank) {
+    while (rank > 0 && OwnStep(quest, rank)) --rank;
+    return rank;
+}
+
 std::optional<std::uint32_t> ValueAt(const Quest& quest, std::int32_t rank) {
     if (rank < 0 || static_cast<std::size_t>(rank) >= quest.steps.size()) {
         return std::nullopt;
@@ -194,6 +240,7 @@ std::vector<CoopQuest::StepWant> LiveWants(const CoopQuest::ReadEnum& value) {
         const auto rank = now ? Rank(quest, *now) : std::nullopt;
         if (!rank || *rank < std::max<std::int32_t>(quest.floor, 2)) continue;
         if (quest.complete_only && *rank != Last(quest)) continue;
+        if (OwnStep(quest, *rank)) continue;  // a fight step: the game's own, CoopQuest kHeld
         CoopQuest::StepWant w{coop::host::flag_hash(quest.name), *now, {}, quest.name};
         for (const char* step : quest.steps) w.steps.push_back(coop::host::flag_hash(step));
         wants.push_back(std::move(w));
@@ -229,7 +276,7 @@ std::optional<coop::protocol::FlagEntry> Store::read(coop::host::FlagKey key) {
     if (!rank) {
         return std::nullopt;  // a value not in the list: left alone
     }
-    const std::int32_t shown = quest->complete_only && *rank != Last(*quest) ? 0 : *rank;
+    const std::int32_t shown = quest->complete_only && *rank != Last(*quest) ? 0 : Shown(*quest, *rank);
     return coop::protocol::FlagEntry{key, coop::protocol::FlagKind::int32,
                                      static_cast<std::uint32_t>(shown)};
 }
@@ -298,6 +345,13 @@ bool Store::put(const Quest& quest, const coop::protocol::FlagEntry& entry, bool
         }
         exact = false;  // never written blind, never over a value not in the list
     }
+    if (!exact && OwnStep(quest, want)) {
+        ++refused_;  // a fight step is never another game's (no build of ours sends one)
+        return false;
+    }
+    if (!exact && now && OwnStep(quest, *now) && *now < want) {
+        return false;  // in our own fight (or its blue warp): held, tried again once it moves on
+    }
     if (!exact) {
         if (!now_value) {
             return false;  // unread (memory, GameData not up): not written blind
@@ -346,6 +400,11 @@ bool Store::busy(coop::host::FlagKey key) {
     if (quest != nullptr && quest->complete_only) {
         const auto value = get_(quest->hash);
         if (racing(*quest, value ? Rank(*quest, *value) : std::nullopt)) return true;
+    }
+    if (quest != nullptr && !quest->own.empty()) {
+        const auto value = get_(quest->hash);
+        const auto rank = value ? Rank(*quest, *value) : std::nullopt;
+        if (rank && OwnStep(*quest, *rank)) return true;  // in our own fight: held
     }
     return inner_.busy(key);
 }

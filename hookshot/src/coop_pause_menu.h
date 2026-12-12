@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "coop/protocol/difficulty.hpp"
+#include "coop/protocol/heroes_villains.hpp"
 #include "coop_look.h"
 #include "coop_look_menu.h"
 #include "coop_title_menu.h"
@@ -31,7 +32,14 @@ enum class Page { kMain, kHost, kJoin, kLocal, kSettings, kCommands, kCustomize,
                   kSetYou, kSetVoice, kSetControls, kSetMap, kSetHosting, kSetGame,
                   // design-menu-ux 3.1 (DESIGN QUESTION 12-07): Your game > Who can join; Game rules > Down but not
                   // out, Shared items, Difficulty
-                  kWhoCanJoin, kDownButNotOut, kSharedItems, kDifficulty };   // (kFind: the Join page's Find a game)
+                  kWhoCanJoin, kDownButNotOut, kSharedItems, kDifficulty, kCustomDifficulty,
+                  // Game rules > Game modes: Race mode and Heroes vs Villains (docs/heroes-villains.md "Host
+                  // options"), two pages of rows while Heroes vs Villains is on
+                  kGameModes,   // (kFind: the Join page's Find a game)
+                  // design-native-tabs-redesign P2 (pages <= 7 rows): Join a game > Type an address (Address, Port,
+                  // Password, Join), and a found-games list's List options (Search, Show, Sort, Refresh). Off the
+                  // title, kFind is the list of one kind (Games near you or Public games: find_online_).
+                  kAddress, kFindOptions };
 
 // The chat's commands, as the Commands page lists them (docs/setup.md "Chat
 // commands"): what is typed, and what it does. A new command adds its line here.
@@ -43,17 +51,14 @@ const std::vector<Command>& Commands();
 // The help of the main page's rows that open a page (Local co-op, Settings, Customize Link, Commands): the same words
 // on the - page's Settings and look rows (CoopPauseTab::MenuTabHelp), one source.
 inline constexpr const char* kLocalHelp = "Two players on this PC.";
-inline constexpr const char* kSettingsHelp =
-    "Your name, Link's look, how many players can join your game, voice chat, the chat key, which controller this "
-    "game reads, and players on the map.";
-inline constexpr const char* kCustomizeHelp =
-    "A colour for each part of your tunics, shields, swords, boots and gauntlets, with a picture. Your Link wears it "
-    "when you close the menu.";
+inline constexpr const char* kSettingsHelp = "Your name, Link's look, players, voice, the chat key, controls and the map.";
+inline constexpr const char* kCustomizeHelp = "A colour for each part of your gear. Left and Right try colours; A picks your own.";
 inline constexpr const char* kCommandsHelp = "The chat's commands, and the key that opens the chat.";
 // The word the play-test bridge's `menu` state member shows for a page (docs/playtest.md): "main", "host", "join",
 // "local", "settings", "commands", "customize", "find", and G2b's "your-game", "invite", "connection", "rules",
 // "question", "set-you", "set-voice", "set-controls", "set-map", "set-hosting", "set-game", "who-can-join",
-// "down-but-not-out", "shared-items", "difficulty" (words with '-': the test parsers take [\w-]+).
+// "down-but-not-out", "shared-items", "difficulty", "game-modes", P2's "address", "find-options", and "custom-difficulty"
+// (words with '-': the test parsers take [\w-]+).
 const char* PageWord(Page page);
 // The key that opens the chat box, in words, from LICHII_COOP_CHAT_KEY ("T"
 // by default; "off": none).
@@ -76,18 +81,17 @@ inline constexpr const char* kSkipTitleNotes[] = {"Skip title screen is on.", "H
 // A game's name on a title row that has `rest` bytes after it ("1/4  Public", " asks for a password"), so the row's own
 // words are never the part cut: "room (host)" when it fits, else without " (host)", else the name cut, "..." at its end.
 std::string TitleGameName(const std::string& name, const std::string& host, std::size_t rest);
-// The Host page's Difficulty row (docs/play-online.md "Difficulty"): Automatic, Easy, Normal, Hard, Custom, in
-// that order (0-4), as the host's choice shows it, and the choice at one of them. Custom from another starts at the
-// values in force, so the sliders open where the game is.
+// The Host page's Level row (docs/play-online.md "Difficulty"): Easy, Normal, Hard, Custom, in that order (0-3),
+// as the host's choice shows it, and the choice at one of them ("Scale with players" is its own row). Custom from
+// another starts at that level's values, so the sliders open where it was.
 // (protocol types only here: coop_difficulty.h uses std::max, which a file with windows.h before this one breaks)
-constexpr int kDifficultyRows = 5;
+constexpr int kDifficultyRows = 4;   // the Level row: Easy, Normal, Hard, Custom
 // The Find a game page (Hookshot's menu, F1) lists this many games a page, under a "Page  < 2/3 >" row that Left and
 // Right (or A) turn, round (row 264, coop_list_pages.h: every game list pages; none runs on under the menu's scroll).
 // The title's own Join list pages on its buttons instead (CoopTitleNative::LookFor).
 inline constexpr int kFindPerPage = 8;
 int DifficultyIndex(const coop::protocol::DifficultyChoice& choice);
-coop::protocol::DifficultyChoice DifficultyAt(const coop::protocol::DifficultyChoice& now,
-                                              const coop::protocol::DifficultyValues& in_force, int index);
+coop::protocol::DifficultyChoice DifficultyAt(const coop::protocol::DifficultyChoice& now, int index);
 // The session's difficulty as CoopDifficulty::Get says it (its State, field for field).
 struct DifficultyState {
     bool connected = false;   // in a session, and the server has said its difficulty
@@ -156,6 +160,13 @@ struct Session {
     bool hosting = false;      // what was tried last: Host (else Join); tells a failed Host from a failed Join
     bool public_game = false;  // hosting: the game was started as a public game (HosCoopHostOptions::public_game)
     bool by_launcher = false;  // co-op came with the game's start (Host.bat, Join.bat, coop.ini): not stopped here
+    // kJoined: why Resync from host is held off now ("" it can be pressed: CoopSave::ResyncHeld). The page's state is
+    // the join's; this is the save's own answer (row 620: a host migration, a reconnect, a fixed save folder, race mode).
+    std::string resync_held;
+    // kJoined: the server's HOST message names this game (CoopLobby's seen.host == seen.self, never 0): a host migration
+    // made it the session's host (fix-host-migration-page-0141). The server is another game's or a coop_server: no code,
+    // password, port or player cap of its own (RoleOf: Role::kHostNow).
+    bool host_now = false;
     int players = 0;           // in the session, this one included (0: not known)
     std::string code;          // the invite code (hosting), or the answer code (kWaitHost)
     bool code_done = false;    // hosting: the code's making ended (an empty `code` then: none could be made)
@@ -172,11 +183,32 @@ struct Session {
     bool race = false;       // race mode in this session (CoopRaceMode::InForce)
     bool floor_switches = true;   // shared floor switches in this session (CoopSwitchStandMode::InForce)
     bool pause_world = false;     // the world runs in menus in this session (CoopPauseWorldMode::InForce)
+    coop::protocol::HvSettings hv;   // Heroes vs Villains in this session (CoopHvMode::InForce)
+    coop::protocol::HvSide side = coop::protocol::HvSide::hero;   // this player's side (the server's SIDE_STATE)
+    struct SidePlayer {
+        std::uint8_t number = 0;
+        std::string name;
+        coop::protocol::HvSide side = coop::protocol::HvSide::hero;
+        bool operator==(const SidePlayer&) const = default;
+    };
+    std::vector<SidePlayer> sides;   // hosting with Sides: Host assigns: everyone, for the host's rows
+    bool round_running = false;                                     // a Heroes vs Villains round runs
     bool dbno = true;
     int dbno_bleed_s = 45, dbno_revive_tenths = 50, dbno_revive_life = 12;
 
     bool operator==(const Session&) const = default;
 };
+
+// Who this game is in its session, for every Multiplayer page, the rule rows and the footer (fix-host-migration-page-0141):
+// one answer from the connection state, what was pressed (Session::hosting) and the server's host now (Session::host_now).
+enum class Role {
+    kNone,      // not in a session (off or failed, and no co-op that came with the game's start)
+    kHost,      // this game's own server: Host was pressed
+    kHostNow,   // joined, and a host migration made this game the session's host: the host's rows the server lets it use
+                // (kick, ban, let in, the rules in force: hosts_rules), none of a server of its own; leaving hands it on
+    kGuest,
+};
+Role RoleOf(const Session& s);
 
 // Local co-op started from the game (the Local co-op page; owner 2026-11-24: two to four games on one PC, one click):
 // this PC's games as the module sees them (SetLocal; coop_local_start.h starts them).
@@ -244,6 +276,9 @@ struct View {
     int selected = -1;         // -1: the page has no row to select
     bool typing = false;       // the keyboard types into the selected row
     std::string help_title;
+    // native-tabs P4: the page's own title in the left column (the Mods tab: a mod's name on its page), already in
+    // the player's language; "" the tab's name
+    std::string title;
     std::string help;          // a paragraph
     std::string hint;          // set off under it: a code
     std::string gold;          // one short line at the foot
@@ -321,6 +356,9 @@ public:
     // design-longshot4-ui 0028: Longshot's Skip title screen is on (CoopLongshotSettings::kSkipTitleKey): the title's
     // Host and Join are passed by at the start, so the Settings page says where they are (kSkipTitleNotes).
     void SetSkipTitle(bool on);
+    // Player 2 to 9 of this PC's local co-op (CoopLocalStart::LocalSeat): game 1 has voice, this game's is off for the
+    // run (coop_voice.cpp ForLocalSeat), so the Voice page shows it off as a value to read with kGame1HasVoice.
+    void SetLocalSeat(bool on) { local_seat_ = on; }
     // Row 229: what the voice's microphone gives now (CoopVoice::MicStatus): the Microphone row's words after its
     // name ("(Off in Longshot)", MicStatusWords) and one sentence after the Proximity voice chat row's help
     // (MicStatusNote); both "" when it reaches the others or is not known yet.
@@ -342,21 +380,23 @@ public:
     void SetDifficulty(const DifficultyState& state, int players);
     // Character Select (coop_char_colours.h ShownCharacter): this game shows a character, not Link, so the
     // Customize page says Link's colours wait for Link (#308's live display; the character keeps its own).
-    void SetCharacter(bool picked) { character_ = picked; }
+    void SetCharacter(bool picked);
     // Character Select's code is in the game (coop_pause_tab.h SnailCodeBuiltIn): his Customize screen, with co-op's
     // rows (coop_snail_custom.h), is the one home of Link's look (the owner, 0.11.9: "one home per thing"). The Customize
     // page keeps Your name and says where the colours are; the main page's Customize Link row says it too.
     void SetSnailHome(bool on) { snail_home_ = on; }
     bool SnailHome() const { return snail_home_; }
-    static constexpr const char* kSnailHomeNote = "Link's colours are not on this page: press L until the Characters tab (the first tab of the - menu), pick Link, then Customize.";
-    static constexpr const char* kCharacterNote =
-        "A Character Select character is picked: it keeps its own colours (X on its Characters page); these colours show on Link when you pick Link again.";
+    static constexpr const char* kSnailHomeNote = "Link's colours are on the Characters tab: press L, pick Link, then Customize.";
+    // (fix-menu-help-fit-0141-2: two note lines on the page, each within a list line; after every row's help they ran
+    // past the - page's 4 lines)
+    static constexpr const char* kCharacterNote = "A character is picked: these show on Link.";
+    static constexpr const char* kCharacterOwnNote = "Its own colours: X on its Characters page.";
     // The Find a game page's list (the Join page's first row): the games on this network or the relay's public
     // rooms, as the module hears them while the page shows (find_online() says which). A game picked fills the Join
     // page: `join` its room name or its address, `port` its port (0: the default), then Join.
     struct Found {
         std::string name;      // "Saria's game: kokiri", "kokiri (Saria)"
-        std::string players;   // "1/4", "Full", "Other version"
+        std::string players;   // "1/4", "Full", "Runs 0.13.7", "Newer version"
         std::string join;      // a room name, or an address
         int port = 0;
         bool joinable = true;
@@ -365,6 +405,7 @@ public:
         bool same_version = true;
         bool is_public = false;    // a public game (CoopRoomList::Room::is_public): joined at once, no password
         bool online = false;       // the title's list (both kinds): a relay room (else a game on this network)
+        std::string why{};         // one that cannot be joined: why, and what to do (CoopPauseTab::ListWhy)
         bool operator==(const Found&) const = default;
     };
     void SetFound(std::vector<Found> games, std::string state);
@@ -422,16 +463,24 @@ private:
         kSameNetwork, kGameKind,
         kOpenCustomize, kNgPlus, kSaveSet,
         kOpenFind, kFindList, kFindSearch, kFindGame, kFindFilter, kFindSort, kFindRefresh, kFindPage,
-        kShowPassword, kNewPassword, kLetIn, kRefuse, kListRoom, kAutoRejoin, kOriginal,
+        kShowPassword, kNewPassword, kLetIn, kRefuse, kListRoom, kAutoRejoin, kDamageTaken, kOriginal,
         kApproveJoins, kGoldSkulltulas, kRace, kFloorSwitches, kPauseWorld, kPvp, kPartyWait, kDbno, kDbnoTime, kDbnoHold, kDbnoHearts,
-        kDifficulty, kDifficultyLife, kDifficultyDamage, kDifficultyCount,
+        kDifficulty, kDifficultyScale, kDifficultyLife, kDifficultyDamage, kDifficultyCount,
+        kDifficultyBossLife, kDifficultyBossDamage, kDifficultyNow, kOpenCustomDifficulty,
         kCharAges, kCharChild, kCharAdult,
         kLocalGames, kLocalStart, kLocalLayout, kLocalFit,
         kSeedYes, kSeedNo, kSeedOk,
         kOpenYourGame, kOpenInvite, kOpenConnection, kOpenRules,
         kOpenSetYou, kOpenSetVoice, kOpenSetControls, kOpenSetMap, kOpenSetHosting, kOpenSetGame,
         kYes, kNo, kPasteJoin, kOpenLobby, kResync,
-        kOpenLetIn, kOpenWhoCanJoin, kOpenDownButNotOut, kOpenSharedItems, kOpenDifficulty
+        kOpenLetIn, kOpenWhoCanJoin, kOpenDownButNotOut, kOpenSharedItems, kOpenDifficulty,
+        kOpenGameModes, kHvPage, kHvSide, kHvRoundGo, kHv, kHvPreset, kHvLook, kHvArea, kHvSwap, kHvHearts, kHvScore, kHvFanfare, kHvVillains, kHvLives, kHvRespawns, kHvBonus, kHvFriendlyFire, kHvRounds, kHvGoal,
+        kHvRoundMin, kHvInfection, kHvEject, kHvLeave, kHvHop, kHvNear, kHvSeeHeroes, kHvShowNames,
+        kHvAmbush, kHvLock, kHvEngaged, kHvProtect, kHvGrace, kHvWarn, kHvWindup,
+        kHvMalice, kHvMaliceStart, kHvMaliceTime, kHvMaliceLoss, kHvMaliceHit,
+        kHvSides, kHvAssign1, kHvAssign2, kHvAssign3, kHvAssign4, kHvAssign5,  // (the host's player rows, in order)
+        // design-native-tabs-redesign P2: Join's rows to its lists and its address page; a list's List options
+        kOpenNear, kOpenPublic, kOpenAddress, kOpenFindOptions
     };
     struct Line;   // a row, what it does and its help
     std::vector<Line> Lines() const;
@@ -441,17 +490,28 @@ private:
     bool LocalAllRun() const;
     void LauncherLines(std::vector<Line>& out) const;
     void TitleListLines(std::vector<Line>& out, bool off) const;
+    Line SearchLine() const;   // List options' Search row, and the title's list's (native-tabs M18)
     void TitleCodeLines(std::vector<Line>& out, bool off) const;
     void TitleHostLines(std::vector<Line>& out, bool host, bool guest) const;
     // The Host page's Code row's value, on the title and the - page alike: the code (ShownCode), "Starting..." until
     // there is one, "None" when none could be made (the page's help says why).
     std::string CodeValue() const;
     void HostRuleLines(std::vector<Line>& out, bool guest) const;
-    void FoundLines(std::vector<Line>& out) const;   // the games found, a page of them (Join a game)
+    int HvPages() const;         // Game modes' pages while Heroes vs Villains is on
+    bool RaceBlocksHv() const;   // Race mode on (chosen, or this session's)
+    void HvLines(std::vector<Line>& out, bool guest, const Line* race) const;   // the Game modes page
+    void FoundLines(std::vector<Line>& out) const;   // the games found, a page of them (Games near you, Public games)
+    void JoinFormLines(std::vector<Line>& out, bool off) const;   // Type an address's rows
     void YourGameLines(std::vector<Line>& out, bool host) const;
     void WhoCanJoinLines(std::vector<Line>& out) const;   // (hosting: Your game > Who can join)
     const char* QuestionTitle() const;
-    void Ask(Act act);   // a question page (No, stay / Yes) before `act`
+    void Ask(Act act);   // a question page (No, stay / Yes) before `act` (kLeave, kLocalStart)
+    // Local co-op's Start / Place now asks first (P2: a question page, no "Press again"): this game restarts (row 446)
+    // or the kit named games that restart to fit (row R2, local_reshape_).
+    bool LocalAsks() const;
+    void LocalStartNow();   // Local co-op's Start / Place as asked: the request
+    // The page the join form is on: the title's Join page, else Join a game > Type an address (P2).
+    Page JoinForm() const { return title_ ? Page::kJoin : Page::kAddress; }
     static Page SettingsGroup(Act act);   // the Settings group page a Settings row is on
     static std::optional<Page> Opens(Act act);   // the page a row opens
     bool PasteText(std::string_view text);
@@ -465,9 +525,11 @@ private:
     std::string* Typed();
     void SyncManualJoinFromText();
     std::vector<Found> FoundShown() const;   // the Find page's games the search keeps, in its order
+    std::vector<Found> TitleFound() const;   // the title's list: the games its Search keeps, in the order handed
     int FindPage(std::size_t games) const;   // find_page_ within the pages `games` take now
     void UpdateJoinFromIpPort();
     bool InSession() const;
+    bool Guest() const;   // in a friend's game, by the menu or the launcher
 
     Page page_ = Page::kMain;
     std::size_t selected_ = 0;
@@ -478,9 +540,8 @@ private:
                                    // it holds an invite code or an address line (a pad has no Ctrl+V)
     bool drop_open_paste_ = false;  // a key was typed before that clipboard came (on Linux it can come late): unused
     bool replace_typed_ = false;   // the Join field was opened with a code in it: a typed character starts a new one
-    bool confirm_restart_ = false;   // row 446: Start the games restarts this game: the next press does it
-    // row R2: LocalGames::confirm stands: Place the windows' next press confirms it (kLocalStart's " 2,3"). Kept
-    // while the menu closes (the players save in the game); forgotten when the page is left with Back or its Games on
+    // row R2: LocalGames::confirm stands: the question page's Yes confirms it (kLocalStart's " 2,3"). Kept while the
+    // menu closes (the players save in the game); forgotten by No, when the page is left with Back or its Games on
     // this PC, Layout or Picture row changes (another plan: the kit asks again).
     bool local_reshape_ = false;
     Act question_act_ = Act::kNone;   // the question page asks before this (kLeave)
@@ -506,6 +567,7 @@ private:
     std::string controller_row_, keyboard_row_;
     std::optional<std::vector<std::string>> microphones_;
     bool skip_title_ = false;   // SetSkipTitle
+    bool local_seat_ = false;   // SetLocalSeat
     std::string voice_words_, voice_note_;   // SetVoiceStatus
     int ngplus_level_ = 0, ngplus_unlocked_ = 0, ngplus_hearts_ = 0;   // (Navi) New Game+ (SetNgPlus)
     struct CharAges {   // SetCharacterAges
@@ -520,6 +582,8 @@ private:
     coop::protocol::DifficultyChoice DifficultyShown() const;
     coop::protocol::DifficultyValues DifficultyValuesShown() const;
     void DifficultyLines(std::vector<Line>& out) const;
+    void CustomDifficultyLines(std::vector<Line>& out) const;
+    Page custom_from_ = Page::kDifficulty;   // where Custom values was opened (B goes back there)
     // Whether this player's Difficulty rows change something: the host's in the session, or the next lobby's while
     // in none (a guest's and a joining game's are read only).
     bool DifficultyEditable() const;
@@ -531,6 +595,7 @@ private:
     bool find_online_ = true;                 // the Find a game page lists the relay's rooms (else this network's)
     std::string find_search_, search_before_; // its search, as typed
     int find_filter_ = 0, find_sort_ = 0;      // its filter and order (CoopBrowse)
+    int hv_page_ = 0;                          // Game modes' page of rows (from 0) while Heroes vs Villains is on
     int find_page_ = 0;                        // its page of games (kFindPerPage a page; FindPage keeps it in range)
     std::vector<Found> found_;                // what it lists now (SetFound), the search kept
     std::string found_state_;                 // why it lists none ("" looking)

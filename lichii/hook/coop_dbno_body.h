@@ -447,6 +447,8 @@ public:
     bool IsOurs(std::uint64_t bsa) const noexcept {
         return bsa != 0 && bsa == bsa_.load(std::memory_order_acquire);
     }
+    // Our Link's BSA component as the last Want named it (0: none). Any thread (the play-test state reads its verb).
+    std::uint64_t OurBsa() const noexcept { return bsa_.load(std::memory_order_acquire); }
 
     // The next game call (CoopCallers::Caller).
     std::optional<CoopPuppet::Call> Next(CoopPuppet::Guest& guest, bool after_call, std::uint64_t result,

@@ -14,7 +14,11 @@ import math
 import os
 import re
 import socket
+import sys
 import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import session_activity  # noqa: E402  (a request keeps the live.py session's idle watchdog off)
 
 HOST = "127.0.0.1"
 PORT_BASE = 5000          # player N: PORT_BASE + N (p1 5001 ... p4 5004); on test lane L: PORT_BASE + 10*L + N
@@ -60,11 +64,19 @@ class Client:
     broken connection is opened again at the next request; the game ran in real time meanwhile, so it is held
     again and that reply says "reconnected". Replies are matched by id, in order."""
 
+    # A run-time clock (ingame/pair.py FakeWall.now; the fake lane's, fix-typing-blink-flaky): None waits a reply with one
+    # wall-clock socket timeout. With one, the reply is waited in SLICE_S socket waits until `wait` seconds of that clock
+    # have run, so a process stopped for minutes (the CI job tree SIGSTOPped) does not time out a reply that was sent.
+    # (A socket wait counts wall seconds: after a stop longer than it, Python raises the timeout before it reads again.)
+    clock = None
+    SLICE_S = 0.5
+
     def __init__(self, port, host=HOST, timeout=30.0, connect=socket.create_connection, hold=True):
         if host not in ("127.0.0.1", "localhost"):
             raise ValueError("the bridge is local only (127.0.0.1)")
         self.host, self.port, self.timeout, self._connect, self.hold = host, int(port), timeout, connect, hold
         self.sock = self.rfile = None
+        self._buf = b""
         self.connects = 0
         self.next_id = 1
         self.last_frame = None
@@ -79,7 +91,29 @@ class Client:
             except OSError:
                 pass
         self.sock = self.rfile = None
+        self._buf = b""
         self.held = False
+
+    def _readline(self, wait):
+        if self.clock is None:
+            return self.rfile.readline()
+        end = self.clock() + wait
+        while True:
+            i = self._buf.find(b"\n")
+            if i >= 0:
+                line, self._buf = self._buf[:i + 1], self._buf[i + 1:]
+                return line
+            left = end - self.clock()
+            if left <= 0:
+                raise socket.timeout("timed out")
+            self.sock.settimeout(min(self.SLICE_S, left))
+            try:
+                data = self.sock.recv(65536)
+            except socket.timeout:
+                continue
+            if not data:
+                return b""
+            self._buf += data
 
     def _open(self):
         self.sock = self._connect((self.host, self.port), self.timeout)
@@ -92,7 +126,7 @@ class Client:
         self.sock.settimeout(wait)
         self.sock.sendall((json.dumps(dict(args, id=rid, cmd=cmd), separators=(",", ":")) + "\n").encode())
         while True:
-            line = self.rfile.readline()
+            line = self._readline(wait)
             if not line:
                 raise ConnectionError("%s: the bridge closed the connection" % cmd)
             reply = json.loads(line.decode("utf-8"))
@@ -102,6 +136,7 @@ class Client:
 
     def request(self, cmd, check=True, reply_timeout=None, **args):
         wait = reply_timeout or self.timeout
+        session_activity.touch(session_activity.port_key(self.port))   # (a live.py session's bridge: its tester is here)
         reconnected = False
         if self.sock is None:
             self._open()
@@ -490,6 +525,64 @@ AWAY_LIMIT = 3             # side steps tried for a walk that keeps getting fart
 STUCK_METRES = 0.05        # a push that moves Link less than this got nowhere (a wall, a ledge)
 SLOW_WITHIN = 3.0          # metres from the target where the stick eases off (strength down to MIN_STRENGTH)
 MIN_STRENGTH = 0.45
+BLOCK_PUSHES = 15          # pushes (8 frames each, side steps on both sides included) with no gain: the walk is blocked
+BLOCK_GAIN_M = 0.3         # a walk that gets this much nearer than its best so far is still getting somewhere
+AHEAD_M = 3.0              # an actor this near, and within AHEAD_DEG of the way to the target, is what is in the way
+AHEAD_DEG = 60.0
+LEDGE_M = 0.8              # a target this much above Link (go_to's named places have a height) is up a ledge
+WATER_PROMPTS = ("dive", "swim")             # A prompt words (the state's `prompt`, Longshot's Link snapshot)
+CLIMB_PROMPTS = ("climb", "hang", "pull up")
+DOOR_PROMPTS = ("open",)
+FENCE_WORDS = ("Fence", "Gate", "Grate", "Bars", "Lattice", "Wall")
+
+
+def blocked_reason(st, target, target_y=None):
+    """What stopped a walk that got nowhere, as far as the kit can tell without the game's collision: a dict with
+    `by` (water, ledge, door, fence, object or wall), `detail` and `from` (what said so). The read is the state only:
+    the A prompt, Link's height against the target's, and the actors of the state's world list in the way.
+    `wall` is the rest: something solid that nothing named, so a wall or a fence with no actor of its own."""
+    pos = st.get("pos") or [0, 0, 0]
+    prompt = str(st.get("prompt") or "")
+    low = prompt.lower()
+    if any(w in low for w in WATER_PROMPTS):
+        return {"by": "water", "detail": "the A prompt is %r: Link is in water (swim round, or dive)" % prompt,
+                "from": "prompt"}
+    if isinstance(target_y, (int, float)) and target_y - pos[1] > LEDGE_M:
+        return {"by": "ledge", "detail": "the target is %.1f m above Link: climb up (`climb`), or walk round to a "
+                "slope or stairs" % (target_y - pos[1]), "from": "height"}
+    if any(w in low for w in CLIMB_PROMPTS):
+        return {"by": "ledge", "detail": "the A prompt is %r: a ledge to climb" % prompt, "from": "prompt"}
+    if isinstance(target_y, (int, float)) and pos[1] - target_y > 2 * LEDGE_M:
+        return {"by": "ledge", "detail": "the target is %.1f m below Link: a drop (`jump` runs off it)"
+                % (pos[1] - target_y), "from": "height"}
+    way = yaw_to(pos, target[0], target[1])
+    w = st.get("world")
+    ahead = []
+    for a in (w.get("actors") or []) if isinstance(w, dict) else []:
+        p = a.get("pos")
+        if not p or a.get("kind") == "player":
+            continue
+        d = math.hypot(p[0] - pos[0], p[2] - pos[2])
+        if d <= AHEAD_M and (d < 0.3 or abs(_wrap(yaw_to(pos, p[0], p[2]) - way)) <= AHEAD_DEG):
+            ahead.append((d, a))
+    ahead.sort(key=lambda t: t[0])
+    for d, a in ahead:
+        name = str(a.get("name") or "")
+        if a.get("kind") == "door":
+            return {"by": "door", "detail": "%s %.1f m ahead%s: `open` or `interact` it" % (
+                name or "a door", d, (", A prompt %r" % prompt) if prompt else ""), "from": "world", "actor": name,
+                "id": a.get("id")}
+        if any(f in name for f in FENCE_WORDS):
+            return {"by": "fence", "detail": "%s %.1f m ahead: walk round it" % (name, d), "from": "world",
+                    "actor": name, "id": a.get("id")}
+    if any(w in low for w in DOOR_PROMPTS):
+        return {"by": "door", "detail": "the A prompt is %r: a door (`open`)" % prompt, "from": "prompt"}
+    if ahead:
+        d, a = ahead[0]
+        return {"by": "object", "detail": "%s %.1f m ahead is in the way: walk round it, push or break it"
+                % (a.get("name"), d), "from": "world", "actor": a.get("name"), "id": a.get("id")}
+    return {"by": "wall", "detail": "something solid with no actor in the list (a wall, a fence or a rock face): "
+            "walk round it or pick another way", "from": "no progress"}
 
 
 class Steering:
@@ -527,18 +620,27 @@ class Steering:
         return [round(_wrap(yaw), 2), strength]
 
 
-def walk_to(client, x, z, tolerance=0.5, max_frames=600, chunk=8):
+def walk_to(client, x, z, tolerance=0.5, max_frames=600, chunk=8, target_y=None):
     """Walks Link to (x, z) a few frames at a time with the bridge's `move` (the game is held after each). Stops on
     arrival (within `tolerance` metres), a scene change, a load or an event, a refused move (no camera), a walk that
-    keeps getting farther after AWAY_LIMIT side steps, or after max_frames. Returns why, the frames used, the distance
-    left, the last state and `trace`: [frames used, x, z, distance left, world yaw, strength, stick] before each push,
-    the stick being the [angle, strength] the module made of the yaw."""
+    keeps getting farther after AWAY_LIMIT side steps, a walk that got no nearer for BLOCK_PUSHES pushes (reason
+    `blocked`), or after max_frames. Returns why, the frames used, the distance left, the last state and `trace`:
+    [frames used, x, z, distance left, world yaw, strength, stick] before each push, the stick being the
+    [angle, strength] the module made of the yaw. A walk that stopped short with no gain has `blocked`
+    (blocked_reason: water, ledge, door, fence, object, wall); `target_y` (optional) lets it name a ledge."""
     st = game_of(client.state())
     scene = st.get("scene")
     steer = Steering()
     used = 0
     trace = []
     start_dist = None
+    best, since_best = None, 0
+
+    def stalled(out, why):
+        out = dict(out, arrived=False, reason=why)
+        if since_best >= min(BLOCK_PUSHES, 6):   # (a walk still gaining when time ran out is not blocked)
+            out["blocked"] = blocked_reason(st, (x, z), target_y)
+        return out
     while True:
         pos = st.get("pos")
         if not pos:
@@ -553,13 +655,18 @@ def walk_to(client, x, z, tolerance=0.5, max_frames=600, chunk=8):
             return dict(out, arrived=False, reason="scene changed")
         if st.get("loading") or st.get("event"):
             return dict(out, arrived=False, reason="loading" if st.get("loading") else "event")
+        if best is None or dist < best - BLOCK_GAIN_M:
+            best, since_best = dist, 0
+        if since_best >= BLOCK_PUSHES and dist <= start_dist + BLOCK_GAIN_M:   # (farther than at the start: moving away)
+            return stalled(out, "blocked: no nearer than %.1f m for %d pushes (side steps on both sides tried)"
+                           % (best, BLOCK_PUSHES))
         if used >= max_frames:
-            return dict(out, arrived=False, reason="timed out")
+            return stalled(out, "timed out")
         yaw, strength = steer.push(pos, (x, z))
         if steer.side_steps > AWAY_LIMIT:
-            return dict(out, arrived=False, reason="moving away: the walk got farther from the target (%.1f m now, "
-                        "%.1f m at the start) after %d side steps; the trace has each push" %
-                        (dist, start_dist, AWAY_LIMIT))
+            return stalled(out, "moving away: the walk got farther from the target (%.1f m now, "
+                           "%.1f m at the start) after %d side steps; the trace has each push" %
+                           (dist, start_dist, AWAY_LIMIT))
         n = min(chunk, max_frames - used)
         r = client.move(yaw, strength, n, check=False)
         if not r.get("ok"):
@@ -568,6 +675,7 @@ def walk_to(client, x, z, tolerance=0.5, max_frames=600, chunk=8):
         del trace[:-TRACE_KEEP]
         st = game_of(r)
         used += n
+        since_best += 1
 
 
 # --- the per-game checkpoint log -----------------------------------------------------------------------------------

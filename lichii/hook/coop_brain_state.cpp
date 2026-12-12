@@ -112,6 +112,27 @@ std::vector<Key> WatchKeysOf(std::string_view boss) {
     return out;
 }
 
+std::vector<Key> ReadKeysOf(std::string_view boss) {
+    std::vector<Key> out;
+    for (const Key& k : kReadKeys) {
+        if (k.boss == boss) {
+            out.push_back(k);
+        }
+    }
+    return out;
+}
+
+bool TwoHandOrderOut(std::string_view actor, const BrainState& carried, const BrainState& read) {
+    if (actor != "Enemy_DungeonBoss_BongoBongo") {
+        return false;
+    }
+    const BrainValue* left = ValueOf(carried, KeyId("Enemy_DungeonBoss_BongoBongo_LeftHandState"));
+    const BrainValue* right = ValueOf(carried, KeyId("Enemy_DungeonBoss_BongoBongo_RightHandState"));
+    const BrainValue* ended = ValueOf(read, KeyId("Enemy_DungeonBoss_BongoBongo_ActionEnd"));
+    return left && right && ended && left->value == kBongoClapState && right->value == kBongoClapState &&
+           ended->value == 0;
+}
+
 std::string FightLine(const Member& m, std::span<const Key> keys, const BrainState& values,
                       std::span<const Key> watch, const BrainState& watched,
                       const std::map<std::uint32_t, std::uint64_t>& back) {
@@ -217,10 +238,14 @@ void Table::Publish(std::span<const Member> members) {
             for (const Key& k : WatchKeysOf(m.name)) {
                 e.watch.push_back(Slot{k, 0, 0});  // design-boss-sync-adult2 P0
             }
+            for (const Key& k : ReadKeysOf(m.name)) {
+                e.reads.push_back(Slot{k, 0, 0});  // design-boss-part-targets 6a
+            }
         } else if (e.member.role != m.role) {
             e.todo.clear();
             e.planned = false;
             e.mine.reset();
+            e.read_mine.reset();  // 6a
             // (row 287: a put-back asked under the old role is not this one's: the new owner's game guards its own)
             e.back.reset();
             e.put_back = false;
@@ -336,6 +361,16 @@ bool Table::PutBack(std::uint64_t actor) {
     Note(e.member.name + ": put back at its fight start: CCT move state " + std::to_string(*state) +
          " (its battle state) asked too");
     return true;
+}
+
+bool Table::PartsJoin(std::uint64_t actor) const {
+    std::lock_guard lock(mutex_);
+    const auto it = entries_.find(actor);
+    if (it == entries_.end() || it->second.member.role != Role::owner) {
+        return false;
+    }
+    const Entry& e = it->second;
+    return !e.due && e.mine && e.read_mine && TwoHandOrderOut(e.member.name, *e.mine, *e.read_mine);
 }
 
 std::optional<BrainState> Table::OwnerBoard(std::uint64_t actor) const {
@@ -470,6 +505,9 @@ bool Table::FindBoard(CoopPuppet::Guest& guest, Entry& e) {
     for (Slot& s : e.watch) {
         s.name_at = 0;
     }
+    for (Slot& s : e.reads) {
+        s.name_at = 0;
+    }
     for (const Kind kind : {Kind::s32, Kind::boolean}) {
         const bool is_s32 = kind == Kind::s32;
         std::int32_t names = 0;
@@ -486,7 +524,7 @@ bool Table::FindBoard(CoopPuppet::Guest& guest, Entry& e) {
         if (!guest.Read(names_at, at.data(), at.size() * sizeof(std::uint64_t))) {
             continue;
         }
-        for (std::vector<Slot>* list : {&e.slots, &e.watch}) {  // (design-boss-sync-adult2 P0: watched keys too)
+        for (std::vector<Slot>* list : {&e.slots, &e.watch, &e.reads}) {  // (adult2 P0: watched keys; 6a: read keys)
             for (Slot& s : *list) {
                 if (s.key.kind != kind) {
                     continue;
@@ -895,6 +933,7 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
             e.planned = false;
         }
         e.mine = ReadValues(guest, e);
+        e.read_mine = e.reads.empty() ? std::nullopt : ReadValues(guest, e, e.reads);  // 6a
     }
     return std::nullopt;
 }

@@ -167,6 +167,13 @@ TEST_CASE("hearts: guards refuse or wait and write nothing") {
         check.Arm();
         CHECK(check.Frame(store, false, &old).log.find("refused: no one-time list") != std::string::npos);
         CHECK(game.at(kMax) == 16);
+        // fix-local-coop-profile-files-0141: the why given replaces the advice
+        check.Arm();
+        const auto line = check.Frame(store, false, nullptr, "no x.txt; the start merge said: the start merge's last word: cut after 180000 ms").log;
+        CHECK(line.find("refused: no one-time list with heart lines (no x.txt; the start merge said:") != std::string::npos);
+        CHECK(line.find("start the game from the kit again") == std::string::npos);
+        check.Arm();
+        CHECK(check.Frame(store, false, nullptr).log.find("(start the game from the kit again)") != std::string::npos);
     }
     SUBCASE("MaxLife already at or above it: unchanged") {
         game.put_int(kMax, 24);

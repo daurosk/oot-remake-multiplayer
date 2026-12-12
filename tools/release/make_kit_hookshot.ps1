@@ -26,6 +26,7 @@
 #   Uninstall Character Select.bat, Reinstall Character Select.bat   Snail's mod out of the game, or made again (asks about
 #                           the NPC characters): scripts\character-select.ps1 sets the answer, then Start Squadala.bat runs
 #   Uninstall Squadala.bat  Squadala's Longshot 4 install off this PC (scripts\uninstall.ps1; asks to keep the saves)
+#   Choose Game File.bat    another game file (.nup) for the game: Start Squadala.bat -ChooseGame (a list of the .nup files found, or one dragged in)
 #   server\                 coop_server.exe and the Visual C++ runtime
 #   hookshot\               hookshot_coop.dll (the co-op module), the runtime, PIN, TOOLS.txt, patches\
 #   scripts\                everything else the launcher runs; collect-logs.cmd for bug reports
@@ -98,7 +99,7 @@ function Get-Sha([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SH
 # "Squadala files\" (the kit's home: every script finds it as the parent of its scripts\ folder; $KitHomeTop from kit\).
 $KitTop = @('Start Squadala.bat', 'Start Squadala Local Co-op.bat', 'collect-logs.cmd')
 $KitTools = @('README.txt', 'Revert.bat', 'NVIDIA DLSS.bat', 'AMD FSR 4.bat', 'Intel XeSS.bat', 'Uninstall Character Select.bat',
-    'Reinstall Character Select.bat', 'Uninstall Squadala.bat', 'check-hosting.cmd')
+    'Reinstall Character Select.bat', 'Uninstall Squadala.bat', 'Choose Game File.bat', 'check-hosting.cmd')
 $KitHomeTop = @('start-server.cmd', 'make-puppet-pack.cmd', 'coop-options.ini')
 $KitHomeName = 'Squadala files'
 $KitScripts = @('start.ps1', 'start-checks.ps1', 'play.ps1', 'coop-ini.ps1', 'kit-paths.ps1', 'hosting.ps1', 'relay-join.ps1',

@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "coop_puppet_sound.h"
 
+#include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdio>
 
+#include "coop/protocol/messages.hpp"
 #include "coop_ocarina_sound.h"
 #include "coop_puppet.h"
 
@@ -351,6 +354,9 @@ std::uint64_t EffectUser(CoopPuppet::Guest& guest, std::uint64_t actor) {
 
 void Reset(State& state) {
     state.sounding = 0;
+    state.phase = 0.0f;
+    state.pitch_ms = 0;
+    state.pitched = false;
     state.step = State::Step::none;
     state.pending = State::Step::none;
     state.user = 0;
@@ -370,6 +376,90 @@ void MadeAgain(State& state) {
     state.named_user = 0;  // LogPlaying: the new user's name is said even at the old address
 }
 
+std::uint64_t FindOcarinaUser(State& state, CoopPuppet::Guest& guest, std::uint64_t main_base, std::uint64_t own,
+                              const std::string& who, const std::function<void(const std::string&)>& say) {
+    const std::uint64_t user = own;
+    // The notes are the game's "Ocarina" user's assets (issue 152): played on it
+    // (not placed at the puppet: the game's own notes are not placed either).
+    // A cached user is checked again first (review-ocarina-notes M1).
+    if (state.ocarina_user != 0 &&
+        !StillOcarinaUser(guest, main_base, state.ocarina_user, state.ocarina_module)) {
+        say(who + ": the Ocarina sound user " + Hex(state.ocarina_user) +
+            " is gone; looked for again");
+        state.ocarina_user = 0;
+        state.ocarina_module = 0;
+        state.ocarina_looked = false;
+        state.module_said.clear();
+    }
+    if (state.ocarina_looked && state.ocarina_user == 0) {
+        // The module's user may get its resource later (first use on this game?): look
+        // again on each note, saying the module line only when it changes.
+        std::string where;
+        const std::uint64_t module =
+            FindOcarinaModule(guest, main_base, SoundRoot(guest, main_base), &where);
+        if (module != 0) {
+            const std::string line = who + ": Ocarina " + DescribeModule(guest, module) + " (" + where + ")";
+            if (line != state.module_said) {
+                state.module_said = line;
+                say(line);
+            }
+        }
+        std::string field;
+        if (const std::uint64_t u = OcarinaModuleUser(guest, module, &field); u != 0) {
+            state.ocarina_user = u;
+            state.ocarina_module = module;
+            say(who + ": Ocarina notes go to sound user " + Hex(u) + " '" + kOcarinaUser +
+                "' (Ocarina module at " + where + ", field " + field + ", on a later note)");
+        }
+    }
+    if (!state.ocarina_looked) {
+        state.ocarina_looked = true;
+        std::uint64_t off = 0;
+        std::string how;
+        const std::uint64_t system = SLinkSystem(guest, main_base);
+        state.ocarina_user = FindUserInModules(guest, SoundRoot(guest, main_base), kOcarinaUser, &how);
+        std::string no_module;
+        if (state.ocarina_user == 0) {
+            // The module by its vtable. Its +0x40 object is the Ocarina.bars bank's handle
+            // (no name, must not be played on); the user the game emits its own notes on
+            // is at that object's +0x8 (OcarinaModuleUser). Either is taken only if it is a
+            // real SLink user named "Ocarina".
+            std::string where;
+            const std::uint64_t module =
+                FindOcarinaModule(guest, main_base, SoundRoot(guest, main_base), &where);
+            if (module != 0) {
+                state.module_said = who + ": Ocarina " + DescribeModule(guest, module) + " (" + where + ")";
+                say(state.module_said);
+            } else {
+                no_module = "; no Ocarina module (vtable [main+" +
+                            Hex(addr::kOcarinaModuleVtableGot) + "]+0x10) near the sound root " +
+                            Hex(SoundRoot(guest, main_base));
+            }
+            std::string field;
+            if (const std::uint64_t u = OcarinaModuleUser(guest, module, &field); u != 0) {
+                state.ocarina_user = u;
+                state.ocarina_module = module;
+                how = "Ocarina module at " + where + ", field " + field;
+            }
+        }
+        if (state.ocarina_user == 0) {
+            state.ocarina_user = FindUserInSystem(guest, system, kOcarinaUser, &how);
+        }
+        if (state.ocarina_user == 0) {
+            state.ocarina_user = FindUser(guest, user, kOcarinaUser, &off);
+            how = "list at +" + Hex(off) + " of its own user";
+        }
+        say(state.ocarina_user != 0
+                ? who + ": Ocarina notes go to sound user " + Hex(state.ocarina_user) + " '" +
+                      kOcarinaUser + "' (" + how + ")"
+                : who + ": no '" + kOcarinaUser + "' sound user found (SLink system " +
+                      Hex(system) + " vtable main+" +
+                      Hex(Pointer(guest, system) - main_base) + ", own user " + Hex(user) + (LooksLikeUser(guest, user) ? " passes" : " fails") +
+                      " the user check" + no_module + "): notes searched in its own user");
+    }
+    return state.ocarina_user;
+}
+
 std::optional<CoopPuppet::Call> Next(State& state, const Wanted& wanted, CoopPuppet::Guest& guest,
                                      std::uint64_t main_base, std::uint64_t actor,
                                      std::uint64_t block, std::uint64_t now_ms,
@@ -381,8 +471,10 @@ std::optional<CoopPuppet::Call> Next(State& state, const Wanted& wanted, CoopPup
         Reset(state);  // made again: nothing sounds on it, and its handle is old
         state.actor = actor;
     }
-    if (state.step == State::Step::none && wanted.serial != 0 && wanted.serial != state.serial_done) {
+    if (state.step == State::Step::none && wanted.serial != 0 &&
+        (wanted.serial != state.serial_done || wanted.at_ms != state.at_done)) {
         state.serial_done = wanted.serial;
+        state.at_done = wanted.at_ms;
         const bool stale = now_ms > wanted.at_ms && now_ms - wanted.at_ms > kStaleMs;
         state.want = stale ? 0 : wanted.note;
         if (state.sounding != 0) {
@@ -391,9 +483,14 @@ std::optional<CoopPuppet::Call> Next(State& state, const Wanted& wanted, CoopPup
             state.step = State::Step::search;
         }
     }
+    if (state.step == State::Step::none) {
+        // Phase 4: the held note's bend and vibrato on its voice (nothing at rest).
+        return PitchCall(state, wanted.pitch, wanted.vibrato, main_base, block, now_ms);
+    }
     CoopPuppet::Call c;
     switch (state.step) {
     case State::Step::none:
+    case State::Step::pitch:
     case State::Step::emit:
         if (state.step == State::Step::none) {
             return std::nullopt;
@@ -442,84 +539,7 @@ std::optional<CoopPuppet::Call> Next(State& state, const Wanted& wanted, CoopPup
                 ((flags & addr::kUserFlagEffect) != 0 ? "ELink" : "SLink") + " flags " +
                 Hex(flags) + ")");
         }
-        // The notes are the game's "Ocarina" user's assets (issue 152): played on it
-        // (not placed at the puppet: the game's own notes are not placed either).
-        // A cached user is checked again first (review-ocarina-notes M1).
-        if (state.ocarina_user != 0 &&
-            !StillOcarinaUser(guest, main_base, state.ocarina_user, state.ocarina_module)) {
-            say(who + ": the Ocarina sound user " + Hex(state.ocarina_user) +
-                " is gone; looked for again");
-            state.ocarina_user = 0;
-            state.ocarina_module = 0;
-            state.ocarina_looked = false;
-            state.module_said.clear();
-        }
-        if (state.ocarina_looked && state.ocarina_user == 0) {
-            // The module's user may get its resource later (first use on this game?): look
-            // again on each note, saying the module line only when it changes.
-            std::string where;
-            const std::uint64_t module =
-                FindOcarinaModule(guest, main_base, SoundRoot(guest, main_base), &where);
-            if (module != 0) {
-                const std::string line = who + ": Ocarina " + DescribeModule(guest, module) + " (" + where + ")";
-                if (line != state.module_said) {
-                    state.module_said = line;
-                    say(line);
-                }
-            }
-            std::string field;
-            if (const std::uint64_t u = OcarinaModuleUser(guest, module, &field); u != 0) {
-                state.ocarina_user = u;
-                state.ocarina_module = module;
-                say(who + ": Ocarina notes go to sound user " + Hex(u) + " '" + kOcarinaUser +
-                    "' (Ocarina module at " + where + ", field " + field + ", on a later note)");
-            }
-        }
-        if (!state.ocarina_looked) {
-            state.ocarina_looked = true;
-            std::uint64_t off = 0;
-            std::string how;
-            const std::uint64_t system = SLinkSystem(guest, main_base);
-            state.ocarina_user = FindUserInModules(guest, SoundRoot(guest, main_base), kOcarinaUser, &how);
-            std::string no_module;
-            if (state.ocarina_user == 0) {
-                // The module by its vtable. Its +0x40 object is the Ocarina.bars bank's handle
-                // (no name, must not be played on); the user the game emits its own notes on
-                // is at that object's +0x8 (OcarinaModuleUser). Either is taken only if it is a
-                // real SLink user named "Ocarina".
-                std::string where;
-                const std::uint64_t module =
-                    FindOcarinaModule(guest, main_base, SoundRoot(guest, main_base), &where);
-                if (module != 0) {
-                    state.module_said = who + ": Ocarina " + DescribeModule(guest, module) + " (" + where + ")";
-                    say(state.module_said);
-                } else {
-                    no_module = "; no Ocarina module (vtable [main+" +
-                                Hex(addr::kOcarinaModuleVtableGot) + "]+0x10) near the sound root " +
-                                Hex(SoundRoot(guest, main_base));
-                }
-                std::string field;
-                if (const std::uint64_t u = OcarinaModuleUser(guest, module, &field); u != 0) {
-                    state.ocarina_user = u;
-                    state.ocarina_module = module;
-                    how = "Ocarina module at " + where + ", field " + field;
-                }
-            }
-            if (state.ocarina_user == 0) {
-                state.ocarina_user = FindUserInSystem(guest, system, kOcarinaUser, &how);
-            }
-            if (state.ocarina_user == 0) {
-                state.ocarina_user = FindUser(guest, user, kOcarinaUser, &off);
-                how = "list at +" + Hex(off) + " of its own user";
-            }
-            say(state.ocarina_user != 0
-                    ? who + ": Ocarina notes go to sound user " + Hex(state.ocarina_user) + " '" +
-                          kOcarinaUser + "' (" + how + ")"
-                    : who + ": no '" + kOcarinaUser + "' sound user found (SLink system " +
-                          Hex(system) + " vtable main+" +
-                          Hex(Pointer(guest, system) - main_base) + ", own user " + Hex(user) + (LooksLikeUser(guest, user) ? " passes" : " fails") +
-                          " the user check" + no_module + "): notes searched in its own user");
-        }
+        FindOcarinaUser(state, guest, main_base, user, who, say);
         const std::uint64_t notes_user = state.ocarina_user != 0 ? state.ocarina_user : user;
         const std::uint64_t notes_accessor =
             state.ocarina_user != 0 ? Accessor(guest, state.ocarina_user) : accessor;
@@ -559,7 +579,12 @@ void Finish(State& state, std::uint64_t result, const std::string& who, const Sa
     switch (done) {
     case State::Step::kill:
         state.sounding = 0;
+        state.phase = 0.0f;
+        state.pitch_ms = 0;
+        state.pitched = false;  // the next voice starts at ratio 1
         state.step = state.want != 0 ? State::Step::search : State::Step::none;
+        break;
+    case State::Step::pitch:
         break;
     case State::Step::search:
         if ((result & 1) != 0) {
@@ -572,6 +597,9 @@ void Finish(State& state, std::uint64_t result, const std::string& who, const Sa
         break;
     case State::Step::emit:
         state.sounding = state.want;
+        state.phase = 0.0f;
+        state.pitch_ms = 0;
+        state.pitched = false;
         state.step = State::Step::none;
         say(who + " plays sound '" + CoopOcarinaSound::AssetName(state.want) + "' (returned " +
             Hex(result & 0xff) + ")");
@@ -581,26 +609,66 @@ void Finish(State& state, std::uint64_t result, const std::string& who, const Sa
     }
 }
 
-std::string Playing(CoopPuppet::Guest& guest, std::uint64_t user) {
+std::optional<CoopPuppet::Call> PitchCall(State& state, std::int8_t pitch, std::uint8_t vibrato,
+                                          std::uint64_t main_base, std::uint64_t block, std::uint64_t now_ms) {
+    if (main_base == 0 || block == 0 || state.sounding == 0 || state.pending != State::Step::none ||
+        state.step != State::Step::none) {
+        return std::nullopt;
+    }
+    const CoopOcarinaSound::Bend bend{pitch, vibrato};
+    if (bend.rest() && !state.pitched) {
+        state.phase = 0.0f;
+        return std::nullopt;  // at rest: nothing (nearly every frame)
+    }
+    if (state.pitch_ms != 0 && now_ms >= state.pitch_ms && now_ms < state.pitch_ms + kPitchEveryMs) {
+        return std::nullopt;  // one a frame (the frame's call budget asks this slot again within it)
+    }
+    const std::uint64_t dt_ms =
+        state.pitch_ms == 0 || now_ms < state.pitch_ms ? 0 : std::min(now_ms - state.pitch_ms, kPitchDtMostMs);
+    // The game: no vibrato and the phase back to 0 when the depth is 0 (main+0x335b110).
+    state.phase = bend.vibrato != 0 ? CoopOcarinaSound::VibratoStep(state.phase, static_cast<float>(dt_ms) / 1000.0f)
+                                    : 0.0f;
+    const float ratio = bend.rest() ? 1.0f : CoopOcarinaSound::BendRatio(bend, state.phase);
+    state.last_pitch = pitch;
+    state.last_vibrato = vibrato;
+    state.last_ratio = ratio;
+    state.pitch_ms = now_ms == 0 ? 1 : now_ms;
+    state.pitched = !bend.rest();
+    CoopPuppet::Call c;
+    c.function = main_base + CoopOcarinaSound::bend::kSetPitch;
+    c.x[0] = block + block::kHandle;
+    c.s0 = ratio;
+    state.pending = State::Step::pitch;
+    return c;
+}
+
+std::vector<std::pair<std::uint64_t, std::string>> Events(CoopPuppet::Guest& guest, std::uint64_t user) {
+    std::vector<std::pair<std::uint64_t, std::string>> out;
     if (user == 0) {
-        return {};
+        return out;
     }
     std::int32_t offset = 0;
     if (!Read(guest, user + addr::kUserLinkOffset, offset)) {
-        return {};
+        return out;
     }
     const std::uint64_t head = user + addr::kUserEvents;
     std::uint64_t link = Pointer(guest, user + addr::kUserFirstLink);
-    std::string out;
     for (int i = 0; link != 0 && link != head && i < kMaxEvents; ++i) {
         const std::uint64_t event = link - static_cast<std::uint64_t>(static_cast<std::int64_t>(offset));
         const std::uint64_t asset = Pointer(guest, event + addr::kEventAsset);
-        const std::string name = asset != 0 ? Text(guest, Pointer(guest, asset)) : std::string();
+        out.emplace_back(event, asset != 0 ? Text(guest, Pointer(guest, asset)) : std::string());
+        link = Pointer(guest, link + addr::kLinkNext);
+    }
+    return out;
+}
+
+std::string Playing(CoopPuppet::Guest& guest, std::uint64_t user) {
+    std::string out;
+    for (const auto& [event, name] : Events(guest, user)) {
         if (!out.empty()) {
             out += ", ";
         }
         out += name.empty() ? "?" : name;
-        link = Pointer(guest, link + addr::kLinkNext);
     }
     return out;
 }
@@ -630,6 +698,287 @@ void LogPlaying(State& state, CoopPuppet::Guest& guest, std::uint64_t actor,
     if (now != state.playing) {
         state.playing = now;
         say(who + " sounds: " + (now.empty() ? std::string("none") : now));
+    }
+}
+
+// --- design-ocarina-songs-heard phase 1 -----------------------------------------
+
+namespace {
+std::array<std::atomic<std::uint64_t>, kBlocksMax> g_blocks{};
+}  // namespace
+
+bool AddBlock(std::uint64_t base) {
+    if (base == 0) {
+        return false;
+    }
+    for (auto& b : g_blocks) {
+        if (b.load(std::memory_order_relaxed) == base) {
+            return true;
+        }
+    }
+    for (auto& b : g_blocks) {
+        std::uint64_t free = 0;
+        if (b.compare_exchange_strong(free, base, std::memory_order_relaxed)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void RemoveBlock(std::uint64_t base) {
+    for (auto& b : g_blocks) {
+        std::uint64_t at = base;
+        b.compare_exchange_strong(at, 0, std::memory_order_relaxed);
+    }
+}
+
+bool InBlock(std::uint64_t cell) {
+    for (const auto& b : g_blocks) {
+        const std::uint64_t base = b.load(std::memory_order_relaxed);
+        if (base != 0 && base <= cell && cell < base + CoopPuppet::block::kSize) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void ClearBlocks() {
+    for (auto& b : g_blocks) {
+        b.store(0, std::memory_order_relaxed);
+    }
+}
+
+bool Within(const std::optional<std::array<float, 3>>& at, const std::array<float, 3>& from, float metres) {
+    if (!at) {
+        return false;
+    }
+    float sum = 0.0f;
+    for (std::size_t i = 0; i < 3; ++i) {
+        const float d = (*at)[i] - from[i];
+        sum += d * d;
+    }
+    return sum <= metres * metres;
+}
+
+void PushLong(LongState& state, const LongEvent& event) {
+    while (state.queue.size() >= kLongQueueMax) {
+        state.queue.pop_front();
+    }
+    state.queue.push_back(event);
+}
+
+namespace {
+
+// The work the queue and the voices ask for now, as state.step (none: nothing).
+void PickLong(LongState& state, std::uint64_t now_ms, bool hear, bool silence, const std::string& silence_why,
+              const std::string& who, const std::function<void(const std::string&)>& say) {
+    namespace os = coop::protocol::ocarina_sound;
+    const auto kill = [&](std::size_t v, std::string why) {
+        state.voice = v;
+        state.why = std::move(why);
+        state.step = LongState::Step::kill;
+    };
+    if (silence) {
+        std::erase_if(state.queue, [](const LongEvent& e) { return e.what == os::start; });
+        for (std::size_t v = 0; v < state.voices.size(); ++v) {
+            if (state.voices[v].id != 0) {
+                return kill(v, silence_why);
+            }
+        }
+    }
+    for (std::size_t v = 0; v < state.voices.size(); ++v) {
+        const auto& voice = state.voices[v];
+        if (voice.id != 0 && now_ms >= voice.started_ms && now_ms - voice.started_ms >= kLongLongestMs) {
+            return kill(v, "no stop in 20 s");
+        }
+    }
+    while (!state.queue.empty()) {
+        const LongEvent e = state.queue.front();
+        if (e.what == os::stop_all) {
+            for (std::size_t v = 0; v < state.voices.size(); ++v) {
+                if (state.voices[v].id != 0) {
+                    return kill(v, e.at_ms == 0 && !state.why.empty() ? state.why : std::string("stop all"));
+                }
+            }
+            state.queue.pop_front();
+            continue;
+        }
+        state.queue.pop_front();
+        if (e.what == os::stop) {
+            std::size_t oldest = state.voices.size();
+            for (std::size_t v = 0; v < state.voices.size(); ++v) {
+                if (state.voices[v].id == e.id &&
+                    (oldest == state.voices.size() || state.voices[v].started_ms < state.voices[oldest].started_ms)) {
+                    oldest = v;
+                }
+            }
+            if (oldest != state.voices.size()) {
+                return kill(oldest, "stop");
+            }
+            continue;
+        }
+        const std::string name = CoopOcarinaSound::SoundName(e.id);
+        if (e.what != os::start || name.empty()) {
+            continue;
+        }
+        if (now_ms > e.at_ms && now_ms - e.at_ms > kStaleMs) {
+            say(who + " ocarina sound '" + name + "' not started (" + std::to_string(now_ms - e.at_ms) +
+                " ms late)");
+            continue;
+        }
+        if (!hear || silence) {
+            say(who + " ocarina sound '" + name + "' not started (not heard: hidden or past 30 m)");
+            continue;
+        }
+        // Its voice: the same sound already sounding starts again on it; else a free one; else the oldest.
+        std::size_t pick = state.voices.size();
+        for (std::size_t v = 0; v < state.voices.size() && pick == state.voices.size(); ++v) {
+            if (state.voices[v].id == e.id) pick = v;
+        }
+        for (std::size_t v = 0; v < state.voices.size() && pick == state.voices.size(); ++v) {
+            if (state.voices[v].id == 0) pick = v;
+        }
+        if (pick == state.voices.size()) {
+            pick = 0;
+            for (std::size_t v = 1; v < state.voices.size(); ++v) {
+                if (state.voices[v].started_ms < state.voices[pick].started_ms) pick = v;
+            }
+        }
+        state.want = e.id;
+        state.want_ms = e.at_ms;
+        state.voice = pick;
+        if (state.voices[pick].id != 0) {
+            state.why = "started again";
+            state.step = LongState::Step::kill;  // FinishLong goes on to the search
+        } else {
+            state.step = LongState::Step::search;
+        }
+        return;
+    }
+}
+
+}  // namespace
+
+std::optional<CoopPuppet::Call> NextLong(LongState& state, State& notes, CoopPuppet::Guest& guest,
+                                         std::uint64_t main_base, std::uint64_t actor, std::uint64_t block,
+                                         std::uint64_t now_ms, bool hear, bool silence,
+                                         const std::string& silence_why, std::uint64_t own_user,
+                                         const std::string& who, const std::function<void(const std::string&)>& say) {
+    if (main_base == 0 || block == 0 || state.pending != LongState::Step::none) {
+        return std::nullopt;
+    }
+    if (state.step == LongState::Step::none) {
+        PickLong(state, now_ms, hear, silence, silence_why, who, say);
+    }
+    const std::uint64_t handle = block + block::kLongHandle + 8 * state.voice;
+    CoopPuppet::Call c;
+    switch (state.step) {
+    case LongState::Step::none:
+        return std::nullopt;
+    case LongState::Step::kill:
+        c.function = main_base + addr::kKill;
+        c.x[0] = handle;
+        break;
+    case LongState::Step::search: {
+        const std::string name = CoopOcarinaSound::SoundName(state.want);
+        if (notes.step != State::Step::none || notes.pending != State::Step::none) {
+            return std::nullopt;  // the notes' search/emit first (they share the cached Ocarina user): next frame
+        }
+        const std::uint64_t own = actor != 0 ? SoundUser(guest, actor) : 0;
+        const std::uint64_t ocarina =
+            (notes.ocarina_user != 0 || own != 0) ? FindOcarinaUser(notes, guest, main_base, own, who, say) : 0;
+        const std::uint64_t accessor = ocarina != 0 ? Accessor(guest, ocarina) : 0;
+        if (accessor == 0) {
+            // Never on the puppet's own user (it has no Ocarina_* asset, the 11-14 failure).
+            say(who + " ocarina sound '" + name + "' not started (no 'Ocarina' sound user found)");
+            state.want = 0;
+            state.step = LongState::Step::none;
+            return std::nullopt;
+        }
+        if (!state.user_said || state.user != ocarina) {
+            state.user_said = true;
+            say("ocarina heard: " + who + "'s sounds go to user " + Hex(ocarina) + " ; our own notes use " +
+                (own_user != 0 ? Hex(own_user) + (own_user == ocarina ? " (the same: one user)" : " (not the same)")
+                               : std::string("none seen yet")));
+        }
+        state.user = ocarina;
+        std::array<char, block::kLongTextCapacity> text{};
+        for (std::size_t i = 0; i < name.size() && i + 1 < text.size(); ++i) {
+            text[i] = name[i];
+        }
+        const std::uint64_t zero = 0;
+        const std::array<std::uint8_t, 8> init{0xff, 0, 0xff, 0xff, 0, 0, 0, 0};  // as the game's node
+        if (!guest.Write(block + block::kLongText, text.data(), text.size()) ||
+            !guest.Write(block + block::kLongAsset, &zero, sizeof zero) ||
+            !guest.Write(handle, init.data(), init.size())) {
+            state.want = 0;
+            state.step = LongState::Step::none;
+            return std::nullopt;
+        }
+        c.function = main_base + addr::kSearchAsset;
+        c.x[0] = accessor;
+        c.x[1] = block + block::kLongAsset;
+        c.x[2] = block + block::kLongText;
+        break;
+    }
+    case LongState::Step::emit:
+        // The user may have gone since the search (review-ocarina-notes M1): never emit on it then.
+        if (state.user != notes.ocarina_user ||
+            !StillOcarinaUser(guest, main_base, state.user, notes.ocarina_module)) {
+            say(who + " ocarina sound '" + CoopOcarinaSound::SoundName(state.want) +
+                "' not started (the Ocarina sound user " + Hex(state.user) + " is gone)");
+            if (state.user == notes.ocarina_user) {
+                notes.ocarina_user = 0;
+                notes.ocarina_module = 0;
+                notes.ocarina_looked = false;
+            }
+            state.want = 0;
+            state.step = LongState::Step::none;
+            return std::nullopt;
+        }
+        c.function = main_base + addr::kEmit;
+        c.x[0] = state.user;
+        c.x[1] = block + block::kLongAsset;
+        c.x[2] = handle;
+        c.x[3] = 0;
+        break;
+    }
+    state.pending = state.step;
+    return c;
+}
+
+void FinishLong(LongState& state, std::uint64_t result, std::uint64_t now_ms, const std::string& who,
+                const std::function<void(const std::string&)>& say) {
+    const auto done = state.pending;
+    state.pending = LongState::Step::none;
+    auto& voice = state.voices[state.voice];
+    switch (done) {
+    case LongState::Step::kill:
+        say(who + " ocarina sound '" + CoopOcarinaSound::SoundName(voice.id) + "' stopped (" + state.why + ")");
+        voice = {};
+        state.step = state.want != 0 ? LongState::Step::search : LongState::Step::none;
+        break;
+    case LongState::Step::search:
+        if (state.want == 0) {
+            state.step = LongState::Step::none;  // stopped meanwhile (StopAllLong)
+        } else if ((result & 1) != 0) {
+            state.step = LongState::Step::emit;
+        } else {
+            say(who + " ocarina sound '" + CoopOcarinaSound::SoundName(state.want) +
+                "' not started (not in the 'Ocarina' sound user)");
+            state.want = 0;
+            state.step = LongState::Step::none;
+        }
+        break;
+    case LongState::Step::emit:
+        voice.id = state.want;
+        voice.started_ms = now_ms == 0 ? 1 : now_ms;
+        say(who + " ocarina sound '" + CoopOcarinaSound::SoundName(state.want) + "' started");
+        state.want = 0;
+        state.step = LongState::Step::none;
+        break;
+    case LongState::Step::none:
+        break;
     }
 }
 

@@ -41,6 +41,42 @@ inline constexpr const char* kSoundDecide = "button_decide";
 inline constexpr const char* kSoundBack = "mc_ReturnFromDetail";
 inline constexpr const char* kSoundTabRight = "mc_TabToRight";
 inline constexpr const char* kSoundTabLeft = "mc_TabToLeft";
+// A refused press (A on a choice that cannot be taken now): the game's "no effect", as its Options page and its + pages
+// have it.
+inline constexpr const char* kSoundRefused = "button_noeffect";
+
+// Row 424: the names above are the ACTS our menus make (named by the + pages' own names); each screen's sound user
+// knows only its own names, and a name it does not know is silent (CoopModScreens::PlaySound: kUnknown). Runs of 0.13
+// and 0.14.0 logged "NOT known" for button_on, button_decide and mc_ReturnFromDetail on the title and in the - menu.
+// The sound link file (SLink2/slink2.Product.111.bslnk.zs, read 2026-12-11: its users are keyed by the CRC32 of
+// "UI_" + the screen's RSDB UIScreen name) says what each of ours knows:
+//  - UI_Title_00 (the title): mc_button_on, button_decide, Pa_Button_00_decide, mc_Title_Active. No back, no "no effect".
+//  - UI_PlusMenu_00 (the + pages, Resident): button_on, button_decide, button_noeffect, Slide_L, Slide_R. No back.
+//  - UI_MenuOverlay_00 (the tab strip, Resident): open, close_Direct, mc_TabToRight, mc_TabToLeft. No cursor sounds.
+//  - (for the record) UI_SystemOption_00: button_on, button_decide, close_Direct, button_noeffect, button_check,
+//    button_uncheck; UI_ImportantMenu_00 (Key Items): mc_CursorMove, mc_OpenDetail, mc_ReturnFromDetail. Co-op's own
+//    CoopMenu_00 has no user in the file (UI_CoopMenu_00): it knows nothing.
+enum class SoundScreen { kTitle, kPages, kStrip };
+
+// The name the screen's own sound user has for the act (one of the kSound* above), or nullptr when that screen has
+// none (then nothing is asked: the game's own page makes no sound there either). Pure: menu_nav_test.
+inline const char* SoundOn(SoundScreen screen, const char* act) {
+    if (act == nullptr) return nullptr;
+    const std::string_view a(act);
+    switch (screen) {
+    case SoundScreen::kTitle:
+        if (a == kSoundMove) return "mc_button_on";   // (the title's own cursor step)
+        if (a == kSoundDecide) return kSoundDecide;
+        return nullptr;
+    case SoundScreen::kPages:
+        if (a == kSoundMove || a == kSoundDecide || a == kSoundRefused) return act;
+        return nullptr;
+    case SoundScreen::kStrip:
+        if (a == kSoundTabRight || a == kSoundTabLeft) return act;
+        return nullptr;
+    }
+    return nullptr;
+}
 
 // Presses from the buttons held at each pad read: the buttons just pressed, plus the held `repeat_bits` again and
 // again (one at a time, as the game's lists scroll). `repeats` (optional) gets the bits that are repeats only, not

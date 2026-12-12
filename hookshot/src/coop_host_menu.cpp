@@ -18,6 +18,7 @@
 #include <enet/enet.h>
 
 #include "coop/net/bind_guard.hpp"
+#include "coop/net/client.hpp"
 #include "coop/protocol/difficulty.hpp"
 #include "coop/protocol/join_password.hpp"
 #include "coop/protocol/messages.hpp"
@@ -39,14 +40,17 @@ std::uint8_t HostMaxPlayers(std::uint8_t asked) {
 }
 
 coop::protocol::DifficultyChoice HostDifficulty(std::uint8_t code, std::uint16_t life, std::uint16_t damage,
-                                                std::uint16_t enemies) {
+                                                std::uint16_t enemies, bool no_scale,
+                                                std::uint16_t boss_life, std::uint16_t boss_damage) {
     using coop::protocol::DifficultyPreset;
     coop::protocol::DifficultyChoice c;
-    if (code == 0 || code > 4) return c;   // (automatic: an older caller's 0, or a code this module does not know)
-    c.auto_scale = false;
+    if (code == 0 || code > 4) return c;   // (Normal, scaled: an older caller's 0, or a code we do not know)
+    c.auto_scale = !no_scale;
     c.preset = code == 1 ? DifficultyPreset::easy : code == 2 ? DifficultyPreset::normal
              : code == 3 ? DifficultyPreset::hard : DifficultyPreset::custom;
-    c.custom = coop::protocol::clamp_difficulty({life, damage, enemies});
+    // (a boss value of 0: as the enemies')
+    c.custom = coop::protocol::clamp_difficulty(
+        {life, damage, enemies, boss_life ? boss_life : life, boss_damage ? boss_damage : damage});
     return c;
 }
 
@@ -73,12 +77,15 @@ std::string Trim(std::string s) {
     return s.substr(first, last - first + 1);
 }
 
+} // namespace
+
 int ProblemOf(coop::server::HostProblem p) {
     using coop::server::HostProblem;
     switch (p) {
     case HostProblem::kNoPassword: return HOS_COOP_PROBLEM_NO_PASSWORD;
     case HostProblem::kPortTaken: return HOS_COOP_PROBLEM_PORT_TAKEN;
     case HostProblem::kUpnp: return HOS_COOP_PROBLEM_UPNP_REFUSED;
+    case HostProblem::kUpnpPortTaken: return HOS_COOP_PROBLEM_UPNP_PORT_TAKEN;
     case HostProblem::kRelay: return HOS_COOP_PROBLEM_RELAY_FAILED;
     case HostProblem::kNoInvite: return HOS_COOP_PROBLEM_NO_INVITE_CODE;
     case HostProblem::kSymmetric: return HOS_COOP_PROBLEM_SYMMETRIC_NAT;
@@ -87,8 +94,11 @@ int ProblemOf(coop::server::HostProblem p) {
     return HOS_COOP_PROBLEM_NONE;
 }
 
+namespace {
+
 // Host thread rounds, ms: short, so Leave and pasted codes are quick.
 constexpr std::uint32_t kRoundMs = 5;
+constexpr long long kLateRoundMs = 1000;   // row 544: a server round this late is logged (RunHost)
 
 } // namespace
 
@@ -208,7 +218,37 @@ std::string ProcessHeapsText() {
     }
     return out;
 }
+
+std::optional<std::uint64_t> CommitFreeMb() {
+    MEMORYSTATUSEX status{};
+    status.dwLength = sizeof status;
+    if (!GlobalMemoryStatusEx(&status)) {
+        return std::nullopt;
+    }
+    return status.ullAvailPageFile / (1024 * 1024);
+}
 #else
+std::optional<std::uint64_t> CommitFreeMb() {
+    std::ifstream info("/proc/meminfo");
+    std::string key;
+    std::uint64_t value = 0, available = 0, swap_free = 0;
+    bool have_available = false;
+    std::string unit;
+    while (info >> key >> value) {
+        std::getline(info, unit);
+        if (key == "MemAvailable:") {
+            available = value;
+            have_available = true;
+        } else if (key == "SwapFree:") {
+            swap_free = value;
+        }
+    }
+    if (!have_available) {
+        return std::nullopt;
+    }
+    return (available + swap_free) / 1024;
+}
+
 std::string ProcessMemoryText() {
     std::ifstream status("/proc/self/status");
     std::string line, out = "process:";
@@ -338,6 +378,13 @@ int Menu::HostStart(const HosCoopHostOptions* o) {
         job.difficulty_damage = o->difficulty_damage;
         job.difficulty_enemies = o->difficulty_enemies;
     }
+    if (COOP_HAS(o, HosCoopHostOptions, difficulty_boss_damage)) {
+        job.difficulty_boss_life = o->difficulty_boss_life;
+        job.difficulty_boss_damage = o->difficulty_boss_damage;
+    }
+    if (COOP_HAS(o, HosCoopHostOptions, difficulty_no_scale)) {
+        job.difficulty_no_scale = o->difficulty_no_scale == 1;
+    }
     job.approve_joins = COOP_HAS(o, HosCoopHostOptions, approve_joins) && o->approve_joins != 0;
     job.same_network_open = COOP_HAS(o, HosCoopHostOptions, same_network_open) && o->same_network_open != 0;
     job.relay_via = Trim(COOP_HAS(o, HosCoopHostOptions, relay_via) ? Text(o->relay_via) : std::string());
@@ -386,12 +433,11 @@ int Menu::HostStart(const HosCoopHostOptions* o) {
         status_.no_invite = job.invite ? 0 : 1;   // (owner8: no STUN round, so invite_done never comes)
         CopyText(status_.password, sizeof status_.password, job.password);
     }
-    stop_ = false;
-    thread_ = std::thread([this, job = std::move(job)]() mutable { RunHost(std::move(job)); });
+    Launch([this, job = std::move(job)](const std::atomic<bool>& stop) mutable { RunHost(std::move(job), stop); });
     return 1;
 }
 
-void Menu::RunHost(HostJob job) {
+void Menu::RunHost(HostJob job, const std::atomic<bool>& stop) {
     try {
         if (enet_initialize() != 0) {
             Fail("the network did not start (ENet)", HOS_COOP_PROBLEM_NETWORK);
@@ -409,7 +455,8 @@ void Menu::RunHost(HostJob job) {
         config.session.pvp = job.pvp;
         config.session.party_wait = job.party_wait;
         config.session.difficulty = HostDifficulty(job.difficulty, job.difficulty_life, job.difficulty_damage,
-                                                   job.difficulty_enemies);
+                                                   job.difficulty_enemies, job.difficulty_no_scale,
+                                                   job.difficulty_boss_life, job.difficulty_boss_damage);
         config.session.approve_joins = job.approve_joins;
         config.session.seed_gate = hooks_.seed_gate;
         config.session.same_network_open = job.same_network_open;
@@ -465,9 +512,24 @@ void Menu::RunHost(HostJob job) {
                          "the server runs, but this game's co-op did not start (see the log)");
             }
         }
+        // Row 544: the server never waits behind the game's own threads (coop::net::raise_network_thread_priority), and
+        // a round that began a second or more late is logged: the players' "nothing heard" drops then name this thread.
+        if (coop::net::raise_network_thread_priority()) {
+            Say("coop: host: the server's thread is at the game's highest thread priority");
+        }
+        auto round_at = std::chrono::steady_clock::now();
         auto memory_said = std::chrono::steady_clock::now();
         CoopOffFrame::Slot memory_read;   // row 292: the process's memory read off the service loop (counters only)
-        while (!stop_) {
+        while (!stop) {
+            {
+                const auto now = std::chrono::steady_clock::now();
+                const auto late =
+                    std::chrono::duration_cast<std::chrono::milliseconds>(now - std::exchange(round_at, now)).count();
+                if (late >= kLateRoundMs) {
+                    Say("coop: host: the server's thread ran " + std::to_string(late) +
+                        " ms late (a long load or a busy PC held it up)");
+                }
+            }
             host.set_ngplus(hooks_.ngplus_level ? hooks_.ngplus_level() : 0);   // (Navi) New Game+ (Hooks)
             host.service(kRoundMs);
             // Row 260: what the host holds, every 30 s (the host's game only; a run reads the trend from the log).
@@ -577,8 +639,7 @@ int Menu::Join(const HosCoopJoinOptions* o) {
     const bool loopback_ok = hooks_.allow_private && invite.error == nat::CodeError::kNotPublic;
     if (invite.error == nat::CodeError::kOk || loopback_ok) {
         JoinJob job{name, invite.invite.password, invite.invite.host};
-        stop_ = false;
-        thread_ = std::thread([this, job = std::move(job)]() mutable { RunJoin(std::move(job)); });
+        Launch([this, job = std::move(job)](const std::atomic<bool>& stop) mutable { RunJoin(std::move(job), stop); });
         return 1;
     }
     if (invite.error != nat::CodeError::kNotACode) {
@@ -598,8 +659,9 @@ int Menu::Join(const HosCoopJoinOptions* o) {
         }
         RelayJoinJob job{name, password, std::move(relay_join->code), std::move(relay_join->room),
                          std::move(relay_join->relay_host), relay_join->relay_port};
-        stop_ = false;
-        thread_ = std::thread([this, job = std::move(job)]() mutable { RunRelayJoin(std::move(job)); });
+        Launch([this, job = std::move(job)](const std::atomic<bool>& stop) mutable {
+            RunRelayJoin(std::move(job), stop);
+        });
         return 1;
     }
     // A plain address: this game connects there itself.
@@ -627,18 +689,26 @@ int Menu::Join(const HosCoopJoinOptions* o) {
         return 0;
     }
     const std::string host = coop::server::show_ipv4(where->ip);
+    // No thread here: a session still ending (LeaveSoon) says its own goodbye (hooks_.disconnect) first, or that
+    // goodbye would stop the client this connect starts. Only a switch from a session straight to a plain address
+    // waits here, for what is left of the old one's goodbye.
+    Reap();
     if (!hooks_.connect || !hooks_.connect(Target{host, where->port, name, password})) {
         Fail("this game's co-op did not start (see the log)", HOS_COOP_PROBLEM_CLIENT_FAILED);
         return 0;
     }
     direct_connected_ = true;
     std::lock_guard lock(mutex_);
+    ++session_;   // (an ended session's Settle leaves this one alone)
     status_.state = HOS_COOP_CONNECTED;
     status_.port = where->port;
     return 1;
 }
 
-void Menu::RunJoin(JoinJob job) {
+void Menu::RunJoin(JoinJob job, const std::atomic<bool>& stop) {
+    // Row 544: this thread carries every packet of the session between the game and the host (the join helper), so it
+    // waits behind the game's threads no more than the game's own pump does (coop::net::raise_network_thread_priority).
+    coop::net::raise_network_thread_priority();
     try {
         if (enet_initialize() != 0) {
             Fail("the network did not start (ENet)", HOS_COOP_PROBLEM_NETWORK);
@@ -679,7 +749,7 @@ void Menu::RunJoin(JoinJob job) {
             status_.state = HOS_COOP_JOINING;
         }
         bool connected = false;
-        while (!stop_) {
+        while (!stop) {
             helper.service(kRoundMs);
             const nat::JoinState state = helper.state();
             if (state == nat::JoinState::kOpen && !connected) {
@@ -729,13 +799,14 @@ void Menu::RunJoin(JoinJob job) {
     }
 }
 
-void Menu::RunRelayJoin(RelayJoinJob job_in) {
+void Menu::RunRelayJoin(RelayJoinJob job_in, const std::atomic<bool>& stop) {
     namespace relay = coop::server::relay;
     struct {
         std::string name, password;
         relay::RelayJoin join;
     } job{std::move(job_in.name), std::move(job_in.password),
           relay::RelayJoin{std::move(job_in.code), std::move(job_in.room), std::move(job_in.relay_host), job_in.relay_port}};
+    coop::net::raise_network_thread_priority();   // row 544: the direct way's join helper runs here (RunJoin)
     try {
         if (enet_initialize() != 0) {
             Fail("the network did not start (ENet)", HOS_COOP_PROBLEM_NETWORK);
@@ -758,16 +829,16 @@ void Menu::RunRelayJoin(RelayJoinJob job_in) {
         at.port = job.join.relay_port;
         if (TryRelayDirect(RelayJoinJob{job.name, job.password, job.join.code, job.join.room, job.join.relay_host,
                                         job.join.relay_port},
-                           at.host, at.port) ||
-            stop_) {
+                           at.host, at.port, stop) ||
+            stop) {
             return;
         }
         {
             std::lock_guard lock(mutex_);
             CopyText(status_.message, sizeof status_.message, "asking the relay " + job.join.relay_host + " to let this game in");
         }
-        const auto result = relay::lookup_on_relay(at, job.join, [this] { return stop_.load(); }, coop::net::test_bind());
-        if (stop_) {
+        const auto result = relay::lookup_on_relay(at, job.join, [&stop] { return stop.load(); }, coop::net::test_bind());
+        if (stop) {
             return;
         }
         Say("coop: join: " + relay::lookup_text(result, job.join));
@@ -789,7 +860,7 @@ void Menu::RunRelayJoin(RelayJoinJob job_in) {
             return;
         }
         // Joined: this thread keeps the session's sockets started until Leave.
-        while (!stop_) {
+        while (!stop) {
             std::this_thread::sleep_for(std::chrono::milliseconds(kRoundMs));
         }
         if (hooks_.disconnect) {
@@ -800,7 +871,8 @@ void Menu::RunRelayJoin(RelayJoinJob job_in) {
     }
 }
 
-bool Menu::TryRelayDirect(const RelayJoinJob& job, std::uint32_t relay_host, std::uint16_t relay_port) {
+bool Menu::TryRelayDirect(const RelayJoinJob& job, std::uint32_t relay_host, std::uint16_t relay_port,
+                          const std::atomic<bool>& stop) {
     namespace relay = coop::server::relay;
     // A public game's password is the room's (anyone may know it): its host takes no answer codes, and this game's
     // address stays with the relay, as the public list promises.
@@ -832,7 +904,7 @@ bool Menu::TryRelayDirect(const RelayJoinJob& job, std::uint32_t relay_host, std
     // Each wait short, so a host with no direct way costs a few seconds at most before the relay way.
     const auto started = std::chrono::steady_clock::now();
     std::optional<std::chrono::steady_clock::time_point> asked;
-    while (!stop_) {
+    while (!stop) {
         helper.service(kRoundMs);
         const auto now = std::chrono::steady_clock::now();
         if (helper.state() == nat::JoinState::kOpen) {
@@ -844,7 +916,7 @@ bool Menu::TryRelayDirect(const RelayJoinJob& job, std::uint32_t relay_host, std
                     return false;   // (no STUN answer: the helper said why)
                 }
                 const relay::DirectResult r =
-                    relay::direct_on_relay(at, join, helper.answer_code(), [this] { return stop_.load(); }, 6000,
+                    relay::direct_on_relay(at, join, helper.answer_code(), [&stop] { return stop.load(); }, 6000,
                                            coop::net::test_bind());
                 if (r.found == relay::LookupResult::kUnknown || r.found == relay::LookupResult::kSlowDown) {
                     // (the relay way would only be refused the same, and count one more wrong name)
@@ -870,7 +942,7 @@ bool Menu::TryRelayDirect(const RelayJoinJob& job, std::uint32_t relay_host, std
             return false;
         }
     }
-    if (stop_) {
+    if (stop) {
         return true;
     }
     const bool ok = hooks_.connect && hooks_.connect(Target{"127.0.0.1", helper.game_port(), job.name, job.password});
@@ -889,7 +961,7 @@ bool Menu::TryRelayDirect(const RelayJoinJob& job, std::uint32_t relay_host, std
         return true;
     }
     // Joined: the helper carries the game's traffic until Leave.
-    while (!stop_) {
+    while (!stop) {
         helper.service(kRoundMs);
     }
     if (hooks_.disconnect) {
@@ -943,12 +1015,80 @@ int Menu::SetPassword(const char* password) {
 void Menu::Leave() {
     std::lock_guard calls(calls_);
     StopThread();
+    Reap();
+}
+
+void Menu::LeaveSoon() {
+    std::lock_guard calls(calls_);
+    StopThread();
+}
+
+void Menu::Reap() {
+    if (retired_.joinable()) {
+        retired_.join();
+    }
+}
+
+void Menu::Launch(std::function<void(const std::atomic<bool>&)> run) {
+    auto stop = std::make_shared<std::atomic<bool>>(false);
+    HosCoopStatus start{};
+    std::uint64_t session = 0;
+    {
+        std::lock_guard lock(mutex_);
+        start = status_;
+        session = ++session_;
+        stop_ = stop;
+    }
+    thread_ = std::thread([this, stop, start, session, old = std::move(retired_), run = std::move(run)]() mutable {
+        if (old.joinable()) {
+            // The old session's goodbye and its server's end come first: never two servers on one port, and its
+            // hooks_.disconnect never stops the client this one connects.
+            old.join();
+            std::lock_guard lock(mutex_);
+            if (!*stop && session_ == session) {
+                status_ = start;   // (whatever the old one wrote while it ended goes)
+            }
+        }
+        if (!*stop) {
+            run(*stop);
+        }
+        if (*stop) {
+            Settle(session);
+        }
+    });
+}
+
+void Menu::Settle(std::uint64_t session) {
+    std::lock_guard lock(mutex_);
+    if (session_ != session) {
+        return;   // a newer start owns the status now
+    }
+    answers_.clear();
+    if (status_.state != HOS_COOP_FAILED) {
+        status_ = HosCoopStatus{};
+        status_.size = sizeof status_;
+        status_.state = HOS_COOP_IDLE;
+    }
 }
 
 void Menu::StopThread() {
-    stop_ = true;
+    {
+        std::lock_guard lock(mutex_);
+        if (stop_) {
+            *stop_ = true;
+        }
+    }
     if (thread_.joinable()) {
-        thread_.join();
+        if (retired_.joinable()) {
+            // (cannot happen: a start takes retired_ along; kept safe anyway: both end, in order, off this thread)
+            std::thread both([a = std::move(retired_), b = std::move(thread_)]() mutable {
+                a.join();
+                b.join();
+            });
+            retired_ = std::move(both);
+        } else {
+            retired_ = std::move(thread_);
+        }
     }
     if (direct_connected_) {
         direct_connected_ = false;

@@ -3,6 +3,7 @@
 #include "coop_profile_mods.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iterator>
@@ -478,6 +479,45 @@ bool ForgetAtStart(const std::filesystem::path& profile, const std::vector<std::
               all.end());
     if (all.size() == before) return true;
     return WriteSwitches(profile, all, error);
+}
+
+bool PackPresent(const std::filesystem::path& game_dir) {
+    std::error_code ec;
+    return std::filesystem::is_regular_file(PackDir(game_dir) / "coop_puppet.json", ec);
+}
+
+std::string PackMissingLine(const std::filesystem::path& game_dir) {
+    if (PackPresent(game_dir)) {
+        return {};
+    }
+    const std::filesystem::path pack = PackDir(game_dir);
+    const bool v4 = !ProfileFromEnv().empty();
+    std::error_code ec;
+    const bool folder = std::filesystem::is_directory(pack, ec);
+    const bool waiting = std::filesystem::is_regular_file(pack.parent_path() / "_coop-puppet.new" / "coop_puppet.json", ec);
+    std::string why;
+    if (const char* w = std::getenv(kPackWhyEnv); w != nullptr) {
+        why = w;
+    }
+    for (char& c : why) {
+        if (c == '\n' || c == '\r') c = ' ';
+    }
+    if (why.size() > 240) {
+        why.resize(240);
+        why += "...";
+    }
+    std::string line = "coop: look: no puppet pack at ";
+    line += v4 ? "<profile>/mods/coop-puppet (Longshot 4)" : "<game>/mods/contents/0400486024DEC000/coop-puppet (Longshot 3)";
+    line += folder ? ": the folder is there without its coop_puppet.json (a make cut off or a pack half put in)"
+                   : ": no such folder";
+    if (waiting) {
+        line += "; a whole new pack waits in _coop-puppet.new (made while a game ran: the next start puts it in)";
+    }
+    line += why.empty() ? std::string("; the kit's start said nothing of it (started without the kit's launcher?)")
+                        : "; the kit's start said: " + why;
+    line += ". The other players show as names only and your own Link keeps the game's tunic colour; start Squadala "
+            "again with no game running (it makes the pack)";
+    return line;
 }
 
 }  // namespace CoopProfileMods

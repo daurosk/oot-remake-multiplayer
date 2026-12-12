@@ -233,3 +233,53 @@ TEST_CASE("snap: a long frame's run is no jump") {
     CHECK(jump > 0.0f);
     CHECK(s.Easing());
 }
+
+// fix-194-cutscene-snapback: the pose stream across a whole short event, as DrawAt feeds the smoother: no drawn step
+// back toward where the event began when it ends, and no drawn step longer than one walking step plus kSnapM.
+TEST_CASE("snap: issue 194: our event (a hide) while they walk 6 m: shown again where they are, no step back") {
+    Smoother s;
+    Meter m;
+    std::uint64_t now = 0;
+    Vec3 at{0, 0, 0};
+    m.Step(s.Step(at, now));
+    for (int f = 0; f < 30; ++f) {  // our event: hidden, Set to their place each frame (coop_puppet.cpp hide branch)
+        now += 33;
+        at[0] += 0.2f;
+        s.Set(at);
+        m.Reset();
+    }
+    float worst = 0.0f;
+    Vec3 last = s.Step(at, now += 33);
+    CHECK(last[0] == doctest::Approx(at[0]));  // drawn where they are, not where our event began
+    for (int f = 0; f < 30; ++f) {
+        at[0] += 0.2f;
+        const Vec3 d = s.Step(at, now += 33);
+        CHECK(d[0] >= last[0]);  // never back
+        if (const auto snap = m.Step(d)) worst = std::max(worst, *snap);
+        last = d;
+    }
+    CHECK(worst == 0.0f);
+}
+
+TEST_CASE("snap: issue 194: their event (held, followed) through a door: its end draws no step back") {
+    Smoother s;
+    Meter m;
+    std::uint64_t now = 0;
+    Vec3 at{0, 0, 0};
+    m.Step(s.Step(at, now));
+    for (int f = 0; f < 45; ++f) {  // held: the event walks them 4.5 m through the door, followed at once
+        at[0] += 0.1f;
+        m.Step(s.Step(at, now += 33, false));
+    }
+    float worst = 0.0f;
+    Vec3 last = at;
+    for (int f = 0; f < 30; ++f) {  // the event ends: shown, they walk on
+        at[0] += 0.2f;
+        const Vec3 d = s.Step(at, now += 33);
+        CHECK(d[0] >= last[0]);
+        if (const auto snap = m.Step(d)) worst = std::max(worst, *snap);
+        last = d;
+    }
+    CHECK(worst == 0.0f);
+    CHECK_FALSE(s.Easing());
+}

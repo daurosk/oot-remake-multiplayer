@@ -253,6 +253,14 @@ std::string ViewMember(const std::optional<std::array<float, 16>>& clip_from_wor
 // (Player_Child, Player_Adult; the others are CoopPuppet_). It follows the actor the game made, so it is right at once
 // after an area change. null without a live list (`live` false) or without our Link in it (a load).
 std::string BodyMember(const std::optional<CoopWorldSnapshot::Snapshot>& snapshot, bool live);
+// mcp-swim: our Link's main-slot action verbs for the state (the game's ActionVerb enum, coop_dbno_body.h verb::).
+inline constexpr std::int32_t kVerbWaterDive = 18;
+inline constexpr std::int32_t kVerbSwim = 84;
+// The state's motion members (leading comma): "verb" (our Link's main action verb, the number; ActionVerbAt(bsa, 0)),
+// "verb_name" (a few known ones: Walk, Wait, Fall, Swim, WaterDive, ...; else null), "swimming" (true while the verb
+// is Swim or WaterDive) and "riding" (the ride module's read: his main AS command is a horse one). Each null when not
+// known (no Link, a load, the ride module off).
+std::string MotionMembers(std::optional<std::int32_t> main_verb, std::optional<bool> riding);
 // Why a `give` is refused now, "" when it may go. Refused: a load runs (`game.loading` true), or the Link sample is old
 // or missing (NotReadyReason: no Link update ran, as in a load, a pause or a title, so `loading` cannot be trusted: a
 // load sends no Link update, so the sample taken before it still says `loading` false). The write would be made, and a

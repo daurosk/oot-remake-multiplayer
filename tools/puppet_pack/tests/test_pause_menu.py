@@ -9,11 +9,12 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from puppet_pack import msbt, sarc, ui_pack, pause_menu as pm  # noqa: E402
+from puppet_pack import msbt, sarc, ui_pack, pause_menu as pm, tab_layout as tl  # noqa: E402
 from test_ui_pack import make_layout, make_msbt  # noqa: E402
 from test_title_menu import make_layout as title_layout  # noqa: E402
 from puppet_pack import title_menu  # noqa: E402
@@ -154,30 +155,29 @@ class GuideKeyTest(unittest.TestCase):
 
 
 class CardTest(unittest.TestCase):
-    def test_owner8_the_lists_card_round_the_rows_with_even_margins_inside_the_page(self):
-        # owner8 (12-09: "our native tabs are all not aligned properly"): the list's card is our own plain picture
-        # (add_card), laid round the rows: the same margin left and right, the same top and bottom
-        x, y, w, h = pm.card_rect()
-        rows_top = pm.ROW_TOP + pm.ROW_SIZE[1] / 2.0
-        rows_bottom = pm.ROW_TOP + pm.ROW_STEP * (pm.ROWS - 1) - pm.ROW_SIZE[1] / 2.0
-        left, right = pm.ROW_X - pm.ROW_SIZE[0] / 2.0 - (x - w / 2.0), x + w / 2.0 - (pm.ROW_X + pm.ROW_SIZE[0] / 2.0)
-        top, bottom = y + h / 2.0 - rows_top, rows_bottom - (y - h / 2.0)
-        self.assertEqual((left, right), (pm.CARD_PAD[0], pm.CARD_PAD[0]))
-        self.assertEqual((top, bottom), (pm.CARD_PAD[1], pm.CARD_PAD[1]))
-        self.assertLess(y + h / 2.0, pm.COLUMN_TOP)                       # (under the strip's header band)
-        self.assertGreater(y - h / 2.0, pm.SCREEN_BOTTOM + pm.HELP_MARGIN)   # (clear of the footer's guide)
-        self.assertGreater(x - w / 2.0, -1330.0 + pm.COLUMN_WIDTH / 2.0)  # (clear of the buttons' column panel)
-        # the ZL / ZR icons beside the foot line (coop_pause_tab_module.cpp kKeyX: icon centres 90 outside the rows'
-        # ends at -490 and 1570, 108 wide) stand on the card
-        self.assertLess(x - w / 2.0, pm.ROW_X - pm.ROW_SIZE[0] / 2.0 - 70.0 - 54.0)
-        self.assertGreater(x + w / 2.0, pm.ROW_X + pm.ROW_SIZE[0] / 2.0 + 70.0 + 54.0)
+    def test_p1_the_card_is_the_tables_panel_native_size_round_the_slots_with_even_margins(self):
+        # design-native-tabs-redesign P1: the card is the paper picture at its native size (tab_layout.PANEL), the
+        # same margin left and right, the same top and bottom, round SLOT 1..FOOT; clear of the column and the header
+        r = tl.PANEL
+        left, right = tl.SLOTS[0].left - r.left, r.right - tl.SLOTS[0].right
+        top, bottom = r.top - tl.SLOTS[0].top, tl.FOOT.bottom - r.bottom
+        self.assertEqual((r.w, r.h), (2560.0, 1360.0))
+        self.assertEqual((left, right), (320.0, 320.0))
+        self.assertEqual((top, bottom), (101.0, 101.0))
+        self.assertLess(r.top, pm.COLUMN_TOP)
+        self.assertGreater(r.bottom, pm.SCREEN_BOTTOM + pm.HELP_MARGIN)
+        self.assertGreater(r.left, -1330.0 + pm.COLUMN_WIDTH / 2.0)
+        for k in tl.KEY_ICONS:   # (the paging keys' icons stand on the card, inside FOOT)
+            self.assertTrue(k.inside(r) and k.inside(tl.FOOT), k)
 
-    def test_no_card_layout_the_list_keeps_the_captured_card(self):
-        said = []
+    def test_no_card_layout_no_frame(self):
         d = system()
-        self.assertEqual(pm.with_card(d, None, log=said.append), d)
-        self.assertEqual(pm.with_card(d, b"not a layout", log=said.append), d)
-        self.assertEqual(len(said), 2)
+        with self.assertRaises(pm.PauseMenuError):
+            pm.frame_layout(d, pages(), None)
+        with self.assertRaises(pm.PauseMenuError):
+            pm.add_panel(b"not a layout")   # (a layout the pane editor cannot read: refused, never a KeyError)
+        with self.assertRaises(pm.PauseMenuError):
+            pm.add_card(d, b"not a layout")
 
 
 class MinusPageTest(unittest.TestCase):
@@ -209,63 +209,10 @@ class MinusPageTest(unittest.TestCase):
             pm.shown_page(overlay())   # (no System page)
 
 
-class PageTest(unittest.TestCase):
-    def test_the_page_where_a_shown_page_sits(self):
-        d = pages()
-        n = pm.add_page(d)
-        panes, parts = ui_pack.read_layout(n)
-        # (0.11.9: Longshot Settings' page only; co-op's pages are the - menu's, no Multiplayer page on +)
-        self.assertEqual([p.name for p in panes[-1:]], ["Pa_Settings_00"])
-        self.assertEqual([p.name for p in parts[-1:]], ["Pa_Settings_00"])
-        self.assertNotIn("Pa_Coop_00", [p.name for p in panes])
-        # under N_InOut_00, x 0 (the strip's slide taken off), the System page's y there
-        self.assertEqual(pane(n, "Pa_Settings_00"), (0.0, -70.0 - 30.0, "N_InOut_00", len(PAGES) + 1))
-        self.assertEqual(pane(n, "Pa_System_00"), pane(d, "Pa_System_00"))
-        self.assertEqual(ui_pack._cstr(n, struct.unpack_from("<Q", n, parts[-1].record)[0]), "PaSystemMenu_00")
-        self.assertEqual(struct.unpack_from("<I", n, panes[-1].record + 0x38)[0] & 1, 0)   # stored hidden
-        # N_InOut_00 and its ancestors reach the copies; P_Black_00, the last pane before, as it was
-        self.assertEqual([pane(n, p)[3] for p in ("RootPane", "N_All_00", "N_InOut_00", "P_Black_00")],
-                         [len(PAGES) + 1] * 3 + [len(PAGES)])
-
-    def test_refusals(self):
-        with self.assertRaises(pm.PauseMenuError):
-            pm.add_page(pm.add_page(pages()))
-        with self.assertRaises(pm.PauseMenuError):
-            pm.add_page(make_layout(PAGES[:7], {k: v for k, v in PAGES_PARTS.items() if k != "Pa_System_00"}))
-
-
 class RowsTest(unittest.TestCase):
-    def test_seven_options_rows_down_the_right_half_stored_hidden(self):
-        d = bytearray(system())
-        # (the game's buttons override panes of their part: its two override lists, at +0x08 and +0x18, not empty)
-        src = next(p for p in ui_pack.read_layout(bytes(d))[1] if p.name == "Pa_Button_00").record
-        struct.pack_into("<QII", d, src + 0x08, 0x10, 1, 8)
-        d = bytes(d)
-        n = pm.add_rows(d)
-        panes, parts = ui_pack.read_layout(n)
-        self.assertEqual([p.name for p in panes[-pm.ROWS:]], [pm.ROW % i for i in range(pm.ROWS)])
-        self.assertEqual([p.name for p in parts[-pm.ROWS:]], [pm.ROW % i for i in range(pm.ROWS)])
-        for i in range(pm.ROWS):
-            x, y, parent, _ = pane(n, pm.ROW % i)
-            self.assertEqual(parent, "N_InOut_00")
-            self.assertAlmostEqual(x, pm.ROW_X)
-            self.assertAlmostEqual(y, pm.ROW_TOP + pm.ROW_STEP * i)
-            rec = panes[len(SYSTEM) + i].record
-            self.assertEqual(struct.unpack_from("<I", n, rec + 0x38)[0] & 1, 0)   # (hidden)
-            self.assertEqual(struct.unpack_from("<ff", n, rec + 0x2c), pm.ROW_SIZE)
-            part = parts[-pm.ROWS + i].record
-            self.assertEqual(ui_pack._cstr(n, struct.unpack_from("<Q", n, part)[0]), pm.ROW_LAYOUT)
-            self.assertEqual(n[part + 0x08:part + 0x28], bytes(0x20))           # (no overrides)
-            self.assertEqual(struct.unpack_from("<QI", n, part + 0x28), (0, 0))  # (no parameters)
-        self.assertEqual(struct.unpack_from("<QII", n, src + 0x08), (0x10, 1, 8))   # (the game's button keeps its own)
-        for name in [p[0] for p in SYSTEM]:
-            self.assertEqual(pane(n, name)[:3], pane(d, name)[:3], name)   # the page's own panes where they were
-        with self.assertRaises(pm.PauseMenuError):
-            pm.add_rows(n)   # (twice)
-
     def test_systems_one_button_of_ours_a_row_below_the_last_stored_hidden(self):
         d = system()
-        n = pm.add_system_buttons(pm.add_rows(d))
+        n = pm.add_system_buttons(d)
         panes, parts = ui_pack.read_layout(n)
         # (0.11.9: Longshot Settings only; Multiplayer and Customize Link are the - menu's Multiplayer tab now)
         self.assertEqual([p.name for p in panes[-1:]], [pm.SETTINGS_BUTTON])
@@ -287,7 +234,7 @@ class RowsTest(unittest.TestCase):
             pm.add_system_buttons(n)   # (twice)
 
     def test_the_minus_pages_help_the_games_caption_text_below_the_rows_stored_hidden(self):
-        d = pm.add_system_buttons(pm.add_rows(system()))
+        d = pm.add_system_buttons(system())
         n = pm.add_help(d)
         panes, parts = ui_pack.read_layout(n)
         self.assertEqual((panes[-1].name, parts[-1].name), (pm.HELP, pm.HELP))
@@ -300,37 +247,11 @@ class RowsTest(unittest.TestCase):
         self.assertEqual(struct.unpack_from("<I", n, panes[-1].record + 0x38)[0] & 1, 0)   # (stored hidden)
         for name in [p[0] for p in SYSTEM]:
             self.assertEqual(pane(n, name)[:3], pane(d, name)[:3], name)   # the page's own panes where they were
-        self.assertEqual(pm._system_layout(system()), pm.add_hearts(pm.add_title(pm.add_deco(n))))   # (the System layout's edit adds it)
         with self.assertRaises(pm.PauseMenuError):
             pm.add_help(n)   # (twice)
 
-    def test_the_headings_ornament_the_games_list_separator_between_the_heading_and_the_next_row(self):
-        d = pm.add_help(pm.add_system_buttons(pm.add_rows(system())))
-        n = pm.add_deco(d)
-        panes, parts = ui_pack.read_layout(n)
-        self.assertEqual((panes[-1].name, parts[-1].name), (pm.DECO, pm.DECO))
-        self.assertEqual(panes[-1].id, ui_pack.part_id(pm.DECO))
-        x, y, parent, _ = pane(n, pm.DECO)
-        _, y0, rparent, _ = pane(n, pm.ROW % 0)
-        _, y1, _, _ = pane(n, pm.ROW % 1)
-        self.assertEqual((x, parent), (pm.ROW_X, rparent))   # (the list's column, beside its rows)
-        self.assertAlmostEqual(y, (y0 + y1) / 2.0)            # (half way between the heading and the next line)
-        mark = pm.DECO_MARK[1] * pm.DECO_SCALE
-        self.assertLessEqual(y + mark / 2, y0 - pm.ROW_SIZE[1] / 2)   # (clear of the heading row's box)
-        self.assertGreaterEqual(y - mark / 2, y1 + pm.ROW_SIZE[1] / 2)   # (and of the next row's)
-        self.assertEqual(ui_pack._cstr(n, struct.unpack_from("<Q", n, parts[-1].record)[0]), pm.DECO_LAYOUT)
-        self.assertEqual(struct.unpack_from("<ff", n, panes[-1].record + 0x2c), pm.DECO_SIZE)
-        self.assertEqual(struct.unpack_from("<ff", n, panes[-1].record + 0x10), (f32(pm.DECO_SCALE),) * 2)
-        self.assertEqual(struct.unpack_from("<I", n, panes[-1].record + 0x38)[0] & 1, 0)   # (stored hidden)
-        for p in ui_pack.read_layout(d)[0]:
-            self.assertEqual(pane(n, p.name)[:3], pane(d, p.name)[:3], p.name)   # (nothing of the page's moved)
-        with self.assertRaises(pm.PauseMenuError):
-            pm.add_deco(n)   # (twice)
-        with self.assertRaises(pm.PauseMenuError):
-            pm.add_deco(system())   # (no list to go under)
-
     def test_the_players_hearts_the_games_file_select_heart_left_of_each_button(self):
-        d = pm.add_title(pm.add_deco(pm.add_help(pm.add_system_buttons(pm.add_rows(system())))))
+        d = pm.add_title(pm.add_help(pm.add_system_buttons(system())))
         n = pm.add_hearts(d)
         panes, parts = ui_pack.read_layout(n)
         self.assertEqual([p.name for p in panes[-pm.HEARTS:]], [pm.HEART % i for i in range(pm.HEARTS)])
@@ -370,14 +291,13 @@ class RowsTest(unittest.TestCase):
         self.assertEqual(int(box / num("kHelpEm") * 100.0), 1374)
 
     def test_the_pages_title_the_games_item_name_heading_top_left_over_the_first_rows(self):
-        d = pm.add_deco(pm.add_help(pm.add_system_buttons(pm.add_rows(system()))))
+        d = pm.add_help(pm.add_system_buttons(system()))
         n = pm.add_title(d)
         panes, parts = ui_pack.read_layout(n)
         self.assertEqual((panes[-1].name, parts[-1].name), (pm.TITLE, pm.TITLE))
         self.assertEqual(panes[-1].id, ui_pack.part_id(pm.TITLE))
         x, y, parent, _ = pane(n, pm.TITLE)
-        _, y0, rparent, _ = pane(n, pm.ROW % 0)
-        _, by, _, _ = pane(n, pm.ROW_SOURCE)
+        _, by, rparent, _ = pane(n, pm.ROW_SOURCE)
         bx, _, _, _ = pane(n, pm.ROW_SOURCE)
         # row 373: centred on the buttons' column (the panel behind it: add_column, centred on the buttons), its
         # underline and its words' box (T_Name_00 2036 at 0.6) inside the column panel, the stack in the band
@@ -390,7 +310,7 @@ class RowsTest(unittest.TestCase):
             self.assertLessEqual(x + w / 2, bx + pm.COLUMN_WIDTH / 2)
         stack = pm.TITLE_STACK * pm.TITLE_SCALE
         self.assertLessEqual(y + stack / 2, pm.TITLE_TOP)   # (under the strip's tabs, the caption shown too)
-        self.assertGreaterEqual(y - stack / 2, y0 + pm.ROW_SIZE[1] / 2)   # (over the list's heading row)
+        self.assertGreaterEqual(y - stack / 2, tl.SLOTS[0].top)   # (over the first slot)
         self.assertGreaterEqual(y - stack / 2, by + 180.0 / 2)   # (and the first button: 180 high)
         self.assertEqual(ui_pack._cstr(n, struct.unpack_from("<Q", n, parts[-1].record)[0]), pm.TITLE_LAYOUT)
         self.assertEqual(struct.unpack_from("<ff", n, panes[-1].record + 0x2c), pm.TITLE_SIZE)
@@ -399,13 +319,11 @@ class RowsTest(unittest.TestCase):
             self.assertEqual(pane(n, p.name)[:3], pane(d, p.name)[:3], p.name)   # (nothing of the page's moved)
         with self.assertRaises(pm.PauseMenuError):
             pm.add_title(n)   # (twice)
-        with self.assertRaises(pm.PauseMenuError):
-            pm.add_title(system())   # (no list)
 
     def test_the_help_fits_above_the_screens_bottom_on_the_games_page(self):
         # row 139 (ui-fit-139-2): the caption's lines hang down from the help's y; on the game's own page (Pa_Button_04
         # at y -516) four lines must end above the bottom edge, -1080, where 0.11.10's 300 put the 4th line off it
-        d = pm.add_system_buttons(pm.add_rows(system()))
+        d = pm.add_system_buttons(system())
         y4 = pane(d, pm.HELP_SOURCE)[1]
         game = ui_pack.move_panes(d, {pm.HELP_SOURCE: (0.0, -516.0 - y4)})
         self.assertGreaterEqual(pm.help_bottom(game), pm.SCREEN_BOTTOM + pm.HELP_MARGIN)
@@ -462,6 +380,14 @@ LANGS = ("EUfr", "JPja", "USen")
 
 
 class BuildTest(unittest.TestCase):
+    # The synthetic layouts here cannot be read by the pane editor (snail_layout) the frame's panel and card need, so
+    # these runs build the left column alone; the whole frame is tested on the game's own files (test_tab_layout.py).
+    def setUp(self):
+        p = mock.patch.object(pm, "frame_layout",
+                              lambda d, pages, controller: pm.add_hearts(pm.add_title(pm.add_help(pm.add_system_buttons(d)))))
+        p.start()
+        self.addCleanup(p.stop)
+
     def romfs(self, root, broken=None):
         files = {pm.COMMON_ARCHIVE: sarc.write([(pm.OVERLAY_LAYOUT, overlay()), (pm.PAGES_LAYOUT, pages()),
                                                 (pm.SYSTEM_LAYOUT, system()), ("Other_00.buil", b"other"),
@@ -514,9 +440,11 @@ class BuildTest(unittest.TestCase):
         common = dict(sarc.read_entries(written[pm.COMMON_ARCHIVE]))
         self.assertIn("Pa_Category_04", [p.name for p in ui_pack.read_layout(common[pm.OVERLAY_LAYOUT])[0]])
         self.assertNotIn("Pa_Category_07", [p.name for p in ui_pack.read_layout(common[pm.OVERLAY_LAYOUT])[0]])
-        self.assertIn("Pa_Settings_00", [p.name for p in ui_pack.read_layout(common[pm.PAGES_LAYOUT])[0]])
+        # (native-tabs P5b, P5c: the + menu's pages are the game's own, no old page of ours in them)
+        self.assertNotIn("Pa_Settings_00", [p.name for p in ui_pack.read_layout(common[pm.PAGES_LAYOUT])[0]])
         self.assertNotIn("Pa_Coop_00", [p.name for p in ui_pack.read_layout(common[pm.PAGES_LAYOUT])[0]])
-        self.assertIn(pm.ROW % 6, [p.name for p in ui_pack.read_layout(common[pm.SYSTEM_LAYOUT])[0]])
+        self.assertEqual(common[pm.PAGES_LAYOUT], pages())
+        self.assertIn(pm.TITLE, [p.name for p in ui_pack.read_layout(common[pm.SYSTEM_LAYOUT])[0]])   # (frame_layout stubbed)
         self.assertIn(pm.SETTINGS_BUTTON, [p.name for p in ui_pack.read_layout(common[pm.SYSTEM_LAYOUT])[0]])
         self.assertNotIn("Pa_Button_06", [p.name for p in ui_pack.read_layout(common[pm.SYSTEM_LAYOUT])[0]])
         self.assertEqual(common["Other_00.buil"], b"other")
@@ -525,9 +453,7 @@ class BuildTest(unittest.TestCase):
         self.assertEqual(msbt.read(msgs[pm.OVERLAY_MSG]).text("SystemMenu"), ["System"])   # (as it was)
         self.assertEqual(msbt.read(msgs[pm.OVERLAY_MSG]).text("Pa_Category_04-T_Text_00"), ["Multiplayer"])
         page = msbt.read(msgs[pm.PAGES_MSG])
-        for i in range(5):
-            label = "Pa_Settings_00-Pa_Button_%02d-T_Btn_00" % i
-            self.assertEqual(page.text(label), [ours[pm.PAGES_MSG][label]])
+        self.assertFalse([k for k in ours[pm.PAGES_MSG] if k.startswith("Pa_Settings_00")])
         self.assertEqual(page.text("Pa_System_00-Pa_Button_00-T_Btn_00"), ["Save"])
         self.assertEqual(page.text("Pa_System_00-Pa_Button_05-T_Btn_00"), ["Longshot Settings"])
         # The module's live texts (coop_pause_tab_module.cpp, kLiveSlots / kLivePlaceholder): Coop_Live_00..47 (the
@@ -564,7 +490,7 @@ class BuildTest(unittest.TestCase):
             fr = msbt.read(sarc.read(written["Mals/EUfr.Product.110.sarc.zs"])[pm.PAGES_MSG])
             self.assertEqual(fr.text("Pa_System_00-Pa_Button_05-T_Btn_00"), ["Options Longshot"])
             en_page = msbt.read(sarc.read(written["Mals/EUfr.Product.110.sarc.zs"])[pm.PAGES_MSG])
-            self.assertEqual(en_page.text("Pa_Settings_00-Pa_Button_04-T_Btn_00"), ["Motion"])   # English kept
+            self.assertEqual(en_page.text("Coop_Live_00"), ["." * 64])   # English kept
 
     def test_the_title_rows_then_the_tab_keep_both_label_sets_and_grow_once(self):
         """title_menu.build then pause_menu.build on one made-up romfs with one ui_pack.PackRun (as build.py
@@ -606,7 +532,6 @@ class BuildTest(unittest.TestCase):
                 self.assertEqual(msbt.read(msgs[title_menu.MSG_FILE]).text("0100"), ["Host a game"])   # the title's rows
                 self.assertEqual(msbt.read(msgs[pm.PAGES_MSG]).text("Pa_System_00-Pa_Button_05-T_Btn_00"),
                                  ["Longshot Settings"])
-                self.assertEqual(msbt.read(msgs[pm.PAGES_MSG]).text("Pa_Settings_00-Pa_Button_04-T_Btn_00"), ["Motion"])
                 grown = len(written[rel]) - len(files[rel])
                 self.assertEqual(table.sizes[rel[:-3]], before[rel[:-3]] + grown + 0x1000)   # once, from the original
             self.assertEqual(table.sizes[pm.COMMON_ARCHIVE[:-3]],
@@ -615,7 +540,7 @@ class BuildTest(unittest.TestCase):
 
     def test_the_last_runs_files_are_not_read(self):
         """The mod's folder holds the last run's files: this step starts from the game's again (a second run made the
-        page twice: "the layout has Pa_Settings_00 already")."""
+        page twice: "the layout has Pa_Settings_00 already", when that page was made)."""
         with tempfile.TemporaryDirectory() as root:
             src, out = os.path.join(root, "romfs"), os.path.join(root, "out")
             self.romfs(src)

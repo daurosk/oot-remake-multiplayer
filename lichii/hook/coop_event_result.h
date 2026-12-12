@@ -276,6 +276,15 @@ public:
     // asker line (class live: its flags are the whole result; nothing to set).
     bool Want(const std::string& event, const std::string& scene,
               std::optional<std::array<float, 3>> link = std::nullopt);
+    // Issue 194 (fix-194-asker-repulse): another player pressed again a switch whose event's result we set this visit,
+    // and our asker survived that set (the Deku Tree room D lifts: ORPulse(asker.EventBool, AND(flag, plate)); our
+    // load guard keeps the plate unheld while our asker lives, since a hold would make it ask = a replay). The room
+    // moves again only on a new rising edge of our asker's outputs: each is set to 0 (read back 0 for kApplyFrames),
+    // then to 1 (read back 1 for kApplyFrames), with the same set-bool. Result only, no replay (outputs, not the
+    // trigger). False: nothing to re-pulse (no class asker line, or its result not set this visit: the played-flag
+    // path gives the first press). A re-pulse is never dropped for our game having played the event (it has, by now).
+    bool Repulse(const std::string& event, const std::string& scene,
+                 std::optional<std::array<float, 3>> link = std::nullopt);
     // The hook thread, once a frame: a new scene is a new visit (nothing set yet); a wanted event of another scene, or
     // one `played(event)` says our game has played, is dropped.
     void Visit(const std::string& scene, const std::function<bool(const std::string&)>& played = nullptr);
@@ -305,6 +314,9 @@ private:
         std::size_t play = 0;        // the performer play being done (PlaysOf order), before the outputs
         int play_calls = 0;          // our play requests of it
         int play_ones = 0;           // frames its slot 0 showed the AS in a row
+        bool repulse = false;        // issue 194: a re-pulse of a result set this visit (Repulse)
+        bool zeroed = false;         // repulse: this output read 0 for kApplyFrames (its falling edge is in)
+        int zero_sets = 0;           // repulse: our set-bools of 0 on this output
     };
     // Row 335: one performer to swap for its end actor once its AS is done.
     struct Swap {

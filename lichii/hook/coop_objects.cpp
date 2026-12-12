@@ -2352,6 +2352,7 @@ public:
         } else {
             aim_chain_ = 0;
             PublishLives(guest);  // gap 7: once a frame, also with PvP off (then none)
+            CoopBoss::AimFrame(guest);  // design-boss-target-steer-0142 phase 0: read only (no boss of ours: nothing)
             NaviOverrideFrame(guest, main_base);  // design-navi-target phase 3: once a frame, also with PvP off
         }
         if (main_base == 0 || pending_ != Pending::none || !CoopPvpNativeGame::On()) {

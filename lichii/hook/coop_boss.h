@@ -67,6 +67,10 @@ namespace coop::net {
 struct Event;
 }
 
+namespace CoopPuppet {
+class Guest;
+}
+
 namespace CoopBoss {
 
 struct Vec {
@@ -400,6 +404,11 @@ void ForgetFights();
 // For /teleport (coop_teleport.h), present thread:
 // - our boss fight runs (its intro, fight or outro phase);
 bool Fighting();
+// design-boss-target-steer-0142 phase 0 (proof N1-N3): the calc thread, once a frame (coop_objects.cpp, beside the
+// _Pvp Life publish): reads Target slot 0 of every boss this game owns while another player's body is here, publishes
+// those bodies' Life components for the Life step's N2 note, and logs the aim watch's lines ("boss aim: ...").
+// Read only. Nothing while no shared walk names a boss of ours (solo: never).
+void AimFrame(CoopPuppet::Guest& guest);
 // - the game's scene change, as the pull into a boss room asks it (taken
 //   only while an event runs); an empty `start` is the scene's own start, an
 //   empty `scene` clears an earlier request;

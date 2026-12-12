@@ -1082,6 +1082,12 @@ public:
     void SetNativeDressed(std::uint8_t number, std::uint64_t actor) {
         if (number >= 1 && number <= coop::protocol::kMaxPlayers) native_dressed_[number].store(actor, std::memory_order_relaxed);
     }
+    // design-boss-target-steer-0142 phase 0: player `number`'s real Player that wears their look (SetNativeDressed's
+    // last word), 0 none. Any thread.
+    std::uint64_t NativeDressedActor(std::uint8_t number) const {
+        return number >= 1 && number <= coop::protocol::kMaxPlayers ? native_dressed_[number].load(std::memory_order_relaxed)
+                                                                     : 0;
+    }
     // design-look-mismatch: the look Dresser's word (CoopNativeLook::Dresser::Undressed): the equipment handles
     // (bits) where player `number`'s real Player and its donor differ (0: none). Never a reason to drop the real
     // Player: Equip wears a piece the game took off again (Undressed). Any thread; read by the next calc frame.

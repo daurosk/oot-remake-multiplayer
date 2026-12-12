@@ -2629,20 +2629,125 @@ public:
         if (CoopLobby::OnChat(text, *session_)) {
             return true;  // /kick, /ban, /mute, /unmute, /allow, /deny (the Lobby): the same
         }
+        refusal_ = -1;
+        if (const auto ask = CoopChat::ParseWhisper(text)) {
+            return SendWhisperAsk(*ask);  // /w, /r: a private line (design-chat-global-private-0143)
+        }
         if (CoopLobby::OwnChatMuted()) {
             chat_.Add("the host muted your chat: nobody sees it", true);
             return true;
         }
-        const bool sent =
-            session_->with_client([&](coop::net::Client& c) { return c.send_chat(text); });
+        const auto now = CoopChat::Clock::now();
+        if (!rate_.Allowed(now)) {
+            return Refuse(CoopChat::NotSent::too_fast);
+        }
+        std::uint8_t own = 0;
+        const bool sent = session_->with_client([&](coop::net::Client& c) {
+            own = c.player_number();
+            return c.send_chat(text);
+        });
         if (sent) {
-            chat_.Add("you: " + text, false);
+            rate_.Sent(now);
+            chat_.Add("you: " + text, false, CoopChat::Channel::all, own, 0);
         }
         return sent;
     }
 
+    // A private line to player `number` (WHISPER): refused with a reason (Refuse, WhyNotSent) when it cannot go.
+    bool SendWhisper(std::uint8_t number, const std::string& text) {
+        refusal_ = -1;
+        if (CoopLobby::OwnChatMuted()) {
+            chat_.Add("the host muted your chat: nobody sees it", true);
+            return true;
+        }
+        const std::vector<std::uint8_t> seats = CoopLocalNet::SeatNumbers();  // its own lock, not under the client's
+        const auto now = CoopChat::Clock::now();
+        std::optional<CoopChat::NotSent> why;
+        std::uint8_t own = 0;
+        std::string to_name;
+        const bool sent = session_->with_client([&](coop::net::Client& c) {
+            if (c.state() != coop::net::State::connected) {
+                return false;  // WhyNotSent says which (joining, reconnecting ...)
+            }
+            own = c.player_number();
+            if (number == own || std::find(seats.begin(), seats.end(), number) != seats.end()) {
+                why = CoopChat::NotSent::own_game;
+                return false;
+            }
+            for (const auto& p : c.players()) {
+                if (p.number == number && !p.self) {
+                    to_name = p.nickname.empty() ? "P" + std::to_string(number) : p.nickname;
+                }
+            }
+            if (to_name.empty()) {
+                why = CoopChat::NotSent::no_such_player;
+                return false;
+            }
+            if (!rate_.Allowed(now)) {
+                why = CoopChat::NotSent::too_fast;
+                return false;
+            }
+            return c.send_whisper(number, text);
+        });
+        if (why) {
+            return Refuse(*why);
+        }
+        if (sent) {
+            rate_.Sent(now);
+            chat_.Add("you -> " + to_name + ": " + text, false, CoopChat::Channel::whisper, own, number);
+        }
+        return sent;
+    }
+
+    // "/w <player> <text>", "/r <text>".
+    bool SendWhisperAsk(const CoopChat::WhisperAsk& ask) {
+        if (ask.text.empty() || (!ask.reply && ask.who.empty())) {
+            return Refuse(CoopChat::NotSent::whisper_usage);
+        }
+        if (ask.reply) {
+            const std::uint8_t last = last_whisperer_;
+            return last == 0 ? Refuse(CoopChat::NotSent::nobody_to_reply) : SendWhisper(last, ask.text);
+        }
+        std::vector<std::pair<std::uint8_t, std::string>> players;
+        session_->with_client([&](coop::net::Client& c) {
+            for (const auto& p : c.players()) {
+                players.emplace_back(p.number, p.nickname);
+            }
+        });
+        const auto number = CoopChat::FindPlayer(ask.who, players);
+        return number ? SendWhisper(*number, ask.text) : Refuse(CoopChat::NotSent::no_such_player);
+    }
+
+    std::vector<std::uint8_t> WhisperTargets() {
+        const std::vector<std::uint8_t> seats = CoopLocalNet::SeatNumbers();
+        std::vector<std::uint8_t> out;
+        session_->with_client([&](coop::net::Client& c) {
+            if (c.state() != coop::net::State::connected) {
+                return;
+            }
+            for (const auto& p : c.players()) {
+                if (!p.self && std::find(seats.begin(), seats.end(), p.number) == seats.end()) {
+                    out.push_back(p.number);
+                }
+            }
+        });
+        std::sort(out.begin(), out.end());
+        return out;
+    }
+
+    std::uint8_t LastWhisperer() const { return last_whisperer_; }
+
+    // A typed line that cannot go for a reason the client's state does not tell (WhyNotSent says it).
+    bool Refuse(CoopChat::NotSent why) {
+        refusal_ = static_cast<int>(why);
+        return false;
+    }
+
     // After SendChat said false: why, from the client's state (SendTypedChat's notice and log).
     CoopChat::NotSent WhyNotSent() {
+        if (const int why = refusal_.exchange(-1); why >= 0) {
+            return static_cast<CoopChat::NotSent>(why);
+        }
         const coop::net::State state = session_->with_client([](coop::net::Client& c) { return c.state(); });
         switch (state) {
         case coop::net::State::connected: return CoopChat::NotSent::line_refused;
@@ -2663,7 +2768,8 @@ public:
         const auto now = CoopChat::Clock::now();
         for (auto& l : history ? chat_.History() : chat_.Lines()) {
             const auto age = std::chrono::duration_cast<std::chrono::milliseconds>(now - l.at);
-            out.push_back({std::move(l.text), l.notice, static_cast<std::uint64_t>(age.count())});
+            out.push_back({std::move(l.text), l.notice, static_cast<std::uint64_t>(age.count()), l.channel, l.sender,
+                           l.peer});
         }
         return out;
     }
@@ -3553,7 +3659,16 @@ private:
             break;
         case EventKind::chat:
             if (!CoopLobby::ChatHidden(event.player)) {  // the Lobby: muted by us
-                chat_.Add(name(event.player, {}) + ": " + event.text, false);
+                chat_.Add(name(event.player, {}) + ": " + event.text, false, CoopChat::Channel::all, event.player, 0);
+            }
+            break;
+        case EventKind::whisper:  // WHISPER: for us or a seat of our game; never logged as text
+            if (!CoopLobby::ChatHidden(event.player)) {  // the Lobby: muted by us
+                last_whisperer_ = event.player;
+                const bool ours = event.whisper_to == client.player_number();
+                chat_.Add(name(event.player, {}) + " -> " + (ours ? std::string("you") : name(event.whisper_to, {})) +
+                              ": " + event.text,
+                          false, CoopChat::Channel::whisper, event.player, event.whisper_to);
             }
             break;
         case EventKind::player_joined:
@@ -4432,6 +4547,9 @@ private:
     std::atomic<bool> quiet_ = false;
     std::string note_;  // network thread only
     CoopChat::Log chat_;  // locks itself
+    CoopChat::Rate rate_;  // locks itself: both chats' send rate
+    std::atomic<std::uint8_t> last_whisperer_ = 0;  // /r: the last player whose private line reached us
+    std::atomic<int> refusal_ = -1;  // the last typed line's CoopChat::NotSent when it was refused here, else -1
     std::atomic<bool> welcomed_once_ = false;
     std::atomic<bool> sources_reset_ = false;  // deku-sync-fix: welcomed or reconnected (network thread)
     // Network thread (Run): the "no packets from the server" warning is out (issue 143).
@@ -5383,10 +5501,40 @@ bool SendChat(const std::string& text) {
     return coop && coop->SendChat(text);
 }
 
+namespace {
+// A typed line was not sent: the notice says why (SendTypedChat, SendWhisper) and the log names it.
+void SayNotSent();
+} // namespace
+
+bool SendWhisper(std::uint8_t number, const std::string& text) {
+    auto* coop = g_mod_refused ? nullptr : Get();
+    if (coop && coop->SendWhisper(number, text)) {
+        return true;
+    }
+    SayNotSent();
+    return false;
+}
+
+std::vector<std::uint8_t> WhisperTargets() {
+    auto* coop = g_mod_refused ? nullptr : Get();
+    return coop ? coop->WhisperTargets() : std::vector<std::uint8_t>{};
+}
+
+std::uint8_t LastWhisperer() {
+    auto* coop = g_mod_refused ? nullptr : Get();
+    return coop ? coop->LastWhisperer() : 0;
+}
+
 bool SendTypedChat(const std::string& text) {
     if (SendChat(text)) {
         return true;
     }
+    SayNotSent();
+    return false;
+}
+
+namespace {
+void SayNotSent() {
     Coop* coop = g_mod_refused ? nullptr : Get();
     const CoopChat::NotSent why = g_mod_refused ? CoopChat::NotSent::co_op_off
                                   : coop        ? coop->WhyNotSent()
@@ -5398,8 +5546,8 @@ bool SendTypedChat(const std::string& text) {
     } else {
         g_solo_chat.Add(std::move(line), true);
     }
-    return false;
 }
+} // namespace
 
 std::vector<ChatLine> ChatHistory() {
     if (g_mod_refused) {

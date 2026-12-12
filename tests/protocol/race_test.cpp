@@ -61,7 +61,7 @@ using Public = List<Hello, Welcome, Refused, PlayerJoined, PlayerLeft, Ping, Pon
                     DbnoThreat, Difficulty, BossDifficulty, VoiceFrame, ModList, ModSettings, ModData, LobbyAction, LobbyMutes, LobbyResult,
                     LocalJoin, LocalJoined, LocalLeave, LinkSound, LinkEffect, PlayerLook, JoinKnock, JoinAllow, PvpStrike,
                     PvpResult, PvpNative, Emote, PartyWaitMode, NaviSample, NaviState, PlayerInput, PlayerForm, FormMoves, KillCredit,
-                    HorseHit, PlayerName, OcarinaSound, SidePick, SideState, PossessAsk, PossessState, RoundState, SideSet, HvScore, OcarinaBend>;
+                    HorseHit, PlayerName, OcarinaSound, SidePick, SideState, PossessAsk, PossessState, RoundState, SideSet, HvScore, OcarinaBend, Whisper>;
 using Envelope = List<LocalSample, LocalMessage>;   // judged by what they carry
 
 template <std::size_t I>

@@ -11339,3 +11339,103 @@ TEST_CASE("heroes villains: a boss fight counts the Heroes in the room, not a Vi
   CHECK(messages_to<BossDifficulty>(h, 1) ==
         std::vector<BossDifficulty>{BossDifficulty{2, v.boss_hp_pct, v.boss_damage_pct}});
 }
+
+// WHISPER (protocol 26, design-chat-global-private-0143 phase 2): a private chat line to one player.
+TEST_CASE("whisper: to the named player only, the sender written, CHAT still goes to everyone else") {
+  Harness h;
+  h.join(1, "Link");
+  h.join(2, "Zelda");
+  h.join(3, "Saria");
+  h.clear();
+  h.receive(1, Whisper{0, 2, "psst"}, kChannelSession);
+  CHECK(only_message_to<Whisper>(h, 2) == Whisper{1, 2, "psst"});
+  CHECK(h.to(1).empty());  // never echoed
+  CHECK(h.to(3).empty());  // a third player gets nothing
+  CHECK(h.session.stats().whispers_relayed == 1);
+  CHECK(h.session.stats().whisper_dropped == 0);
+  h.clear();
+  h.receive(1, Chat{0, "hello"}, kChannelSession);
+  CHECK(only_message_to<Chat>(h, 2) == Chat{1, "hello"});
+  CHECK(only_message_to<Chat>(h, 3) == Chat{1, "hello"});
+  CHECK(h.to(1).empty());
+}
+
+TEST_CASE("whisper: to nobody or to the sender itself is dropped and counted") {
+  Harness h;
+  h.join(1, "Link");
+  h.join(2, "Zelda");
+  h.clear();
+  h.receive(1, Whisper{0, 5, "anyone?"}, kChannelSession);  // nobody has number 5
+  h.receive(1, Whisper{0, 1, "me"}, kChannelSession);       // itself
+  CHECK(h.to(1).empty());
+  CHECK(h.to(2).empty());
+  CHECK(h.session.stats().whisper_dropped == 2);
+  // The target left: dropped too.
+  h.session.disconnected(2, h.now);
+  h.collect();
+  h.clear();
+  h.receive(1, Whisper{0, 2, "still there?"}, kChannelSession);
+  CHECK(h.to(1).empty());
+  CHECK(h.session.stats().whisper_dropped == 3);
+  CHECK(h.session.stats().whispers_relayed == 0);
+}
+
+TEST_CASE("whisper: a player the host muted reaches nobody, as their CHAT") {
+  Harness h;
+  h.join(1, "Link");
+  h.join(2, "Zelda");
+  h.join(3, "Saria");
+  h.receive(1, LobbyAction{LobbyActionKind::mute_chat, 2}, kChannelSession);
+  h.clear();
+  h.receive(2, Whisper{0, 3, "spam"}, kChannelSession);
+  h.receive(2, Chat{0, "spam"}, kChannelSession);
+  CHECK(h.to(1).empty());
+  CHECK(h.to(3).empty());
+  CHECK(h.session.stats().chat_muted == 2);
+  CHECK(h.session.stats().whisper_dropped == 1);
+}
+
+TEST_CASE("whisper: to a split-screen seat goes to its game's connection with the target kept, to a seat of its own game dropped") {
+  Harness h;
+  h.join(1, "Link");
+  h.join(2, "Zelda");
+  h.receive(1, LocalJoin{1, "Saria"}, kChannelSession);
+  REQUIRE(local_joined_to(h, 1).player_number == 3);
+  h.clear();
+  h.receive(2, Whisper{0, 3, "hi Saria"}, kChannelSession);
+  CHECK(only_message_to<Whisper>(h, 1) == Whisper{2, 3, "hi Saria"});  // the seat's parent, for the seat
+  CHECK(h.to(2).empty());
+  CHECK(nothing_to_local_players(h));
+  CHECK(h.session.stats().whispers_relayed == 1);
+  h.clear();
+  h.receive(1, Whisper{0, 3, "same screen"}, kChannelSession);  // its own game's seat
+  CHECK(h.to(1).empty());
+  CHECK(h.to(2).empty());
+  CHECK(h.session.stats().whisper_dropped == 1);
+}
+
+TEST_CASE("chat rate: both chats together, kChatLines in kChatWindowUs per player, the next is dropped") {
+  Harness h;
+  h.join(1, "Link");
+  h.join(2, "Zelda");
+  h.join(3, "Saria");
+  h.clear();
+  for (std::size_t i = 0; i + 1 < kChatLines; ++i) h.receive(1, Chat{0, "line"}, kChannelSession);
+  h.receive(1, Whisper{0, 2, "fifth"}, kChannelSession);
+  CHECK(messages_of<Chat>(h, 3).size() == kChatLines - 1);
+  CHECK(messages_of<Whisper>(h, 2).size() == 1);
+  h.clear();
+  h.receive(1, Chat{0, "sixth"}, kChannelSession);
+  h.receive(1, Whisper{0, 2, "seventh"}, kChannelSession);
+  CHECK(h.to(2).empty());
+  CHECK(h.to(3).empty());
+  CHECK(h.session.stats().chat_limited == 2);
+  // Another player has a rate of its own.
+  h.receive(2, Chat{0, "mine"}, kChannelSession);
+  CHECK(messages_of<Chat>(h, 3).size() == 1);
+  // The window passes: it goes again.
+  h.now += kChatWindowUs;
+  h.clear();
+  h.receive(1, Chat{0, "later"}, kChannelSession);
+  CHECK(only_message_to<Chat>(h, 2) == Chat{1, "later"});
+}

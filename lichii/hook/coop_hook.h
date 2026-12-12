@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "coop_chat.h"
 #include "coop_settings.h"
 
 namespace Core {
@@ -137,12 +138,24 @@ bool SendChat(const std::string& text);
 // says why (CoopChat::NotSentLine: not connected, still joining, reconnecting, co-op off, the line refused) and the
 // log names it. With no session the notice still shows (ChatLines). False when not sent.
 bool SendTypedChat(const std::string& text);
+// A private line (WHISPER, protocol 26) to player `number`, typed by the player: shown here as "you -> Saria: ..."
+// (CoopChat::Channel::whisper), and in that player's game only. Not sent: a notice says why, as SendTypedChat's
+// (not connected, the rate, nobody with that number, ourselves or a seat of our own game). The chat line "/w <player>
+// <text>" and "/r <text>" (reply to the last who wrote to us) come here through SendChat. False when not sent.
+bool SendWhisper(std::uint8_t number, const std::string& text);
+// Who may get a private line now, by number: every other player of the room but this game's seats. Any thread.
+std::vector<std::uint8_t> WhisperTargets();
+// The last player whose private line reached us (/r), 0 when none this session.
+std::uint8_t LastWhisperer();
 // The last chat lines and room notices (coop_chat.h), oldest first; text and
 // when it came.
 struct ChatLine {
     std::string text;
     bool notice = false;  // "Saria joined", "connection lost", not chat
     std::uint64_t age_ms = 0;
+    CoopChat::Channel channel = CoopChat::Channel::all;  // everyone, or a private line
+    std::uint8_t sender = 0;  // who wrote it (colour by this number, not by the text); 0 for a notice
+    std::uint8_t peer = 0;    // a private line: whom it is for (our number, a seat of ours, or whom we wrote to)
 };
 std::vector<ChatLine> ChatLines();
 // The session's chat and notices so far (at most CoopChat::kHistory, oldest

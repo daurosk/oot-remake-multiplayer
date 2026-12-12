@@ -479,6 +479,17 @@ Error encode_body(const Chat& m, Writer& w) {
   return Error::none;
 }
 
+Error check_whisper(const Whisper& m);
+
+Error encode_body(const Whisper& m, Writer& w) {
+  COOP_TRY(check_whisper(m));
+  COOP_TRY(check_string(m.text, kMaxChatChars));
+  w.u8(m.player_number);
+  w.u8(m.target);
+  w.str(m.text);
+  return Error::none;
+}
+
 Error encode_body(const PlayerSample& m, Writer& w) {
   if (!valid_player_or_self(m.player_number)) return Error::bad_value;
   if (m.position && !all_finite(*m.position)) return Error::bad_value;
@@ -1692,6 +1703,21 @@ Error decode_body(Reader& r, Chat& m) {
   if (!valid_player_or_self(m.player_number)) return Error::bad_value;
   COOP_TRY(r.str(m.text, kMaxChatChars));
   return Error::none;
+}
+
+// WHISPER: u8 player field, u8 target (1 to kMaxPlayers, not the sender), text (1 to kMaxChatChars characters).
+Error check_whisper(const Whisper& m) {
+  if (!valid_player_or_self(m.player_number) || !valid_player(m.target)) return Error::bad_value;
+  if (m.player_number == m.target) return Error::bad_value;
+  if (m.text.empty()) return Error::bad_value;
+  return Error::none;
+}
+
+Error decode_body(Reader& r, Whisper& m) {
+  COOP_READ(r.u8(m.player_number));
+  COOP_READ(r.u8(m.target));
+  COOP_TRY(r.str(m.text, kMaxChatChars));
+  return check_whisper(m);
 }
 
 template <std::size_t N>
@@ -4736,7 +4762,7 @@ MessageType type_of(const Message& message) {
       MessageType::side_pick,   MessageType::side_state,  MessageType::possess_ask,
       MessageType::possess_state, MessageType::round_state, MessageType::side_set,
       MessageType::hv_score,
-      MessageType::ocarina_bend,
+      MessageType::ocarina_bend, MessageType::whisper,
   };
   static_assert(std::size(kTypes) == std::variant_size_v<Message>);
   return kTypes[message.index()];
@@ -4820,6 +4846,7 @@ bool allowed_on_channel(MessageType type, std::uint8_t channel) {
     case MessageType::player_status:
     case MessageType::player_life:
     case MessageType::chat:
+    case MessageType::whisper:
     case MessageType::join_partner:
     case MessageType::player_equip:
     case MessageType::time_of_day:
@@ -4971,6 +4998,7 @@ bool may_send(Sender from, MessageType type) {
     case MessageType::player_status:
     case MessageType::player_life:
     case MessageType::chat:
+    case MessageType::whisper:
     case MessageType::player_sample:
     case MessageType::player_pose:
     case MessageType::player_ride:
@@ -5095,7 +5123,8 @@ auto* player_field(M& message) {
                       std::is_same_v<T, PvpNative> || std::is_same_v<T, PlayerForm> ||
                       std::is_same_v<T, FormMoves> || std::is_same_v<T, KillCredit> ||
                       std::is_same_v<T, HorseHit> || std::is_same_v<T, PossessAsk> ||
-                      std::is_same_v<T, PossessState> || std::is_same_v<T, PlayerName>) {
+                      std::is_same_v<T, PossessState> || std::is_same_v<T, PlayerName> ||
+                      std::is_same_v<T, Whisper>) {
           field = &m.player_number;
         }
       },
@@ -5143,6 +5172,8 @@ bool set_sender(Message& message, std::uint8_t player) {
   if (const auto* s = std::get_if<PvpResult>(&message); s && s->attacker == player) return false;
   // Nor hits its own horse here (its own game does).
   if (const auto* h = std::get_if<HorseHit>(&message); h && h->owner == player) return false;
+  // Nor whisper to itself (WHISPER).
+  if (const auto* w = std::get_if<Whisper>(&message); w && w->target == player) return false;
   // Nor kill the enemy it possessed (Heroes vs Villains: the killer is a Hero).
   if (const auto* p = std::get_if<PossessState>(&message); p && p->killer == player) return false;
   *field = player;
@@ -5191,6 +5222,7 @@ Error decode(std::span<const std::uint8_t> bytes, Message& out) {
     case MessageType::pong: return decode_as<Pong>(body, out);
     case MessageType::player_status: return decode_as<PlayerStatus>(body, out);
     case MessageType::chat: return decode_as<Chat>(body, out);
+    case MessageType::whisper: return decode_as<Whisper>(body, out);
     case MessageType::player_sample: return decode_as<PlayerSample>(body, out);
     case MessageType::test_payload: return decode_as<TestPayload>(body, out);
     case MessageType::join_partner: return decode_as<JoinPartner>(body, out);

@@ -101,5 +101,8 @@ void OnEvent(const coop::net::Event& event);
 // joined seat's messages through `send`.
 void Online(coop::host::GameMemory& memory, const std::optional<coop::host::PlayerReading>& own, bool connected,
             std::uint64_t server_now_us, const Seats::Send& send, const Seats::Log& log);
+// The session numbers of this game's split-screen seats in the session (none while no seat is in). Any thread:
+// a private line to one of them is refused (they share our screen; design-chat-global-private-0143).
+std::vector<std::uint8_t> SeatNumbers();
 
 }  // namespace CoopLocalNet

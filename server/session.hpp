@@ -469,6 +469,11 @@ using Action = std::variant<SendAction, DisconnectAction, EncryptAction>;
 
 // What the session refused or ignored, so a bad client shows in the numbers
 // instead of in a crash.
+// CHAT and WHISPER together, per player: at most kChatLines lines in any kChatWindowUs (design-chat-global-private-0143;
+// the games refuse the next with a notice, the server drops one that comes anyway: Stats::chat_limited).
+inline constexpr std::size_t kChatLines = 5;
+inline constexpr std::uint64_t kChatWindowUs = 5'000'000;
+
 struct Stats {
   // Packets refused by decode or check_received, by error. unknown_type is
   // here too: such a packet is ignored, as the protocol says.
@@ -529,7 +534,10 @@ struct Stats {
   std::uint64_t joins_let_in_before = 0;  // let in without asking: a player key the host let in before in this hosting
   std::uint64_t joins_replaced = 0;   // held joiners turned away: a new knock came from the same address
   std::uint64_t join_answers_stray = 0;  // JOIN_ALLOW not from the host, or for no open knock
-  std::uint64_t chat_muted = 0;      // CHAT from a player the host muted: dropped
+  std::uint64_t chat_muted = 0;      // CHAT or WHISPER from a player the host muted: dropped
+  std::uint64_t chat_limited = 0;    // CHAT or WHISPER past kChatLines in kChatWindowUs: dropped
+  std::uint64_t whispers_relayed = 0;  // WHISPER handed to its target's game
+  std::uint64_t whisper_dropped = 0;   // WHISPER muted, to nobody, to the sender, or to a seat of the sender's game
   std::uint64_t voice_muted = 0;     // VOICE_FRAME from a player the host muted: dropped
   // Boss heart containers (docs/protocol.md, "Boss cutscenes").
   std::uint64_t boss_hearts_given = 0;     // first claims: one BOSS_HEART given to everyone
@@ -904,6 +912,8 @@ class Session {
     std::uint8_t ride_flags = 0;
     // As a hitter: when its last HORSE_HITs came (the last second).
     std::deque<std::uint64_t> horse_hit_times;
+    // CHAT and WHISPER: when its last lines came (the last kChatWindowUs).
+    std::deque<std::uint64_t> chat_times;
     // As a victim: strikes relayed to it and not answered yet. A PVP_RESULT
     // is relayed only for one of these, once.
     struct PvpPending {
@@ -1083,6 +1093,7 @@ class Session {
   using Objects = std::map<protocol::ObjectId, Object>;
 
   void on_player_name(ConnectionId id, Connection& c, const std::string& nickname);  // PLAYER_NAME
+  void on_whisper(ConnectionId id, Connection& c, protocol::Message& message);  // WHISPER
   void on_hello(ConnectionId id, Connection& c, const protocol::Hello& hello,
                 std::uint64_t now_us);
   void on_join_proof(ConnectionId id, Connection& c, const protocol::JoinProof& proof,

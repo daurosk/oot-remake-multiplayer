@@ -1037,9 +1037,26 @@ void Session::dispatch_player_message(ConnectionId id, Connection& c, std::uint8
     on_join_allow(id, *answer, now_us);
     return;
   }
-  // The Lobby: the host muted this player's chat or voice; nothing relayed.
-  if (std::holds_alternative<Chat>(message) && (lobby_mutes_of(c) & lobby_mute::chat) != 0) {
+  // The Lobby: the host muted this player's chat or voice; nothing relayed. One drop for both chat types (CHAT,
+  // WHISPER), then one rate for both: at most kChatLines lines in any kChatWindowUs per player (the games refuse
+  // the next with a notice first; one that comes anyway is dropped here).
+  const bool chat_line = std::holds_alternative<Chat>(message) || std::holds_alternative<Whisper>(message);
+  if (chat_line && (lobby_mutes_of(c) & lobby_mute::chat) != 0) {
     ++stats_.chat_muted;
+    if (std::holds_alternative<Whisper>(message)) ++stats_.whisper_dropped;
+    return;
+  }
+  if (chat_line) {
+    auto& times = c.chat_times;
+    while (!times.empty() && now_us - times.front() >= kChatWindowUs) times.pop_front();
+    if (times.size() >= kChatLines) {
+      ++stats_.chat_limited;
+      return;
+    }
+    times.push_back(now_us);
+  }
+  if (std::holds_alternative<Whisper>(message)) {
+    on_whisper(id, c, message);
     return;
   }
   if (auto* voice = std::get_if<VoiceFrame>(&message)) {
@@ -1108,6 +1125,22 @@ void Session::dispatch_player_message(ConnectionId id, Connection& c, std::uint8
   } else {
     send_to_others(id, channel, message);
   }
+  ++stats_.relayed;
+}
+
+// WHISPER (protocol 26, design-chat-global-private-0143): to the named player's game only, never kept, its text
+// never logged. A split-screen seat has no transport of its own (take_actions drops sends to its id), so its game's
+// connection (the parent) gets it, the target kept so that game knows whom it is for. Dropped: the target gone, the
+// sender itself, or a seat of the sender's own game (they share one screen).
+void Session::on_whisper(ConnectionId id, Connection& c, Message& message) {
+  const auto target = connection_of(std::get<Whisper>(message).target);
+  if (!target || *target == id || same_game(id, *target) || !set_sender(message, c.number)) {
+    ++stats_.whisper_dropped;
+    return;
+  }
+  const Connection& t = connections_.at(*target);
+  send(t.parent.value_or(*target), kChannelSession, message);
+  ++stats_.whispers_relayed;
   ++stats_.relayed;
 }
 

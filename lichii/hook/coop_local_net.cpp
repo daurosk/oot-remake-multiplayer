@@ -126,6 +126,14 @@ void OnEvent(const coop::net::Event& event) {
     }
 }
 
+std::vector<std::uint8_t> SeatNumbers() {
+    std::vector<std::uint8_t> out;
+    for (int k = 1; k <= coop::protocol::kMaxLocalSeats; k++) {
+        if (const auto number = TheSeats().Number(k)) out.push_back(*number);
+    }
+    return out;
+}
+
 void Online(coop::host::GameMemory& memory, const std::optional<coop::host::PlayerReading>& own, bool connected,
             std::uint64_t server_now_us, const Seats::Send& send, const Seats::Log& log) {
     static std::once_flag logged;

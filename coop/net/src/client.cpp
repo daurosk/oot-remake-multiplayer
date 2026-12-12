@@ -133,6 +133,7 @@ std::string_view to_string(EventKind kind) {
     case EventKind::reconnected: return "reconnected";
     case EventKind::message: return "message";
     case EventKind::chat: return "chat";
+    case EventKind::whisper: return "whisper";
     case EventKind::player_joined: return "player joined";
     case EventKind::player_left: return "player left";
     case EventKind::player_status: return "player status";
@@ -777,6 +778,13 @@ bool Client::apply_room(const proto::Message& message, std::uint8_t channel,
     event.kind = EventKind::chat;
     event.player = chat->player_number;
     event.text = chat->text;
+  } else if (const auto* whisper = std::get_if<proto::Whisper>(&message)) {
+    const Player* known = find_player(whisper->player_number);
+    if (known == nullptr || known->self) return false;
+    event.kind = EventKind::whisper;
+    event.player = whisper->player_number;
+    event.whisper_to = whisper->target;
+    event.text = whisper->text;
   } else {
     return true;  // not a room message
   }
@@ -883,6 +891,14 @@ bool Client::send_chat(std::string_view text) {
   const std::size_t chars = utf8_chars(text);
   if (chars == 0 || chars > kMaxChatChars) return false;
   return send(proto::Chat{proto::kPlayerSelf, std::string(text)});
+}
+
+bool Client::send_whisper(std::uint8_t number, std::string_view text) {
+  const std::size_t chars = utf8_chars(text);
+  if (chars == 0 || chars > kMaxChatChars) return false;
+  const Player* to = find_player(number);
+  if (to == nullptr || to->self) return false;
+  return send(proto::Whisper{proto::kPlayerSelf, number, std::string(text)});
 }
 
 void Client::refuse_unencrypted() { refuse_for_good(proto::RefuseReason::not_encrypted); }

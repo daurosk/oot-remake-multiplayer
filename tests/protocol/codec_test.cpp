@@ -1871,6 +1871,46 @@ TEST_CASE("an ocarina sound is skipped by a build without it (no version bump)")
   CHECK(decode_bytes(future) == Error::unknown_type);
 }
 
+TEST_CASE("a whisper has its number, channel, layout and refusals (protocol 26)") {
+  CHECK(kProtocolVersion >= 26);
+  CHECK(static_cast<int>(MessageType::whisper) == 650);
+  CHECK(channel_of(MessageType::whisper) == kChannelSession);
+  CHECK(allowed_on_channel(MessageType::whisper, kChannelSession));
+  CHECK_FALSE(allowed_on_channel(MessageType::whisper, kChannelPlayerSamples));
+  CHECK(may_send(Sender::client, MessageType::whisper));
+  CHECK(may_send(Sender::server, MessageType::whisper));
+  Message n = Whisper{0, 2, "hi"};
+  CHECK(check_received(n, Sender::client, kChannelSession) == Error::none);
+  CHECK(check_received(Whisper{1, 2, "hi"}, Sender::client, kChannelSession) == Error::wrong_sender);
+  CHECK(check_received(Whisper{1, 2, "hi"}, Sender::server, kChannelSession) == Error::none);
+  CHECK_FALSE(set_sender(n, 2));  // never to itself
+  CHECK(set_sender(n, 3));
+  CHECK(sender_of(n) == 3);
+  CHECK(std::get<Whisper>(n).target == 2);  // the target kept
+  const std::string longest(kMaxChatChars, 'a');
+  for (const Whisper& m : {Whisper{0, 1, "x"}, Whisper{16, 1, "hello"}, Whisper{3, 16, longest}}) {
+    const Bytes b = must_encode(m);
+    REQUIRE(b.size() == kHeaderSize + 2 + 2 + m.text.size());
+    Message back;
+    REQUIRE(decode(b, back) == Error::none);
+    CHECK(std::get<Whisper>(back) == m);
+  }
+  Bytes out;
+  CHECK(encode(Whisper{0, 0, "x"}, out) == Error::bad_value);    // target 0
+  CHECK(encode(Whisper{0, 17, "x"}, out) == Error::bad_value);   // target 17
+  CHECK(encode(Whisper{4, 4, "x"}, out) == Error::bad_value);    // to the sender itself
+  CHECK(encode(Whisper{17, 4, "x"}, out) == Error::bad_value);   // player 17
+  CHECK(encode(Whisper{0, 4, ""}, out) == Error::bad_value);     // nothing said
+  CHECK(encode(Whisper{0, 4, longest + "a"}, out) != Error::none);  // 201 characters
+  Bytes self = must_encode(Whisper{3, 4, "x"});
+  self[kHeaderSize + 1] = 3;  // the target made the sender
+  Message m;
+  CHECK(decode(self, m) == Error::bad_value);
+  Bytes zero = must_encode(Whisper{3, 4, "x"});
+  zero[kHeaderSize + 1] = 0;
+  CHECK(decode(zero, m) == Error::bad_value);
+}
+
 TEST_CASE("an ocarina bend has its number, channel and layout") {
   CHECK(static_cast<int>(MessageType::ocarina_bend) == 142);
   CHECK(channel_of(MessageType::ocarina_bend) == kChannelSession);

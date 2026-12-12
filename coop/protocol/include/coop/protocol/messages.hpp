@@ -63,7 +63,9 @@ namespace coop::protocol {
 // an older server relays it but never joins a root's parts); clock-gate, TIME_OF_DAY flag bit 1, held (the host's
 // clock gate holds its clock; a protocol 24 game or server refuses the bit as bad_value and drops the word, so a guest
 // would run its clock away from a held host's). Mixed versions are refused at HELLO.
-inline constexpr std::uint16_t kProtocolVersion = 25;
+// 26 (0.14.3, on top of 25; shared with pose-rot32): WHISPER (650), private chat (docs/protocol.md, "Private chat").
+// An older server refuses the unknown type, so a private line would vanish unseen: mixed versions are refused at HELLO.
+inline constexpr std::uint16_t kProtocolVersion = 26;
 // A public game (anyone joins without typing a password) lists itself on the relay's room list with this bit
 // on top of kProtocolVersion; the relay repeats the version as given. A listing without it is a private game
 // (or an older kit's): the joiner asks for the host's password and never tries the public one on it.
@@ -262,6 +264,7 @@ enum class MessageType : std::uint16_t {
   hv_score = 588,
   emote = 615,  // 615 to 619: emotes and pings (docs/protocol.md, "Emotes")
   player_name = 630,  // 630 to 634: names (docs/protocol.md, "Changing the name")
+  whisper = 650,  // 650 to 654: private chat (docs/protocol.md, "Private chat", protocol 26; 651 to 654 kept)
 };
 
 // PLAYER_SAMPLE component ids.
@@ -577,6 +580,15 @@ struct Chat {
   std::uint8_t player_number = kPlayerSelf;  // 0 from a client, 1 to 16 relayed
   std::string text;  // up to 200 characters
   bool operator==(const Chat&) const = default;
+};
+
+// WHISPER (650, protocol 26): a private chat line to one player. The server writes the sender and hands it to the
+// target's game only (a split-screen seat's: its parent connection), the target kept so that game knows whom it is for.
+struct Whisper {
+  std::uint8_t player_number = kPlayerSelf;  // 0 from a client, 1 to 16 relayed (the sender)
+  std::uint8_t target = 1;                   // 1 to 16, never the sender
+  std::string text;                          // 1 to 200 characters
+  bool operator==(const Whisper&) const = default;
 };
 
 // The time of a sample is on the server clock, not the sender's: the server
@@ -3037,7 +3049,7 @@ using Message = std::variant<Hello, Welcome, Refused, PlayerJoined, PlayerLeft,
                              LiftShare, PvpStrike, PvpResult, PvpNative, BossAlive, Emote, PartyWaitMode, NaviSample, NaviState,
                              PlayerInput, PlayerForm, FormMoves, KillCredit, HorseHit, PlayerName,
                              OcarinaSound, SidePick, SideState, PossessAsk, PossessState, RoundState, SideSet, HvScore,
-                             OcarinaBend>;
+                             OcarinaBend, Whisper>;
 
 MessageType type_of(const Message& message);
 

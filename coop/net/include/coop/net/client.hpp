@@ -212,6 +212,9 @@ enum class EventKind : std::uint8_t {
   // PLAYER_LEFT or PLAYER_STATUS, with players() already updated. A host
   // that feeds every `message` to coop/presence can ignore them.
   chat,            // `player`, `text`
+  // WHISPER (protocol 26), after its `message` event: `player` the sender, `whisper_to` whom it is for (our own
+  // number, or a split-screen seat of our game), `text`.
+  whisper,
   player_joined,   // `player`, `nickname`
   player_left,     // `player`, `nickname` (as it was), `leave_reason`
   player_status,   // `player`, `status_flags`
@@ -299,7 +302,8 @@ struct Event {
   protocol::Message message;          // message
   std::uint8_t channel = 0;           // message, and the four after it
   std::uint8_t player = 0;            // chat, player_*: 1 to 4
-  std::string text;                   // chat
+  std::string text;                   // chat, whisper
+  std::uint8_t whisper_to = 0;        // whisper: our number or one of our seats'
   std::string nickname;               // player_joined, player_left, player_renamed
   bool rename_refused = false;        // player_renamed (our own)
   protocol::LeaveReason leave_reason{};  // player_left; raw value kept
@@ -389,6 +393,9 @@ class Client {
   // text the protocol refuses (bad UTF-8, control characters), or when not
   // connected. The server does not echo it back; show it locally.
   bool send_chat(std::string_view text);
+  // Sends WHISPER to player `number` (protocol 26). False as send_chat, and for a number that is not another
+  // player of the session (none, or our own). The server hands it to that player's game only and does not echo it.
+  bool send_whisper(std::uint8_t number, std::string_view text);
 
   // Sends the flags our game changed: FLAG_SET for the call (one message per
   // kMaxFlagEntries), or FLAG_STATE as the host, which also goes into

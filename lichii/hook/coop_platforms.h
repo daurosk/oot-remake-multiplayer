@@ -91,9 +91,15 @@ std::optional<float> WavePhaseCycle(const Floats& floats, std::uint64_t key, flo
 // by its offset in the node (kNodeFrom .. kNodeTo).
 inline constexpr std::uint64_t kRegionWaveNode = coop::protocol::kPlatformWaveNodeRegion;
 inline constexpr std::uint64_t kRegionRotateNode = coop::protocol::kPlatformRotateNodeRegion;
+// floor-phase (NEXT2-77, NEXT2-78): the node class with vtable kMoveToVtable (setup main+0x30006e0) has no wave or
+// angle block; which GroundControl mover owns it (ResidentMoveTo, SimpleMoveTo, DiffentSpeedMoveTo) is not read yet.
+// Its words are looked at under this region for the log only: no word of it is Trusted, so none is ever sent or
+// written, and the region is not on the wire.
+inline constexpr std::uint64_t kRegionMoveToNode = 0xfffc;
 namespace GroundNode {
 inline constexpr std::uint64_t kWaveVtable = 0x4b6ad78;
 inline constexpr std::uint64_t kRotateVtable = 0x4b6acd8;
+inline constexpr std::uint64_t kMoveToVtable = 0x4b6ae68;
 inline constexpr std::uint64_t kActor = 0x8;
 inline constexpr std::uint64_t kFrom = coop::protocol::kPlatformNodeFrom;  // 0xc0, the block
 inline constexpr std::uint64_t kTo = coop::protocol::kPlatformNodeTo;      // 0x140
@@ -111,7 +117,7 @@ inline constexpr std::size_t kObjectWords = 0x200 / 8;
 inline constexpr std::size_t kActorWords = 0x600 / 8;
 struct Hit {
     std::uint64_t node = 0;
-    std::uint64_t region = 0;  // kRegionWaveNode or kRegionRotateNode
+    std::uint64_t region = 0;  // kRegionWaveNode, kRegionRotateNode or kRegionMoveToNode
     std::string path;          // how it was reached, for the log ("actor+0x270 > +0x118 > ...")
 };
 using ReadWord = std::function<std::optional<std::uint64_t>(std::uint64_t)>;
@@ -132,6 +138,12 @@ public:
     bool Done() const { return done_; }       // found, or nothing left to look at
     std::size_t Looked() const { return looked_; }  // objects looked at so far
     std::size_t Reads() const { return reads_; }    // words read so far
+    // floor-phase-3 (capture, log only): also note every word of the objects read whose low or high half is
+    // `bits` (a wave block's cycle float), so a run's log shows where else the floor's wave block may live.
+    // Up to kMaxMarks, as (path to the object, offset of the 4 bytes in it).
+    static constexpr std::size_t kMaxMarks = 16;
+    void Mark(std::uint32_t bits) { mark_ = bits; }
+    const std::vector<std::pair<std::string, std::uint64_t>>& Marks() const { return marks_; }
 
 private:
     struct Object {
@@ -152,6 +164,8 @@ private:
     std::size_t looked_ = 0;
     std::size_t reads_ = 0;
     std::optional<Hit> hit_;
+    std::optional<std::uint32_t> mark_;
+    std::vector<std::pair<std::string, std::uint64_t>> marks_;
 };
 // Finds `actor`'s node in one go (tests, tools); `looked` gets the number of objects read. Reads only.
 std::optional<Hit> Find(const ReadWord& read, std::uint64_t actor, std::uint64_t main, std::size_t* looked = nullptr);
@@ -214,6 +228,28 @@ public:
     // counter (written back by the game: "do not hold"), the water-room controller's place, a Jabu-Jabu floor's
     // word at -0.066 a second. A guessed word is still watched (logs), never sent or written.
     static bool Trusted(std::uint64_t key, bool wave);
+    // floor-phase: the words that step steadily (kKeepAfter agreeing looks, no bad one) but are not Trusted: what a
+    // run's log must show to find the clock of a mover no known word drives (the Fire Temple's MoveFloor_A_01, the
+    // Water Temple's hookshot float floor). Watched, never sent or written.
+    struct Guess {
+        std::uint64_t key = 0;
+        float rate = 0.0f;
+        float value = 0.0f;
+        float cycle = 0.0f;
+    };
+    std::vector<Guess> Guesses() const;
+    // floor-phase (NEXT2-77): a floor that runs its own wave. The Fire Temple's MoveFloor_A_01 has no WaveLoop
+    // controller (none is placed in its scene), yet its component word c+0x60+0x1d8 steps at 2 pi / the float 48
+    // bytes before it, as a wave phase does, and is never wrapped (21.6 in both games' logs). With this on, such a
+    // word (never below 0, only going on) is that floor's clock, loop 2 pi: Found() gives it wrapped into [0, 2 pi).
+    // Off (the default, and for a floor a placed WaveLoop moves: the Deku Tree's, worked out again from the node every
+    // frame) the #196 rule holds: a wave word outside [0, 2 pi) is no clock.
+    void AllowOwnWave(bool on) { own_wave_ = on; }
+    // floor-phase-2 (review-3): our own write moved this word (a follower lining it up). The step across the write is
+    // ours, not the game's: no rule may judge it (a write that puts an own wave's phase back is no "went back"). The
+    // word's looks so far are forgotten; what was found about it (rate, loop, wave) is kept, and it is judged again
+    // from the looks after the write.
+    void Wrote(std::uint64_t key);
 
 private:
     struct Candidate {
@@ -224,6 +260,7 @@ private:
         float top = 0.0f;    // the highest value seen
         float cycle = 0.0f;
         bool wave = false;   // a wave mover's phase (WavePhaseCycle): its loop is known
+        bool unwrapped = false;  // floor-phase: an own wave's phase, never wrapped by the game
     };
     struct Look {
         std::uint64_t at_us = 0;
@@ -234,6 +271,8 @@ private:
     std::optional<std::uint64_t> chosen_;
     bool jumped_ = false;
     std::set<std::uint64_t> banned_;   // #196: never a clock (see Dropped)
+    bool own_wave_ = false;            // floor-phase: AllowOwnWave
+    std::set<std::uint64_t> wrote_;    // floor-phase-2: words written since, not yet in every look again (Wrote)
     std::vector<Dropped> dropped_;
 };
 
@@ -293,6 +332,17 @@ public:
     // its clock is neither sent nor written; nothing when it runs free.
     static std::optional<std::string> OwnLogic(const std::string& scene, const Driver& d);
     static bool OurLinkRides(const Driver& d, const coop::protocol::Vec3& player);
+    // floor-phase: a driver looked at for the log only (its stepping words are listed), never sent or written,
+    // until a run shows which word is its clock: the Water Temple's float floors (Obj_WaterTemple_FloatFloor*).
+    static bool WatchOnly(std::string_view name);
+    // floor-phase: a driver that may run its own wave (ClockFinder::AllowOwnWave): no GroundControl controller
+    // itself, and no GroundControlActor_WaveLoop placed in its scene within kNearM of it (CoopRoomObjects).
+    static bool OwnWave(const std::string& scene, const Driver& d);
+    // The value to write into our own word `mine` so it stands at `want` of a 2 pi loop: `want` when `mine` is inside
+    // [0, 2 pi), else the nearest value of the same phase (an own wave's word is never wrapped: its loops are kept).
+    static float WaveWrite(float mine, float want);
+    static constexpr int kMaxGuessLines = 8;  // guess lines a driver logs per scene
+    static constexpr int kMaxReadbackLines = 6;  // floor-phase-3: write read-back lines a driver logs per scene
     // The 8-byte words of a driver (SignProbe::Read), plus its AS slot 0
     // frame under Key(kRegionAsFrame, 0) when it has one. Empty: not there.
     using ReadDriver = std::function<std::map<std::uint64_t, std::uint64_t>(const Driver&)>;
@@ -323,8 +373,10 @@ public:
 
     void Reset();
 
-    // For tests and logs.
-    std::uint8_t OwnerOf(std::uint64_t hash, std::uint8_t self, std::uint64_t server_us) const;
+    // For tests and logs. `self_sends`: we have a clock of this driver to send (floor-phase-3: a game with none is
+    // no candidate, itself included; NEXT2-80, the host with no clock of the Fire Temple floor stayed its owner and
+    // never followed the game that sent one).
+    std::uint8_t OwnerOf(std::uint64_t hash, std::uint8_t self, std::uint64_t server_us, bool self_sends = true) const;
     std::size_t Writes() const { return writes_; }
 
 private:
@@ -357,6 +409,13 @@ private:
         // Issue 194: a write was held back while our Link rode it (logged once a ride).
         bool held_for_ride = false;
         std::uint64_t ride_until_us = 0;  // steady time: riding until then (kRideGraceUs after the last look)
+        std::set<std::uint64_t> told_guess;  // floor-phase: guess words logged
+        // floor-phase-3 (capture, log only): what our last follower write put, to log what the next look reads.
+        int told_readback = 0;
+        std::optional<Write> readback;
+        std::uint64_t readback_us = 0;
+        float readback_rate = 0.0f;
+        bool told_unwatched = false;
     };
 
     std::string scene_;

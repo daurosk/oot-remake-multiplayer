@@ -353,8 +353,9 @@ TEST_CASE("platforms: when the owner goes quiet the next game takes over, and a 
     CHECK(b.sync.OwnerOf(kHash, 2, time + 10'000'000) == 2);
     CHECK_FALSE(b.sent.empty());
     b.sent.clear();
-    // A comes back with its clock far off: the lowest number leads in every game (as PR 279's pause leader),
-    // so B follows A and A writes nothing.
+    // A comes back with its clock far off: the lowest number leads in every game (as PR 279's pause leader).
+    // floor-phase-3: until A's finder has its clock A sends nothing and follows B (one line-up write at most),
+    // then A leads and B follows.
     Game a2;
     a2.self = 1;
     a2.clock = 50.0f;
@@ -362,7 +363,7 @@ TEST_CASE("platforms: when the owner goes quiet the next game takes over, and a 
     CHECK(a2.sync.OwnerOf(kHash, 1, time + 10'000'000) == 1);
     CHECK(b.sync.OwnerOf(kHash, 2, time + 10'000'000) == 1);
     CHECK(std::fabs(a2.clock - b.clock) < PlatformSync::kDriftS + 0.06f);
-    CHECK(a2.sync.Writes() == 0);
+    CHECK(a2.sync.Writes() <= 1);
 }
 
 TEST_CASE("platforms: two that begin together: the lower number keeps it") {
@@ -1097,4 +1098,251 @@ TEST_CASE("platforms: the other game follows the owner's wave-node phase into th
     CHECK(b.sync.Writes() > 0);  // each write's key is checked in Game::Tick
     CHECK(a.sync.Writes() == 0);
     CHECK(DriftSeconds(b.clock, a.clock, a.rate, kTwoPi) < PlatformSync::kDriftS + 0.05f);
+}
+
+TEST_CASE("platforms: a mover with no known clock logs its stepping words once, never sends them (floor-phase)") {
+    // The Fire Temple's MoveFloor_A_01 (NEXT2-77) and the Water Temple's float floor (NEXT2-78): no wave phase, no AS
+    // frame. Their stepping words are listed for the run's log, each once; nothing is sent or written.
+    for (const std::string name : {"Obj_FireTemple_MoveFloor_A_01", "Obj_WaterTemple_FloatFloor_A_01"}) {
+        CAPTURE(name);
+        CHECK(IsDriver(name));
+        PlatformSync sync;
+        float seconds = 3.0f;
+        float place = 10.0f;
+        std::vector<std::string> notes;
+        std::size_t sent = 0;
+        std::size_t writes = 0;
+        const std::vector<PlatformSync::Driver> drivers{{0x1000, kHash, name, {19.3f, 104.5f, 27.8f}, std::nullopt}};
+        for (int i = 0; i < 40; ++i) {
+            const std::uint64_t t = 1'000'000 + static_cast<std::uint64_t>(i) * 250'000;
+            PlatformSync::Out out;
+            sync.Tick("FireTemple", 1, t, t + 10'000'000, drivers, proto::Vec3{19.0f, 104.5f, 27.0f},
+                      [&](const PlatformSync::Driver&) {
+                          return std::map<std::uint64_t, std::uint64_t>{{Key(2, 0x10), Bits(seconds, place)}};
+                      },
+                      false, out);
+            sent += out.send.size();
+            writes += out.writes.size();
+            notes.insert(notes.end(), out.notes.begin(), out.notes.end());
+            seconds += 0.25f;
+            place += 0.1f;
+        }
+        CHECK(sent == 0);
+        CHECK(writes == 0);
+        std::size_t guesses = 0;
+        for (const auto& n : notes) {
+            if (n.find("a guess, watched, never sent") != std::string::npos) {
+                ++guesses;
+                CHECK(n.find(name) != std::string::npos);
+            }
+        }
+        CHECK(guesses == 2);  // the seconds word and the place, each once
+    }
+    // The float floors are watched only, whatever word steps (an AS frame too) until a run shows their clock.
+    CHECK(PlatformSync::WatchOnly("Obj_WaterTemple_FloatFloor_A_01"));
+    CHECK_FALSE(PlatformSync::WatchOnly("Obj_FireTemple_MoveFloor_A_01"));
+}
+
+TEST_CASE("platforms: the move-to node is found for the log, and none of its words is a clock (floor-phase)") {
+    Memory m;
+    const std::uint64_t node = 0x0000021000030000ull;
+    m.words[kActor + 0x270] = node;
+    m.words[node] = kMain + GroundNode::kMoveToVtable;
+    m.words[node + 8] = kActor;
+    const GroundNode::ReadWord read = [&m](std::uint64_t a) { return m(a); };
+    const auto hit = GroundNode::Find(read, kActor, kMain);
+    REQUIRE(hit);
+    CHECK(hit->region == kRegionMoveToNode);
+    CHECK(Where(Key(kRegionMoveToNode, 0xf8)) == "moveto-node+0xf8");
+    // A word that steps at 2 pi over the word 48 bytes before it is still no wave phase in this node.
+    const Floats floats{{Key(kRegionMoveToNode, 0xc8), 18.0f}, {Key(kRegionMoveToNode, 0xf8), 1.0f}};
+    CHECK_FALSE(WavePhaseCycle(floats, Key(kRegionMoveToNode, 0xf8), kTwoPi / 18.0f));
+    CHECK_FALSE(ClockFinder::Trusted(Key(kRegionMoveToNode, 0xf8), false));
+}
+
+namespace {
+
+// floor-phase: a floor's component with its own wave block: the cycle at +0x1a8, the phase at +0x1d8 (48 bytes on),
+// stepping 2 pi / cycle a second and never wrapped (the Fire Temple's MoveFloor_A_01: 21.6 in both games' logs).
+struct OwnWaveFloor {
+    std::uint8_t self = 1;
+    float phase = 0.0f;
+    float cycle = 18.0f;
+    PlatformSync sync;
+    std::vector<proto::Message> sent;
+    std::vector<std::string> notes;
+    std::size_t writes = 0;
+    std::string scene = "FireTemple";
+    std::string name = "Obj_FireTemple_MoveFloor_A_01";
+    proto::Vec3 at{19.3f, 104.5f, 27.8f};
+    bool frozen = false;  // a hitch or load stall: the game stands still
+    bool no_cycle = false;  // floor-phase-3: the cycle word is not read, so this game's finder finds no clock
+
+    void Step(float dt) {
+        if (!frozen) {
+            phase += kTwoPi / cycle * dt;
+        }
+    }
+    void Tick(std::uint64_t time_us) {
+        const std::vector<PlatformSync::Driver> drivers{{0x1000, kHash, name, at, std::nullopt}};
+        PlatformSync::Out out;
+        sync.Tick(scene, self, time_us, time_us + 10'000'000, drivers, proto::Vec3{at[0], at[1], at[2] - 3.0f},
+                  [this](const PlatformSync::Driver&) {
+                      std::map<std::uint64_t, std::uint64_t> words{{Key(2, 0x1a8), Bits(cycle, 0.0f)},
+                                                                   {Key(2, 0x1d8), Bits(phase, 0.0f)}};
+                      if (no_cycle) {
+                          words.erase(Key(2, 0x1a8));
+                      }
+                      return words;
+                  },
+                  false, out);
+        for (auto& m : out.send) {
+            auto pc = std::get<proto::PlatformClock>(m);
+            pc.player_number = self;
+            sent.push_back(pc);
+        }
+        for (const auto& w : out.writes) {
+            CHECK(w.key == Key(2, 0x1d8));
+            phase = w.value;
+            ++writes;
+        }
+        notes.insert(notes.end(), out.notes.begin(), out.notes.end());
+    }
+};
+
+void PlayFloors(OwnWaveFloor& a, OwnWaveFloor& b, std::uint64_t& time_us, std::uint64_t ms) {
+    for (std::uint64_t t = 0; t < ms; t += 50) {
+        time_us += 50 * kMs;
+        a.Step(0.05f);
+        b.Step(0.05f);
+        a.Tick(time_us);
+        b.Tick(time_us);
+        for (auto& m : a.sent) {
+            b.sync.Receive(std::get<proto::PlatformClock>(m));
+        }
+        for (auto& m : b.sent) {
+            a.sync.Receive(std::get<proto::PlatformClock>(m));
+        }
+        a.sent.clear();
+        b.sent.clear();
+    }
+}
+
+}  // namespace
+
+TEST_CASE("platforms: a floor that runs its own wave is put in phase, its loops kept (floor-phase, NEXT2-77)") {
+    OwnWaveFloor a;
+    OwnWaveFloor b;
+    a.self = 1;
+    b.self = 2;
+    a.phase = 21.6f;  // past 2 pi: the game never wraps it
+    b.phase = 24.1f;  // 2.5 rad later: metres apart on the track
+    std::uint64_t time = 1'000'000;
+    PlayFloors(a, b, time, 6000);
+    CHECK(a.writes == 0);  // the owner
+    CHECK(b.writes >= 1);
+    const double gap = std::remainder(static_cast<double>(b.phase) - a.phase, static_cast<double>(kTwoPi));
+    CHECK(std::fabs(gap) / (kTwoPi / 18.0) <= PlatformSync::kDriftS + 0.05);
+    CHECK(b.phase > kTwoPi);  // written as the same phase near its own value, not wrapped
+    CHECK(PlatformSync::WaveWrite(1.0f, 2.0f) == doctest::Approx(2.0f));
+    CHECK(PlatformSync::WaveWrite(21.6f, 0.5f) == doctest::Approx(21.6 + std::remainder(0.5 - 21.6, 2 * 3.14159265)).epsilon(1e-4));
+}
+
+TEST_CASE("platforms: a follower put back by its own line-up write is put in phase again after a hitch (floor-phase-2)") {
+    // review-3: the owner is behind (a late join), so the first write moves the follower's word back. That step is
+    // ours, not the game's: it must not get the word dropped as "an own wave's phase that went back".
+    OwnWaveFloor a;
+    OwnWaveFloor b;
+    a.self = 1;
+    b.self = 2;
+    a.phase = 21.6f;
+    b.phase = 24.1f;
+    std::uint64_t time = 1'000'000;
+    PlayFloors(a, b, time, 6000);
+    const std::size_t lined_up = b.writes;
+    REQUIRE(lined_up >= 1);
+    b.frozen = true;  // the follower hitches 3 s: about 1 rad behind
+    PlayFloors(a, b, time, 3000);
+    b.frozen = false;
+    PlayFloors(a, b, time, 4000);
+    CHECK(b.writes > lined_up);
+    const double gap = std::remainder(static_cast<double>(b.phase) - a.phase, static_cast<double>(kTwoPi));
+    CHECK(std::fabs(gap) / (kTwoPi / 18.0) <= PlatformSync::kDriftS + 0.05);
+    for (const auto& n : b.notes) {
+        CHECK(n.find("is no clock") == std::string::npos);
+    }
+}
+
+TEST_CASE("platforms: a floor a placed WaveLoop moves keeps the #196 rule: its unwrapped word is no clock (floor-phase)") {
+    OwnWaveFloor a;
+    OwnWaveFloor b;
+    for (OwnWaveFloor* g : {&a, &b}) {
+        g->scene = "InsideTheDekuTree";
+        g->name = "Obj_Deku_MoveFloor_A_01";
+        g->at = {-30.2f, 75.4f, 37.0f};
+    }
+    a.self = 1;
+    b.self = 2;
+    a.phase = 21.6f;
+    b.phase = 24.1f;
+    CHECK_FALSE(PlatformSync::OwnWave("InsideTheDekuTree", {0x1000, kHash, a.name, a.at, std::nullopt}));
+    CHECK(PlatformSync::OwnWave("FireTemple", {0x1000, kHash, "Obj_FireTemple_MoveFloor_A_01", {19.3f, 104.5f, 27.8f},
+                                               std::nullopt}));
+    std::uint64_t time = 1'000'000;
+    PlayFloors(a, b, time, 6000);
+    CHECK(a.writes == 0);
+    CHECK(b.writes == 0);
+    bool dropped = false;
+    for (const auto& n : a.notes) {
+        dropped = dropped || n.find("is no clock: outside [0, 2 pi)") != std::string::npos;
+    }
+    CHECK(dropped);
+}
+
+TEST_CASE("platforms: a lower number with no clock of its own follows the game that sends one (floor-phase-3, NEXT2-80)") {
+    // NEXT2-80: the host (player 1) never found the Fire Temple floor's clock, the guest (player 2) sent it ("ours to
+    // send"). Counted as owner by its number, the host neither sent nor followed: the floors stayed metres apart.
+    OwnWaveFloor a;
+    OwnWaveFloor b;
+    a.self = 1;
+    b.self = 2;
+    a.no_cycle = true;
+    a.phase = 2.0f;
+    b.phase = 4.5f;
+    std::uint64_t time = 1'000'000;
+    PlayFloors(a, b, time, 6000);
+    CHECK(b.writes == 0);  // the one with a clock sends it
+    CHECK(a.sync.OwnerOf(kHash, 1, time + 10'000'000, false) == 2);
+    CHECK(a.writes >= 1);
+    const double gap = std::remainder(static_cast<double>(b.phase) - a.phase, static_cast<double>(kTwoPi));
+    CHECK(std::fabs(gap) / (kTwoPi / 18.0) <= PlatformSync::kDriftS + 0.05);
+    bool read_back = false;
+    for (const auto& n : a.notes) {
+        read_back = read_back || n.find("ms later it reads") != std::string::npos;
+    }
+    CHECK(read_back);  // the capture line: what a write reads one look later
+}
+
+TEST_CASE("platforms: the node search notes where a wave block's cycle float is (floor-phase-3 capture)") {
+    constexpr std::uint64_t kActor = 0x7100100000ull;
+    constexpr std::uint64_t kComponent = 0x7100200000ull;
+    std::map<std::uint64_t, std::uint64_t> mem;
+    mem[kActor + 0x40] = kComponent;
+    mem[kComponent + 0x1a8] = Bits(18.0f, 0.0f);
+    GroundNode::Search search(kActor, 0x7000000000ull);
+    std::uint32_t bits = 0;
+    const float cycle = 18.0f;
+    std::memcpy(&bits, &cycle, 4);
+    search.Mark(bits);
+    const GroundNode::ReadWord read = [&mem](std::uint64_t a) -> std::optional<std::uint64_t> {
+        if (a >= kComponent + 0x200 || (a >= kActor + 0x600 && a < kComponent)) {
+            return std::nullopt;
+        }
+        const auto it = mem.find(a);
+        return it == mem.end() ? std::uint64_t{0} : it->second;
+    };
+    CHECK_FALSE(search.Step(read, static_cast<std::size_t>(-1)));
+    REQUIRE(search.Marks().size() == 1);
+    CHECK(search.Marks()[0].first == "actor+0x40");
+    CHECK(search.Marks()[0].second == 0x1a8);
 }

@@ -1133,6 +1133,45 @@ void Table::NoteGameAsk(Entry& e, const Request& request) {
     e.game_asks[Get<std::int32_t>(request, addr::kReqSlot)] = {Get<std::int32_t>(request, addr::kReqVerb), steps_};
 }
 
+bool Table::HealHeld(CoopPuppet::Guest& guest, std::uint64_t bsa, Entry& e) {
+    // fix-enemy-move-heal-residual-0142 (row 822): Withered Deku Baba's slot ran verb 40 through all kHealTries asks
+    // of the owner's 233, every one answered busy, while its AI asked nothing there (its last ask: 233, old). A move
+    // that holds its slot (its AI waits for it to end; the request that keeps the record taken each frame is not its
+    // AI's) takes no request: kHealSteps-timed tries were all spent inside it. Such a try is not counted: the heal
+    // waits until the slot runs another verb (the move ended), then asks at once; a try spent on the hold is given back.
+    // Not a hold: a refusal (no busy answer since), its AI asking in that slot (the timed tries as before), verb 0
+    // (nothing runs), or kHealHoldSteps past the hold's first try (the tries go on, the give-up is said).
+    const bool waited = std::exchange(e.heal_waiting, false);
+    const std::int32_t slot = e.put_action->slot;
+    std::int32_t runs = -1;
+    if (slot < 0 || static_cast<std::size_t>(slot) >= addr::kBsaActionSlots ||
+        !guest.Read(addr::ActionVerbAt(bsa, static_cast<std::size_t>(slot)), &runs, sizeof runs) || runs <= 0 ||
+        runs == e.put_action->verb) {
+        e.heal_held_verb = -1;
+        return false;
+    }
+    if (runs != e.heal_held_verb) {
+        if (waited) {
+            ++counts_.heal_hold_ended;
+            e.heal_tries = std::min(e.heal_tries, kHealTries - 1);  // (the try spent on the hold: asked now)
+        }
+        e.heal_held_verb = runs;  // (this try is made: the hold, if any, starts here)
+        e.heal_held_since = steps_;
+        return false;
+    }
+    const bool busy_since = e.busy_step != ~std::uint64_t{0} && e.busy_step >= e.heal_held_since;
+    const auto ask = e.game_asks.find(slot);
+    const bool ai_asked = ask != e.game_asks.end() && ask->second.second > e.heal_held_since;
+    if (!busy_since || ai_asked || steps_ - e.heal_held_since >= kHealHoldSteps) {
+        return false;
+    }
+    if (!waited) {
+        ++counts_.heal_held;
+    }
+    e.heal_waiting = true;
+    return true;
+}
+
 namespace {
 // fix-enemy-move-heal-giveup-0141: the game's own record of the move the copy's body is in: the action verb of the
 // slot at BSA +0x54 (ActionVerbAt, the word main+0x507be0's queries read). Only for a plain or unknown variation: a
@@ -2343,6 +2382,8 @@ bool Table::StepOne(CoopPuppet::Guest& guest, std::uint64_t bsa, Entry& e, std::
             e.heal_seq = e.wanted->seq;
             e.heal_tries = 0;
             e.heal_step = steps_ + kHealSteps;
+            e.heal_held_verb = -1;
+            e.heal_waiting = false;
         }
         const auto own = e.own_moves.find(e.put_action->slot);
         if (own != e.own_moves.end() && own->second.first == e.put_action->verb &&
@@ -2358,6 +2399,9 @@ bool Table::StepOne(CoopPuppet::Guest& guest, std::uint64_t bsa, Entry& e, std::
             // ask was answered busy: +0x54 still holds the verb from before the request that took the slot.
             e.put_taken = true;
             ++counts_.heal_slot_runs;
+        } else if ((e.heal_tries == kHealTries || (e.heal_tries < kHealTries && steps_ >= e.heal_step)) &&
+                   HealHeld(guest, bsa, e)) {
+            // fix-enemy-move-heal-residual-0142: the move holding its slot runs on: asked once it ends.
         } else if (e.heal_tries == kHealTries) {
             ++e.heal_tries;  // (said once)
             ++counts_.heal_given_up;
@@ -2484,6 +2528,7 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
                 e->busy_asks = 0;
                 e->busy_step = steps_;  // (the heal does not read the slot again in this step: still the old verb)
                 e->put_taken = false;
+                e->heal_held_verb = -1;  // (fix-enemy-move-heal-residual-0142: a move after this one is a new hold)
                 ++counts_.action_applied;
                 Made(true);
                 break;

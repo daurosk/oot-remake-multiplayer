@@ -5909,7 +5909,8 @@ TEST_CASE("native boss: fix-enemy-move-heal-giveup: given up, the line says what
     PutIn(t, g, 233, addr::kActionSlotBusy);
     BusyPastRetries(t, g);
     t.TakeNotes();
-    for (std::uint64_t i = 0; i < 10 * Table::kHealSteps; ++i) {
+    // (fix-enemy-move-heal-residual-0142: verb 40 holds the slot past kHealHoldSteps: the tries go on, said)
+    for (std::uint64_t i = 0; i < Table::kHealHoldSteps + 10 * Table::kHealSteps; ++i) {
         if (t.Step(g, false, 0, kMain)) {
             CHECK_FALSE(t.Step(g, true, addr::kActionSlotBusy, kMain));
         }
@@ -5924,6 +5925,85 @@ TEST_CASE("native boss: fix-enemy-move-heal-giveup: given up, the line says what
         }
     }
     CHECK(said);
+    CHECK(t.Totals().heal_held == 1);
+}
+
+// fix-enemy-move-heal-residual-0142 (row 822, v0.14.1): Withered Deku Baba's slot runs verb 40, its AI's last ask there
+// is the owner's 233 (old), and every ask of 233 is answered busy: verb 40 holds the slot. The heal waits for it to end
+// and asks then: taken, nothing given up.
+namespace {
+void Busy(Table& t, FakeGuest& g) {  // (a heal's ask answered busy, and row 211's kBusyAsks retries)
+    CHECK_FALSE(t.Step(g, true, addr::kActionSlotBusy, kMain));
+    BusyPastRetries(t, g);
+}
+void Row822(Table& t, FakeGuest& g) {
+    PutIn(t, g, 233, addr::kActionTaken);
+    CHECK_FALSE(t.OnActionVerb(kBsa, PlainAsk(233, kNode), false, false));  // its AI asks 233 on: the game runs it
+    CHECK(FramesToAsk(t, g, 2 * Table::kOwnMoveSteps) == 0);
+    const BossAction run = PlainAction(40, true);  // the owner's usual swap: 40, then 233 again
+    t.Receive(kActor, BossBsa{3, 2, run, {BossChange{3, run}}});
+    REQUIRE(FramesToAsk(t, g, 2) > 0);
+    CHECK_FALSE(t.Step(g, true, addr::kActionTaken, kMain));
+    SlotVerb(g, 40);
+    const BossAction back = PlainAction(233, true);
+    t.Receive(kActor, BossBsa{4, 2, back, {BossChange{4, back}}});
+    REQUIRE(FramesToAsk(t, g, 2) > 0);
+    Busy(t, g);
+    t.TakeNotes();
+    REQUIRE(FramesToAsk(t, g, Table::kHealSteps + 5) > 0);  // the heal's first try
+    Busy(t, g);
+}
+}  // namespace
+
+TEST_CASE("native boss: fix-enemy-move-heal-residual: verb 40 holds the slot: the owner's 233 asked once it ends") {
+    Table t;
+    t.SetOn(true, true);
+    FakeGuest g;
+    Row822(t, g);
+    CHECK(FramesToAsk(t, g, 10 * Table::kHealSteps) == 0);  // held: no try spent inside it, nothing said
+    CHECK(t.Totals().heal_held == 1);
+    CHECK(t.Totals().heal_given_up == 0);
+    SlotVerb(g, 12);  // verb 40 ended (its idle)
+    REQUIRE(FramesToAsk(t, g, 2) > 0);  // asked at once
+    CHECK(g.Get<std::int32_t>(kBlock + addr::kReqVerb) == 233);
+    CHECK_FALSE(t.Step(g, true, addr::kActionTaken, kMain));
+    CHECK(t.Totals().heal_hold_ended == 1);
+    CHECK(FramesToAsk(t, g, Table::kHealHoldSteps + 10 * Table::kHealSteps) == 0);  // taken: never asked again
+    CHECK(t.Totals().heal_asks == 2);
+    CHECK(t.Totals().heal_given_up == 0);
+    for (const std::string& n : t.TakeNotes()) {
+        CHECK(n.find("asked again 3 times") == std::string::npos);
+    }
+}
+
+TEST_CASE("native boss: fix-enemy-move-heal-residual: the last try spent on a hold is asked again when it ends") {
+    Table t;
+    t.SetOn(true, true);
+    FakeGuest g;
+    SlotVerb(g, 40);
+    PutIn(t, g, 233, addr::kActionSlotBusy);
+    BusyPastRetries(t, g);
+    // Every try answered busy; verb 40 holds past kHealHoldSteps (two tries), then verb 41 from the last try on.
+    for (std::uint64_t i = 0; i < Table::kHealHoldSteps + 10 * Table::kHealSteps; ++i) {
+        if (t.Step(g, false, 0, kMain)) {
+            Busy(t, g);
+            if (t.Totals().heal_asks == Table::kHealTries - 1) {
+                break;  // (the second try answered)
+            }
+        }
+    }
+    REQUIRE(t.Totals().heal_asks == Table::kHealTries - 1);  // (the first hold ran past kHealHoldSteps)
+    SlotVerb(g, 41);  // another move holds it from the last try on
+    REQUIRE(FramesToAsk(t, g, Table::kHealSteps + 5) > 0);
+    Busy(t, g);
+    CHECK(FramesToAsk(t, g, 5 * Table::kHealSteps) == 0);  // not given up: held
+    CHECK(t.Totals().heal_given_up == 0);
+    SlotVerb(g, 12);
+    REQUIRE(FramesToAsk(t, g, 2) > 0);  // the last try, given back, asked now
+    CHECK_FALSE(t.Step(g, true, addr::kActionTaken, kMain));
+    CHECK(FramesToAsk(t, g, 10 * Table::kHealSteps) == 0);
+    CHECK(t.Totals().heal_asks == Table::kHealTries + 1);
+    CHECK(t.Totals().heal_given_up == 0);
 }
 
 

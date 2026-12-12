@@ -554,6 +554,10 @@ struct Counts {
     std::uint64_t heal_given_up = 0;
     std::uint64_t heal_own_runs = 0;  // fix-enemy-move-not-taken-0141: no heal: its own AI asks the move on (it runs)
     std::uint64_t heal_slot_runs = 0;  // fix-enemy-move-heal-giveup-0141: no heal: its slot runs the verb (ActionVerbAt)
+    // fix-enemy-move-heal-residual-0142: heals that waited for the move holding the slot (HealHeld), and holds that
+    // ended with the slot's verb changing (the owner's move asked at once).
+    std::uint64_t heal_held = 0;
+    std::uint64_t heal_hold_ended = 0;
     std::uint64_t early_asks_learnt = 0;
     // enemy-sync phase 2 (held from the first frame): our bosses and enemies whose state now (the brain verb its
     // BSA is in) went out before any change of theirs was kept; copies first held from such a state.
@@ -576,6 +580,10 @@ public:
     // the owner's, is asked again every kHealSteps frames, at most kHealTries times per owner's state (wanted seq).
     static constexpr std::uint64_t kHealSteps = 30;
     static constexpr int kHealTries = 3;
+    // fix-enemy-move-heal-residual-0142 (row 822): a heal answered busy while its slot runs another move and its AI
+    // asks nothing there (the move holds the slot: its AI waits for it to end) is not a try spent: the heal waits for
+    // that move to end (the slot's verb changes) and asks then; at most this many frames from the hold's first try.
+    static constexpr std::uint64_t kHealHoldSteps = 20 * kHealSteps;
     // B3 (3.4): asks of a BSA with no entry yet (a copy's AI asks before "native boss sync on"), kept this many frames
     // for at most kMaxEarly BSAs (the oldest evicted), learnt when the entry is added as a copy. Every actor's AI asks
     // (Link, NPCs, all enemies), each its move again every frame: an ask equal to its BSA's newest only refreshes the
@@ -1130,6 +1138,11 @@ private:
         int heal_tries = 0;
         std::uint32_t heal_seq = 0;
         std::uint64_t heal_step = 0;
+        // fix-enemy-move-heal-residual-0142: the other verb its slot ran at a heal's try, the step it was first seen
+        // there, and whether the heal waits for it to end (HealHeld).
+        std::int32_t heal_held_verb = -1;
+        std::uint64_t heal_held_since = 0;
+        bool heal_waiting = false;
         // B3 (3.5): copy: the step its owner's move first waited for a node, and the step of its last wait note.
         std::uint64_t wait_since = 0;
         std::uint64_t wait_noted = 0;
@@ -1261,6 +1274,8 @@ private:
     // (taken, or its AI's same ask of that frame), the only kind that sets own_action_ran.
     void Made(bool made, bool late_ran = true);
     void NoteGameAsk(Entry& e, const Request& request);  // its AI's ask the game runs: game_asks
+    // fix-enemy-move-heal-residual-0142: a heal's try is due: true while the move holding its slot runs on (wait).
+    bool HealHeld(CoopPuppet::Guest& guest, std::uint64_t bsa, Entry& e);
 };
 
 Table& TheTable();

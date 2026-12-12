@@ -537,6 +537,11 @@ struct Stats {
   std::uint64_t boss_hearts_refused = 0;   // a "given" from a client
   std::uint64_t boss_alive_relayed = 0;    // BOSS_ALIVE from the host, to everyone else (row 159)
   std::uint64_t boss_alive_refused = 0;    // BOSS_ALIVE from a player who is not the host
+  // design-flag-heal-0142: FLAG_DIGEST from the host / FLAG_DIGEST_ASK from a guest, relayed; refused: the other
+  // side's (a guest's digest, the host's ask, any with no host); limited: within 10 s of the sender's last one.
+  std::uint64_t flag_digests_relayed = 0;
+  std::uint64_t flag_digests_refused = 0;
+  std::uint64_t flag_digests_limited = 0;
   // Connections refused at connect: their address already had
   // max_half_open_per_address waiting for HELLO. Not packets, so not in
   // dropped().
@@ -902,6 +907,9 @@ class Session {
     // HORSE_HIT reaches it only while its horse is out.
     std::uint64_t ride_us = 0;
     std::uint8_t ride_flags = 0;
+    // design-flag-heal-0142: when its last FLAG_DIGEST / FLAG_DIGEST_ASK was relayed (0: none yet).
+    std::uint64_t flag_digest_us = 0;
+    std::uint64_t flag_digest_ask_us = 0;
     // As a hitter: when its last HORSE_HITs came (the last second).
     std::deque<std::uint64_t> horse_hit_times;
     // As a victim: strikes relayed to it and not answered yet. A PVP_RESULT
@@ -1276,6 +1284,8 @@ class Session {
   bool keeps_finish(Object& o, ConnectionId to);
   // fix-528 phase 1: the `boss fight:` line of a boss root (end: its finish or forget; else only every 30 s).
   static constexpr std::uint64_t kBossFightLineUs = 30'000'000;
+  // design-flag-heal-0142: at most one FLAG_DIGEST (the host sends one every 15 s) or FLAG_DIGEST_ASK a player per 10 s.
+  static constexpr std::uint64_t kFlagDigestEveryUs = 10'000'000;
   void log_boss_fight(Object& o, std::uint64_t now_us, bool end);
   // The owner answered (or never did: answer null) and the object moves.
   void finish_handover(const protocol::ObjectId& oid, Object& o,

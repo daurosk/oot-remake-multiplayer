@@ -194,6 +194,20 @@ bool FlagWatcher::keeps_own(FlagStore& store, const FlagEntry& entry) {
   return true;
 }
 
+FlagWatcher::DigestClass FlagWatcher::digest_class(FlagKey key) const {
+  if (!shared_.contains(key) || one_way_.contains(key) || down_only_.contains(key)) return DigestClass::none;
+  if (pickups_.contains(key)) return DigestClass::pickup;
+  if (up_only_.contains(key)) return DigestClass::monotone;
+  // The same item rules as our save load's "behind the group" walk (decide_keep).
+  if (key.kind == FlagKeyKind::named) {
+    if (const ItemFlag* item = find_item(key.hash);
+        item != nullptr && item->on && (item->rule == ItemRule::any || item->rule == ItemRule::max)) {
+      return DigestClass::monotone;
+    }
+  }
+  return DigestClass::none;
+}
+
 bool FlagWatcher::share_containers(FlagKey key) {
   if (key.kind != FlagKeyKind::named || !shared_.contains(key)) return false;
   return containers_.insert(key).second;

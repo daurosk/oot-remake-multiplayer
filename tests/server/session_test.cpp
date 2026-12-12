@@ -7715,6 +7715,48 @@ TEST_CASE("lobby: a muted player who restarts the game and comes back renamed wh
   CHECK(all_to<Chat>(h, 1).size() == 1);
 }
 
+TEST_CASE("flag digest: the host's to everyone else, a guest's ask to the host only, one per 10 s (design-flag-heal-0142)") {
+  Harness h;
+  h.join(1, "Link");
+  h.join(2, "Zelda");
+  h.join(3, "Saria");
+  h.clear();
+  FlagDigest d{0, 0x1234u, 10, 0, {}};
+  d.buckets[5] = 77;
+  h.receive(2, d, kChannelProgress);  // a guest's digest: dropped
+  CHECK(h.sent.empty());
+  CHECK(h.session.stats().flag_digests_refused == 1);
+  h.receive(1, FlagDigestAsk{0, 0x1234u, {5}}, kChannelProgress);  // the host's ask: dropped
+  CHECK(h.sent.empty());
+  CHECK(h.session.stats().flag_digests_refused == 2);
+  h.receive(1, d, kChannelProgress);
+  CHECK(h.to(1).empty());
+  for (ConnectionId id : {2u, 3u}) {
+    const auto& got = h.to(id);
+    REQUIRE(got.size() == 1);
+    const auto* m = std::get_if<FlagDigest>(&got[0].message);
+    REQUIRE(m != nullptr);
+    CHECK(m->player_number == 1);
+    CHECK(m->buckets[5] == 77);
+    CHECK(got[0].channel == kChannelProgress);
+  }
+  h.clear();
+  h.receive(1, d, kChannelProgress);  // again at once: over the rate
+  CHECK(h.sent.empty());
+  CHECK(h.session.stats().flag_digests_limited == 1);
+  h.receive(3, FlagDigestAsk{0, 0x1234u, {5, 9}}, kChannelProgress);
+  CHECK(h.to(2).empty());
+  CHECK(h.to(3).empty());
+  const auto& asked = h.to(1);
+  REQUIRE(asked.size() == 1);
+  CHECK(std::get<FlagDigestAsk>(asked[0].message) == FlagDigestAsk{3, 0x1234u, {5, 9}});
+  h.clear();
+  h.now += 10'000'000;  // (the clock only: no tick, so nobody times out)
+  h.receive(1, d, kChannelProgress);  // 10 s later: relayed again
+  CHECK(h.to(2).size() == 1);
+  CHECK(h.session.stats().flag_digests_relayed == 3);
+}
+
 TEST_CASE("boss alive: the host's only, relayed to everyone else after its FLAG_RESET, never kept (row 159)") {
   Harness h;
   h.join(1, "Link");

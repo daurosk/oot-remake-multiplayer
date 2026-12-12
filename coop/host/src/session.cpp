@@ -11,6 +11,7 @@ namespace coop::host {
 
 Session::Session(net::Client& client, SessionSettings settings)
     : sampler_(settings.sampler),
+      heal_(settings.flag_heal),
       client_(client),
       on_event_(std::move(settings.on_event)),
       game_frame_age_us_(std::move(settings.game_frame_age_us)),
@@ -47,8 +48,10 @@ FrameReport Session::frame(const std::optional<PlayerReading>& reading, FlagStor
         case Control::reset:
           reset_sampler_ = true;
           if (watcher_) watcher_->reset();
+          heal_.reset();
           break;
         case Control::become_host:
+          heal_.reset();
           if (watcher_) {
             if (watcher_->role() != FlagRole::host) watcher_->set_role(FlagRole::host);
             // Also when we were host already: after a reconnect the server
@@ -62,6 +65,7 @@ FrameReport Session::frame(const std::optional<PlayerReading>& reading, FlagStor
           }
           break;
         case Control::become_player:
+          heal_.reset();
           reset_owed_ = false;  // row 669: the new host's save is the group's now
           // Only on a real change: set_role drops a snapshot being held.
           if (watcher_ && watcher_->role() != FlagRole::player) {
@@ -69,6 +73,8 @@ FrameReport Session::frame(const std::optional<PlayerReading>& reading, FlagStor
           }
           break;
       }
+    } else if (const auto* digest = std::get_if<protocol::FlagDigest>(&std::get<protocol::Message>(in))) {
+      if (watcher_ && !race_) heal_.receive(*digest);
     } else if (watcher_ && !race_) {
       watcher_->receive(std::get<protocol::Message>(in));
     }
@@ -107,6 +113,12 @@ FrameReport Session::frame(const std::optional<PlayerReading>& reading, FlagStor
                                   : std::nullopt);
       watcher_->set_scene(scene_readable_);
       queue_flags(watcher_->frame(*flags), out);
+      // design-flag-heal-0142: the host's digest every 15 s; a guest compares the host's (probe: logs only).
+      const bool settled = !watcher_->settling() && !watcher_->holding() && !watcher_->table_owed();
+      if (auto digest = heal_.frame(*watcher_, *flags, watcher_->role() == FlagRole::host, settled,
+                                    report.server_now_us, report.heal_lines)) {
+        out.emplace_back(protocol::Message{std::move(*digest)});
+      }
     }
   }
   if (watcher_) {
@@ -260,6 +272,10 @@ void Session::handle(const net::Event& event) {
       // FLAG_STATE comes to the watcher as its flag_state event, which the
       // client also gives for its own answers as host.
       if (sharing && std::holds_alternative<protocol::FlagSnapshot>(event.message)) {
+        inbox_.emplace_back(event.message);
+      }
+      // design-flag-heal-0142: the host's flag digest, compared on the game thread (frame()).
+      if (sharing && std::holds_alternative<protocol::FlagDigest>(event.message)) {
         inbox_.emplace_back(event.message);
       }
       // Who made a shared change (the chat notices): the server's FLAG_ORIGIN,

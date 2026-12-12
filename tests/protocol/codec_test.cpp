@@ -1897,6 +1897,48 @@ TEST_CASE("an ocarina bend has its number, channel and layout") {
   CHECK(decode(bad, m) == Error::bad_value);
 }
 
+TEST_CASE("flag digest and its ask: numbers, channel, layout, checks (design-flag-heal-0142)") {
+  CHECK(static_cast<int>(MessageType::flag_digest) == 640);
+  CHECK(static_cast<int>(MessageType::flag_digest_ask) == 641);
+  for (const MessageType t : {MessageType::flag_digest, MessageType::flag_digest_ask}) {
+    CHECK(channel_of(t) == kChannelProgress);
+    CHECK_FALSE(allowed_on_channel(t, kChannelSession));
+    CHECK(may_send(Sender::client, t));
+    CHECK(may_send(Sender::server, t));
+  }
+  FlagDigest d{0, 0xabcdef01u, 321, 0x10ull, {}};
+  d.buckets[0] = 1;
+  d.buckets[63] = 0xffffffffu;
+  Message n = d;
+  CHECK(check_received(n, Sender::client, kChannelProgress) == Error::none);
+  CHECK(check_received(n, Sender::client, kChannelSession) == Error::wrong_channel);
+  CHECK(set_sender(n, 4));
+  CHECK(sender_of(n) == 4);
+  const Bytes b = must_encode(n);
+  CHECK(b.size() == kHeaderSize + 1 + 4 + 2 + 8 + 64 * 4);  // about 280 bytes (the design's size)
+  Message back;
+  REQUIRE(decode(b, back) == Error::none);
+  d.player_number = 4;
+  CHECK(std::get<FlagDigest>(back) == d);
+  Bytes cut(b.begin(), b.end() - 1);
+  cut[2] = static_cast<std::uint8_t>(cut.size() - kHeaderSize);
+  cut[3] = 0;
+  CHECK(decode(cut, back) != Error::none);
+
+  Bytes out;
+  CHECK(encode(FlagDigest{17, 0, 0, 0, {}}, out) == Error::bad_value);
+  const Bytes a = must_encode(FlagDigestAsk{0, 7, {1, 2, 63}});
+  CHECK(a.size() == kHeaderSize + 1 + 4 + 1 + 3);
+  REQUIRE(decode(a, back) == Error::none);
+  CHECK(std::get<FlagDigestAsk>(back) == FlagDigestAsk{0, 7, {1, 2, 63}});
+  CHECK(encode(FlagDigestAsk{0, 7, {}}, out) == Error::bad_value);       // none asked
+  CHECK(encode(FlagDigestAsk{0, 7, {64}}, out) == Error::bad_value);     // no such bucket
+  CHECK(encode(FlagDigestAsk{0, 7, {3, 3}}, out) == Error::bad_value);   // twice
+  Bytes bad = must_encode(FlagDigestAsk{0, 7, {1, 2}});
+  bad[kHeaderSize + 7] = 1;  // the second bucket the same as the first
+  CHECK(decode(bad, back) == Error::bad_value);
+}
+
 TEST_CASE("an ocarina bend is skipped by a build without it (no version bump)") {
   // A reader of the protocol as it was before OCARINA_BEND: 142 was no type, so its dispatch reads the header and gives
   // unknown_type ("skip it", codec.hpp), and the next message reads normally.

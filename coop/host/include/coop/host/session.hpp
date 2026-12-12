@@ -46,6 +46,7 @@
 #include <variant>
 #include <vector>
 
+#include "coop/host/flag_digest.hpp"
 #include "coop/host/flag_watcher.hpp"
 #include "coop/host/flags.hpp"
 #include "coop/host/game_memory.hpp"
@@ -78,6 +79,8 @@ struct SessionSettings {
   // reading taken some time after its frame gives no uneven step on the other screens.
   // Empty (tests, the emulator): stamped now, as before.
   std::function<std::uint64_t()> game_frame_age_us;
+  // design-flag-heal-0142: the flag digest (flag_digest.hpp); the hook sets it from LICHII_COOP_FLAG_HEAL.
+  FlagHealMode flag_heal = FlagHealMode::probe;
 };
 
 // What one frame() did.
@@ -117,6 +120,8 @@ struct FrameReport {
   // Row 360: the host's own load of a save behind the group mid-session: the group's progress goes back into the
   // host's game and no FLAG_RESET goes out, so session-wide state is kept as for Try Again.
   bool save_load_kept = false;
+  // design-flag-heal-0142: the flag digest's lines for the log ("coop: flags: heal: ..."), this frame.
+  std::vector<std::string> heal_lines;
 };
 
 class Session {
@@ -388,6 +393,7 @@ class Session {
   std::atomic<bool> held_{false};
   // Emulator thread only.
   std::optional<FlagWatcher> watcher_;
+  FlagHeal heal_;  // design-flag-heal-0142: game thread (frame()), as watcher_
   bool reset_sampler_ = false;
   bool scene_readable_ = true;  // set_scene_readable
   bool title_up_ = false;       // set_title_up

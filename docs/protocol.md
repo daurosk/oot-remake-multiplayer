@@ -232,6 +232,8 @@ a victim that is not native.
 | 140 | `OCARINA_NOTE` | 0 | both | `u8` player field, `u8` note: 0 the note held so far was let go, 1 to 19 the game's note (protocol 10; types 140 to 144 are for the Ocarina, below) |
 | 141 | `OCARINA_SOUND` | 0 | both | `u8` player field, `u8` id (32 to 43 the twelve song playbacks, 48 to 63 kept for the jingle; 0 with stop all), `u8` what (1 start, 2 stop, 3 stop all), `u8` seq (no protocol bump: an older build skips the type) |
 | 142 | `OCARINA_BEND` | 0 | both | `u8` player field, `i8` pitch (OcarinaMgr byte +0x238 - 128), `u8` vibrato (max(0, byte +0x239 - 128), 0 to 127); 0/0 is rest (no protocol bump: an older build skips the type) |
+| 640 | `FLAG_DIGEST` | 1 | both | `u8` player field (the host), `u32` list id, `u16` count, `u64` held mask, 64 x `u32` buckets (no protocol bump: an older build skips the type; types 640 to 644 are for the flag heal, below) |
+| 641 | `FLAG_DIGEST_ASK` | 1 | both | `u8` player field (the guest), `u32` list id, `u8` n (1 to 64), n x `u8` bucket (0 to 63, none twice); sent from phase 2 on |
 | 191 | `JOIN_CHALLENGE` | 0 | server | 32-byte nonce (protocol 9, "Join password"; 191 to 195 kept for it) |
 | 192 | `JOIN_PROOF` | 0 | client | 32-byte HMAC-SHA256(password, nonce) |
 | 206 | `SAVE_ASK` | 0 | both | `u8` player field: a guest asks the host for its save (protocol 9; types 206 to 215 are for the save transfer, below) |
@@ -465,6 +467,16 @@ Every game shows the host's time of day ([time.md](time.md)).
 - A game whose clock jumped by itself (the Sun's Song, sleeping, an event) sends it with the jump bit, and every other game, the host's too, takes it at once.
 - `held` (protocol 25): the game's clock gate holds the host's clock ([time.md](time.md), "Clock gate"). Each guest holds its clock to that word; the host takes no jump while held.
 - The server relays it to everyone else like `CHAT`, with the sender's number in the player field.
+
+### Flag heal (`FLAG_DIGEST`, `FLAG_DIGEST_ASK`, design-flag-heal-0142, no protocol bump)
+
+Nothing ever compared the games after the flag flow above: a lost answer at a host change, a write the game kept refusing or a hold that never ended left a player without an item until "Resync from host" ([flags.md](flags.md), "Flag heal").
+
+- `FLAG_DIGEST` (640): the host's game, every 15 s once it has been settled 3 s (no load window or its settle frames, no join snapshot held, no table owed), on channel 1. Its shared flags that only go up for the group (one-time pickups, up-only gates, items of the any and max rules; `FlagWatcher::digest_class`) folded into 64 buckets: bucket = the top 6 bits of a 64-bit mix of the key, and each flag whose value is not 0 XORs a 32-bit hash of key, kind and value into its bucket (`coop/host/flag_digest.cpp`). `list id` and `count`: a hash and the number of those keys in the shared list's order, one-time pickups left out (the object walk shares them as it sees them). `held`: bit b set when bucket b holds a key the host keeps lower on purpose now (a reset or cap hold, a load window's put-back) or could not read.
+- Each guest folds its own game the same way when one comes (after 3 s settled) and compares: unequal list ids or counts, no compare (one line); a bucket held on either side is skipped and its mark cleared; a bucket that differs in two digests in a row with neither side's value changed between them is a finding. Phase 1 (probe) only logs it: `coop: flags: heal: N buckets differ (keys ...)`, and `coop: flags: heal: digests equal (...)` at most once a minute. A guest never sends a flag from it.
+- `FLAG_DIGEST_ASK` (641, phase 2): a guest asks the host for the flags of the buckets that differed twice; the host answers with a plain `FLAG_STATE`, applied by everyone through the usual rules.
+- The server (`server/session.cpp`): a `FLAG_DIGEST` from the host goes to every other player, a `FLAG_DIGEST_ASK` from a guest to the host only, each with the sender's number; one from the other side is dropped (`flag_digests_refused`), and so is one within 10 s of the same player's last (`flag_digests_limited`). Never kept. Race mode drops both (world traffic). An older server does not relay them and an older game skips them: nothing is compared there and nothing breaks.
+- `LICHII_COOP_FLAG_HEAL=0`: off (nothing sent or compared). Phase 1 default: probe.
 
 ### Ocarina (`OCARINA_NOTE`, protocol 10)
 

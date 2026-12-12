@@ -262,6 +262,8 @@ enum class MessageType : std::uint16_t {
   hv_score = 588,
   emote = 615,  // 615 to 619: emotes and pings (docs/protocol.md, "Emotes")
   player_name = 630,  // 630 to 634: names (docs/protocol.md, "Changing the name")
+  flag_digest = 640,  // 640 to 644: flag heal (docs/protocol.md, "Flag heal"; design-flag-heal-0142)
+  flag_digest_ask = 641,
 };
 
 // PLAYER_SAMPLE component ids.
@@ -1772,6 +1774,34 @@ struct OcarinaBend {
   bool operator==(const OcarinaBend&) const = default;
 };
 
+// FLAG_DIGEST (640, design-flag-heal-0142): the host's shared flags that only go up for the group (one-time
+// pickups, up-only gates, items of the any and max rules), folded into kFlagDigestBuckets buckets: each the XOR of
+// one 32-bit hash per such flag whose value is not 0 (coop/host/flag_digest.hpp). A guest folds its own game the
+// same way and compares; it never sends anything from it but FLAG_DIGEST_ASK. `list_id` and `count`: the hash
+// and number of the keys the digest covers, one-time pickups left out (the object walk shares them as seen);
+// unequal ids are not compared. `held`: bit b = bucket b holds a key the host keeps lower on purpose now (a
+// reset or cap hold, a load window's put-back): that bucket is not compared. Host only, every 15 s while settled;
+// the server relays it to every other player with the host's number. An older game skips the type.
+inline constexpr std::size_t kFlagDigestBuckets = 64;
+struct FlagDigest {
+  std::uint8_t player_number = kPlayerSelf;  // 0 from a client, 1 to 16 relayed
+  std::uint32_t list_id = 0;
+  std::uint16_t count = 0;
+  std::uint64_t held = 0;
+  std::array<std::uint32_t, kFlagDigestBuckets> buckets{};
+  bool operator==(const FlagDigest&) const = default;
+};
+
+// FLAG_DIGEST_ASK (641, design-flag-heal-0142 phase 2): a guest asks the host for the flags of buckets that
+// differed twice in a row (1 to 64 bucket numbers, each 0 to 63, none twice), for the digest of `list_id`. The
+// server relays it to the host only, with the guest's number.
+struct FlagDigestAsk {
+  std::uint8_t player_number = kPlayerSelf;  // 0 from a client, 1 to 16 relayed
+  std::uint32_t list_id = 0;
+  std::vector<std::uint8_t> buckets;
+  bool operator==(const FlagDigestAsk&) const = default;
+};
+
 // LINK_SOUND (500, issues 131 and 152): a sound the game itself started on the
 // sender's own Link (its SLink user), by the asset's name ("Pl_Voice_Attack",
 // "Ocarina_D"), relayed to everyone else, who start the same asset on that
@@ -3037,7 +3067,7 @@ using Message = std::variant<Hello, Welcome, Refused, PlayerJoined, PlayerLeft,
                              LiftShare, PvpStrike, PvpResult, PvpNative, BossAlive, Emote, PartyWaitMode, NaviSample, NaviState,
                              PlayerInput, PlayerForm, FormMoves, KillCredit, HorseHit, PlayerName,
                              OcarinaSound, SidePick, SideState, PossessAsk, PossessState, RoundState, SideSet, HvScore,
-                             OcarinaBend>;
+                             OcarinaBend, FlagDigest, FlagDigestAsk>;
 
 MessageType type_of(const Message& message);
 

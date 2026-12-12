@@ -2541,6 +2541,63 @@ Error decode_body(Reader& r, OcarinaBend& m) {
   return check_ocarina_bend(m);
 }
 
+Error check_flag_digest(const FlagDigest& m) {
+  return valid_player_or_self(m.player_number) ? Error::none : Error::bad_value;
+}
+
+Error encode_body(const FlagDigest& m, Writer& w) {
+  COOP_TRY(check_flag_digest(m));
+  w.u8(m.player_number);
+  w.u32(m.list_id);
+  w.u16(m.count);
+  w.u64(m.held);
+  for (const std::uint32_t b : m.buckets) w.u32(b);
+  return Error::none;
+}
+
+Error decode_body(Reader& r, FlagDigest& m) {
+  m = FlagDigest{};
+  COOP_READ(r.u8(m.player_number));
+  COOP_READ(r.u32(m.list_id));
+  COOP_READ(r.u16(m.count));
+  COOP_READ(r.u64(m.held));
+  for (std::uint32_t& b : m.buckets) COOP_READ(r.u32(b));
+  return check_flag_digest(m);
+}
+
+Error check_flag_digest_ask(const FlagDigestAsk& m) {
+  if (!valid_player_or_self(m.player_number) || m.buckets.empty() || m.buckets.size() > kFlagDigestBuckets) {
+    return Error::bad_value;
+  }
+  std::uint64_t seen = 0;
+  for (const std::uint8_t b : m.buckets) {
+    if (b >= kFlagDigestBuckets || (seen & (std::uint64_t{1} << b)) != 0) return Error::bad_value;
+    seen |= std::uint64_t{1} << b;
+  }
+  return Error::none;
+}
+
+Error encode_body(const FlagDigestAsk& m, Writer& w) {
+  COOP_TRY(check_flag_digest_ask(m));
+  w.u8(m.player_number);
+  w.u32(m.list_id);
+  w.u8(static_cast<std::uint8_t>(m.buckets.size()));
+  for (const std::uint8_t b : m.buckets) w.u8(b);
+  return Error::none;
+}
+
+Error decode_body(Reader& r, FlagDigestAsk& m) {
+  m = FlagDigestAsk{};
+  std::uint8_t n = 0;
+  COOP_READ(r.u8(m.player_number));
+  COOP_READ(r.u32(m.list_id));
+  COOP_READ(r.u8(n));
+  if (n == 0 || n > kFlagDigestBuckets) return Error::bad_value;
+  m.buckets.resize(n);
+  for (std::uint8_t& b : m.buckets) COOP_READ(r.u8(b));
+  return check_flag_digest_ask(m);
+}
+
 Error check_voice_frame(const VoiceFrame& m) {
   if (!valid_player_or_self(m.player_number) || (m.flags & ~voice::end) != 0) return Error::bad_value;
   const bool end = (m.flags & voice::end) != 0;
@@ -4737,6 +4794,7 @@ MessageType type_of(const Message& message) {
       MessageType::possess_state, MessageType::round_state, MessageType::side_set,
       MessageType::hv_score,
       MessageType::ocarina_bend,
+      MessageType::flag_digest, MessageType::flag_digest_ask,
   };
   static_assert(std::size(kTypes) == std::variant_size_v<Message>);
   return kTypes[message.index()];
@@ -4764,6 +4822,8 @@ std::uint8_t channel_of(MessageType type) {
     case MessageType::flag_snapshot:
     case MessageType::host:
     case MessageType::boss_alive:
+    case MessageType::flag_digest:
+    case MessageType::flag_digest_ask:
       return kChannelProgress;
     case MessageType::object_sample:
     case MessageType::world_move:
@@ -4878,6 +4938,8 @@ bool allowed_on_channel(MessageType type, std::uint8_t channel) {
     case MessageType::flag_snapshot:
     case MessageType::host:
     case MessageType::boss_alive:
+    case MessageType::flag_digest:
+    case MessageType::flag_digest_ask:
       return channel == kChannelProgress;
     case MessageType::player_sample:
     case MessageType::player_pose:
@@ -4983,6 +5045,8 @@ bool may_send(Sender from, MessageType type) {
     case MessageType::flag_state:
     case MessageType::flag_reset:
     case MessageType::flag_snapshot:
+    case MessageType::flag_digest:
+    case MessageType::flag_digest_ask:
     case MessageType::player_equip:
     case MessageType::object_present:
     case MessageType::handover_state:
@@ -5095,7 +5159,8 @@ auto* player_field(M& message) {
                       std::is_same_v<T, PvpNative> || std::is_same_v<T, PlayerForm> ||
                       std::is_same_v<T, FormMoves> || std::is_same_v<T, KillCredit> ||
                       std::is_same_v<T, HorseHit> || std::is_same_v<T, PossessAsk> ||
-                      std::is_same_v<T, PossessState> || std::is_same_v<T, PlayerName>) {
+                      std::is_same_v<T, PossessState> || std::is_same_v<T, PlayerName> ||
+                      std::is_same_v<T, FlagDigest> || std::is_same_v<T, FlagDigestAsk>) {
           field = &m.player_number;
         }
       },
@@ -5201,6 +5266,8 @@ Error decode(std::span<const std::uint8_t> bytes, Message& out) {
     case MessageType::ocarina_note: return decode_as<OcarinaNote>(body, out);
     case MessageType::ocarina_sound: return decode_as<OcarinaSound>(body, out);
     case MessageType::ocarina_bend: return decode_as<OcarinaBend>(body, out);
+    case MessageType::flag_digest: return decode_as<FlagDigest>(body, out);
+    case MessageType::flag_digest_ask: return decode_as<FlagDigestAsk>(body, out);
     case MessageType::link_sound: return decode_as<LinkSound>(body, out);
     case MessageType::link_effect: return decode_as<LinkEffect>(body, out);
     case MessageType::player_look: return decode_as<PlayerLook>(body, out);

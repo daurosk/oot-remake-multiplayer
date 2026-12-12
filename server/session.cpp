@@ -958,6 +958,32 @@ void Session::dispatch_player_message(ConnectionId id, Connection& c, std::uint8
     ++stats_.relayed;
     return;
   }
+  // design-flag-heal-0142: the host's flag digest goes to everyone else, a guest's ask to the host only, each with its
+  // sender's number; any other sender's is dropped, and so is one within kFlagDigestEveryUs of that player's last
+  // relayed one. Never kept: the server knows neither the lists nor the rules (docs/protocol.md, "Flag heal").
+  if (std::holds_alternative<FlagDigest>(message) || std::holds_alternative<FlagDigestAsk>(message)) {
+    const bool digest = std::holds_alternative<FlagDigest>(message);
+    const bool from_host = host_ && *host_ == id;
+    if (digest != from_host) {
+      ++stats_.flag_digests_refused;
+      return;
+    }
+    std::uint64_t& last = digest ? c.flag_digest_us : c.flag_digest_ask_us;
+    if (last != 0 && now_us - last < kFlagDigestEveryUs) {
+      ++stats_.flag_digests_limited;
+      return;
+    }
+    last = now_us;
+    set_sender(message, c.number);
+    if (digest) {
+      send_to_others(id, kChannelProgress, message);
+    } else {
+      send(*host_, kChannelProgress, message);
+    }
+    ++stats_.flag_digests_relayed;
+    ++stats_.relayed;
+    return;
+  }
   if (const auto* st = std::get_if<DbnoStatus>(&message)) {
     c.dbno = st->state;  // then relayed to everyone, below
     hv_send(hv_.dbno(c.number, st->state, now_us));  // Heroes vs Villains: respawns spent, a round's end

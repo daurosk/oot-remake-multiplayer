@@ -101,6 +101,14 @@ inline std::vector<Message> object_messages() {
   all.push_back(OcarinaNote{0, 0});
   all.push_back(OcarinaBend{2, -128, kOcarinaVibratoMost});
   all.push_back(OcarinaBend{0, 0, 0});
+  {
+    FlagDigest d{3, 0x9e3779b9u, 1200, 0x8000000000000001ull, {}};
+    for (std::size_t i = 0; i < d.buckets.size(); ++i) d.buckets[i] = static_cast<std::uint32_t>(i * 0x01010101u);
+    all.push_back(d);
+  }
+  all.push_back(FlagDigest{});
+  all.push_back(FlagDigestAsk{2, 0x12345678u, {0, 63, 7}});
+  all.push_back(FlagDigestAsk{0, 0, {5}});
   all.push_back(VoiceFrame{2, 65535, 0, {0xf8, 0xff, 0xfe}});
   all.push_back(VoiceFrame{0, 7, voice::end, {}});
   all.push_back(LinkSound{2, "Pl_Voice_Attack_00"});

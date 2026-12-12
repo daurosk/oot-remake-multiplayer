@@ -54,6 +54,9 @@ Store game() {
   return s;
 }
 
+// fold_digest reads through a FlagStore&: a fresh game() is kept for the call.
+DigestFold fold(const FlagWatcher& w, Store s) { return fold_digest(w, s); }
+
 std::uint64_t bit(const FlagKey& k) { return std::uint64_t{1} << digest_bucket(k); }
 
 }  // namespace
@@ -129,9 +132,9 @@ TEST_CASE("flag digest: a bucket is a finding only after two digests in a row wi
   lines.clear();
   Store h2 = game();
   h2.set(kGauntlet, 3, proto::FlagKind::int32);
-  CHECK(moving.compare(fold_digest(host, h2).digest, fold_digest(guest, game()), 1, lines).twice == 0);
+  CHECK(moving.compare(fold_digest(host, h2).digest, fold(guest, game()), 1, lines).twice == 0);
   h2.set(kGauntlet, 4, proto::FlagKind::int32);
-  CHECK(moving.compare(fold_digest(host, h2).digest, fold_digest(guest, game()), 2, lines).twice == 0);
+  CHECK(moving.compare(fold_digest(host, h2).digest, fold(guest, game()), 2, lines).twice == 0);
   // ... or ours moves (the answer is being written): never twice either.
   Store g2 = game();
   g2.set(kGauntlet, 3, proto::FlagKind::int32);
@@ -150,7 +153,7 @@ TEST_CASE("flag digest: a held bucket (either side) is not compared and its mark
   g.set(kGate, 0);
   FlagHeal heal;
   std::vector<std::string> lines;
-  proto::FlagDigest d = fold_digest(host, game()).digest;
+  proto::FlagDigest d = fold(host, game()).digest;
   CHECK(heal.compare(d, fold_digest(guest, g), 1, lines).differ == bit(kGate));
   d.held = bit(kGate);  // the host keeps a key of that bucket lower on purpose now
   const auto r = heal.compare(d, fold_digest(guest, g), 2, lines);
@@ -173,7 +176,7 @@ TEST_CASE("flag digest: another list is not compared, said once") {
   Store g = game();
   g.set(kNayru, 0);
   for (int i = 0; i < 3; ++i) {
-    const auto r = heal.compare(fold_digest(host, game()).digest, fold_digest(guest, g), 1 + i, lines);
+    const auto r = heal.compare(fold(host, game()).digest, fold_digest(guest, g), 1 + i, lines);
     CHECK(r.list_differs);
     CHECK(r.twice == 0);
   }

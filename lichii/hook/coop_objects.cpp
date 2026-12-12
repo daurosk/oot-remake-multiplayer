@@ -4352,6 +4352,7 @@ public:
     bool move_probe_on_ = false;
     bool hit_probe_on_ = false;  // LICHII_COOP_HIT_PROBE=1: a fall given in place of a replay never taken, said
     std::size_t hit_probe_lines_ = 0;
+    bool child_probe_ = false;  // LICHII_COOP_CHILD_PROBE=1 (design-child-ids-0142 phase 0: opt-in, read only)
     std::vector<CoopLiftRide::Lift> ride_lifts_;  // jabu-lifts (#65): this walk's lifts
     bool lift_ride_on_ = true;                    // LICHII_COOP_LIFT_RIDE=0 turns it off
     bool puppet_carry_on_ = true;                 // N5: LICHII_COOP_PUPPET_CARRY=0 turns it off
@@ -8836,7 +8837,6 @@ private:
         bool maker = false;
         bool child = false;
     };
-    bool child_probe_ = false;  // LICHII_COOP_CHILD_PROBE (opt-in, read only)
     std::unordered_map<u64, ProbeActor> probe_actors_;
 };
 

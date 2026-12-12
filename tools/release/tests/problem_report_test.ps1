@@ -362,6 +362,14 @@ foreach ($c in @(
     @{ l = '[hos host] warning: coop: save: our game did not save within 6 s: sending our last save on disk at once'; r = $false }
 )) { Check ((Test-ProblemLine $c.l) -eq (-not $c.r)) "filter-19 routine=$($c.r): $($c.l)" }
 
+# filter-19: the seed gate's turned-away join (0.14.2 out) is quiet
+foreach ($c in @(
+    @{ l = '[gst guest] warning: coop: server refused: the host plays another randomizer seed than this game (or none, or this game plays one the host does not): only games on the host''s seed join'; r = $true }
+    @{ l = '[gst guest] coop: multiplayer tab: the join was turned away (the host plays another randomizer seed than this game (or none, or this game plays one the host does not)): co-op stopped, the Join rows again'; r = $true }
+    @{ l = '[gst guest] coop: multiplayer tab: the pause menu''s Multiplayer page says: Turned away: the host plays another randomizer seed than this game (or none, or this game plays one the host does not)'; r = $true }
+    @{ l = '[gst guest] warning: coop: rando: the host plays another randomizer seed than this game could not be applied'; r = $false }
+)) { Check ((Test-ProblemLine $c.l) -eq (-not $c.r)) "filter-19 seed routine=$($c.r): $($c.l)" }
+
 # filter-19: a failed or timed-out start merge keeps its last 5 output lines as context; one that ended with 0 none
 $m = 0
 foreach ($c in @(

@@ -239,6 +239,14 @@ class Masking(unittest.TestCase):
                 ("[hos host] warning: coop: save: our game did not save within 6 s: sending our last save on disk at once", False),]:
             self.assertEqual(pr.is_problem(line), not routine, line)
 
+    def test_filter19_other_seed_refusal(self):
+        for line, routine in [
+                ("[gst guest] warning: coop: server refused: the host plays another randomizer seed than this game (or none, or this game plays one the host does not): only games on the host's seed join", True),
+                ("[gst guest] coop: multiplayer tab: the join was turned away (the host plays another randomizer seed than this game (or none, or this game plays one the host does not)): co-op stopped, the Join rows again", True),
+                ("[gst guest] coop: multiplayer tab: the pause menu's Multiplayer page says: Turned away: the host plays another randomizer seed than this game (or none, or this game plays one the host does not)", True),
+                ("[gst guest] warning: coop: rando: the host plays another randomizer seed than this game could not be applied", False),]:
+            self.assertEqual(pr.is_problem(line), not routine, line)
+
     def test_filter19_failed_merge_keeps_its_reason(self):
         for end, kept in [("ended with 1 after 900 ms (failed: it said why above)", True),
                           ("did not end in 30000 ms (timed out) and was stopped; the game starts with the mods as they are", True),

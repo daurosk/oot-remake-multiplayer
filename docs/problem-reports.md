@@ -57,7 +57,8 @@ and `coop: seen:` lines as a tally (the first line of each kind with its count, 
 Filter-14 (0142) quiets five more by-design lines: the lift probe's `the manager refused our Link's request` dump, a boss copy key line with `0 refused` (above 0 stays a problem), `another game's life 0 not written: our Link moves it`, the autosave gate's cooldown refusal info line (the two save warnings stay), and `server refused: the host restarted its server` (a turn-away with its advice).
 
 Filter-19 (0142) quiets the three lines of a join turned away for `wrong protocol version` (the host runs another
-release; the Multiplayer page says to update) and fixes the quiet autosave-cooldown line, which the game writes with
+release; the Multiplayer page says to update), the same three lines for a join turned away because the host plays another
+randomizer seed (`docs/seed-gate.md`), and fixes the quiet autosave-cooldown line, which the game writes with
 `step 3, ` in it. A start merge that failed or timed out now brings the last 5 `coop: merge: ` lines before it (the
 merge tool's own reason) into the report's text, not counted.
 

@@ -4480,11 +4480,11 @@ Error decode_body(Reader& r, PvpHurt& m) {
 }
 
 // DBNO_MODE: u8 set by (0 server, 1 to 16), u8 mode (0 off, 1 on), u8 bleed-out
-// seconds, u8 revive tenths of a second, u8 revive life (quarter hearts).
+// seconds, u8 revive tenths of a second, u8 revive life (quarter hearts), u8 boss grow percent (protocol 26).
 Error check_dbno_mode(const DbnoMode& m) {
   if (m.set_by > kMaxPlayers || m.bleed_s < kDbnoMinBleedS || m.bleed_s > kDbnoMaxBleedS ||
       m.revive_tenths < kDbnoMinReviveTenths || m.revive_tenths > kDbnoMaxReviveTenths ||
-      m.revive_life < kDbnoMinReviveLife || m.revive_life > kDbnoMaxReviveLife) {
+      m.revive_life < kDbnoMinReviveLife || m.revive_life > kDbnoMaxReviveLife || m.boss_grow > kDbnoMaxBossGrow) {
     return Error::bad_value;
   }
   return Error::none;
@@ -4497,6 +4497,7 @@ Error encode_body(const DbnoMode& m, Writer& w) {
   w.u8(m.bleed_s);
   w.u8(m.revive_tenths);
   w.u8(m.revive_life);
+  w.u8(m.boss_grow);
   return Error::none;
 }
 
@@ -4508,20 +4509,25 @@ Error decode_body(Reader& r, DbnoMode& m) {
   COOP_READ(r.u8(m.bleed_s));
   COOP_READ(r.u8(m.revive_tenths));
   COOP_READ(r.u8(m.revive_life));
+  COOP_READ(r.u8(m.boss_grow));
   if (mode > 1) return Error::bad_value;
   m.on = mode == 1;
   return check_dbno_mode(m);
 }
 
 // DBNO_STATE: u8 player, u8 state (0 up, 1 downed, 2 out, 3 spectating), u16 bleed-out
-// tenths left, u8 reviver (0 nobody; not the player), u8 progress. Only a
-// downed player has time left, and only one with a reviver has progress.
+// tenths left, u8 reviver (0 nobody; not the player), u8 progress, u8 hold tenths (protocol 26). Only a
+// downed player has time left and a hold (5 to 100), and only one with a reviver has progress.
 Error check_dbno_status(const DbnoStatus& m) {
   if (!valid_player_or_self(m.player_number) || m.state > DbnoState::spectating ||
       m.left_tenths > kDbnoMaxLeftTenths || m.reviver > kMaxPlayers) {
     return Error::bad_value;
   }
-  if (m.state != DbnoState::downed && (m.left_tenths != 0 || m.reviver != 0)) return Error::bad_value;
+  if (m.state != DbnoState::downed && (m.left_tenths != 0 || m.reviver != 0 || m.hold_tenths != 0)) return Error::bad_value;
+  if (m.state == DbnoState::downed &&
+      (m.hold_tenths < kDbnoMinReviveTenths || m.hold_tenths > kDbnoMaxReviveTenths)) {
+    return Error::bad_value;
+  }
   if (m.reviver == 0 && m.progress != 0) return Error::bad_value;
   if (m.reviver != 0 && m.reviver == m.player_number) return Error::bad_value;
   return Error::none;
@@ -4534,6 +4540,7 @@ Error encode_body(const DbnoStatus& m, Writer& w) {
   w.u16(m.left_tenths);
   w.u8(m.reviver);
   w.u8(m.progress);
+  w.u8(m.hold_tenths);
   return Error::none;
 }
 
@@ -4545,6 +4552,7 @@ Error decode_body(Reader& r, DbnoStatus& m) {
   COOP_READ(r.u16(m.left_tenths));
   COOP_READ(r.u8(m.reviver));
   COOP_READ(r.u8(m.progress));
+  COOP_READ(r.u8(m.hold_tenths));
   if (state > static_cast<std::uint8_t>(DbnoState::spectating)) return Error::bad_value;
   m.state = static_cast<DbnoState>(state);
   return check_dbno_status(m);

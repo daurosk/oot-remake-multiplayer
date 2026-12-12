@@ -1725,7 +1725,8 @@ void Session::on_dbno_mode(ConnectionId id, Connection& c, const DbnoMode& m) {
   send_to_others(id, kChannelSession, dbno_);
   log(std::string("down but not out ") + (dbno_.on ? "on" : "off") + " (bleed " +
       std::to_string(dbno_.bleed_s) + " s, hold " + std::to_string(dbno_.revive_tenths) +
-      " tenths, " + std::to_string(dbno_.revive_life) + " quarter hearts) by player " +
+      " tenths, " + std::to_string(dbno_.revive_life) + " quarter hearts, boss grow " +
+      std::to_string(dbno_.boss_grow) + " %) by player " +
       std::to_string(c.number));
 }
 

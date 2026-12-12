@@ -48,16 +48,22 @@ struct Rules {
     std::uint8_t bleed_s = 45;        // bleed-out time
     std::uint8_t revive_tenths = 50;  // how long a revive is held (5 s, row 174)
     std::uint8_t revive_life = 12;    // quarter hearts a revived player gets
+    // design-dbno-boss-revive-grow-0142: percent longer per earlier down in this boss fight (0 off).
+    std::uint8_t boss_grow = proto::kDbnoBossGrowDefault;
 
     std::uint64_t BleedUs() const { return std::uint64_t{bleed_s} * 1'000'000; }
     std::uint64_t ReviveUs() const { return std::uint64_t{revive_tenths} * 100'000; }
+    // The hold a downed player counts after `earlier` downs in this boss fight (0: not in one, or the first):
+    // revive_tenths x (100 + boss_grow x earlier) / 100, rounded to whole tenths, at most 3 x revive_tenths and
+    // kDbnoMaxReviveTenths, never below kDbnoMinReviveTenths. DBNO_STATE's hold_tenths.
+    std::uint8_t HoldTenths(std::uint8_t earlier) const;
     bool operator==(const Rules&) const = default;
 };
 
 Rules RulesOf(const proto::DbnoMode& mode);
 // What the host asks the server for (`set_by` 0), each value brought within
 // the protocol's limits, so the Host settings page may hand over anything.
-proto::DbnoMode Ask(bool on, int bleed_s, int revive_tenths, int revive_life);
+proto::DbnoMode Ask(bool on, int bleed_s, int revive_tenths, int revive_life, int boss_grow);
 
 // The Host settings page's side (coop_dbno_game.cpp; any thread): the rules
 // as the session has them now, and a change the host asks for. Change answers
@@ -76,12 +82,14 @@ struct Command {
     std::optional<int> bleed_s;
     std::optional<int> revive_tenths;
     std::optional<int> revive_life;
+    std::optional<bool> boss;  // "/dbno boss on|off": the boss-fight growth (kDbnoBossGrowDefault or 0)
 };
 
 // Nothing for text that is chat. "/dbno" shows the rules; "/dbno on", "/dbno
 // off", "/dbno time 60" (seconds to bleed out), "/dbno hold 3" (seconds a
-// revive is held, halves allowed: 2.5) and "/dbno hearts 3" (halves allowed)
-// ask the server to change them, which it does only for the host.
+// revive is held, halves allowed: 2.5), "/dbno hearts 3" (halves allowed) and
+// "/dbno boss on|off" (revives take longer in boss fights) ask the server to
+// change them, which it does only for the host.
 std::optional<Command> Parse(std::string_view text);
 // The rules with a command's change applied, as the host's ask.
 proto::DbnoMode Applied(const Rules& now, const Command& change);
@@ -322,7 +330,12 @@ struct Input {
     bool game_over = false;
     // Heroes vs Villains: we are a Villain. A Villain is never down: Infection turned us while down.
     bool villain = false;
+    // design-dbno-boss-revive-grow-0142: our boss fight runs (CoopBoss::Fighting: its intro, fight or outro).
+    bool boss_fight = false;
 };
+
+// Our downs in a boss fight are forgotten once no fight has run for this long (a scene left, the fight over).
+inline constexpr std::uint64_t kBossDownsKeepUs = 10'000'000;
 
 enum class Event : std::uint8_t {
     went_down,
@@ -402,6 +415,8 @@ private:
     bool Quiet(const Input& in) const;
     proto::DbnoStatus Status() const;
     void Enter(State state, std::uint64_t now_us);
+    // Downed: the hold we count (Rules::HoldTenths of the downs before this one in the boss fight).
+    std::uint64_t HoldUs(const Rules& rules) const { return std::uint64_t{rules.HoldTenths(earlier_downs_)} * 100'000; }
 
     State state_ = State::up;
     std::uint64_t last_us_ = 0;
@@ -433,6 +448,11 @@ private:
     std::optional<proto::DbnoStatus> sent_;
     std::uint64_t sent_us_ = 0;
     bool tell_again_ = false;
+    // design-dbno-boss-revive-grow-0142: our downs in this boss fight, the count frozen at this down (the downs
+    // before it), and the last frame a boss fight ran (0 none since the count started).
+    std::uint8_t boss_downs_ = 0;
+    std::uint8_t earlier_downs_ = 0;
+    std::uint64_t boss_fight_us_ = 0;
 };
 
 // --- The other players' states (DBNO_STATE), for the screen and the reviver ---
@@ -452,6 +472,9 @@ public:
     // Bleed-out time left now: what they said, less the time since (it stands
     // still while someone revives them).
     static std::uint64_t LeftUs(const Entry& entry, std::uint64_t now_us);
+    // design-dbno-boss-revive-grow-0142: the hold the downed game counts (its DBNO_STATE hold_tenths), the pace of
+    // our ring; before it has told one (no entry, or 0): the rules' hold.
+    static std::uint64_t HoldUs(const std::optional<Entry>& entry, const Rules& rules);
 
 private:
     std::array<std::optional<Entry>, proto::kMaxPlayers + 1> entries_{};

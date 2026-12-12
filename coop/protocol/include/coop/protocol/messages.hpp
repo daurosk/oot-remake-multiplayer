@@ -63,7 +63,7 @@ namespace coop::protocol {
 // an older server relays it but never joins a root's parts); clock-gate, TIME_OF_DAY flag bit 1, held (the host's
 // clock gate holds its clock; a protocol 24 game or server refuses the bit as bad_value and drops the word, so a guest
 // would run its clock away from a held host's). Mixed versions are refused at HELLO.
-inline constexpr std::uint16_t kProtocolVersion = 25;
+inline constexpr std::uint16_t kProtocolVersion = 26;
 // A public game (anyone joins without typing a password) lists itself on the relay's room list with this bit
 // on top of kProtocolVersion; the relay repeats the version as given. A listing without it is a private game
 // (or an older kit's): the joiner asks for the host's password and never tries the public one on it.
@@ -2303,6 +2303,10 @@ inline constexpr std::uint8_t kDbnoMinReviveTenths = 5;  // how long a revive is
 inline constexpr std::uint8_t kDbnoMaxReviveTenths = 100;
 inline constexpr std::uint8_t kDbnoMinReviveLife = 1;    // life a revived player gets, quarter hearts
 inline constexpr std::uint8_t kDbnoMaxReviveLife = 80;
+// Protocol 26 (design-dbno-boss-revive-grow-0142): in a boss fight each earlier down of the same player makes the
+// revive hold this many percent longer (0 off; the server starts with kDbnoBossGrowDefault).
+inline constexpr std::uint8_t kDbnoMaxBossGrow = 100;
+inline constexpr std::uint8_t kDbnoBossGrowDefault = 25;
 
 // DBNO_MODE: the session's rules. From the server to each player when it
 // joins and to everyone on a change: `set_by` is 0 when the server's start
@@ -2315,6 +2319,7 @@ struct DbnoMode {
   std::uint8_t bleed_s = 45;       // kDbnoMinBleedS to kDbnoMaxBleedS
   std::uint8_t revive_tenths = 50; // kDbnoMinReviveTenths to kDbnoMaxReviveTenths
   std::uint8_t revive_life = 12;   // kDbnoMinReviveLife to kDbnoMaxReviveLife
+  std::uint8_t boss_grow = kDbnoBossGrowDefault;  // 0 to kDbnoMaxBossGrow (protocol 26)
   bool operator==(const DbnoMode&) const = default;
 };
 
@@ -2340,6 +2345,9 @@ struct DbnoStatus {
   std::uint16_t left_tenths = 0;  // downed: bleed-out time left; else 0
   std::uint8_t reviver = 0;       // downed: who is reviving (1 to kMaxPlayers, not the player); 0 nobody
   std::uint8_t progress = 0;      // downed with a reviver: 0 to 255 of the revive; else 0
+  // Protocol 26: downed: the revive hold the sender's game counts, tenths of a second (kDbnoMinReviveTenths to
+  // kDbnoMaxReviveTenths; longer than DBNO_MODE's in a boss fight); else 0. The reviver's ring runs at this pace.
+  std::uint8_t hold_tenths = 0;
   bool operator==(const DbnoStatus&) const = default;
 };
 

@@ -229,6 +229,30 @@ class Masking(unittest.TestCase):
                 ("[hos host] coop: net: lost the link, no packets from the server for 3000 ms", False),]:
             self.assertEqual(pr.is_problem(line), not routine, line)
 
+    def test_filter19_lines(self):
+        for line, routine in [
+                ("[hos host] coop: multiplayer tab: the pause menu's Multiplayer page says: Turned away: wrong protocol version", True),
+                ("[hos host] coop: multiplayer tab: the join was turned away (wrong protocol version): co-op stopped, the Join rows again", True),
+                ("[gst guest] warning: coop: server refused: wrong protocol version: this game and the server are different releases; run Update.bat in every kit, the host's too", True),
+                ("[hos host] coop: multiplayer tab: the join was turned away (wrong join password): co-op stopped, the Join rows again", False),
+                ("[hos host] coop: save: our game's gate refused the autosave ask (step 3, its cooldown after a save, +0x15c = 39.5): asked again every 250 ms for 6 s", True),
+                ("[hos host] warning: coop: save: our game did not save within 6 s: sending our last save on disk at once", False),]:
+            self.assertEqual(pr.is_problem(line), not routine, line)
+
+    def test_filter19_failed_merge_keeps_its_reason(self):
+        for end, kept in [("ended with 1 after 900 ms (failed: it said why above)", True),
+                          ("did not end in 30000 ms (timed out) and was stopped; the game starts with the mods as they are", True),
+                          ("ended with 0 after 900 ms", False)]:
+            with tempfile.TemporaryDirectory() as tmp:
+                log = Path(tmp) / "longshot_log.txt"
+                lines = ["[hos host] coop: merge: step %s of the tool" % c for c in "abcdefg"]
+                lines += ["[hos host] coop: merge: " + end, "[hos host] warning: coop: flags: could not apply"]
+                log.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                events = pr.read_run(str(log), pr.Mask(), USER, PC, [])[1].values()
+                steps = [e["line"].split("step ")[1][0] for e in events if "step " in e["line"]]
+                self.assertEqual(steps, list("cdefg") if kept else [], end)
+                self.assertTrue(all(e["kind"] == "context" and e["count"] == 1 for e in events if "step " in e["line"]))
+
     def test_filter18_lines_0142(self):
         for line, routine in [
                 ("[hos host] coop: sound count 60 s: ours 22 emits (steps 0), copies' own 105 (steps 102), relayed started 19 / still playing 1 / dropped 0; system-actor pauses kept 0 (a 0, b 0); copy event asks refused 0 ('')", True),

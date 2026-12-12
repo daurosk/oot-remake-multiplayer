@@ -314,7 +314,7 @@ const std::vector<Command>& Commands() {
         {"/dbno hold 5", "The host only: how long A is held to revive, 0.5 to 10 seconds (halves allowed)."},
         {"/dbno hearts 3", "The host only: the hearts a revived player gets (halves allowed)."},
         {"/dbno boss on, /dbno boss off",
-         "The host only: on, a revive takes longer each time one player goes down again in a boss fight."},
+         "The host only: in boss fights, each earlier down makes a revive take longer."},
         // Difficulty (docs/play-online.md "Difficulty"; lichii/hook/coop_difficulty.cpp ParseCommand).
         {"/difficulty", "Says the difficulty: enemies' life, their damage and how many there are."},
         {"/difficulty hard",

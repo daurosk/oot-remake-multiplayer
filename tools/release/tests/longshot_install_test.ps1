@@ -1104,6 +1104,33 @@ $m = Start-SquadalaPackMake $Kit $Sq $Prof $Game -Force
         Check (-not $script:i6ok -and ($out -match 'could not be put in place yet.*pack from before') -and (Read-Text (Join-Path $pp.Mod 'coop_puppet.json')) -eq '{"old": 2}' -and (Test-Path -LiteralPath (Join-Path $pp.New 'coop_puppet.json')) -and (Read-Text $pp.Note) -match '^ready') "i6 round 2: made, held file -> kept ready for the next start [$($out -join ' / ')]"
         $line = Stop-SquadalaPackLeftover $pp $pkit
         Check ($line -match 'in place now' -and (Read-Text (Join-Path $pp.Mod 'coop_puppet.json')) -match '^\{"made"' -and -not (Test-Path -LiteralPath $pp.New)) "i6 round 2: the next start puts it in [$line]"
+        # 5. fix-pack-waits-game-running-0142 (rows 818/820): only a game of THIS Squadala home holds the pack. (a) A plain
+        # Longshot game of another install runs, no pack in place: the pack is made and in place at this start, no wait.
+        $ours = Join-Path $sqh 'longshot-4.1.0\builds\abc\longshot-game.exe'
+        $script:SquadalaGamePaths = @('C:\Games\Longshot\builds\def\longshot-game.exe')
+        Remove-Item -LiteralPath $pp.Mod -Recurse -Force
+        try { $out = @(& { $mm = Start-SquadalaPackMake $pkit $sqh $prof $game -Force; $script:i6ok = Wait-SquadalaPackMake $mm } 6>&1 | ForEach-Object { "$_" }) }
+        finally { $script:SquadalaGamePaths = $null }
+        Check ($script:i6ok -and (Read-Text (Join-Path $pp.Mod 'coop_puppet.json')) -match '^\{"made"' -and -not (Test-Path -LiteralPath $pp.New) -and -not (Test-Path -LiteralPath $pp.Note) -and -not ($out -match 'goes in at the next start')) "0142: a foreign game + no pack in place -> the pack in place this start [$($out -join ' / ')]"
+        # (b) The same foreign game with a pack in place: not ours, it holds nothing of it.
+        $script:SquadalaGamePaths = @('C:\Games\Longshot\builds\def\longshot-game.exe')
+        $foreign = Test-SquadalaGameRunning $pp
+        # (c) This home's game running, no pack in place: nothing to hold, the new pack goes in at once.
+        $script:SquadalaGamePaths = @($ours)
+        $oursHeld = Test-SquadalaGameRunning $pp
+        $moved = Join-Path $prof 'mods\_moved-for-test'
+        Rename-Item -LiteralPath $pp.Mod -NewName '_moved-for-test'
+        $oursNone = Test-SquadalaGameRunning $pp
+        Rename-Item -LiteralPath $moved -NewName 'coop-puppet'
+        $script:SquadalaGamePaths = $null
+        Check (-not $foreign -and $oursHeld -and -not $oursNone) "0142: the wait rule asks only this home's games, only with a pack in place (foreign $foreign, ours $oursHeld, ours+none $oursNone)"
+        # (d) This home's game running + a pack in place: the new one waits, the next start with no game puts it in.
+        $script:SquadalaGamePaths = @($ours)
+        try { $out = @(& { $mm = Start-SquadalaPackMake $pkit $sqh $prof $game -Force; $script:i6ok = Wait-SquadalaPackMake $mm } 6>&1 | ForEach-Object { "$_" }) }
+        finally { $script:SquadalaGamePaths = $null }
+        $waits = (Read-Text $pp.Note) -match '^ready' -and (Test-Path -LiteralPath (Join-Path $pp.New 'coop_puppet.json'))
+        $line = Stop-SquadalaPackLeftover $pp $pkit
+        Check ($waits -and $line -match 'in place now' -and -not (Test-Path -LiteralPath $pp.New) -and -not (Test-Path -LiteralPath $pp.Note)) "0142: this home's game + a pack in place -> waits, the next start puts it in [$line]"
         # 4. The lock is let go at every end: a maker in another window gets it now.
         $l2 = Start-Process powershell.exe -ArgumentList (Join-SquadalaArgs @('-NoProfile', '-Command', ". '$($scripts.Replace("'", "''"))\kit-paths.ps1'; . '$($scripts.Replace("'", "''"))\puppet-pack.ps1'; if (Enter-SquadalaPackLock '$($sqh.Replace("'", "''"))') { exit 0 } else { exit 5 }")) -WindowStyle Hidden -PassThru -Wait
         Check ($l2.ExitCode -eq 0) "i6 lock: let go after the make, another window gets it (exit $($l2.ExitCode))"

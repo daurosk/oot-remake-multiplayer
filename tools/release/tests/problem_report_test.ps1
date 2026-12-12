@@ -363,6 +363,12 @@ $onlyState = @{ choice = 'on'; runs = @(); sent = [ordered]@{} }
 Check ($null -eq (New-ProblemReport @($oldLog) $onlyState (Join-Path $tmp 'older3') '' 'Testuser' 'TESTPC-01' $null $inst) -and -not (Test-Path (Join-Path $tmp 'older3'))) 'only older sessions: no report is made'
 Check ($onlyState.runs -contains 'aaaa0000aaaa0000aaaa0000aaaa0000') 'the only-older session is known from now on'
 
+# 0142: a CRASH line keeps up to 2000 chars, any other line is cut at 300
+$lgLong = New-Log 'longshot_log.long.txt' '66666666666666666666666666666666' @(('[hos host] CRASH: host backtrace: ' + ((1..60 | ForEach-Object { 'longshot-game+0x{0:x}' -f (4096 + $_ * 16) }) -join ' ').Substring(0, 900)), ('[hos host] warning: coop: puppet: refused ' + ('x' * 900)), '[hos host] CRASH: access violation at 0x1234')
+$lgLines = @((Read-ProblemRun $lgLong (New-MaskState) 'Testuser' 'TESTPC-01').Events.Values | ForEach-Object { $_.Line })
+Check (@($lgLines | Where-Object { $_ -like '*CRASH: host backtrace*' -and $_.Length -eq 934 }).Count -eq 1) 'a 900-char CRASH line comes out whole'
+Check (@($lgLines | Where-Object { $_ -like '*refused xxx*' -and $_.Length -eq 300 }).Count -eq 1) 'a 900-char other line is cut at 300'
+Check ($lgLines -contains '[hos host] CRASH: access violation at 0x1234') 'a short CRASH line is unchanged'
 
 Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 if ($failed) { Write-Host "$failed check(s) failed"; exit 1 }

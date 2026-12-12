@@ -26,6 +26,7 @@
 #include "coop_heroes_villains_game.h"
 #include "coop_enemy_forms_game.h"  // design-forms-pvp-hit P1: a strike on us while our own enemy form is on
 #include "coop_form_copies_game.h"  // design-form-attack A3m: a Foe copy's hit on our Link (FoeCopyOf)
+#include "coop_form_anchor.h"  // fix-form-target-player-0142: the lockable players for our form's ZL hold
 #include "coop_hit_replay.h"
 #include "coop_lift_player_game.h"  // design-pvp-nut-stun gate S1: a carried Link is not stunned
 #include "coop_objects.h"
@@ -586,6 +587,17 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
                 g.our_guard_said = bit;
             }
         }
+    }
+    // fix-form-target-player-0142: the players our lock-on can take (their copy the _Pvp actor, so up; in our scene),
+    // where our copies show them now, for our own form's ZL hold (CoopFormAnchor::NearPlayerAhead).
+    {
+        std::vector<CoopFormAnchor::NearPlayer> near;
+        for (std::uint8_t n = 1; pvp_on && scene && n <= proto::kMaxPlayers; ++n) {
+            if (n != self && (wants & Bit(n)) != 0 && shown[n].known && shown[n].scene == scene) {
+                near.push_back({n, shown[n].position});
+            }
+        }
+        CoopFormAnchor::TheNearPlayers().Publish(std::move(near));
     }
     // build-pvp-shield-block-p1: the copies whose shown guard faces our Link now, for the Life step (no flinch there).
     {

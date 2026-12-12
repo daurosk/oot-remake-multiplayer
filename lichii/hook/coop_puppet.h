@@ -519,6 +519,19 @@ inline EquipRegistration EquipSlotNeed(const EquipSlotView& v, const std::functi
     if (v.cur == 0) return EquipRegistration::was_empty;
     return v.cur_actor != 0 && dressed(v.cur_actor) ? EquipRegistration::was_dressed : EquipRegistration::none;
 }
+// fix-host-tunic-equip-0142: an actor co-op made for another player, by its name: every one is named Coop...
+// (CoopNative_<Age>[_Pvp], CoopPuppet_<Age>_<Colour>, as patches-v4 0006/0016's other_player test). The Director lists
+// a copy (slot.actor, DressedByUs) only when it takes the actor from its create request, up to seconds after the
+// game's Player setup ran and registered the copy's EquipmentUser in an empty M+0x470 (player log bigupload-20261209
+// longshot_log.txt:158827 'M+0x470 = 0x105822ea30 (ours: no)' -> :158868 'not ours, not dressed: left' -> :158902
+// 'P2: took actor' -> :158919 put back). A menu equip in that window wears the piece on the copy; ours never changes.
+// The game's own actors and a local co-op player's Link are never named so.
+inline bool ActorNamedCoop(Guest& guest, std::uint64_t actor) {
+    std::uint64_t text = 0;
+    char head[5] = {};
+    return actor != 0 && guest.Read(actor + addr::kActorName, &text, sizeof text) && text != 0 &&
+           guest.Read(text, head, 4) && std::string_view(head, 4) == "Coop";
+}
 // Review C1 (review-0140-n, design-fix-499 section 3a G1/G2): never write back an EquipmentUser that is being torn
 // down. Our own Link's teardown zeroes the slot too; the write is allowed only when the same Link and eu (state 4,
 // [parts+0x200] == eu, [eu+0x18] == link: ReadEquipSlot) and the same need were read for kFrames calc frames in a

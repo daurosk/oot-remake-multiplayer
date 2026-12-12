@@ -1673,6 +1673,7 @@ MenuList MenuLines(const CoopPauseMenu::View& menu, int tab, int top, bool list,
         out.lines[k].arrows = arrows;
         out.rows[k] = i;
         out.selectable[k] = tr.kind != RowKind::kHeading && tr.kind != RowKind::kNote;
+        out.lines[k].plain = tr.kind == RowKind::kNote;   // (a note draws as one: no strip, no arrow)
         if (list && i == sel) out.picked = c;
     }
     MarkShown(&out.lines);   // (all in the player's language now: the module draws them as they are)

@@ -576,6 +576,9 @@ struct ListLine {
     // design-menu-ux 3.3 (G1): a list with no heading words whose ZL / ZR keys still show, each only while there is
     // more that way (the chat: bit 0 ZL older, bit 1 ZR newer). Read on line 0 with `paged`.
     std::uint8_t keys = 0;
+    // A note of co-op's menu (RowKind::kNote): words only, drawn as CoopTabLayout's kNote (no strip, no arrow). Before,
+    // it took the button's look, its right arrow too, on a line no pad or mouse could pick (0.14.1, a player's shot).
+    bool plain = false;
 };
 
 // Row 339b: the line of `lines` that is an empty list's note (ListLine::note) when it is the only line shown besides
@@ -837,7 +840,7 @@ struct FrameMap {
     CoopTabLayout::PageOut look{};
 };
 inline CoopTabLayout::Kind LineKind(const ListLine& l, bool field) {
-    return CoopTabLayout::KindOf(false, field, false, l.arrows, !l.value.empty());
+    return CoopTabLayout::KindOf(l.plain && !field, field, false, l.arrows, !l.value.empty());
 }
 inline FrameMap MapLines(const std::vector<ListLine>& lines, bool note, bool paged, bool typing) {
     FrameMap m;

@@ -1741,6 +1741,7 @@ LocalRun g_local;
 // What LocalStep needs from outside, read before g_mutex (GatherLocal); nothing is read while none of it is wanted.
 struct LocalOutside {
     bool offered = false;
+    bool offered_known = false;     // offered was read (the tab shows): the menu keeps it for its previews
     bool counted = false;           // this PC's games were counted: running
     std::vector<int> running;
     bool asked = false;             // a Start waits: the session it would host
@@ -1818,8 +1819,10 @@ LocalOutside GatherLocal(std::uint64_t now) {
         if (!n.empty() && std::filesystem::remove(asked, ec)) o.test_ask = std::atoi(n.c_str());
     }
     bool waiting = false;
+    bool tab = false;
     {
         MenuLock lock(__func__);
+        tab = g_shown || g_native;
         o.asked = g_local.ask || o.test_ask;
         waiting = g_local.waiting || g_local.late;
         const bool shown = (g_shown || g_native) && g_menu.page() == CoopPauseMenu::Page::kLocal;
@@ -1830,8 +1833,10 @@ LocalOutside GatherLocal(std::uint64_t now) {
         o.launcher = CoopLocalStart::LastLauncher();
         o.result = ReadText(LocalRoot() / CoopLocalStart::kResultFile);
     }
+    // (read while the tab shows, as the title's Local co-op page reads it: the - menu's tree previews the Local co-op
+    // page from its first page, where the games are not counted, and needs it known there; LocalStep keeps it)
+    if (tab || o.asked || o.counted) o.offered = LocalOffered(), o.offered_known = true;
     if (!o.asked && !o.counted) return o;
-    o.offered = LocalOffered();
     if (!o.offered) return o;
     const char* profile = std::getenv(CoopLocalStart::kProfileEnv);   // (v4: the players are profiles)
     o.running = CoopLocalStart::RunningPlayers(game, profile);
@@ -2000,7 +2005,11 @@ void LocalStep(std::uint64_t now, const LocalOutside& o) {
     if (g_local.ask && o.asked) {   // (one pressed since GatherLocal waits for the next Follow)
         LocalStart(*std::exchange(g_local.ask, std::nullopt), std::exchange(g_local.ask_reshape, {}), o);
     }
-    if (!o.counted) return;
+    if (!o.counted) {
+        // (not counted: the menu stands on another page; its previews of the Local co-op page still need offered)
+        if (o.offered_known) g_menu.SetLocalOffered(o.offered);
+        return;
+    }
     g_local.counted_ms = now;
     CoopPauseMenu::LocalGames l;
     const int player = CoopLocalStart::ThisPlayer(CoopRuntime::GameDir(), std::getenv(CoopLocalStart::kProfileEnv));

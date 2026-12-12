@@ -2174,6 +2174,23 @@ TEST_CASE("pause tab: co-op's menu's list says its count when it scrolls (row 36
     CHECK(foot.value.ends_with(" >"));
 }
 
+// fix-local-coop-not-offered-ingame-0143: a note of co-op's menu draws as a note (no strip, no right arrow), not as a
+// button no pad or mouse can pick.
+TEST_CASE("pause tab: co-op's menu's notes draw as notes, without the button's arrow") {
+    using CoopPauseMenu::Row;
+    using CoopPauseMenu::RowKind;
+    CoopPauseMenu::View v;
+    v.rows.push_back(Row{"", "Steps: PLAY-LAN.md.", RowKind::kNote});
+    v.rows.push_back(Row{"Start the games", "", RowKind::kAction});
+    const MenuList ml = FrameMenuLines(v, 0, 0, false, kMenuMost);
+    const FrameMap f = MapLines(ml.lines, false, false, false);
+    REQUIRE(f.line_pane[1] >= 0);
+    REQUIRE(f.line_pane[2] >= 0);
+    CHECK(f.kind[static_cast<std::size_t>(f.line_pane[1])] == CoopTabLayout::Kind::kNote);
+    CHECK_FALSE(CoopTabLayout::LookOf(f.kind[static_cast<std::size_t>(f.line_pane[1])]).arrow_r);
+    CHECK(f.kind[static_cast<std::size_t>(f.line_pane[2])] == CoopTabLayout::Kind::kButton);
+}
+
 TEST_CASE("pause tab (native-tabs P1): the list's lines in the frame's slots, line 0 at FOOT") {
     const auto line = [](const char* name, const char* value = "", bool arrows = false) {
         ListLine l;

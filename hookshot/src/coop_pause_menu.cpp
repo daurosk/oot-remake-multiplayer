@@ -891,7 +891,11 @@ std::vector<Menu::Line> Menu::Lines() const {
             out.push_back({PageRow("Join a game", "Off"), Act::kOpenJoin,
                            "Joins a friend's game with their code. You play on their save; yours are not touched."});
         }
-        out.push_back({PageRow("Local co-op", "2 players"), Act::kOpenLocal, kLocalHelp});
+        if (InSession() && local_.asked == 0) {   // (a friend's game or an online one: local co-op hosts its own)
+            out.push_back({PageRow("Local co-op", "Leave game first"), Act::kOpenLocal, kLocalLeaveHelp});
+        } else {
+            out.push_back({PageRow("Local co-op", "2 players"), Act::kOpenLocal, kLocalHelp});
+        }
         if (snail_home_) {   // (one home: Character Select's Customize screen; the page keeps Your name)
             out.push_back({PageRow("Customize Link", "Characters tab"), Act::kOpenCustomize, kSnailHomeNote});
         } else {
@@ -1408,6 +1412,13 @@ void Menu::LocalLines(std::vector<Line>& out) const {
         if (local_.note.empty()) out.push_back({Note("Closing this game ends the session."), Act::kNone, {}});
     }
     if (!local_.note.empty()) out.push_back({Note(local_.note), Act::kNone, {}});
+}
+
+void Menu::SetLocalOffered(bool offered) {
+    if (local_.offered == offered || local_.player >= kLocalFewest) return;   // (an extra game's rows are its own)
+    LocalGames l = local_;
+    l.offered = offered;
+    SetLocal(std::move(l));
 }
 
 int Menu::LocalRunning() const {

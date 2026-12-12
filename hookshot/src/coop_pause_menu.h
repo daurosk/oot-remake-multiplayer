@@ -51,6 +51,8 @@ const std::vector<Command>& Commands();
 // The help of the main page's rows that open a page (Local co-op, Settings, Customize Link, Commands): the same words
 // on the - page's Settings and look rows (CoopPauseTab::MenuTabHelp), one source.
 inline constexpr const char* kLocalHelp = "Two players on this PC.";
+inline constexpr const char* kLocalLeaveHelp =
+    "Local co-op starts its own game: stop hosting or leave this game on the Your game page.";
 inline constexpr const char* kSettingsHelp = "Your name, Link's look, players, voice, the chat key, controls and the map.";
 inline constexpr const char* kCustomizeHelp = "A colour for each part of your gear. Left and Right try colours; A picks your own.";
 inline constexpr const char* kCommandsHelp = "The chat's commands, and the key that opens the chat.";
@@ -329,6 +331,11 @@ public:
     void SetSession(Session session);
     // This PC's games (the Local co-op page's rows follow them).
     void SetLocal(LocalGames local);
+    // Whether this game can start the others, known while the menu stands on another page (the module counts the games
+    // only while the Local co-op page itself shows): the - menu's tree previews that page from its first one
+    // (Menu::Child), and its list takes the pad only on a row it can pick. Unknown there, an in-game page never opened
+    // before showed the by-hand steps, notes only, and could not be entered (0.14.1, a player's shot).
+    void SetLocalOffered(bool offered);
     const LocalGames& local() const { return local_; }
     bool local_reshape() const { return local_reshape_; }   // row R2: Place's next press confirms local().confirm
     int local_count() const { return local_count_; }

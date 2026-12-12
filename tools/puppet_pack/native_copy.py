@@ -43,6 +43,14 @@ the `$parent` chain merged, so the same class, AI, AS, model, equipment and comp
   has it). Enemies see, turn to and swing at the copy as they do at the puppet; their swings pass through (its
   `Tgt` sensor is on NoHit) and its life is not the save's. Stealth-guard scenes never get a real Player at all
   (Planner::ActorFor: a quiet scene gives the quiet puppet).
+- **Attention receiver** (AttentionReceiverRef, design-copy-pack-guards-0142 phase 1): the player's
+  AttentionReceiverParam with `IsDoActionUITarget` false. The receiver's init (main+0xc4c090) keeps that value as bit 1
+  of the receiver's +0x1bc (its param at receiver+0x20: the flag's value at param+0xa2, "set here" at +0xa8, the
+  loader main+0x2d1d180), so the copy's own picks never drive this game's action prompt. Every other key stays the
+  player's (IsCheckScreen: no reader found in main, so not changed; HasLockOnState: the copy keeps its lock stance).
+- **Room tracker** (VolumeStatsUserRef, same design): the player's VolumeStatsUserParam with `IsSetDungeonRoomID` false,
+  so a copy never writes this game's one current dungeon room (row 521's byte +0x22 of the tracker), not even on the
+  frame it is made.
 
 **The PvP twin, `CoopNative_<Age>_Pvp`** (rc17, native-pvp-0130; built with `--puppet-pvp`): PvP is on by default, and
 the hook shows a player whose copy must take PvP hits as their copy's `_Pvp` actor. Before this twin the native copy
@@ -444,6 +452,21 @@ def native_cloth(cs, cloth_path):
     return cs
 
 
+RECEIVER_KEY = "AttentionReceiverRef"
+RECEIVER_OFF = ("IsDoActionUITarget",)      # main+0xc4c090: bit 1 of the receiver's +0x1bc (the action prompt's target)
+VOLUME_STATS_KEY = "VolumeStatsUserRef"
+VOLUME_STATS_OFF = ("IsSetDungeonRoomID",)  # row 521: the tracker's byte +0x22 (the game's one current room)
+
+
+def native_flags_off(members, src, keys):
+    """The player's param `src` (merged) with each of `keys` false (design-copy-pack-guards-0142): the rest as the
+    player's. A key the player's file does not set is set false too (the copy must not take a default of true)."""
+    doc = _merged(members, src)
+    for k in keys:
+        doc[k] = False
+    return doc
+
+
 def build_native_copy(members, age, collect, flatten, pvp_clients=None, file=None, cloth_path=None, footstep=None):
     """(files {member: bytes}, the ActorParam document, report {what: names}) for `CoopNative_<age>` from the
     members of the game's `Player_<age>` pack. `collect` / `flatten` are build.collect_members /
@@ -506,6 +529,16 @@ def build_native_copy(members, age, collect, flatten, pvp_clients=None, file=Non
     death["DeathProcedures"] = _work(NATIVE_DEATH_TABLE)
     comps["DeathRef"] = _put(files, death_src, actor, death)
     report["components"] = ["PhysicsRef", "LifeRef", "PerceptionEmitterRef", "DeathRef"]
+    # design-copy-pack-guards-0142 phase 1: the copy's receiver drives no action prompt, its tracker sets no room.
+    # (A player pack without the component has nothing to guard: left as it is.)
+    for key, off in ((RECEIVER_KEY, RECEIVER_OFF), (VOLUME_STATS_KEY, VOLUME_STATS_OFF)):
+        if key not in comps:
+            continue
+        src = _ref(comps[key])
+        if not src or src not in members:
+            raise NativeCopyError(f"Player_{age}'s ActorParam {key} is not in the pack")
+        comps[key] = _put(files, src, actor, native_flags_off(members, src, off))
+        report["components"].append(key)
     if pvp:
         report["attention"] = native_pvp_attention(members, comps, actor, files, pvp_clients)
         report["components"].append("AttentionSenderRef")

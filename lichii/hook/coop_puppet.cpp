@@ -1070,7 +1070,18 @@ void Director::NewFrame(Guest& guest, std::uint64_t now_ms) {
                 slot.seen = Show::show;
                 if (slot.native && RemoteNative(slot)) {
                     native_timeouts_[slot.number] = 0;  // (in a row only)
-                    native_proven_[slot.number].insert(NativeProofKey(slot.actor_name));  // row 724: this actor works
+                    // row 724: this actor works. design-copy-pack-guards-0142 N3: the game's one name of an actor is
+                    // +0x260 (the event cast binds by it, main+0x4be950); said once per proof, so a log shows it is
+                    // the copy's pack name and never "Player".
+                    if (native_proven_[slot.number].insert(NativeProofKey(slot.actor_name)).second) {
+                        std::uint64_t text = 0;
+                        std::array<char, 64> name{};
+                        const bool read = ReadValue(guest, slot.actor + addr::kActorName, text) && text != 0 &&
+                                          guest.Read(text, name.data(), name.size() - 1);
+                        Say("native player: P" + std::to_string(slot.number) + "'s copy instance name '" +
+                            (read ? std::string(name.data()) : std::string("(not read)")) + "' pack name '" +
+                            slot.actor_name + "'");
+                    }
                 }
                 slot.model_checked = !IsTunicActor(slot.actor_name);
                 if (IsLookCopy(slot.actor_name)) look_made_ = true;  // fix-fairy-no-pack-0142

@@ -43,6 +43,9 @@ CALC_BASE = "Component/ActorPositionCalculatorParam/BattleTargetBase.game__compo
 # The player's GameParameterTable chain as the romfs has it (Player_Adult pack: Player_Adult -> $parent Player)
 GPT = "GameParameter/GameParameterTable/Player_Adult.engine__actor__GameParameterTable.bgyml"
 GPT_BASE = "GameParameter/GameParameterTable/Player.engine__actor__GameParameterTable.bgyml"
+# design-copy-pack-guards-0142: the player's receiver and room tracker, the romfs's values (Player_Base / Player_Child)
+RECEIVER = "Component/AttentionReceiverParam/Player.game__component__AttentionReceiverParam.bgyml"
+VSTATS = "Component/VolumeStatsUserParam/Player.game__component__VolumeStatsUserParam.bgyml"
 
 
 def work(member):
@@ -57,7 +60,12 @@ def fake_members():
                               "ModelInfoRef": "?nothing", "PlayerRef": "?Component/PlayerParam/Player.bgyml",
                               "SensorHitRef": "?" + SENSOR_HIT, "ReactionRef": "?" + REACTION,
                               "TargetRef": "?" + TARGET, "ActorPositionCalculatorRef": "?" + CALC,
-                              "GameParameterTableRef": "?" + GPT}},
+                              "GameParameterTableRef": "?" + GPT, "AttentionReceiverRef": "?" + RECEIVER,
+                              "VolumeStatsUserRef": "?" + VSTATS}},
+        RECEIVER: {"HasLockOnState": True, "IsCheckScreen": True, "IsDoActionUITarget": True,
+                   "IsReceiveOnlySpecifiedAction": False, "StateKeepTimeStartUpToActive": 60.0,
+                   "StateKeepTimeToggleWaitToIdle": 15.0},
+        VSTATS: {"IsCheckEveryFrame": True, "IsSetDungeonRoomID": True, "IsUseCastZero": False, "IsUseWorldInfo": True},
         GPT_BASE: {"Category": "GameParameterTableDefault", "Components": {"PlayerGameParam": "?Player/P.bgyml"}},
         GPT: {"$parent": work(GPT_BASE), "Category": "GameParameterTableDefault",
               "Components": {"ImpactIntensityParam": "?GameParameter/I/Player.bgyml"}},
@@ -268,6 +276,48 @@ class NativeCopyTest(unittest.TestCase):
         self.assertNotIn("AdvancedEmitters", em)
         self.assertFalse(hasattr(native_copy, "EMITTER_DROP"))  # one source: build.EMITTER_DROP
         self.assertEqual(doc["Components"]["AffiliationRef"], "?" + AFF)  # the player's, as the puppet's
+
+    def test_receiver_and_tracker_guarded(self):
+        # design-copy-pack-guards-0142 phase 1: own files that differ from the player's only in the named keys.
+        for pvp in (False, True):
+            with self.subTest(pvp=pvp):
+                m, files, doc, report = make(pvp)
+                name = native_copy.native_name("Adult", pvp=pvp)
+                for key, src, off in (("AttentionReceiverRef", RECEIVER, {"IsDoActionUITarget"}),
+                                      ("VolumeStatsUserRef", VSTATS, {"IsSetDungeonRoomID"})):
+                    ref = doc["Components"][key]
+                    self.assertEqual(build.ref_to_member(ref), native_copy._own_path(src, name))
+                    own, game = load(files, ref), byml.loads(m[src])
+                    self.assertEqual(set(own), set(game))
+                    self.assertEqual({k for k in own if own[k] != game[k]}, off)
+                    self.assertTrue(all(own[k] is False for k in off))
+                    self.assertIn(key, report["components"])
+                    self.assertTrue(src not in files or files[src] == m[src])  # the player's file untouched
+
+    def test_receiver_key_set_when_inherited(self):
+        # A player file that leaves the key to its $parent: the copy still sets it false (never the parent's true).
+        m = fake_members()
+        doc = byml.loads(m[RECEIVER])
+        del doc["IsDoActionUITarget"]
+        m[RECEIVER] = byml.dumps(doc)
+        files, out, _ = native_copy.build_native_copy(m, "Adult", build.collect_members, build.flatten_actor_param)
+        self.assertIs(load(files, out["Components"]["AttentionReceiverRef"])["IsDoActionUITarget"], False)
+
+    def test_no_receiver_component_left_alone(self):
+        m = fake_members()
+        base = byml.loads(m[BASE])
+        del base["Components"]["AttentionReceiverRef"], base["Components"]["VolumeStatsUserRef"]
+        m[BASE] = byml.dumps(base)
+        _, out, report = native_copy.build_native_copy(m, "Adult", build.collect_members, build.flatten_actor_param)
+        self.assertNotIn("AttentionReceiverRef", out["Components"])
+        self.assertNotIn("VolumeStatsUserRef", report["components"])
+
+    def test_receiver_not_in_pack_fails(self):
+        for path in (RECEIVER, VSTATS):
+            m = fake_members()
+            del m[path]
+            with self.assertRaises(native_copy.NativeCopyError):
+                native_copy.build_native_copy(m, "Adult", build.collect_members, build.flatten_actor_param)
 
     def test_missing_piece_fails(self):
         m = fake_members()

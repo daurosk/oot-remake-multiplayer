@@ -599,3 +599,123 @@ TEST_CASE("report 200: the Gerudo cells' own scenes are not shared, and a joiner
     REQUIRE(up);
     CHECK(*up == "Dm_Kokiri_0030");
 }
+
+// story-skip-together (design-story-skip-together-0142): the starter's end skips the joiners' copies.
+TEST_CASE("skip together: a joined cutscene is skipped when its starter's ends, again every 0.5 s up to 6 s") {
+    using CoopSharedScenes::SkipTogether;
+    using CoopSharedScenes::EndHash;
+    const std::string name = "KokiriForest_Meet_DekuTree_MeetDekuTree_01";
+    SkipTogether s;
+    s.Visit("KokiriForest");
+    s.Joined(2, name, 1'000'000);
+    int same_asked = 0;
+    const auto same = [&](const std::string& n) {
+        ++same_asked;
+        return n == name;
+    };
+    CHECK_FALSE(s.Tick(true, 1'100'000, same).skip);  // ours runs; no end yet
+    CHECK(same_asked == 0);
+    s.Ended(3, EndHash(name), 0, 2'000'000);  // another player's end: not our starter
+    CHECK_FALSE(s.Tick(true, 2'000'000, same).skip);
+    s.Ended(2, EndHash("Dm_Kokiri_0150"), 0, 2'000'000);  // another name
+    CHECK_FALSE(s.Tick(true, 2'000'000, same).skip);
+    s.Ended(2, EndHash(name), 0, 2'000'000);
+    auto step = s.Tick(true, 2'010'000, same);
+    CHECK(step.skip);
+    CHECK(step.player == 2);
+    CHECK(step.name == name);
+    CHECK_FALSE(step.send);
+    CHECK_FALSE(s.Tick(true, 2'100'000, same).skip);  // not before 0.5 s
+    CHECK(s.Tick(true, 2'510'000, same).skip);         // again
+    CHECK(s.Tick(true, 7'900'000, same).skip);         // still within 6 s
+    CHECK_FALSE(s.Tick(true, 8'100'000, same).skip);   // the clock stops at 6 s
+    CHECK(s.Idle());
+}
+
+TEST_CASE("skip together: the skip stops once our event is gone, and a later event is never skipped") {
+    using CoopSharedScenes::SkipTogether;
+    using CoopSharedScenes::EndHash;
+    SkipTogether s;
+    s.Visit("KokiriForest");
+    s.Joined(2, "Dm_Kokiri_0100", 0);
+    const auto same = [](const std::string&) { return true; };
+    s.Tick(true, 100'000, same);
+    s.Ended(2, EndHash("Dm_Kokiri_0100"), 0, 1'000'000);
+    CHECK(s.Tick(true, 1'000'000, same).skip);
+    CHECK_FALSE(s.Tick(false, 1'200'000, same).skip);  // ours is over
+    CHECK(s.Idle());
+    CHECK_FALSE(s.Tick(true, 1'800'000, same).skip);   // a talk starts after it: untouched
+}
+
+TEST_CASE("skip together: a late start of ours is still skipped within the clock, another event is not") {
+    using CoopSharedScenes::SkipTogether;
+    using CoopSharedScenes::EndHash;
+    SkipTogether s;
+    s.Visit("ZorasDomain");
+    s.Joined(1, "Dm_ZorasDomain_0010", 0);
+    bool ours_runs = false;
+    const auto same = [&](const std::string&) { return ours_runs; };
+    s.Ended(1, EndHash("Dm_ZorasDomain_0010"), 0, 500'000);  // their end came before ours began
+    CHECK_FALSE(s.Tick(false, 600'000, same).skip);
+    CHECK_FALSE(s.Tick(true, 700'000, same).skip);  // an event runs, but not the joined one
+    const auto notes = s.TakeNotes();
+    CHECK(std::any_of(notes.begin(), notes.end(),
+                      [](const std::string& l) { return l.find("another event") != std::string::npos; }));
+    ours_runs = true;
+    CHECK(s.Tick(true, 1'300'000, same).skip);
+}
+
+TEST_CASE("skip together: our own start sends its end once it is over, we never skip our own") {
+    using CoopSharedScenes::SkipTogether;
+    using CoopSharedScenes::EndHash;
+    SkipTogether s;
+    s.Visit("KokiriForest");
+    const auto same = [](const std::string&) { return true; };
+    s.Sent("Dm_Kokiri_0100", 0);
+    CHECK_FALSE(s.Tick(true, 100'000, same).send);
+    s.Ended(2, EndHash("Dm_Kokiri_0100"), 0, 200'000);  // someone else's end of the same name: we joined nothing
+    CHECK_FALSE(s.Tick(true, 200'000, same).skip);
+    const auto step = s.Tick(false, 300'000, same);
+    REQUIRE(step.send);
+    CHECK(*step.send == EndHash("Dm_Kokiri_0100"));
+    CHECK_FALSE(step.skip);
+    CHECK_FALSE(s.Tick(false, 400'000, same).send);  // once
+    CHECK(s.Idle());
+}
+
+TEST_CASE("skip together: a start that never ran sends nothing, a scene change forgets all, solo is idle") {
+    using CoopSharedScenes::SkipTogether;
+    using CoopSharedScenes::EndHash;
+    const auto same = [](const std::string&) { return true; };
+    SkipTogether solo;
+    solo.Visit("KokiriForest");
+    CHECK(solo.Idle());
+    CHECK_FALSE(solo.Tick(true, 0, same).skip);
+    CHECK_FALSE(solo.Tick(false, 1, same).send);
+
+    SkipTogether s;
+    s.Visit("KokiriForest");
+    s.Sent("Dm_Kokiri_0100", 0);
+    CHECK_FALSE(s.Tick(false, CoopSharedScenes::kRunWaitUs + 1, same).send);
+    CHECK(s.Idle());
+
+    s.Joined(2, "Dm_Kokiri_0100", 10'000'000);
+    s.Tick(true, 10'100'000, same);
+    s.Visit("LostWoods");
+    s.Ended(2, EndHash("Dm_Kokiri_0100"), 0, 10'200'000);
+    CHECK_FALSE(s.Tick(true, 10'200'000, same).skip);
+    CHECK(s.Idle());
+    // An unread frame changes nothing.
+    s.Joined(2, "Dm_LostWood_0000_GoronCity", 20'000'000);
+    s.Ended(2, EndHash("Dm_LostWood_0000_GoronCity"), 0, 20'000'000);
+    CHECK_FALSE(s.Tick(std::nullopt, 20'100'000, same).skip);
+    CHECK(s.Tick(true, 20'200'000, same).skip);
+}
+
+TEST_CASE("skip together: the joiner remembers whom it joined") {
+    Joiner j;
+    j.Started(4, "Dm_Kokiri_0030", "KokiriForest", kBridge, 0);
+    const auto name = j.Next(Free(10), [](const std::string&) { return false; });
+    REQUIRE(name);
+    CHECK(j.LastJoinedFrom() == 4);
+}

@@ -40,7 +40,7 @@ if __package__ in (None, ""):
     __package__ = "puppet_pack"  # noqa: A001
 
 from . import merge_tables  # noqa: E402
-from . import ainb, asb_carry, bfres, byml, longpath, native_copy, charsel_ui, coop_menu, coop_talk, dumpcheck, dungeon_rooms, enemy_forms, spirit_fairy, form_icons, form_swap_ui, hud, look_cap, look_items, look_live, look_metal, map_captures, map_icons, msbt, nup, pause_menu, rstb, sarc, skin, talk_marks, title_menu, tunic, tunic_extra, ui_pack, voice_cache, zs  # noqa: E402
+from . import ainb, asb_carry, bfres, byml, longpath, native_copy, charsel_ui, coop_chat, coop_menu, coop_talk, dumpcheck, dungeon_rooms, enemy_forms, spirit_fairy, form_icons, form_swap_ui, hud, look_cap, look_items, look_live, look_metal, map_captures, map_icons, msbt, nup, pause_menu, rstb, sarc, skin, talk_marks, title_menu, tunic, tunic_extra, ui_pack, voice_cache, zs  # noqa: E402
 
 TITLE_ID = "0400486024DEC000"
 DEFAULT_MOD_NAME = "coop-puppet"
@@ -2209,7 +2209,7 @@ def nup_menu_files(n):
         if lang not in newest or _product(rel) > _product(newest[lang]):
             newest[lang] = rel
     out += [newest[lang] for lang in sorted(newest)]
-    for rel in charsel_ui.sources() + coop_menu.sources() + coop_talk.sources() + form_swap_ui.sources():   # (the Characters tab's and co-op's screens' files)
+    for rel in charsel_ui.sources() + coop_menu.sources() + coop_talk.sources() + coop_chat.sources() + form_swap_ui.sources():   # (the Characters tab's and co-op's screens' files)
         if rel not in out and n.glob(rel):
             out.append(rel)
     return out
@@ -4056,6 +4056,20 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
         except (coop_talk.CoopTalkError, ui_pack.UiPackError, sarc.SarcError, OSError, ValueError, KeyError,
                 IndexError, struct.error) as e:
             log(f"co-op's chat window: left out ({e}); chat stays on the banner")
+    # design-chat-global-private-0143 P1 (coop_chat.py): the chat log CoopChat_00, the talk window's layout with its
+    # dialog hidden and the game's HUD text lines added, for the room's chat in the bottom left corner. Made whenever
+    # the chat window is tried (after it, in the same pack run). Left out on any trouble: the module finds no
+    # CoopChat_00 and chat stays as 0.14.2 (the chat window, or the banner).
+    chat_log = False
+    if pause_tab:
+        try:
+            pause_files += coop_chat.build(romfs, out_romfs, dicts, table,
+                                           lambda root, r, data: write(os.path.join(root, r), data), recompress,
+                                           log, run=ui_run)
+            chat_log = True
+        except (coop_chat.CoopChatError, ui_pack.UiPackError, sarc.SarcError, OSError, ValueError, KeyError,
+                IndexError, struct.error) as e:
+            log(f"co-op's chat log: left out ({e}); chat stays as before")
     # Row 342 P-MENU (form_swap_ui.py): the form swap screen CoopFormSwap_00, the item choice's layout on a screen of the
     # banner's class, only with forms made (--enemy-forms). Left out on any trouble: the module finds no screen and D-pad
     # Down keeps P1's hold toggle (coop_enemy_forms_game.h StripCanShow).
@@ -4200,6 +4214,7 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
         "pause_menu": pause_files,
         "coop_screen": coop_screen,   # (co-op's own - menu screen CoopMenu_00 made: coop_menu.py)
         "talk_window": talk_window,   # (co-op's chat window CoopTalk_00 made: coop_talk.py)
+        "chat_log": chat_log,   # (co-op's chat log CoopChat_00 made: coop_chat.py)
         "form_swap": form_swap,   # (row 342: the form swap screen CoopFormSwap_00 made: form_swap_ui.py)
         "form_icons": icon_files,   # (row 342: the forms' pictures UI/Tex/Icon/CoopForm_<X>.bntx.zs: form_icons.py)
         "charsel_native": charsel_files,   # (co-op's own Characters tab: its files; [] with Character Select's own)

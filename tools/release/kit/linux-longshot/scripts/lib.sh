@@ -774,11 +774,18 @@ longshot_cache() {
 
 # --- Squadala's own places on Longshot 4 (the Linux twin of kit-paths.ps1 Get-KitV4Home / Get-KitV4Layout) -----------
 
-squadala_home() {   # SQUADALA_HOME, else <data home>/squadala (~/.local/share/squadala)
-    local h=${SQUADALA_HOME-} d
+# SQUADALA_HOME, else the folder <data home>/squadala-home.txt names (a home the start put on the file system of the
+# player's Longshot or kit: longshot-install.sh squadala_home_place, fix-disk-path-follows-longshot-0142), else
+# <data home>/squadala (~/.local/share/squadala)
+squadala_default_home() { local d; d=$(longshot_data_home); printf '%s\n' "${d%/longshot}/squadala"; }
+squadala_home_pointer() { local d; d=$(longshot_data_home); printf '%s\n' "${d%/longshot}/squadala-home.txt"; }
+squadala_home() {
+    local h=${SQUADALA_HOME-} p
     if [[ $h != /* ]]; then
-        d=$(longshot_data_home)
-        h=${d%/longshot}/squadala
+        h=
+        p=$(squadala_home_pointer)
+        if [[ -f $p ]]; then IFS= read -r h <"$p" || true; h=${h%$'\r'}; fi
+        [[ $h == /* ]] || h=$(squadala_default_home)
     fi
     printf '%s\n' "${h%/}"
 }

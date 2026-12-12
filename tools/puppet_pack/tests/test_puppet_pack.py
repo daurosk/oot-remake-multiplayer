@@ -20,7 +20,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 from puppet_pack import voices  # noqa: E402
-from puppet_pack import asb_carry, build, byml, dumpcheck, dungeon_rooms, map_captures, nup, place_rooms, rstb, sarc, skin, zs  # noqa: E402
+from puppet_pack import asb_carry, boss_doors, build, byml, dumpcheck, dungeon_rooms, map_captures, nup, place_rooms, rstb, sarc, skin, zs  # noqa: E402
 
 # The co-op HUD's tests run with these (CI runs this file).
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -5966,6 +5966,36 @@ class DungeonRoomsTest(unittest.TestCase):
                 best = min(pts, key=lambda q: (q[1][0] - p[0]) ** 2 + (2 * (q[1][1] - p[1])) ** 2
                            + (q[1][2] - p[2]) ** 2)
                 self.assertEqual(best[0], room, f"{scene} {p}")
+
+
+class BossDoorsTest(unittest.TestCase):
+    """design-boss-door-entry-0142 phase 0: boss_doors.py's pure parts (the table is checked in live_events_test)."""
+
+    def test_forward_of_rotate(self):
+        self.assertEqual(boss_doors.forward([0.0, 0.0, 0.0]), (0.0, 1.0))           # Shadow's door: +Z
+        self.assertEqual(boss_doors.forward([-3.14159, 0.0, -3.14159]), (0.0, -1.0))  # Jabu-Jabu's: -Z
+        self.assertEqual(boss_doors.forward([0.0, -1.5708, 0.0]), (-1.0, 0.0))     # Fire's: -X
+
+    def test_is_door(self):
+        self.assertTrue(boss_doors.is_door("Obj_InsideJabu_Jabu_SwitchShutter_A_01"))
+        self.assertTrue(boss_doors.is_door("Obj_DoorWood_A_01"))
+        self.assertFalse(boss_doors.is_door("Obj_DoorChainLock_A_02"))
+        self.assertFalse(boss_doors.is_door("EventRequestActor"))
+
+    def test_door_row_nearest_door_by_weighted_height_and_its_asker(self):
+        def actor(gyaml, h, at, **dyn):
+            return {"Gyaml": gyaml, "Hash": h, "Translate": list(at), "Rotate": [0.0, 0.0, 0.0], "Dynamic": dyn}
+        boss = actor("Enemy_DungeonBoss_X", 1, (0.0, 80.0, -60.0))
+        low = actor("Obj_A_SwitchShutter_A_04", 2, (0.0, 59.5, -40.0), ShutterEvent="Common_Boss")
+        up = actor("Obj_A_SwitchShutter_A_03", 3, (0.0, 105.0, -47.0), ShutterEvent="Other")  # nearer in plain 3D
+        quiet = actor("Obj_A_SwitchShutter_A_06", 4, (0.0, 80.0, -58.0))                     # no event: no door
+        asker = actor("EventRequestActor", 5, (1.0, 81.0, -62.0), RequestEventName="X_Appear")
+        row = boss_doors.door_row(3, "S", "Enemy_DungeonBoss_X", "X_Appear", [boss, low, up, quiet, asker])
+        self.assertEqual(row["door"], 2)
+        self.assertEqual(row["asker"], (1.0, 81.0, -62.0))
+        self.assertEqual(row["lock"], 0)
+        with self.assertRaises(ValueError):
+            boss_doors.door_row(3, "S", "Enemy_DungeonBoss_X", "Y_Appear", [boss, low])
 
 
 class PlaceRoomsTest(unittest.TestCase):

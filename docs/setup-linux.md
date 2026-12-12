@@ -60,7 +60,7 @@ building the older game described on the rest of this page. **Your Longshot is o
 
 - It looks for your Longshot (its launcher install first; from a terminal it can ask you for the folder). With none, or
   another version, Squadala downloads its own copy of the program.
-- Squadala lives in `~/.local/share/squadala` (or `$SQUADALA_HOME`): the program and the co-op files in
+- Squadala lives in `~/.local/share/squadala` (or `$SQUADALA_HOME`; from 0.14.1 on another file system, such as an SD card, when your Longshot or the kit is there: then `squadala-data` beside it, named by `~/.local/share/squadala-home.txt`): the program and the co-op files in
   `longshot-<version>/`, its own profile and saves in `profile/`. It uses Longshot's build cache, so a game you already
   built there is mostly reused.
 - Saves are copied once: from this kit's older game (`data/game`) when it has one, else from your Longshot profile.
@@ -75,7 +75,11 @@ building the older game described on the rest of this page. **Your Longshot is o
   made again when a file in it is missing. Without the pack the title has no **Multiplayer** row (press **−** on the title,
   **View** on a Steam Deck, for the Multiplayer tab) and the other players show as their names without a Link. Each
   start switches it on if it is not on yet; if you switch it off in the Mods tab it stays off.
-  `--game <your .nup>` names the game file. `--dlss` and `--fsr4` do nothing there yet.
+  `--game <your .nup>` names the game file. `--fsr4` does nothing there yet.
+- **NVIDIA DLSS on Longshot 4** (from 0.14.3): Squadala's builder asks for NVIDIA's license before it builds with DLSS. A
+  start from a terminal asks once when your own Longshot builds with DLSS, or when Squadala's profile has DLSS without the
+  license (`y` builds with it, `n` without). A start without a terminal never stops on it: the game is built without
+  DLSS and the start says so. `bash start-squadala.sh --dlss` from a terminal asks and builds it in; `--no-dlss` takes it out.
 - **A new game file** (from 0.14.1): put a new `.nup` beside the one Squadala uses (or in the kit folder, or the folder
   the kit is in) and the next start from a terminal asks once: `Found another game file: <path> (<size>, <date>). Use
   it?` Type **y** and Enter to build from it from then on; Enter alone keeps yours, and that file is not asked about

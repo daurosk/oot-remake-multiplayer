@@ -46,8 +46,9 @@ printf '{"v":1,"version":"v4.0.0","platform":"linux-x64","full":{"name":"x","siz
     "$base_sha" >"$theirs/longshot_release.json"
 game="$root/my games/oot.nup"
 mkdir -p "$(dirname "$game")" && printf 'NUP\001nup\n' >"$game"
-printf '{"v":1,"name":"p","last_played":"2026-12-01T00:00:00Z","language":"en","upscalers":["fsr3"],"game":"%s"}\n' \
-    "$game" >"$data/profiles/default/profile.json"
+# (issue 435: their Longshot builds with DLSS, NVIDIA's license accepted there: Squadala's profile never copies it)
+printf '{"v":1,"name":"p","last_played":"2026-12-01T00:00:00Z","language":"en","upscalers":["fsr3","dlss"],"licenses":{"nvidia":"%s"},"game":"%s"}\n' \
+    "$SQUADALA_DLSS_PIN" "$game" >"$data/profiles/default/profile.json"
 echo theirs >"$data/profiles/default/saves/save/acct/slot_1"
 echo s >"$data/profiles/default/settings/video.txt"
 echo m >"$data/profiles/default/mods/a-mod.txt"
@@ -109,8 +110,59 @@ check 'their saves and settings copied once, no mods' bash -c '
     [[ $(cat "$1/saves/save/acct/slot_1") == theirs && -f $1/settings/video.txt && ! -e $1/mods ]]' _ "$sq/profile"
 check 'our profile: their language and upscaler' eq \
     "$(json_flat_get "$(json_flat "$sq/profile/profile.json")" language) $(json_flat_get "$(json_flat "$sq/profile/profile.json")" upscalers/0)" 'en fsr3'
+check 'issue 435: their DLSS is not copied (only the builder writes it, with its license)' eq "$(squadala_profile_upscalers "$sq/profile")" fsr3
+check 'issue 435: no one to ask: nothing asked, nothing recorded' eq "$(squadala_install_get upscalers_asked)" ''
 check 'install.json names the game folder' eq "$(squadala_install_get game_dir)" "$ver/builds/sq"
 check 'nothing written under their Longshot' eq "$(tree "$data")" "$before"
+
+# --- Issue 435: a profile listing DLSS without NVIDIA's license (a 0.14.0/0.14.1 kit copied it) builds without it --------
+cp "$sq/profile/profile.json" "$tmp/profile-435.json"
+sed -i 's/"upscalers": \["fsr3"\]/"upscalers": ["fsr3", "dlss"]/' "$sq/profile/profile.json"
+check 'issue 435: the profile lists dlss (test setup)' eq "$(squadala_profile_upscalers "$sq/profile")" fsr3,dlss
+: >"$ver/calls.txt"
+out=$(inst); code=$?
+check 'issue 435: no terminal: the build goes on without DLSS (--upscaler fsr3), never refused' bash -c '
+    [[ $1 == 0 ]] && grep -q "^build --profile .* --upscaler fsr3 --output user" "$2"' _ "$code" "$ver/calls.txt"
+check 'issue 435: it says DLSS was left out and how to have it' has "$out" 'To have DLSS: bash start-squadala.sh --dlss from a terminal.'
+cp "$tmp/profile-435.json" "$sq/profile/profile.json"
+
+# squadala_upscaler_args on its own: PROFILE THEIRS ASKED MODE, a terminal faked (kit_tty) with the typed line on stdin
+up_prof=$tmp/up-profile
+mkdir -p "$up_prof"
+up_json() {  # UPSCALERS(json list body) [NVIDIA PIN]
+    printf '{"v": 1, "name": "Squadala", "upscalers": [%s]%s}\n' "$1" "${2:+, \"licenses\": {\"nvidia\": \"$2\"}}" >"$up_prof/profile.json"
+}
+up_run() {  # TTY(0|1) ANSWER THEIRS ASKED MODE: prints "<args>|<asked>"
+    (
+        if (($1)); then kit_tty() { true; }; else kit_tty() { false; }; fi
+        squadala_upscaler_args "$up_prof" "$3" "$4" "$5" >/dev/null <<<"$2"
+        printf '%s|%s' "${SQUADALA_UP_ARGS[*]-}" "$SQUADALA_UP_ASKED"
+    )
+}
+up_json '"fsr3", "dlss"'
+check 'up: dlss without license, no terminal -> --upscaler fsr3, not recorded as asked' eq "$(up_run 0 '' '' '' '')" '--upscaler fsr3|'
+up_json '"dlss"'
+check 'up: only dlss without license, no terminal -> --upscaler none' eq "$(up_run 0 '' '' '' '')" '--upscaler none|'
+up_json '"dlss"' "$SQUADALA_DLSS_PIN"
+check 'up: dlss with the license at the pin -> nothing' eq "$(up_run 1 y dlss '' '')" '|'
+up_json '"dlss"' 0000000000000000000000000000000000000000
+check 'up: dlss with an old pin, yes -> --accept-licenses nvidia, asked' eq "$(up_run 1 y '' '' '')" '--accept-licenses nvidia|dlss'
+check 'up: dlss with an old pin, no -> taken off the list, asked' eq "$(up_run 1 n '' '' '')" '--upscaler none|dlss'
+check 'up: dlss in the profile without license is asked even when asked before' eq "$(up_run 1 y '' dlss '')" '--accept-licenses nvidia|dlss'
+up_json '"fsr3"'
+check 'up: their Longshot has dlss, yes -> the whole list plus dlss, license' eq "$(up_run 1 yes fsr3,dlss '' '')" '--upscaler fsr3,dlss --accept-licenses nvidia|dlss'
+check 'up: their Longshot has dlss, no -> nothing changed, asked' eq "$(up_run 1 n fsr3,dlss '' '')" '|dlss'
+check 'up: their Longshot has dlss, asked before -> not asked again' eq "$(up_run 1 y fsr3,dlss dlss '')" '|dlss'
+check 'up: their Longshot has dlss, no terminal -> nothing, not asked' eq "$(up_run 0 y fsr3,dlss '' '')" '|'
+check 'up: their Longshot has dlss, a restart from the game -> not asked' eq "$(SQUADALA_RESTART=1 up_run 1 y fsr3,dlss '' '')" '|'
+check 'up: --dlss asks even when asked before' eq "$(up_run 1 y '' dlss on)" '--upscaler fsr3,dlss --accept-licenses nvidia|dlss'
+check 'up: --dlss without a terminal -> nothing' eq "$(up_run 0 y '' '' on)" '|'
+up_json '"fsr3", "dlss"' "$SQUADALA_DLSS_PIN"
+check 'up: --no-dlss -> --upscaler fsr3' eq "$(up_run 0 '' '' '' off)" '--upscaler fsr3|dlss'
+check 'up: --dlss when it is in already -> nothing' eq "$(up_run 1 y '' '' on)" '|'
+check 'up: the DLSS pin is the Windows kit'"'"'s (upscalers-v4.ps1 dlss Pin)' \
+    grep -q "Repo = 'NVIDIA/DLSS'; Pin = '$SQUADALA_DLSS_PIN'" "$release/kit/scripts/upscalers-v4.ps1"
+check 'start.sh passes --dlss and --no-dlss on to Longshot 4' grep -q -- '--dlss | --no-dlss) install_args+=' "$scripts/start.sh"
 
 # --- The next start, then an update whose build fails ---------------------------------------------------------------
 echo mine >"$sq/profile/saves/save/acct/slot_1"
@@ -644,6 +696,66 @@ out=$(kit_rebuild_stale_seeds "$rm_" "$rs/tools/ootrr" "$rs/game.nup" "$newest" 
 check 'rando v4: a seed older than the pack is built again from the .nup, keeps its preset and spoiler, notes its tables' bash -c '[[ $1 == *"seed randomizer-c built again"* && $(cat "$2/randomizer-c/coop-seed.txt") == new && -f $2/randomizer-c/coop-rando.txt && -f $2/randomizer-c/spoiler.txt && $(cat "$2/randomizer-c/coop-seed-tables.txt") == "coop-puppet/romfs/System/Resource/a.rsizetable.zs "* && $(cat "$3") == "build $2/oot-remake-randomizer/randomizer-c.ootrr $4 "* ]]' _ "$out" "$rm_" "$rs/tools/calls.txt" "$rs/game.nup"
 out=$(kit_rebuild_stale_seeds "$rm_" "$rs/tools/ootrr" "$rs/game.nup" "$newest" 2>&1)
 check 'rando v4: the next start builds nothing again (same tables)' bash -c '[[ -z $1 && $(wc -l <"$2") == 1 ]]' _ "$out" "$rs/tools/calls.txt"
+
+# --- Squadala's home follows the Longshot / kit file system (fix-disk-path-follows-longshot-0142) ------------------
+# (two fake file systems: paths under $hp/E are device 2, the rest 1; ~/.local/share on 1)
+hp=$tmp/place
+out=$(
+    export HOME=$hp/home KIT_TOP=
+    unset SQUADALA_HOME XDG_DATA_HOME
+    mkdir -p "$HOME/.local/share"
+    squadala_fs() { [[ $1 == "$hp/E"* ]] && echo 2 || echo 1; }
+    squadala_mount() { [[ $1 == "$hp/E"* ]] && echo "$hp/E" || echo "$hp"; }
+    declare -A FREE=([1]=1048576 [2]=943718400)   # (KB: 1 GB on the home's, 900 GB on E)
+    squadala_free_kb() { echo "${FREE[$(squadala_fs "$1")]}"; }
+    t() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fi; }
+    def=$HOME/.local/share/squadala
+    t 'place: no pointer -> ~/.local/share/squadala' '[[ $(squadala_home) == "$def" ]]'
+    lsE=$hp/E/games/Longshot/data/versions/4.1.0 cacheE=$hp/E/games/Longshot/cache/longshot-builder
+    mkdir -p "$lsE" "$cacheE/work"
+    p=$(squadala_home_place "$hp/C/kit" "$lsE" "$cacheE")
+    t 'place: Longshot (cache) on E, kit on the home'"'"'s -> beside the Longshot folder' '[[ $p == "$hp/E/games/squadala-data"$'"'"'\t'"'"'*cache* ]]'
+    p=$(squadala_home_place "$hp/E/kits/Squadala" "" "")
+    t 'place: no Longshot, kit on E -> beside the kit' '[[ ${p%%$'"'"'\t'"'"'*} == "$hp/E/kits/squadala-data" ]]'
+    t 'place: no Longshot, kit on the home'"'"'s -> stays' '! squadala_home_place "$hp/C/kit" "" "" >/dev/null'
+    t 'place: SQUADALA_HOME -> stays' '! SQUADALA_HOME=$hp/mine squadala_home_place "$hp/E/kits/Squadala" "" "" >/dev/null'
+    FREE[2]=10
+    t 'place: no room on E -> stays' '! squadala_home_place "$hp/E/kits/Squadala" "" "" >/dev/null'
+    FREE[2]=943718400
+    t 'cache: no Longshot, home on E -> <home>/longshot-cache' '[[ $(squadala_cache_for "" "$hp/E/sq" "" "$HOME/.cache/longshot/longshot-builder") == "$hp/E/sq/longshot-cache" ]]'
+    t 'cache: no Longshot, home on the default'"'"'s -> the per-user cache' '[[ $(squadala_cache_for "" "$def" "" "$HOME/.cache/x") == "$HOME/.cache/x" ]]'
+    w=$(OOT_COOP_TEST_FREE_KB= squadala_room "$def" "$cacheE" 0 2>&1)
+    t 'room: home on 1, cache on E -> 30 GB there, the way out said' '[[ $w == *"about 30 GB free"* && $w == *SQUADALA_HOME* ]]'
+    t 'room: home and warm cache on E -> room' 'OOT_COOP_TEST_FREE_KB= squadala_room "$hp/E/sq" "$cacheE" 0'
+    # (an install in ~/.local/share moved to E)
+    mkdir -p "$def/longshot-4.1.0/builds/default" "$def/longshot-4.1.0/squadala" "$def/profile/saves/save" "$def/profile/mods/_coop-puppet" "$def/downloads" "$def/game-files" "$hp/C/old/romfs"
+    echo romfs >"$hp/C/old/romfs/a"; ln -s "$hp/C/old/romfs" "$def/game-files/romfs"
+    printf '{"version_dir": "%s"}\n' "$def/longshot-4.1.0" >"$def/install.json"
+    printf '{"game": "%s"}\n' "$def/game-files" >"$def/profile/profile.json"
+    echo prog >"$def/longshot-4.1.0/Longshot"; head -c 1000 /dev/zero >"$def/longshot-4.1.0/builds/default/image.bin"
+    echo 'my save' >"$def/profile/saves/save/slot_01"; echo pack >"$def/profile/mods/_coop-puppet/p"
+    echo nup >"$def/downloads/game.nup"; echo cs >"$def/downloads/cs.zip"
+    mkdir -p "$def/profileB"; ln -s "$def/profile/mods" "$def/profileB/mods"
+    to=$hp/E/games/squadala-data; mkdir -p "$to"
+    said=$(squadala_move_home "$def" "$to" 2>&1)
+    t 'move: the pointer names the new home' '[[ $(squadala_home) == "$to" ]]'
+    t 'move: saves, mods and the program copied; the game folder and dump links not' '[[ $(cat "$to/profile/saves/save/slot_01") == "my save" && -f $to/profile/mods/_coop-puppet/p && -f $to/longshot-4.1.0/Longshot && ! -e $to/longshot-4.1.0/builds && ! -e $to/game-files ]]'
+    t 'move: install.json, profile.json and links name the new home' '[[ $(json_str "$to/install.json" version_dir) == "$to/longshot-4.1.0" && $(json_str "$to/profile/profile.json" game) == "$to/game-files" && $(readlink "$to/profileB/mods") == "$to/profile/mods" ]]'
+    t 'move: on the old place saves, mods, install.json and the .nup stay; the game, program, downloads go; MOVED.txt' '[[ -f $def/profile/saves/save/slot_01 && -f $def/profile/mods/_coop-puppet/p && -f $def/install.json && -f $def/downloads/game.nup && ! -e $def/longshot-4.1.0 && ! -e $def/downloads/cs.zip && ! -e $def/game-files && -f $def/MOVED.txt && $(cat "$hp/C/old/romfs/a") == romfs ]]'
+    t 'move: the lines said' '[[ $said == *"moved its folder from $def to $to"* ]]'
+    t 'move: the next start keeps it' '! squadala_home_place "$hp/C/kit" "$lsE" "$cacheE" >/dev/null'
+    # (review: the pointer gone after a move -> the home on E is named again, never copied over by the spare copy)
+    echo 'newer save' >"$to/profile/saves/save/slot_01"; rm -f "$(squadala_home_pointer)"
+    p=$(squadala_home_place "$hp/C/kit" "$lsE" "$cacheE")
+    t 'pointer gone: the moved home is found again (adopted, install.json there)' '[[ ${p%%$'"'"'\t'"'"'*} == "$to" && -f $to/install.json ]]'
+    t 'pointer gone: the newer save on E is untouched' '[[ $(cat "$to/profile/saves/save/slot_01") == "newer save" ]]'
+    # (a real home in the default place, no MOVED.txt, and a home on E: neither is copied over the other)
+    rm -f "$def/MOVED.txt"
+    p=$(squadala_home_place "$hp/C/kit" "$lsE" "$cacheE")
+    t 'two homes: the busy E place is skipped (the drive top instead)' '[[ ${p%%$'"'"'\t'"'"'*} == "$hp/E/squadala-data" ]]'
+)
+printf '%s\n' "$out"
+failed=$((failed + $(printf '%s\n' "$out" | grep -c '^FAIL')))
 
 ((failed == 0)) || { echo "$failed failed"; exit 1; }
 echo 'All passed.'

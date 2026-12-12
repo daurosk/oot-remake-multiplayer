@@ -247,7 +247,7 @@ public:
     void Reset() { *this = Probe(); }
     // Row 11: why this real Player must not stay (empty: none). A missing component at the first look; the
     // game taking it for its player. (One reading our pad strays from its player's place: the Director's
-    // kNativeFarFrames.)
+    // kNativeFarPuts.)
     const std::string& Failed() const { return failed_; }
 
     // `local`: the local Link's actor now (0: not found). The first call

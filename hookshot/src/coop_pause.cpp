@@ -462,6 +462,7 @@ CoopPauseMenu::Session SessionNow() {
         s.dbno_bleed_s = rules.bleed_s;
         s.dbno_revive_tenths = rules.revive_tenths;
         s.dbno_revive_life = rules.revive_life;
+        s.dbno_boss = rules.boss_grow != 0;
     }
     return s;
 }

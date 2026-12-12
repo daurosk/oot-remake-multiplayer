@@ -63,7 +63,7 @@ namespace coop::protocol {
 // an older server relays it but never joins a root's parts); clock-gate, TIME_OF_DAY flag bit 1, held (the host's
 // clock gate holds its clock; a protocol 24 game or server refuses the bit as bad_value and drops the word, so a guest
 // would run its clock away from a held host's). Mixed versions are refused at HELLO.
-inline constexpr std::uint16_t kProtocolVersion = 25;
+inline constexpr std::uint16_t kProtocolVersion = 26;
 // A public game (anyone joins without typing a password) lists itself on the relay's room list with this bit
 // on top of kProtocolVersion; the relay repeats the version as given. A listing without it is a private game
 // (or an older kit's): the joiner asks for the host's password and never tries the public one on it.
@@ -206,6 +206,7 @@ enum class MessageType : std::uint16_t {
   rejoin_claim = 346,
   switch_state = 356,  // room-objects: a room switch's own state (docs/protocol.md, "Switch states")
   dungeon_event = 355,  // 355 to 359: a room gimmick's event started (docs/protocol.md, "Gimmick events")
+  story_end = 365,  // 365 to 369: shared story cutscenes (docs/protocol.md, "Story cutscene end")
   player_ride = 385,  // 385 to 389: riding Epona (docs/protocol.md, "Riding")
   platform_clock = 400,  // 400 to 404: moving platforms' clocks (docs/protocol.md, "Moving platforms")
   platform_counter = 401,  // looping platforms' pause counters (docs/protocol.md, "Moving platforms")
@@ -2257,6 +2258,23 @@ struct DungeonEvent {
   bool operator==(const DungeonEvent&) const = default;
 };
 
+// STORY_END (365, design-story-skip-together-0142, no protocol bump): a shared
+// story cutscene the sender's game started (and sent as DUNGEON_EVENT) is over
+// in the sender's game, played out or skipped. A game that joined that
+// cutscene from the sender and still runs it skips the rest of its own with
+// the game's own skip (docs/scenes.md, "Skip together"). `name` is
+// flag_hash of the name the start was sent by. Relayed to the others in the
+// sender's scene, never kept. An older game or server skips the type.
+namespace story_end {
+inline constexpr std::uint8_t skipped = 1;  // the sender's game skipped it (not yet set: phase 1 sends 0)
+}  // namespace story_end
+struct StoryEnd {
+  std::uint8_t player_number = kPlayerSelf;  // 0 from a client, 1 to 16 relayed
+  std::uint32_t name = 0;                    // flag_hash of the story name or setting; not 0
+  std::uint8_t bits = 0;                     // story_end::skipped; other bits refused
+  bool operator==(const StoryEnd&) const = default;
+};
+
 // SWITCH_STATE (room-objects; docs/protocol.md, "Switch states"): one of the sender's room switches (a timed step, eye
 // or hit switch whose output a room object reads) turned an output plug on or off by its own player's press. A game in
 // the same scene holds the same plug on its own switch while the sender's is on, so its own timers, gates and movers
@@ -2285,6 +2303,10 @@ inline constexpr std::uint8_t kDbnoMinReviveTenths = 5;  // how long a revive is
 inline constexpr std::uint8_t kDbnoMaxReviveTenths = 100;
 inline constexpr std::uint8_t kDbnoMinReviveLife = 1;    // life a revived player gets, quarter hearts
 inline constexpr std::uint8_t kDbnoMaxReviveLife = 80;
+// Protocol 26 (design-dbno-boss-revive-grow-0142): in a boss fight each earlier down of the same player makes the
+// revive hold this many percent longer (0 off; the server starts with kDbnoBossGrowDefault).
+inline constexpr std::uint8_t kDbnoMaxBossGrow = 100;
+inline constexpr std::uint8_t kDbnoBossGrowDefault = 25;
 
 // DBNO_MODE: the session's rules. From the server to each player when it
 // joins and to everyone on a change: `set_by` is 0 when the server's start
@@ -2297,6 +2319,7 @@ struct DbnoMode {
   std::uint8_t bleed_s = 45;       // kDbnoMinBleedS to kDbnoMaxBleedS
   std::uint8_t revive_tenths = 50; // kDbnoMinReviveTenths to kDbnoMaxReviveTenths
   std::uint8_t revive_life = 12;   // kDbnoMinReviveLife to kDbnoMaxReviveLife
+  std::uint8_t boss_grow = kDbnoBossGrowDefault;  // 0 to kDbnoMaxBossGrow (protocol 26)
   bool operator==(const DbnoMode&) const = default;
 };
 
@@ -2322,6 +2345,9 @@ struct DbnoStatus {
   std::uint16_t left_tenths = 0;  // downed: bleed-out time left; else 0
   std::uint8_t reviver = 0;       // downed: who is reviving (1 to kMaxPlayers, not the player); 0 nobody
   std::uint8_t progress = 0;      // downed with a reviver: 0 to 255 of the revive; else 0
+  // Protocol 26: downed: the revive hold the sender's game counts, tenths of a second (kDbnoMinReviveTenths to
+  // kDbnoMaxReviveTenths; longer than DBNO_MODE's in a boss fight); else 0. The reviver's ring runs at this pace.
+  std::uint8_t hold_tenths = 0;
   bool operator==(const DbnoStatus&) const = default;
 };
 
@@ -3037,7 +3063,7 @@ using Message = std::variant<Hello, Welcome, Refused, PlayerJoined, PlayerLeft,
                              LiftShare, PvpStrike, PvpResult, PvpNative, BossAlive, Emote, PartyWaitMode, NaviSample, NaviState,
                              PlayerInput, PlayerForm, FormMoves, KillCredit, HorseHit, PlayerName,
                              OcarinaSound, SidePick, SideState, PossessAsk, PossessState, RoundState, SideSet, HvScore,
-                             OcarinaBend>;
+                             OcarinaBend, StoryEnd>;
 
 MessageType type_of(const Message& message);
 

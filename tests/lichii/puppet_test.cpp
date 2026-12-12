@@ -4412,7 +4412,7 @@ TEST_CASE("native player: an actor class without the known setter ends the sessi
     CHECK(g_native_fails[0].second.find("setter") != std::string::npos);
 }
 
-TEST_CASE("native player: put back on its player's place with the game's setter, given up after 90 frames") {
+TEST_CASE("native player: put back on its player's place with the game's setter, given up after 5 put-backs") {
     NativeReset reset;
     g_native_fails.clear();
     CoopPuppet::SetNativeAllowed(0xffffu);
@@ -4427,7 +4427,6 @@ TEST_CASE("native player: put back on its player's place with the game's setter,
     CHECK(CoopPuppet::NativeAllowed() == 0xffffu);
 
     // Its player 1 m away: nudged a small step toward them (row 405, coop_native_keep.h; at most kNudgeMaxMps).
-    // 5 m away: put there with the game's setter.
     d.SetInput(Wants({At(1, 1.0f, 0, 0, "Player_Child")}));
     const auto nudge = Frame(d, g, 400);
     REQUIRE(nudge.size() == 1);
@@ -4436,22 +4435,37 @@ TEST_CASE("native player: put back on its player's place with the game's setter,
     const auto stepped = g.guest.Get<std::array<float, 3>>(kActor + addr::kActorPosition);
     CHECK(stepped[0] > 0.0f);
     CHECK(stepped[0] <= CoopNativeKeep::kNudgeMaxMps * static_cast<float>(CoopNativeKeep::kMaxStepMs) / 1000.0f);
-    d.SetInput(Wants({At(1, 5.0f, 0, 0, "Player_Child")}));
-    auto calls = Frame(d, g, 433);
+    // design-native-keep-patience-0142: 3 m away (past kNativeFarM, under kFarNowM): no put at once, it walks
+    // (a nudge on the ground plane) while the wait runs; 7 m away: put there at once with the game's setter.
+    d.SetInput(Wants({At(1, 3.0f, 0, 0, "Player_Child")}));
+    const auto waits = Frame(d, g, 433);
+    REQUIRE(waits.size() == 1);
+    const auto walked = g.guest.Get<std::array<float, 3>>(kActor + addr::kActorPosition);
+    CHECK(walked[0] > stepped[0]);
+    CHECK(walked[0] - stepped[0] <= CoopNativeKeep::kNudgeMaxMps * 0.033f + 1e-5f);
+    d.SetInput(Wants({At(1, 7.0f, 0, 0, "Player_Child")}));
+    auto calls = Frame(d, g, 466);
     REQUIRE(calls.size() == 1);
     CHECK(calls[0].function == kBase + addr::kSetMatrix);
     CHECK(calls[0].x[0] == kActor);
-    CheckPosition(g.guest, kActor + addr::kActorPosition, 5.0f, 0, 0);
-    CHECK(Frame(d, g, 466).empty());  // it stayed there: nothing more
+    CheckPosition(g.guest, kActor + addr::kActorPosition, 7.0f, 0, 0);
+    CHECK(Frame(d, g, 499).empty());  // it stayed there: nothing more
     CHECK(g_native_fails.empty());
 
-    // It never follows (the game has it back where it was each frame): the session's real Players end.
-    std::uint64_t t = 500;
-    for (std::uint32_t i = 0; i < Director::kNativeFarFrames + 5 && g_native_fails.empty(); ++i, t += 33) {
+    // It never follows (the game has it back where it was each frame): put back once every kFarWaitMs, and after
+    // kNativeFarPuts in a row (~3 s, as the 90 frames before) the session's real Players end.
+    d.SetInput(Wants({At(1, 5.0f, 0, 0, "Player_Child")}));
+    std::uint64_t t = 532;
+    const std::uint64_t from = t;
+    int puts = 0;
+    for (std::uint32_t i = 0; i < 400 && g_native_fails.empty(); ++i, t += 33) {
         g.guest.Set(kActor + addr::kActorPosition, std::array<float, 3>{0, 0, 0});
         Frame(d, g, t);
+        if (g.guest.Get<std::array<float, 3>>(kActor + addr::kActorPosition)[0] > 4.9f) ++puts;
     }
     REQUIRE(g_native_fails.size() == 1);
+    CHECK(puts == static_cast<int>(Director::kNativeFarPuts));
+    CHECK(t - from >= Director::kNativeFarPuts * static_cast<std::uint64_t>(CoopNativeKeep::kFarWaitMs) - 200);
     CHECK(g_native_fails[0].first == 1);
     CHECK(g_native_fails[0].second.find("does not follow") != std::string::npos);
     CHECK(CoopPuppet::NativeAllowed() == 0u);
@@ -7076,6 +7090,45 @@ TEST_CASE("row 499: a slot naming any other actor (a local co-op player's Link) 
     for (int i = 0; i < 6; ++i) CHECK(EquipFrame(e, guard) == EquipRegistration::none);
     CHECK(e.g.writes.empty());
     CHECK(e.Cur() == EquipGame::kOtherEu);
+}
+
+TEST_CASE("fix-host-tunic-equip-0142: a copy registered before the Director listed it is taken back by its Coop name") {
+    using CoopPuppet::EquipRegistration;
+    EquipGame e;
+    CoopPuppet::EquipGuard guard;
+    constexpr std::uint64_t kCopyName = 0x40003000, kOtherName = 0x50003000;
+    e.g.Map(kCopyName, 0x100);
+    e.g.Map(kOtherName, 0x100);
+    const char copy_name[] = "CoopNative_Adult";
+    const char other_name[] = "GameRomPlayer";
+    e.g.Write(kCopyName, copy_name, sizeof copy_name);
+    e.g.Write(kOtherName, other_name, sizeof other_name);
+    e.g.Set<std::uint64_t>(EquipGame::kCopy + addr::kActorName, kCopyName);
+    e.g.Set<std::uint64_t>(EquipGame::kOther + addr::kActorName, kOtherName);
+    CHECK(CoopPuppet::ActorNamedCoop(e.g, EquipGame::kCopy));
+    CHECK_FALSE(CoopPuppet::ActorNamedCoop(e.g, EquipGame::kOther));
+    CHECK_FALSE(CoopPuppet::ActorNamedCoop(e.g, EquipGame::kLink));   // no name pointer readable: not ours to take
+    CHECK_FALSE(CoopPuppet::ActorNamedCoop(e.g, 0));
+    const auto listed_none = [&e](std::uint64_t a) { return CoopPuppet::ActorNamedCoop(e.g, a); };
+    // The copy's setup ran (its eu in the empty slot), the Director has not taken it from its request yet.
+    e.Slot(EquipGame::kCopyEu, 0x1234);
+    for (std::uint32_t i = 1; i <= CoopPuppet::EquipGuard::kFrames; ++i) {
+        const auto v = CoopPuppet::ReadEquipSlot(e.g, EquipGame::kMain, EquipGame::kLink);
+        REQUIRE(v);
+        const auto need = CoopPuppet::EquipSlotNeed(*v, listed_none);
+        CHECK(need == EquipRegistration::was_dressed);
+        if (guard.Step(EquipGame::kLink, v->eu, "Field", false, need)) {
+            CHECK(i == CoopPuppet::EquipGuard::kFrames);
+            CHECK(CoopPuppet::WriteEquipSlot(e.g, *v, need));
+        }
+    }
+    CHECK(e.Cur() == EquipGame::kEu);
+    CHECK(e.CurAux() == EquipGame::kAux);
+    // A local co-op player's Link (not named Coop) is still left alone.
+    e.Slot(EquipGame::kOtherEu, 0x99);
+    const auto v = CoopPuppet::ReadEquipSlot(e.g, EquipGame::kMain, EquipGame::kLink);
+    REQUIRE(v);
+    CHECK(CoopPuppet::EquipSlotNeed(*v, listed_none) == EquipRegistration::none);
 }
 
 TEST_CASE("row 499: ours with its pair empty: only the pair, no Link or a foreign eu: nothing") {

@@ -51,6 +51,7 @@
 #include "coop_talk_text.h"
 #include "coop_char_colours.h"
 #include "coop_gear_params.h"
+#include "coop_chat_log.h"
 #include "coop_chatbox.h"
 #include "coop_draw.h"
 #include "coop_map_icons.h"
@@ -78,6 +79,7 @@
 #include "coop_boss_shield.h"
 #include "coop_boss_shooter_table.h"
 #include "coop_boss_shots.h"
+#include "coop_boss_watch.h"  // design-boss-target-steer-0142 phase 0: TheAimContacts
 #include "coop_every.h"
 #include "coop_boss_scenes.h"
 #include "coop_shooter_probe.h"
@@ -813,7 +815,7 @@ void LogBossNative() {
     said_ms = now;
     said = c;
     LOG_INFO(Core, "coop: bosses: ours sent {} brain + {} action verbs ({} by plug); copies: {} own skipped, {} brain + "
-                   "{} action verbs put in ({} waited for a node; {} answered a busy slot, {} of them asked again next frame), {} own run in our event, a death or a rally ({} late, {} hits by our shots, {} own stuns, {} rallies, {} made ours after our hit; "
+                   "{} action verbs put in ({} waited for a node, {} asked with node 0; {} answered a busy slot, {} of them asked again next frame), {} own run in our event, a death or a rally ({} late, {} hits by our shots, {} own stuns, {} rallies, {} made ours after our hit; "
                    "{} hits that took life left to the owner), "
                    "{} own minions not made; {} own Life steps held at 1, {} let die after the owner's, {} ended in their death; "
                    "plain enemies: {} own other phases told, {} deaths begun; {} boss bodies dead before the outro; "
@@ -825,7 +827,7 @@ void LogBossNative() {
                    "with its own AI in another move; {} owner's repeats not sent, {} left out by a copy, {} early asks "
                    "learnt, {} moves asked again (not taken; {} given up)",
              c.owner_brain, c.owner_action, c.plug_actions, c.copy_skipped, c.brain_applied, c.action_applied,
-             c.action_waiting, c.action_slot_busy, c.action_busy_again, c.copy_own_run, c.copy_own_late, c.copy_shot_hits, c.copy_own_stuns, c.copy_rallies, c.made_ours_late, c.copy_hits_to_owner, c.minions_stopped, c.copy_life_held,
+             c.action_waiting, c.action_no_node, c.action_slot_busy, c.action_busy_again, c.copy_own_run, c.copy_own_late, c.copy_shot_hits, c.copy_own_stuns, c.copy_rallies, c.made_ours_late, c.copy_hits_to_owner, c.minions_stopped, c.copy_life_held,
              c.copy_killed, c.copy_finished, c.plain_wants, c.plain_deaths, c.body_deaths, c.brain_came,
              c.brain_already, c.variant_named, c.variant_plain, c.variant_unknown, c.variant_pool_full,
              c.variant_node_moved, c.variant_node_conflict, c.copy_own_move, c.own_move_renamed, c.owner_move_left, c.owner_variants, g_plug_read.load(),
@@ -1876,6 +1878,11 @@ struct Native {
     std::uint64_t typed_ms = 0;
     std::uint64_t failed_ms = 0;  // the banner was not free: tried again a second later
     bool said_wait = false;
+    // design-chat-global-private-0143 P1: chat lines as rows in the bottom left (CoopChat_00, coop_chat_log.h) while
+    // LICHII_COOP_CHAT_LOG=1 and the screen is found; else 0.14.2's path (the FLAG RULE).
+    CoopChatLog::Intake chat_in;
+    CoopChatLog::Log chat_log;
+    bool chat_found = false, said_no_chat = false;
 };
 Native g_native;                             // the game's thread only
 // chat-box-340: the history key (H; LICHII_COOP_HISTORY_KEY: a letter, a digit, F1 to F12 or off, as the chat key):
@@ -2295,8 +2302,11 @@ void NativeStep(void* ctx) {
     }
     if (g_native.block == Native::Block::kFailed) return;
     if (g_native.block == Native::Block::kNone) {
-        const auto block =
-            game.Call(game.At(CoopNativeUi::addr::kMalloc), {CoopNativeUi::TextRing::kBlockBytes + 16, 0, 0, 0, 0});
+        // (+ kMarkBytes after the ring: CoopNativeUi::kChatLogMark, the name that tells the chat log CoopChat_00 from
+        // the chat window CoopTalk_00, flag on or off: both are the talk window's layout)
+        constexpr std::uint64_t kMarkBytes = 32;
+        const auto block = game.Call(game.At(CoopNativeUi::addr::kMalloc),
+                                     {CoopNativeUi::TextRing::kBlockBytes + 16 + kMarkBytes, 0, 0, 0, 0});
         if (!block || *block == 0) {
             g_native.block = Native::Block::kFailed;
             LOG_WARNING(Core, "coop: native ui: the game gave no memory for its texts; chat drawn as before");
@@ -2304,6 +2314,14 @@ void NativeStep(void* ctx) {
         }
         g_native.ring.SetBlock((*block + 15) & ~std::uint64_t{15});
         g_native.block = Native::Block::kHave;
+        {
+            const std::uint64_t mark = ((*block + 15) & ~std::uint64_t{15}) + CoopNativeUi::TextRing::kBlockBytes;
+            const std::string_view name = CoopNativeUi::kChatLogMark;
+            static_assert(std::char_traits<char>::length(CoopNativeUi::kChatLogMark) < kMarkBytes);
+            if (game.Write(mark, name.data(), name.size()) && game.Write(mark + name.size(), "", 1)) {
+                CoopNativeUi::SetChatLogMark(mark);
+            }
+        }
         // The game's own font (the HUD pack's font-medium.otf) measures every banner line (CoopNativeUi::Width);
         // without the pack the widths are the safe guesses.
         if (const auto dir = CoopHud::Folder()) {
@@ -2357,9 +2375,37 @@ void NativeStep(void* ctx) {
             LOG_INFO(Core, "coop: native ui: chat window: none (no CoopTalk_00 in the pack), chat on the banner");
         }
     }
+    // design-chat-global-private-0143 P1, the FLAG RULE: chat lines go to the bottom left log only while
+    // LICHII_COOP_CHAT_LOG=1 and CoopChat_00 is found; else everything below is 0.14.2's.
+    static const bool chat_log_flag = CoopChatLog::FlagOn(Env("LICHII_COOP_CHAT_LOG"));
+    if (chat_log_flag && !g_native.chat_found && CoopNativeUi::GameUiUp()) {
+        if (CoopNativeUi::ChatLogScreen(game) != 0) {
+            g_native.chat_found = true;
+            LOG_INFO(Core, "coop: chat log: chat lines in the bottom left (CoopChat_00, LICHII_COOP_CHAT_LOG=1)");
+        } else if (!std::exchange(g_native.said_no_chat, true)) {
+            LOG_INFO(Core, "coop: chat log: LICHII_COOP_CHAT_LOG=1 but no CoopChat_00 found yet (an older pack?): chat as before");
+        }
+    }
+    const bool log_mode = chat_log_flag && g_native.chat_found;
     const bool talk_mode = g_native.talk_found;
-    g_native.feed.Update(in, now, [talk_mode](const CoopNativeUi::ChatIn& c) { return c.notice || !talk_mode; });
-    g_native.talk_feed.Update(in, now, [talk_mode](const CoopNativeUi::ChatIn& c) { return !c.notice && talk_mode; });
+    g_native.feed.Update(in, now, [talk_mode, log_mode](const CoopNativeUi::ChatIn& c) {
+        return c.notice || (!talk_mode && !log_mode);
+    });
+    g_native.talk_feed.Update(in, now, [talk_mode, log_mode](const CoopNativeUi::ChatIn& c) {
+        return !c.notice && talk_mode && !log_mode;
+    });
+    g_native.chat_in.Update(in, now, [log_mode](const CoopNativeUi::ChatIn& c) { return !c.notice && log_mode; });
+    // (each frame while a row lives or the log is open: rows fade, and the screen closes once none is left; solo and
+    // a quiet session look at nothing more)
+    if (const bool live = log_mode && g_native.chat_in.Live(now); live || g_native.chat_log.open()) {
+        CoopChatLog::State st;
+        st.hidden = live && TalkBlocked(game);   // (a load, a menu, a cutscene or talk, game over: lines kept)
+        const auto rows = live ? CoopChatLog::Plan(g_native.chat_in.lines(), now, st) : std::vector<CoopChatLog::Row>{};
+        PartyGame party(game, ctx);
+        std::vector<std::string> said;
+        g_native.chat_log.Step(party, rows, now, &said);
+        for (const auto& l : said) LOG_INFO(Core, "coop: {}", l);
+    }
     if (g_replay_ask.exchange(false) && talk_mode) {   // H: the last chat lines again (the history's, any age)
         std::vector<CoopNativeUi::ChatIn> last;
         const auto history = CoopHook::ChatHistory();
@@ -3597,6 +3643,11 @@ int World(std::uint32_t event, std::uint64_t a, std::uint64_t b) {
         // A new hit is a new copy of the record the step took last (Life+0x1b20.., CoopHitReplay::Fingerprint; the
         // attack id alone repeats across hits of one attack, review-b213-1) in a step that did not take our replay.
         if (a != 0 && a == CoopDbno::OurLifeComponent()) {
+            if (replay_taken != CoopHitReplay::kNoId) {
+                // fix-pvp-gate-closed-hits-0142: our replay dealt its strike: nothing is owed for a copy's sword to
+                // carry any more (the replay names no player: every owed take).
+                CoopPvpNativeGame::OwedSettled(0);
+            }
             static std::atomic<std::uint64_t> last_life{0};
             static std::atomic<std::uint64_t> last_print{CoopHitReplay::kNoPrint};
             CoopHitReplay::Record rec{};
@@ -3751,6 +3802,17 @@ int World(std::uint32_t event, std::uint64_t a, std::uint64_t b) {
                 CoopPvpNative::RecordHasAttack(hit.record)) {
                 hit.attacker = CoopHitReplay::ResolveAttacker(hit.record, CoopRuntimeRead);
                 CoopHorseHit::TheSteps().Note(hit);
+            }
+        }
+        // design-boss-target-steer-0142 phase 0 (N2, read only): a hit of a boss we own on another player's body here
+        // (their real-Player copy or pack puppet, CoopBoss::AimFrame publishes their Life components; none in solo or
+        // with no boss of ours), noted once per record with the step's sum, for the aim watch's "boss aim:" lines.
+        if (taken_copy && replay_taken == CoopHitReplay::kNoId && CoopBossWatch::TheAimContacts().Holds(a)) {
+            CoopPvpNative::CopyRecord rec{};
+            if (CoopRuntime::Read(a + CoopHitReplay::kHitRecord, rec.data(), sizeof rec) &&
+                CoopPvpNative::RecordHasAttack(rec)) {
+                CoopBossWatch::TheAimContacts().Note(a, CoopHitReplay::Fingerprint(*taken_copy),
+                                                     CoopHitReplay::ResolveAttacker(rec, CoopRuntimeRead), *sum);
             }
         }
         // Difficulty (coop_difficulty.h): what the game takes of the frame's own damage. What another

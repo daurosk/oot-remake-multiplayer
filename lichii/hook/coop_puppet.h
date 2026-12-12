@@ -519,6 +519,19 @@ inline EquipRegistration EquipSlotNeed(const EquipSlotView& v, const std::functi
     if (v.cur == 0) return EquipRegistration::was_empty;
     return v.cur_actor != 0 && dressed(v.cur_actor) ? EquipRegistration::was_dressed : EquipRegistration::none;
 }
+// fix-host-tunic-equip-0142: an actor co-op made for another player, by its name: every one is named Coop...
+// (CoopNative_<Age>[_Pvp], CoopPuppet_<Age>_<Colour>, as patches-v4 0006/0016's other_player test). The Director lists
+// a copy (slot.actor, DressedByUs) only when it takes the actor from its create request, up to seconds after the
+// game's Player setup ran and registered the copy's EquipmentUser in an empty M+0x470 (player log bigupload-20261209
+// longshot_log.txt:158827 'M+0x470 = 0x105822ea30 (ours: no)' -> :158868 'not ours, not dressed: left' -> :158902
+// 'P2: took actor' -> :158919 put back). A menu equip in that window wears the piece on the copy; ours never changes.
+// The game's own actors and a local co-op player's Link are never named so.
+inline bool ActorNamedCoop(Guest& guest, std::uint64_t actor) {
+    std::uint64_t text = 0;
+    char head[5] = {};
+    return actor != 0 && guest.Read(actor + addr::kActorName, &text, sizeof text) && text != 0 &&
+           guest.Read(text, head, 4) && std::string_view(head, 4) == "Coop";
+}
 // Review C1 (review-0140-n, design-fix-499 section 3a G1/G2): never write back an EquipmentUser that is being torn
 // down. Our own Link's teardown zeroes the slot too; the write is allowed only when the same Link and eu (state 4,
 // [parts+0x200] == eu, [eu+0x18] == link: ReadEquipSlot) and the same need were read for kFrames calc frames in a
@@ -1082,6 +1095,12 @@ public:
     void SetNativeDressed(std::uint8_t number, std::uint64_t actor) {
         if (number >= 1 && number <= coop::protocol::kMaxPlayers) native_dressed_[number].store(actor, std::memory_order_relaxed);
     }
+    // design-boss-target-steer-0142 phase 0: player `number`'s real Player that wears their look (SetNativeDressed's
+    // last word), 0 none. Any thread.
+    std::uint64_t NativeDressedActor(std::uint8_t number) const {
+        return number >= 1 && number <= coop::protocol::kMaxPlayers ? native_dressed_[number].load(std::memory_order_relaxed)
+                                                                     : 0;
+    }
     // design-look-mismatch: the look Dresser's word (CoopNativeLook::Dresser::Undressed): the equipment handles
     // (bits) where player `number`'s real Player and its donor differ (0: none). Never a reason to drop the real
     // Player: Equip wears a piece the game took off again (Undressed). Any thread; read by the next calc frame.
@@ -1233,10 +1252,12 @@ public:
     int NativeTimeouts(std::uint8_t number) const {
         return number < native_timeouts_.size() ? native_timeouts_[number] : 0;
     }
-    // Row 11: a real Player farther than this from its player's place is put there (the game's own setter);
-    // put back this many frames in a row, it does not follow its player's input: the session's real Players end.
+    // Row 11: a real Player farther than this from its player's place is put there (the game's own setter), after
+    // CoopNativeKeep::kFarWaitMs past it (design-native-keep-patience-0142); put back this many times in a row with
+    // no frame under kNativeFarM between them (~3 s at 600 ms each, as the 90 frames before), it does not follow its
+    // player's input: the session's real Players end.
     static constexpr float kNativeFarM = 1.5f;
-    static constexpr std::uint32_t kNativeFarFrames = 90;
+    static constexpr std::uint32_t kNativeFarPuts = 5;
     // Row 381: one frame of a real Player's settle (Slot::native_settling) from its own AS command `own` (slot 0, as
     // PlayerReader::read_animation reads the sender's: nothing = not read). A command that is not one of the Player's
     // stand-and-move ones (Planner::IsNativeMoveCommand) starts or restarts it; it ends once the command has been one
@@ -1420,8 +1441,11 @@ private:
         Show seen = Show::show;
         bool model_checked = false;         // a tunic puppet's model (kTunicModelCheckMs)
         bool native = false;                // a real Player_<Age> (coop_native_player.h): run by the game
-        std::uint32_t native_far = 0;       // its frames in a row put back on its player's place (row 11)
+        std::uint32_t native_far = 0;       // its put-backs in a row, no frame under kNativeFarM between (row 11)
         std::uint64_t native_keep_ms = 0;   // row 405: the last frame CoopNativeKeep::Step ran (0: none yet)
+        // design-native-keep-patience-0142: how long it has been past kNativeFarM (CoopNativeKeep::Keep::far_ms;
+        // 0: not). Cleared with native_keep_ms, always.
+        double native_far_ms = 0.0;
         CoopNativeKeep::Meter native_keep_meter;  // row 405: its proof line
         // JUMP (CoopNativeKeep::InAir): it holds something and its player is in the air: put on their whole place
         // each frame (NativeKeep), gravity 0 (NativeGravity).

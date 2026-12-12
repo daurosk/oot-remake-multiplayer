@@ -94,7 +94,8 @@ std::optional<OneTime> LoadOneTime(const std::string& file, std::string& note);
 // these lines carry them. The out file: LICHII_COOP_START_MERGE_OUT (coop_hookshot sets it, CoopStartMerge::OutFile).
 inline constexpr const char* kStartMergeOutEnv = "LICHII_COOP_START_MERGE_OUT";
 // Pure: the lines of `text` that begin with `head` (and hold `needle` when it is not empty), at most `most` of them,
-// then the file's last line (the merge's end word: "ended 0", "cut after N ms", "no kit", ...), joined by "; ".
+// and at most `most` of its why lines (starting "Size tables: not merged" or "Game files:", or holding "wins it"), in
+// the file's order, then its last line (the merge's end word: "ended 0", "cut after N ms", "no kit", ...), by "; ".
 std::string MergeSaidOf(std::string_view text, std::string_view head, std::string_view needle = {}, std::size_t most = 2);
 // The same of the out file; "the start merge left no out file" when the variable is set and the file cannot be read,
 // "" when the variable is unset (Lichii, a v3 game).

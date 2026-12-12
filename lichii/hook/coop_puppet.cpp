@@ -1226,6 +1226,7 @@ void Director::NewFrame(Guest& guest, std::uint64_t now_ms) {
                     }
                     slot.native_live_frames = 0;  // (CarrierReady: its Lifter takes nothing)
                     slot.native_keep_ms = 0;
+                    slot.native_far_ms = 0.0;
                     NativeHide(slot, guest);
                 } else if (slot.native_asleep) {
                     // Run again: their donor drew this frame (NativeReady at the frame's start), so it settles first
@@ -1406,6 +1407,7 @@ void Director::NewFrame(Guest& guest, std::uint64_t now_ms) {
                         slot.native_live_frames = 0;
                         slot.native_far = 0;
                         slot.native_keep_ms = 0;  // row 405: no nudge from the frame before the swap
+                        slot.native_far_ms = 0.0;
                         slot.native_air = false;  // JUMP: parked, its gravity is the park's
                         // Row 381: up there it is in the game's fall; once back it settles first (NativeSettle).
                         slot.native_settling = true;
@@ -1426,6 +1428,7 @@ void Director::NewFrame(Guest& guest, std::uint64_t now_ms) {
                         slot.native_park_at.reset();
                         slot.native_far = 0;
                         slot.native_keep_ms = 0;  // row 405: no nudge from the frame before the swap
+                        slot.native_far_ms = 0.0;
                         NativeSettle(slot.native_settling, slot.native_settle_frames, OwnCommand(guest, slot.actor));
                     } else if (t != nullptr) {
                         // Its input is its player's, its place is put back when it strays (a lost frame, a
@@ -1437,6 +1440,7 @@ void Director::NewFrame(Guest& guest, std::uint64_t now_ms) {
                             NativeKeep(slot, guest, at, *t, now_ms);
                         } else {
                             slot.native_keep_ms = 0;
+                            slot.native_far_ms = 0.0;
                         }
                         // Row 381: drawn as this frame's donor was decided at the frame's start (NativeShown: settling
                         // or not), so the swap has no frame with both or neither; then its settle for the next frame.
@@ -3457,7 +3461,9 @@ void Director::KeepOurEquipRegistered(Guest& guest, std::uint64_t now_ms) {
     // game's sead::MainThread); each side is one plain 8-byte store to M+0x470, and every write of ours re-reads the
     // slot right before its store.
     const std::uint64_t link = CoopPose::FindPlayer(guest, input_.main_base);
-    const auto dressed = [this](std::uint64_t actor) { return DressedByUs(actor); };
+    // fix-host-tunic-equip-0142: a copy whose setup registered it before the Director took it from its request is
+    // another player's too (ActorNamedCoop), not only the listed ones.
+    const auto dressed = [this, &guest](std::uint64_t actor) { return DressedByUs(actor) || ActorNamedCoop(guest, actor); };
     const bool dressed_link = link != 0 && DressedByUs(link);
     const std::optional<EquipSlotView> view =
         link != 0 && !dressed_link ? ReadEquipSlot(guest, input_.main_base, link) : std::nullopt;
@@ -5752,6 +5758,7 @@ std::optional<Call> Director::ThirdHoldCall(Slot& slot, Guest& guest, bool endin
                 slot.native_live_frames = 0;
                 slot.native_far = 0;
                 slot.native_keep_ms = 0;
+                slot.native_far_ms = 0.0;
                 slot.native_air = false;
                 slot.native_settling = true;
                 slot.native_settle_frames = 0;
@@ -8390,7 +8397,8 @@ void Director::TunicFails(const std::string& actor, const std::string& why) {
 // it goes on the failed list the planner reads (FailedTunics -> Planner::ActorFor's works), so that character is its
 // puppet from now on and every other real Player stays. Link's real Player failing ends them all, as before.
 // Row 405 (coop_native_keep.h): a live real Player, read at `at`, kept on its player's place: nudged on the ground
-// plane past the dead band, put there at once past kNativeFarM (as before row 405). `want` is their place taken to
+// plane past the dead band; past kNativeFarM the nudge goes on and it is put there only after kFarWaitMs past it,
+// or at once past kFarNowM (design-native-keep-patience-0142). `want` is their place taken to
 // this frame by its velocity, as their puppet is drawn (coop_follow.h: at most kAheadMaxMs ahead). A nudge writes
 // the place only (its own facing stays) and owes the game's setter like any move.
 void Director::NativeKeep(Slot& slot, Guest& guest, const Vec3& at, const Target& t, std::uint64_t now_ms) {
@@ -8442,6 +8450,7 @@ void Director::NativeKeep(Slot& slot, Guest& guest, const Vec3& at, const Target
         slot.body_move = true;
         // (a player carry on the ground: the ground keep starts from a fresh frame after it, no nudge from now)
         slot.native_keep_ms = air ? now_ms : 0;
+        slot.native_far_ms = 0.0;
         slot.native_far = 0;
         if (air) slot.native_keep_meter.Air(dy);
         if (player_carry) slot.native_keep_meter.Carry(CoopNativeKeep::Distance(at, want));
@@ -8454,15 +8463,17 @@ void Director::NativeKeep(Slot& slot, Guest& guest, const Vec3& at, const Target
                              ? static_cast<double>(now_ms - slot.native_keep_ms)
                              : 0.0;
     slot.native_keep_ms = now_ms;
-    const CoopNativeKeep::Keep k = CoopNativeKeep::Step(at, want, dt_ms, kNativeFarM);
+    const CoopNativeKeep::Keep k = CoopNativeKeep::Step(at, want, dt_ms, kNativeFarM, slot.native_far_ms);
+    slot.native_far_ms = k.far_ms;
     if (k.kind == CoopNativeKeep::Kind::snap) {
         Pose(slot, guest, t.position, &t.rotation, now_ms);
         slot.body_move = true;
-        if (++slot.native_far >= kNativeFarFrames) {
+        if (++slot.native_far >= kNativeFarPuts) {
             NativeFails(slot, "does not follow its player's input");
         }
     } else {
-        slot.native_far = 0;
+        // (a wait past kNativeFarM is no frame under it: the put-backs in a row go on counting)
+        if (k.far_ms <= 0.0) slot.native_far = 0;
         if (k.kind == CoopNativeKeep::Kind::nudge) {
             Pose(slot, guest, k.to, nullptr, now_ms);
             slot.body_move = true;

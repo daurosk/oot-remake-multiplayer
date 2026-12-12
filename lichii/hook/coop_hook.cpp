@@ -147,6 +147,8 @@
 #include "coop_enemy_forms_unlock.h"
 #include "coop_form_unlock_notice.h"
 #include "coop_form_copies_game.h"
+#include "coop_form_anchor.h"  // fix-form-target-player-0142: SentPlace
+#include "coop_navi_pos.h"     // fix-form-target-player-0142: our form's root (OwnForm)
 #include "coop_voice.h"
 #include "coop_settings.h"
 #include "coop_spawn.h"
@@ -995,6 +997,11 @@ public:
                 auto& in = CoopSharedScenes::IsStory(e->name) ? story_events_in_ : dungeon_events_in_;
                 if (in.size() < 16) {
                     in.push_back(*e);
+                }
+            } else if (const auto* end = std::get_if<coop::protocol::StoryEnd>(&event.message)) {
+                std::lock_guard lock(dungeon_events_mutex_);  // story-skip-together: taken by SharedScenes
+                if (story_ends_in_.size() < 16) {
+                    story_ends_in_.push_back(*end);
                 }
             }
         }
@@ -3185,6 +3192,14 @@ private:
         }
         // Native puppets phase 3: lifted, what our Link plays is logged (design-carry-free-actions P3: sent unchanged).
         CoopLiftPlayerGame::CarriedPose(reading);
+        // fix-form-target-player-0142: while our enemy form is live, our place is the form's (its root, published by
+        // the forms caller each frame), never our hidden Link's kLeadM / ZL-hold place ahead of it: the others put our
+        // form's copy on this place every frame (CoopFormAnchor::SentPlace).
+        if (reading) {
+            if (const auto own = CoopNaviPos::TheOwnForm().Get()) {
+                reading->position = CoopFormAnchor::SentPlace(reading->position, own->root);
+            }
+        }
         if (reading) {
             view.position = reading->position;
             view.scene = reading->scene;
@@ -3879,6 +3894,15 @@ private:
     CoopSharedScenes::Joiner shared_joiner_;
     CoopLiveEvents::StartSource story_source_;  // our own story cutscene starts
     std::uint64_t story_cursor_ = 0, story_scan_only_ = 0, story_refused_ = 0;
+    std::vector<coop::protocol::StoryEnd> story_ends_in_;  // under dungeon_events_mutex_ (story-skip-together)
+    CoopSharedScenes::SkipTogether skip_together_;
+    // The force skip asked for a joined cutscene, waiting for its outcome (CoopBoss::LastSkip) for the log.
+    struct SkipAsked {
+        std::uint32_t seq = 0;
+        std::uint8_t player = 0;
+        std::string name;
+    };
+    std::optional<SkipAsked> skip_asked_;
     std::vector<coop::protocol::DungeonEvent> story_events_in_;  // under dungeon_events_mutex_  // deku-dungeon-2: our own gimmick event starts
     std::mutex dungeon_events_mutex_;         // DUNGEON_EVENT from the network thread
     std::vector<coop::protocol::DungeonEvent> dungeon_events_in_;
@@ -3933,9 +3957,11 @@ private:
                       std::optional<EmulatorMemory>& memory, std::uint64_t server_now_us) {
         namespace proto = coop::protocol;
         std::vector<proto::DungeonEvent> got;
+        std::vector<proto::StoryEnd> ends;
         {
             std::lock_guard lock(dungeon_events_mutex_);
             got.swap(story_events_in_);
+            ends.swap(story_ends_in_);
         }
         const std::uint64_t now_us = CoopEvery::NowUs();
         if (!got.empty()) {
@@ -4029,12 +4055,16 @@ private:
                 proto::DungeonEvent e;
                 e.scene = here.scene;
                 e.name = *found;
+                bool sent = false;
                 session_->with_client([&](coop::net::Client& c) {
-                    const bool sent = c.send(proto::Message{e});
+                    sent = c.send(proto::Message{e});
                     LOG_INFO(Core, "coop: cutscene: our game started the story cutscene {}: {}", *found,
                              sent ? "sent to the others in this scene" : "not sent");
                     return 0;
                 });
+                if (sent) {
+                    skip_together_.Sent(*found, now_us);  // its end goes to them too (STORY_END)
+                }
             }
         }
         const auto name = shared_joiner_.Next(
@@ -4058,6 +4088,10 @@ private:
             live_requester_.Want(*name, here.scene, now_us, CoopSharedScenes::kJoinUs,
                                  here.dungeon ? here.room : std::nullopt);
         }
+        if (name) {
+            skip_together_.Joined(shared_joiner_.LastJoinedFrom(), *name, now_us);
+        }
+        SkipTogether(here, reading, memory, ends, now_us);
         // Row 333 (coop_carpenters.h): a save whose four carpenters are all freed but whose card scene never played
         // (the rescues split between players before the count followed them) gets what its own 4th rescue does.
         if (memory && sharing_ && CoopStory::On()) {
@@ -4074,6 +4108,65 @@ private:
                 LOG_INFO(Core, "coop: story: all four carpenters are freed here but the card scene never played "
                                "(row 333): the card Gerudo at her place ({}) and {} asked",
                          placed ? "set" : "not set", CoopCarpenters::kCardSceneName);
+            }
+        }
+    }
+
+    // story-skip-together (coop_shared_scenes.h SkipTogether): our own shared start's end goes to the others
+    // (STORY_END); a joined cutscene whose starter's ended is skipped here with the game's own skip.
+    void SkipTogether(const CoopSharedScenes::Here& here, const std::optional<coop::host::PlayerReading>& reading,
+                      std::optional<EmulatorMemory>& memory, const std::vector<coop::protocol::StoryEnd>& ends,
+                      std::uint64_t now_us) {
+        namespace proto = coop::protocol;
+        skip_together_.Visit(here.scene);
+        for (const auto& e : ends) {
+            skip_together_.Ended(e.player_number, e.name, e.bits, now_us);
+        }
+        if (skip_together_.Idle() && !skip_asked_) {
+            return;
+        }
+        const auto step = skip_together_.Tick(
+            reading ? reading->event_running : std::nullopt, now_us, [&](const std::string& n) {
+                // The joined cutscene is the event that runs: its name (setting or story name) or its flow.
+                if (!memory) {
+                    return false;
+                }
+                std::vector<std::string_view> names{n};
+                if (const auto flow = CoopSharedScenes::StoryOfRequest(n); flow && *flow != n) {
+                    names.push_back(*flow);
+                }
+                return CoopLiveEvents::FindRunningEvent(&ReadGuest, &*memory, base_, names).has_value();
+            });
+        for (const auto& line : skip_together_.TakeNotes()) {
+            LOG_INFO(Core, "coop: cutscene: {}", line);
+        }
+        if (step.send) {
+            session_->with_client([&](coop::net::Client& c) {
+                const bool sent = c.send(proto::Message{proto::StoryEnd{proto::kPlayerSelf, *step.send, 0}});
+                LOG_INFO(Core, "coop: cutscene: our story cutscene's end {}", sent ? "sent (STORY_END)" : "not sent");
+                return 0;
+            });
+        }
+        if (step.skip) {
+            const std::uint32_t before = CoopBoss::LastSkip().seq;
+            if (CoopBoss::ForceSkip(base_)) {
+                skip_asked_ = SkipAsked{before, step.player, step.name};
+            } else {
+                LOG_INFO(Core, "coop: cutscene: player {}'s {} ended: ours not skipped (the game's skip cannot be "
+                               "asked: LICHII_COOP_BOSS=0)", step.player, step.name);
+            }
+        }
+        if (skip_asked_) {
+            const auto last = CoopBoss::LastSkip();
+            if (last.seq != skip_asked_->seq) {
+                if (last.event != 0) {
+                    LOG_INFO(Core, "coop: cutscene: player {}'s {} ended: skipping ours (result {:#x}, event {:#x})",
+                             skip_asked_->player, skip_asked_->name, last.x0, last.event);
+                } else {
+                    LOG_INFO(Core, "coop: cutscene: player {}'s {} ended: skipping ours (result: no event to skip)",
+                             skip_asked_->player, skip_asked_->name);
+                }
+                skip_asked_.reset();
             }
         }
     }

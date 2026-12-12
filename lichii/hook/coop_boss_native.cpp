@@ -314,8 +314,8 @@ void Table::SwitchOwnAsks(Entry& e, std::int32_t to) {
 }
 
 void Table::LearnOwnAsk(Entry& e, const Request& request, const std::optional<std::string>& plug_name) {
-    // The node (and plug) its own AI names for this move, for the owner's same move (AskFor). The game's callers
-    // always name the asking node.
+    // The node (and plug) its own AI names for this move, for the owner's same move (AskFor). Node 0: the game's own
+    // node-less ask (main+0xc3290), nothing to learn (design-copy-no-node-ask-0142).
     std::uint64_t node = 0;
     std::memcpy(&node, request.data() + addr::kReqNode, sizeof node);
     if (node == 0) {
@@ -993,8 +993,8 @@ bool Table::OnActionVerb(std::uint64_t bsa, const Request& request, bool changed
     if (own) {
         return false;
     }
-    // A copy's own ask: its node is the one our calls name (the game's
-    // callers always name the asking node).
+    // A copy's own ask: its node is the one our calls name (or 0: the game's
+    // own node-less ask, main+0xc3290).
     std::uint64_t node = 0;
     std::memcpy(&node, request.data() + addr::kReqNode, sizeof node);
     if (brain) {
@@ -2306,16 +2306,16 @@ bool Table::StepOne(CoopPuppet::Guest& guest, std::uint64_t bsa, Entry& e, std::
                 Resync(e, *e.wanted);
                 continue;
             }
-            ++counts_.action_waiting;  // (asked again next frame; the changes after it wait too)
-            if (e.wait_since == 0) {
+            // design-copy-no-node-ask-0142: within the grace from its first wait its AI may still name one (asked
+            // again next frame; the changes after it wait too). After it, the move goes in with node 0 (below), as
+            // the game's own node-less ask (main+0xc3290): a resting kind (a hanging Skulltula) asks nothing.
+            if (!e.wait_since) {
                 e.wait_since = steps_;
             }
-            if (steps_ - e.wait_since >= kWaitNoteSteps && steps_ - e.wait_noted >= kWaitNoteSteps) {
-                e.wait_noted = steps_;  // B3 (3.5): what is left of the wait (N1 of the design)
-                Note(e.name + ": the owner's move waits: its own AI has named no node for " +
-                     std::to_string(steps_ - e.wait_since) + " frames");
+            if (steps_ - *e.wait_since < kNoNodeGraceSteps) {
+                ++counts_.action_waiting;
+                break;
             }
-            break;
         }
         if (block_ == 0) {
             if (allocating_) {
@@ -2351,6 +2351,12 @@ bool Table::StepOne(CoopPuppet::Guest& guest, std::uint64_t bsa, Entry& e, std::
         if (!guest.Write(block_, r.data(), r.size())) {
             break;
         }
+        if (ask.node == addr::kNoNode) {
+            ++counts_.action_no_node;
+            if (!std::exchange(e.no_node_noted, true)) {
+                Note(e.name + ": its own AI named no node: asked as the game's node-less ask");
+            }
+        }
         if (action.changed && moved) {
             ++counts_.variant_node_moved;
         }
@@ -2358,7 +2364,8 @@ bool Table::StepOne(CoopPuppet::Guest& guest, std::uint64_t bsa, Entry& e, std::
             ++counts_.variant_node_conflict;
         }
         Stream(e, "owner's put in: slot " + std::to_string(action.slot) + " verb " + std::to_string(action.verb) +
-                      " (changed " + std::to_string(action.changed ? 1 : 0) + ", node " + Hex(ask.node) + ": " +
+                      " (changed " + std::to_string(action.changed ? 1 : 0) + ", node " + Hex(ask.node) +
+                      (ask.node == addr::kNoNode ? " the game's node-less ask: " : ": ") +
                       std::string(AskRuleName(rule)) +
                       (!d.variant           ? std::string(r[addr::kReqHasPlug] == 1 ? ", our plug)" : ")")
                        : d.variant->empty() ? std::string(", the owner's: plain)")
@@ -2767,10 +2774,8 @@ std::optional<CoopPuppet::Call> Table::Ask(CoopPuppet::Guest& guest, Entry& e, s
         return c;
     }
     const BossAction& action = std::get<BossAction>(what);
-    if (e.own_node == 0) {
-        *made = true;  // (no node to ask with: dropped)
-        return std::nullopt;
-    }
+    // design-copy-no-node-ask-0142: own_node 0 here means its own AI asked node-less too (LearnOwnAsk keeps none):
+    // the request below asks with node 0 (AskFor names nothing, value_or gives OwnAsk{0}), as its game did.
     if (block_ == 0) {
         if (allocating_) {
             return std::nullopt;

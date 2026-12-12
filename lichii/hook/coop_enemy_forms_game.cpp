@@ -85,6 +85,8 @@ constexpr std::uint64_t kRecordResult = 0x78;     // its result word (design-for
 constexpr std::uint64_t kFindEveryFrames = 30;  // our Link found again on the actor list this often (or when he went)
 // design-form-move P1 (3), N6: the Driver's stick dead zone is the module's existing one.
 static_assert(ef::Driver::kStickDeadZone == CoopDbno::Body::Crawl::kCrawlTurnDeadZone);
+// design-copy-no-node-ask-0142: one node-less ask value for forms and native boss copies.
+static_assert(bn::addr::kNoNode == CoopEnemyFormsGame::kNoNode);
 // design-form-move N1's "form drift" line: one frame's step of Link over this is a placement (a door, a void
 // respawn, a warp), not counted as "Link moved" (a CHOICE, the log line only).
 constexpr float kDriftJumpM = 1.0f;
@@ -731,6 +733,8 @@ private:
             anchor_.SetZl(s.zl_held.load(std::memory_order_acquire) && !g_menu.load(std::memory_order_acquire) &&
                           !g_event.load(std::memory_order_acquire));
             anchor_.SetLockR(CoopFormAnchor::LockR(kind_->camera_radius_m));
+            // fix-form-target-player-0142: the players our lock-on can take, for a ZL hold with no lock yet.
+            anchor_.SetNearPlayers(CoopFormAnchor::TheNearPlayers().Get());
             if (live_lock) {
                 live_at = LockPlace(guest, main, *live_lock);
                 anchor_.SetLockTarget(live_at);

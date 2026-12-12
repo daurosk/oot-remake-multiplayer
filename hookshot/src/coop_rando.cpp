@@ -262,8 +262,7 @@ std::vector<Built> Scan(const fs::path& mods_root) {
         const fs::path seed_file = it->path() / kSeedFile;
         if (!fs::is_regular_file(seed_file, ec)) continue;
         out.push_back({name, ReadLine(seed_file), ReadLine(it->path() / kPresetFile), ReadAll(it->path() / kTablesFile),
-                       fs::is_regular_file(it->path() / kSettingsFile, ec), SeedMergedIn(mods_root, it->path()),
-                       fs::is_regular_file(it->path() / kKitTablesFile, ec)});
+                       fs::is_regular_file(it->path() / kSettingsFile, ec), SeedMergedIn(mods_root, it->path())});
     }
     std::sort(out.begin(), out.end(), [](const Built& a, const Built& b) { return CoopMods::NameLess(a.name, b.name); });
     return out;
@@ -766,7 +765,6 @@ std::string MergeInputs(const fs::path& mods_root, const std::vector<fs::path>& 
 bool BuiltCurrent(const Built& built, const std::string& tables, const std::optional<std::string>& inputs) {
     if (built.tables == tables) return true;
     if (inputs.has_value() && built.tables == *inputs) return true;   // (stamped as the tables shipped: MergeInputs)
-    if (built.tables.empty() && built.kit_tables) return true;        // (the kit built it and checks it itself)
     return inputs.has_value() && !built.merged_in.empty() && built.merged_in == *inputs;
 }
 
@@ -1694,30 +1692,42 @@ void Rando::Start() {
             // Another mod's table that wins is OutsideSizeTable's, below.
             const std::vector<std::string> indexed_now = loader_.Indexed();
             std::string winner;
-            const bool wins = SeedTableWins(loader_.Root(), loader_.Rows(),
-                                            loader_.ExeReadsList() ? &indexed_now : nullptr, playing, &winner);
+            bool wins = SeedTableWins(loader_.Root(), loader_.Rows(),
+                                      loader_.ExeReadsList() ? &indexed_now : nullptr, playing, &winner);
+            std::string checked = playing;   // (the seed of ours whose table the game reads)
             if (!wins) {
-                const std::lock_guard lock(mutex_);
-                table_loses_ = playing;
+                {
+                    const std::lock_guard lock(mutex_);
+                    table_loses_ = playing;
+                }
+                // Two of our seeds on: the one that wins is checked (its table is the one the game reads).
+                std::error_code wec;
+                if (IsSeedFolder(winner) &&
+                    fs::is_regular_file(loader_.Root() / CoopMods::FromUtf8(winner) / kPresetFile, wec)) {
+                    checked = winner;
+                    wins = true;
+                }
             }
             for (const Built& b : Scan(loader_.Root())) {
                 // (only ours: a refresh checks it; a hand-put seed's table is the kit merge's, OutsideSizeTable)
-                if (!CoopMods::NameSame(b.name, playing) || b.preset.empty() || b.tables == now) continue;
+                if (!CoopMods::NameSame(b.name, checked) || b.preset.empty() || b.tables == now || b.tables == inputs) {
+                    continue;
+                }
                 if (!wins) {
                     if (hooks_.log) {
                         hooks_.log("randomizer: " + playing + "'s size table is not the one the game reads (" +
-                                   (winner.empty() ? std::string("the game's own") : winner + "'s") +
+                                   (winner.empty() ? std::string("the puppet pack's or the game's") : winner + "'s") +
                                    " is): no check, puppets on");
                     }
                 } else if (BuiltCurrent(b, now, inputs)) {
                     if (hooks_.log) {
-                        hooks_.log("randomizer: " + playing + " was built beside other size tables than now, but the "
+                        hooks_.log("randomizer: " + checked + " was built beside other size tables than now, but the "
                                    "kit merged every one of them into its table: no refresh, puppets on");
                     }
                 } else {
                     hold_pack_ = true;
                     if (hooks_.log) {
-                        hooks_.log("randomizer: " + playing + " was built beside other size tables than now: the "
+                        hooks_.log("randomizer: " + checked + " was built beside other size tables than now: the "
                                    "co-op puppets wait until it is checked (they could crash the game)");
                     }
                 }
@@ -2427,6 +2437,7 @@ void Rando::Check() {
             return;  // said already; a change of the settings (or a restart) tries again. (stopped_: the game closes)
         }
         building_ = true;
+        generating_ = true;   // (a build or refresh: its folder is not final from now on; Adopting)
         again_ = false;
         old = std::move(worker_);  // a worker that has ended
     }
@@ -2466,6 +2477,7 @@ void Rando::Work(Plan plan, Want want) {
             const std::lock_guard lock(mutex_);
             if (stopped_) {
                 building_ = false;  // the game closes: the seed is made at the next start
+                generating_ = false;
                 return;
             }
             const bool failed = (plan.what == Plan::Do::build || plan.what == Plan::Do::refresh) &&
@@ -2473,6 +2485,7 @@ void Rando::Work(Plan plan, Want want) {
             const bool repeat = plan.what == Plan::Do::use && switched && same(plan, *switched);
             if (!failed && !repeat && plan.what != Plan::Do::nothing) {
                 again_ = false;
+                generating_ = plan.what == Plan::Do::build || plan.what == Plan::Do::refresh;   // (before the build)
                 break;
             }
             if (!again_) {

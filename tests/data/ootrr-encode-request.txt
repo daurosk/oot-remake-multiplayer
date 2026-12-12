@@ -1,0 +1,8 @@
+POST /api/settings/encode HTTP/1.1
+Host: 127.0.0.1:1
+Origin: http://127.0.0.1:1
+X-OOTRR-Token: CoopFixtureToken0123456789abcdef
+Content-Type: application/json
+Content-Length: 54
+
+{"settings":{"enemy_health":125,"open_forest":"open"}}

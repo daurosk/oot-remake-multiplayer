@@ -314,6 +314,8 @@ target_sources(coop_tests PRIVATE hookshot/module_test.cpp hookshot/draw_test.cp
   hookshot/screen_watch_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_screen_watch.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_mod_guard.cpp
   hookshot/rando_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_rando.cpp
+  hookshot/rando_schema_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_rando_schema.cpp
+  hookshot/rando_tool_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_rando_tool.cpp
   hookshot/seed_gate_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_seed_gate.cpp
   hookshot/mods_tab_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_mods_tab.cpp
   hookshot/part_fallback_test.cpp

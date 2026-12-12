@@ -41,6 +41,9 @@ public:
         std::function<std::vector<std::string>()> coop;
         // The randomizer's last line (CoopRando::Rando::Status), on its page. Empty: none.
         std::function<std::string()> rando;
+        // What a valid settings string holds, in words (design-rando-settings-menu-0143 phase 1: CoopModsRuntime::
+        // RandoSettingsSummary), shown first in the Settings string row's help; "" while unknown. Empty: none.
+        std::function<std::string(const std::string& settings_string)> rando_settings;
     };
     explicit Tab(Sources sources);
     // Rows 472 + 473 (design-restart-472 phase 3): the list's last row "Reset game"; native-tabs P4: A on it asks first

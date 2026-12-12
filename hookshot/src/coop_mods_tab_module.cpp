@@ -37,6 +37,9 @@ Tab* TheTab() {  // under g_mutex
             CoopRando::Rando* r = CoopModsRuntime::Rando();
             return r != nullptr ? r->Status() : std::string();
         };
+        s.rando_settings = [](const std::string& settings_string) {
+            return CoopModsRuntime::RandoSettingsSummary(settings_string);
+        };
         g_tab = std::make_unique<Tab>(std::move(s));
         // (rows 472 + 473: Longshot's own Restart, asked through the menu: patch 0072, HOS_COOP_MENU_WANT_RESTART)
         g_tab->OnReset([] { CoopPause::WantRestart(); });

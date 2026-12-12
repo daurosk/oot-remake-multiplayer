@@ -6,6 +6,7 @@
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
+#include <cwchar>
 #include <fstream>
 #include <iterator>
 #include <sstream>
@@ -1455,8 +1456,29 @@ std::string BuildFailureHint(std::string_view out) {
     return {};
 }
 
+std::vector<std::string> MergeEnvironment(const std::vector<std::string>& base, const std::vector<std::string>& extra,
+                                          bool fold_case) {
+    const auto name_of = [&](const std::string& e) {
+        const std::size_t eq = e.find('=', 1);  // (Windows' hidden "=C:=C:\\" entries start with '=')
+        std::string n = e.substr(0, eq == std::string::npos ? e.size() : eq);
+        if (fold_case) {
+            std::transform(n.begin(), n.end(), n.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+        }
+        return n;
+    };
+    std::vector<std::string> names;
+    for (const std::string& e : extra) names.push_back(name_of(e));
+    std::vector<std::string> out;
+    for (const std::string& e : base) {
+        if (std::find(names.begin(), names.end(), name_of(e)) == names.end()) out.push_back(e);
+    }
+    out.insert(out.end(), extra.begin(), extra.end());
+    return out;
+}
+
 int RunProgram(const fs::path& program, const std::vector<std::string>& args, const fs::path& log_file,
-               std::chrono::milliseconds limit, const std::atomic<bool>* stop) {
+               std::chrono::milliseconds limit, const std::atomic<bool>* stop, const fs::path& stdin_file,
+               const std::vector<std::string>& env) {
 #ifdef _WIN32
     const std::wstring command_line = CommandLine(program, args);
     SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};  // the child writes into it
@@ -1465,17 +1487,53 @@ int RunProgram(const fs::path& program, const std::vector<std::string>& args, co
     if (log == INVALID_HANDLE_VALUE) {
         return -1;
     }
+    // (a request file as stdin, inheritable as the log is: a file, never a pipe, design F1)
+    HANDLE input = INVALID_HANDLE_VALUE;
+    if (!stdin_file.empty()) {
+        input = CreateFileW(stdin_file.c_str(), GENERIC_READ, FILE_SHARE_READ, &sa, OPEN_EXISTING,
+                            FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (input == INVALID_HANDLE_VALUE) {
+            CloseHandle(log);
+            return -1;
+        }
+    }
+    // (the child's own environment block: the game's copied with `env` in; the game's is never written, F3)
+    std::wstring block;
+    if (!env.empty()) {
+        const auto wide = [](const std::string& s) {
+            std::wstring w(static_cast<std::size_t>(MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0)), L'\0');
+            if (!w.empty()) MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), static_cast<int>(w.size()));
+            return w;
+        };
+        const auto narrow = [](const wchar_t* w, std::size_t n) {
+            std::string s(static_cast<std::size_t>(WideCharToMultiByte(CP_UTF8, 0, w, static_cast<int>(n), nullptr, 0, nullptr, nullptr)), '\0');
+            if (!s.empty()) WideCharToMultiByte(CP_UTF8, 0, w, static_cast<int>(n), s.data(), static_cast<int>(s.size()), nullptr, nullptr);
+            return s;
+        };
+        std::vector<std::string> base;
+        if (wchar_t* all = GetEnvironmentStringsW()) {
+            for (const wchar_t* p = all; *p != L'\0'; p += std::wcslen(p) + 1) base.push_back(narrow(p, std::wcslen(p)));
+            FreeEnvironmentStringsW(all);
+        }
+        for (const std::string& e : MergeEnvironment(base, env, true)) {
+            block += wide(e);
+            block += L'\0';
+        }
+        block += L'\0';
+    }
     STARTUPINFOW si{};
     si.cb = sizeof si;
     si.dwFlags = STARTF_USESTDHANDLES;
-    si.hStdInput = INVALID_HANDLE_VALUE;
+    si.hStdInput = input;
     si.hStdOutput = log;
     si.hStdError = log;
     PROCESS_INFORMATION pi{};
     std::wstring line = command_line;  // CreateProcessW may write into it
-    const BOOL started = CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr,
-                                        nullptr, &si, &pi);
+    const DWORD flags = CREATE_NO_WINDOW | (block.empty() ? 0 : CREATE_UNICODE_ENVIRONMENT);
+    const BOOL started = CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, flags,
+                                        block.empty() ? nullptr : block.data(), nullptr, &si, &pi);
     CloseHandle(log);
+    if (input != INVALID_HANDLE_VALUE) CloseHandle(input);
     if (!started) {
         return -1;
     }
@@ -1505,7 +1563,9 @@ int RunProgram(const fs::path& program, const std::vector<std::string>& args, co
     }
     posix_spawn_file_actions_t actions;
     posix_spawn_file_actions_init(&actions);
-    posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
+    // (a request file as stdin in place of /dev/null: a file, never a pipe, design F1)
+    const std::string input = stdin_file.empty() ? std::string("/dev/null") : stdin_file.string();
+    posix_spawn_file_actions_addopen(&actions, 0, input.c_str(), O_RDONLY, 0);
     posix_spawn_file_actions_adddup2(&actions, log, 1);
     posix_spawn_file_actions_adddup2(&actions, log, 2);
     std::string path = program.string();
@@ -1515,7 +1575,17 @@ int RunProgram(const fs::path& program, const std::vector<std::string>& args, co
     for (std::string& a : owned) argv.push_back(a.data());
     argv.push_back(nullptr);
     pid_t pid = 0;
-    const int spawned = posix_spawn(&pid, path.c_str(), &actions, nullptr, argv.data(), environ);
+    // (the child's own environment: a copy of the game's with `env` in; the game's is never written, F3)
+    std::vector<std::string> child_env;
+    std::vector<char*> envp;
+    if (!env.empty()) {
+        std::vector<std::string> base;
+        for (char** e = environ; e != nullptr && *e != nullptr; ++e) base.emplace_back(*e);
+        child_env = MergeEnvironment(base, env, false);
+        for (std::string& e : child_env) envp.push_back(e.data());
+        envp.push_back(nullptr);
+    }
+    const int spawned = posix_spawn(&pid, path.c_str(), &actions, nullptr, argv.data(), env.empty() ? environ : envp.data());
     posix_spawn_file_actions_destroy(&actions);
     close(log);
     if (spawned != 0) {

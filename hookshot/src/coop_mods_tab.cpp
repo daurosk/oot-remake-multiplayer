@@ -605,6 +605,18 @@ std::vector<Tab::Line> Tab::Lines() const {
         if (s.setting.restart) {
             l.help += (l.help.empty() ? "" : " ") + CoopI18n::Tr("Counts after a restart.");
         }
+        if (m.id == CoopRando::kId && s.setting.key == "settings" && src_.rando_settings && pending == nullptr) {
+            // design-rando-settings-menu-0143 phase 1: a pasted string's help says what it changes, in OOTRR's own
+            // English words (Q2: shown as OOTRR words them in every language), then the row's own help as far as fits.
+            if (const std::string valid = CoopRando::SettingsString(s.value); !valid.empty()) {
+                if (const std::string words = src_.rando_settings(valid); !words.empty()) {
+                    const std::vector<std::string> pages =
+                        HelpPages(words + "\n" + (l.own_help ? l.help : CoopI18n::Tr(l.help)));
+                    l.help = pages.empty() ? words : pages.front();
+                    l.own_help = true;
+                }
+            }
+        }
         if (pending != nullptr) {
             // (row 359: A sets it; the line is already in the player's language, shown as it is)
             l.help = CoopI18n::Tr("Press again to confirm");

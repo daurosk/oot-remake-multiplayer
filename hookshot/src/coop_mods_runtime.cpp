@@ -34,6 +34,7 @@
 #include "coop_enemy_forms.h"
 #include "coop_forms_switch.h"
 #include "coop_rando.h"
+#include "coop_rando_tool.h"
 #include "coop_shop_sale.h"
 #include "coop_story.h"
 #include "coop_runtime.h"
@@ -83,6 +84,7 @@ namespace {
 std::unique_ptr<CoopMods::Loader> g_loader;
 std::unique_ptr<CoopModPlugins::Host> g_host;
 std::unique_ptr<CoopRando::Rando> g_rando;  // the built-in randomizer (coop_rando.h)
+std::unique_ptr<CoopRandoTool::Tool> g_rando_tool;  // OOTRR asked about its settings (coop_rando_tool.h)
 std::atomic<bool> g_pending{false};  // the code mods start at the next frame
 std::atomic<bool> g_running{false};
 std::atomic<std::uint64_t> g_hooks{0};
@@ -426,8 +428,31 @@ void Start() {
         return static_cast<std::uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count()) * 31 +
                ThisProcess();
     };
+    {
+        // design-rando-settings-menu-0143 phase 1: the installed OOTRR's settings schema, read once (off the game's
+        // thread; kept per OOTRR beside presets-ok.txt), and the settings string's words for its row.
+        CoopRandoTool::Tool::Hooks tool;
+        tool.log = rando.log;
+        tool.run = [](const std::filesystem::path& program, const std::vector<std::string>& args,
+                      const std::filesystem::path& out, const std::filesystem::path& in,
+                      const std::vector<std::string>& env, std::chrono::milliseconds limit,
+                      const std::atomic<bool>* stop) {
+            return CoopRando::RunProgram(program, args, out, limit, stop, in, env);
+        };
+        tool.ootrr = [game_dir = rando.game_dir, home = rando.squadala_home]() -> std::optional<std::filesystem::path> {
+            std::string setting;
+            for (const CoopMods::SettingRow& s : g_loader->Settings(CoopRando::kFolder)) {
+                if (s.setting.key == "ootrr") setting = s.value;
+            }
+            return CoopRando::FindOotrr(setting, game_dir, g_loader->Root(), home);
+        };
+        tool.control = g_loader->Root() / CoopRando::kFolder;
+        tool.entropy = rando.entropy;
+        g_rando_tool = std::make_unique<CoopRandoTool::Tool>(std::move(tool));
+    }
     g_rando = std::make_unique<CoopRando::Rando>(*g_loader, std::move(rando));
     g_rando->Start();  // before the list for co-op is made: it may switch seeds
+    g_rando_tool->LoadSchema();  // (its log line: "randomizer: OOTRR v0.9.1 has 144 settings on 13 pages, 6 presets")
     CoopShopSale::SetSeedHasShops(g_rando->SeedHasShops());  // docs/items.md "One-time sales": read at Host/Join
     CoopShopSale::SetSeedTradeShuffle(g_rando->SeedShufflesTrade());  // OOTRR >= 0.9.0: the trade step is OOTRR's own
     {
@@ -520,6 +545,9 @@ void Stop() {
     }
     g_pending = false;
     g_running = false;
+    if (g_rando_tool) {
+        g_rando_tool->Stop();  // a settings call that runs now is ended, its thread joined
+    }
     if (g_rando) {
         g_stop_ootrr = true;  // an OOTRR that runs now is stopped (the seed is made again at the next start)
         g_rando->Wait();
@@ -535,6 +563,10 @@ CoopMods::Loader* Loader() {
 
 CoopRando::Rando* Rando() {
     return g_rando.get();
+}
+
+std::string RandoSettingsSummary(const std::string& settings_string) {
+    return g_rando_tool ? g_rando_tool->SummaryOf(settings_string) : std::string();
 }
 
 std::vector<std::string> PartFallbackLines() {

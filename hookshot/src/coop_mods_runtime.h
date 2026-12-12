@@ -26,6 +26,9 @@ void Stop();
 // nullptr before Start.
 CoopMods::Loader* Loader();
 CoopRando::Rando* Rando();  // the built-in randomizer: its status line for the tab
+// The randomizer's settings in words (design-rando-settings-menu-0143 phase 1): what a settings string holds, as the
+// installed OOTRR reads it (CoopRandoTool::Tool::SummaryOf); "" until known or without OOTRR. Cheap: every frame.
+std::string RandoSettingsSummary(const std::string& settings_string);
 // Row 280 (coop_part_fallback.h): the line of each mod the running game uses whose part the kit made with files left
 // out (the game's own used), for the banner and the Mods tab. Read once, at the first call after Start (the kit
 // writes it before the game starts); empty before Start.

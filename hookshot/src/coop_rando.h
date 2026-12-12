@@ -373,8 +373,17 @@ inline constexpr std::chrono::minutes kRunLimit{10};
 inline constexpr std::chrono::seconds kProbeLimit{90};
 // What a failed run's code says: "exit N", "ran longer than 10 minutes" (kTimedOut), "did not start" (-1).
 std::string ExitText(int code, std::chrono::seconds limit = kRunLimit);
+// design-rando-settings-menu-0143 (F1, F3): `stdin_file`, when not empty, is opened (read only) as the child's stdin
+// in place of none / /dev/null (a file, never a pipe); `env` lines ("NAME=value") are added to the CHILD's
+// environment only (a copy of the game's with them in place of the same names): the game's own is never written (other
+// threads read it). Callers that pass neither run as before.
 int RunProgram(const std::filesystem::path& program, const std::vector<std::string>& args,
-               const std::filesystem::path& log_file, std::chrono::milliseconds limit, const std::atomic<bool>* stop);
+               const std::filesystem::path& log_file, std::chrono::milliseconds limit, const std::atomic<bool>* stop,
+               const std::filesystem::path& stdin_file = {}, const std::vector<std::string>& env = {});
+// The child's environment: `base` ("NAME=value" each) without the names `extra` sets (any case when `fold_case`,
+// as Windows reads names), then `extra`. Entries without '=' past their first letter (Windows' "=C:=C:\\") are kept.
+std::vector<std::string> MergeEnvironment(const std::vector<std::string>& base, const std::vector<std::string>& extra,
+                                          bool fold_case);
 
 // OOTRR's program name on this system: ootrr.exe (Windows) or ootrr.
 const char* OotrrName();

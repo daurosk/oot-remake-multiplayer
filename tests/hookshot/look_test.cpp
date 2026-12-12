@@ -149,8 +149,16 @@ private:
             return;
         }
     }
-    std::map<std::vector<std::uint8_t>, std::vector<std::uint8_t>> paints_;
-    std::map<std::vector<std::uint8_t>, std::vector<std::uint64_t>> painted_;
+    // Byte keys compared with an explicit compare function: std::less<std::vector<std::uint8_t>> takes the
+    // memcmp path, which GCC 13 -O2 flags as -Werror=stringop-overread (a false bound; Build full linux gcc).
+    struct BytesLess {
+        bool operator()(const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& b) const {
+            return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end(),
+                                                [](std::uint8_t x, std::uint8_t y) { return x < y; });
+        }
+    };
+    std::map<std::vector<std::uint8_t>, std::vector<std::uint8_t>, BytesLess> paints_;
+    std::map<std::vector<std::uint8_t>, std::vector<std::uint64_t>, BytesLess> painted_;
     void Drop(std::uint64_t a, std::uint64_t n) {
         for (auto it = overrides_.begin(); it != overrides_.end();) {
             it = it->first < a + n && a < it->first + it->second.size() ? overrides_.erase(it) : std::next(it);

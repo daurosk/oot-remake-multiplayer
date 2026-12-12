@@ -3558,12 +3558,22 @@ TEST_CASE("rando: a switch plan the rows cannot take is made once, then the work
     // Owner's Join 2026-12-12: after the build, Work switched, planned the same switch, switched again, for ever:
     // Building() stayed true and the seed gate's Join page said "Building the randomizer seed" until the game closed.
     // Here the game reads no list (an exe without patch 0011): the seed's switch is refused, so the plan stays.
+    // The list is "default off" (Original game / Character Select, report 266): the seed folder made in this run starts
+    // off, so the plan switches it on.
     World w;
     fs::remove(w.mods / "coop-mods.applied");
+    Put(w.mods / "coop-mods.list", "coop-mods 1\ndefault off\non " + std::string(kFolder) + "\n");
     CoopMods::Loader loader(w.mods, {nullptr, 5, nullptr, nullptr});
     loader.Start();
     REQUIRE_FALSE(loader.ExeReadsList());
-    Rando rando(loader, w.Hooks());
+    std::mutex log_mutex;
+    std::vector<std::string> log;
+    Rando::Hooks hooks = w.Hooks();
+    hooks.log = [&](const std::string& l) {
+        const std::lock_guard lock(log_mutex);
+        log.push_back(l);
+    };
+    Rando rando(loader, hooks);
     rando.Start();
     w.Settings(loader);
     REQUIRE(loader.Set(kFolder, "seed", "STAY1"));
@@ -3573,6 +3583,14 @@ TEST_CASE("rando: a switch plan the rows cannot take is made once, then the work
     CHECK_FALSE(rando.Building());
     CHECK_FALSE(rando.Generating());
     CHECK_FALSE(On(loader, "randomizer-STAY1"));
+    // The refused switch is said once (Switch's switch_said_), not again at every plan of the worker.
+    CHECK(rando.Status().find("not switched") != std::string::npos);
+    {
+        const std::lock_guard lock(log_mutex);
+        CHECK(std::count_if(log.begin(), log.end(), [](const std::string& l) {
+                  return l.find("not switched") != std::string::npos;
+              }) == 1);
+    }
     // The same plan with the order only: not planned where a move cannot take effect in this run (Longshot 4).
     const std::vector<Built> built{{"randomizer-S1", "S1", "default", "", true, ""}};
     const std::vector<CoopMods::Row> rows{RowNamed("randomizer-OFF", false), RowNamed("hd-hud", true),

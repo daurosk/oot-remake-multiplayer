@@ -96,6 +96,10 @@ struct FakeOotrr {
                     Put(out, R"({"settings":{"open_forest":"open","enemy_health":125},"warnings":[]})");
                     return 0;
                 }
+                if (args[2] == "OOTRR1-WARN") {
+                    Put(out, R"({"settings":{},"warnings":["unknown setting nope ignored"]})");
+                    return 0;
+                }
                 Put(out, "error: format: settings string checksum mismatch, it was mistyped or damaged\n");
                 return 1;
             }
@@ -337,6 +341,10 @@ TEST_CASE("rando tool: a settings string's words come from OOTRR's decode and th
     t.Wait();
     CHECK(t.SummaryOf("OOTRR1-BROKEN") ==
           "OOTRR cannot read this string: format: settings string checksum mismatch, it was mistyped or damaged");
+    // OOTRR's warnings follow on the same line (a line end would end the help's first page before them)
+    CHECK(t.SummaryOf("OOTRR1-WARN").empty());
+    t.Wait();
+    CHECK(t.SummaryOf("OOTRR1-WARN") == "Default. OOTRR: unknown setting nope ignored");
 }
 
 TEST_CASE("rando tool: the child's environment replaces the names it sets and keeps the rest") {

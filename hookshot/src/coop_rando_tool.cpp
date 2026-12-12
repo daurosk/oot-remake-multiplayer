@@ -343,7 +343,9 @@ void Tool::Work() {
                     if (stop_) break;
                     if (s.ok) {
                         words = CoopRandoSchema::Summary(*schema, s.settings, 2);
-                        for (const std::string& w : s.warnings) words += "\nOOTRR: " + w;
+                        // (OOTRR's warnings as sentences after it, on the same line: the row's help shows its first page alone and
+                        // a line end would end that page, leaving the warnings unseen; the log line stays one line)
+                        for (const std::string& w : s.warnings) words += (words.back() == '.' ? " OOTRR: " : ". OOTRR: ") + w;
                     } else {
                         words = "OOTRR cannot read this string: " + s.error;
                     }

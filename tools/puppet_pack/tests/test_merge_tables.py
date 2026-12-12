@@ -4283,5 +4283,193 @@ class MenusFirstTest(unittest.TestCase):
             "Mals/CNzh.Product.110.sarc.zs", "Mals/USen.Product.110.sarc.zs", "Pack/Actor/Player_Child.pack.zs"])
 
 
+class StartMergeEssentialsTest(ProfileGameNupTest):
+    """fix-start-merge-essentials-0142 (rows 715/718/728/729: no one-time list with heart lines, no Liftable on our
+    Link): the co-op lists run whatever the size-table steps do; the game files survive a killed start and are taken
+    out once for a home's games; a relative profile "game"."""
+
+    def run_steps(self, won=(), raising=()):
+        from unittest import mock
+        ran = []
+
+        def fake(name, value):
+            def f(*a, **k):
+                ran.append(name)
+                if name in raising:
+                    raise mt.MergeError(f"{name} broke")
+                return value
+            return f
+
+        with mock.patch.object(mt, "store_winners", lambda root, order: list(won)), \
+                mock.patch.object(mt, "merge_rows", fake("rows", (0, {}))), \
+                mock.patch.object(mt, "merge_gamedata", fake("gamedata", {})), \
+                mock.patch.object(mt, "one_time_keys", fake("once", 0)), \
+                mock.patch.object(mt, "merge_members", fake("members", (0, {}))), \
+                mock.patch.object(mt, "merge_self_models", fake("models", 0)), \
+                mock.patch.object(mt, "merge_mods", fake("mods", 0)), \
+                mock.patch.object(mt, "guard_menus", fake("guard", 0)), \
+                mock.patch.object(mt, "park_menus", fake("park", 0)):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = mt.main(["--profile", self.profile, "--in-game"])
+        return code, ran, out.getvalue()
+
+    def test_a_store_winner_still_leaves_the_one_time_list_and_the_liftable(self):
+        code, ran, said = self.run_steps(won=["GameDataList.Product.byml.zs: Seed"])
+        self.assertEqual(code, 1)
+        self.assertEqual(ran, ["once", "members", "mods", "guard"])   # (not the steps that write the store mod's tables)
+        self.assertIn("is a downloaded mod and wins it", said)
+        # A store mod's size table: the members cannot fit it, so they wait; the list still comes.
+        code, ran, said = self.run_steps(won=["ResourceSizeTable.Product.rsizetable.zs: Seed"])
+        self.assertEqual((code, ran), (1, ["once", "guard"]))
+        self.assertIn("Actor packs: Player_Child and the menus' archives not merged", said)
+
+    def test_a_size_step_that_raised_does_not_skip_the_lists(self):
+        code, ran, said = self.run_steps(raising=("rows",))
+        self.assertEqual(code, 1)
+        self.assertEqual(ran, ["rows", "gamedata", "once", "members", "models", "mods", "park"])
+        self.assertIn("Size tables: not merged (MergeError: rows broke).", said)
+        code, ran, said = self.run_steps(raising=("once", "members"))
+        self.assertEqual(ran, ["rows", "gamedata", "once", "members", "models", "mods", "park"])
+        self.assertIn("One-time pickups: not listed (MergeError: once broke).", said)
+        self.assertEqual(self.run_steps()[:2], (0, ["rows", "gamedata", "once", "members", "models", "mods", "guard"]))
+
+    def test_a_relative_game_is_the_profile_folder_s(self):
+        self.write_profile(os.path.join("..", "..", "OoT.nup"))
+        self.assertTrue(os.path.samefile(mt.profile_game(self.profile), self.nup))
+        self.assertIn("Game files: 1 of the game's files taken out of OoT.nup", self.run_main())
+
+    def test_a_killed_take_out_goes_on_and_dead_parts_go(self):
+        quiet = lambda line: None
+        romfs = mt.game_romfs(self.nup, self.home, say=quiet)
+        out = os.path.dirname(romfs)
+        base, key = os.path.split(out)
+        # Killed after its one file was whole: the next start keeps it (no stamp yet) and puts the copy in place.
+        os.remove(os.path.join(out, mt.GAME_FILES_STAMP))
+        os.replace(out, out + ".part")
+        kept = os.path.join(out + ".part", "romfs", *MALS.split("/"))
+        with open(kept, "wb") as f:
+            f.write(b"taken before the cut")
+        said = []
+        self.assertEqual(mt.game_romfs(self.nup, self.home, say=said.append), romfs)
+        self.assertIn("1 of them by a start that was stopped", said[0])
+        self.assertEqual(read(os.path.join(romfs, *MALS.split("/"))), b"taken before the cut")
+        self.assertFalse(os.path.exists(out + ".part"))
+        # v0.14.0's <key>.part<pid>: gone once its process is; a running one's stays.
+        dead, live = f"{key}.part999999999", f"{key}.part{os.getpid()}"
+        for d in (dead, live):
+            os.makedirs(os.path.join(base, d, "romfs"))
+        self.assertEqual(mt.game_romfs(self.nup, self.home, say=quiet), romfs)
+        self.assertFalse(os.path.exists(os.path.join(base, dead)))
+        self.assertTrue(os.path.isdir(os.path.join(base, live)))
+        self.assertTrue(os.path.isfile(os.path.join(romfs, *MALS.split("/"))))
+
+    def test_one_take_out_at_a_time_for_a_home(self):
+        base = os.path.join(self.home, mt.GAME_FILES_DIR)
+        held = mt.hold_lock(open(os.path.join(self.home, mt.GAME_FILES_LOCK), "a+b"), 0)
+        self.assertTrue(held)
+        try:
+            # Round 2 (review must-fix): a start that waited for a slow holder takes out its own copy beside, never
+            # merges without the game's files (that deleted the one-time list and left Player_Child unmerged).
+            holders = os.path.join(base, "0" * 16 + ".part")
+            os.makedirs(os.path.join(holders, "romfs"))   # (the holder's resumable take-out: not this start's)
+            said = []
+            romfs = mt.game_romfs(self.nup, self.home, say=said.append, wait=0.3)
+            self.assertTrue(romfs)
+            self.assertIn("another start of the game was still taking them out", said[0])
+            self.assertIn("this start took out its own (1 files", said[0])
+            self.assertTrue(os.path.isfile(os.path.join(romfs, *MALS.split("/"))))
+            self.assertTrue(os.path.isdir(os.path.join(holders, "romfs")))   # (left to its holder)
+            self.assertFalse([d for d in os.listdir(base) if d.endswith(f".part{os.getpid()}")])
+        finally:
+            held.close()
+        self.assertEqual(mt.game_romfs(self.nup, self.home, say=lambda line: None), romfs)
+
+    def test_a_waiter_whose_own_take_out_fails_leaves_no_part(self):
+        from unittest import mock
+        base = os.path.join(self.home, mt.GAME_FILES_DIR)
+        held = mt.hold_lock(open(os.path.join(self.home, mt.GAME_FILES_LOCK), "a+b"), 0)
+        self.assertTrue(held)
+        try:
+            said = []
+            real = mt.nup.write_under
+
+            def full_after_one(root, rel, data):   # (one file written, then the disk is full)
+                real(root, rel, data)
+                raise OSError("disk full")
+
+            with mock.patch.object(mt.nup, "write_under", side_effect=full_after_one):
+                self.assertEqual(mt.game_romfs(self.nup, self.home, say=said.append, wait=0.3), "")
+            self.assertIn("Game files: not read", said[-1])
+            self.assertFalse([d for d in os.listdir(base) if d.endswith(f".part{os.getpid()}")])
+        finally:
+            held.close()
+
+    def test_a_holder_finishing_after_a_waiter_s_copy_keeps_it(self):
+        from unittest import mock
+        romfs = mt.game_romfs(self.nup, self.home, say=lambda line: None)
+        out = os.path.dirname(romfs)
+        stamp = read(os.path.join(out, mt.GAME_FILES_STAMP))
+        os.remove(os.path.join(out, mt.GAME_FILES_STAMP))   # (as if no copy yet when this start looked)
+        real = mt.nup.Nup
+
+        class WaiterDoneMeanwhile(real):
+            def __exit__(self, *e):   # (the waiter's copy is put in place while this start takes its files)
+                with open(os.path.join(out, mt.GAME_FILES_STAMP), "wb") as f:
+                    f.write(stamp)
+                with open(os.path.join(out, "waiter"), "wb") as f:
+                    f.write(b"w")
+                return super().__exit__(*e)
+
+        said = []
+        with mock.patch.object(mt.nup, "Nup", WaiterDoneMeanwhile):
+            self.assertEqual(mt.game_romfs(self.nup, self.home, say=said.append), romfs)
+        self.assertTrue(os.path.isfile(os.path.join(out, "waiter")))   # (the copy in place was not replaced)
+        self.assertFalse(os.path.exists(out + ".part"))
+
+    def test_a_leftover_file_in_use_does_not_lose_the_copy(self):
+        from unittest import mock
+        romfs = mt.game_romfs(self.nup, self.home, say=lambda line: None)
+        base = os.path.dirname(os.path.dirname(romfs))
+        os.remove(os.path.join(os.path.dirname(romfs), mt.GAME_FILES_STAMP))
+        with open(os.path.join(base, "stray.tmp"), "wb") as f:
+            f.write(b"x")
+
+        def busy(p):
+            raise PermissionError(13, "in use", p)
+
+        said = []
+        with mock.patch.object(mt.os, "remove", busy):
+            self.assertEqual(mt.game_romfs(self.nup, self.home, say=said.append), romfs)
+        self.assertFalse([line for line in said if "not read" in line])
+        self.assertTrue(os.path.isfile(os.path.join(base, "stray.tmp")))   # (left for a later start)
+
+    def test_game_files_not_read_keep_an_earlier_one_time_list(self):
+        from unittest import mock
+        mods = os.path.join(self.profile, "mods")
+        os.makedirs(mods, exist_ok=True)
+        listed = os.path.join(mods, mt.ONE_TIME_FILE)
+        with open(listed, "w", encoding="utf-8") as f:
+            f.write(mt.ONE_TIME_HEAD + "\ngame 1\nserved - -\nheart 0000000000000001 piece\n")
+        out = io.StringIO()
+        with mock.patch.object(mt, "game_romfs", lambda *a, **k: ""), contextlib.redirect_stdout(out):
+            mt.main(["--profile", self.profile, "--in-game"])
+        self.assertIn("One-time pickups: kept from an earlier start", out.getvalue())
+        self.assertIn("heart 0000000000000001 piece", read(listed).decode("utf-8"))
+        # Without a game at all, an old list still goes (it may be another game's).
+        said = []
+        self.assertEqual(mt.one_time_keys(mods, "", say=said.append), 0)
+        self.assertFalse(os.path.exists(listed))
+
+    def test_the_waits_fit_the_game_s_start_merge_limit(self):
+        import re
+        header = os.path.join(os.path.dirname(__file__), "..", "..", "..", "hookshot", "src", "hos_coop_mods.h")
+        with open(header, encoding="utf-8") as f:
+            ms = re.search(r"#define HOS_COOP_MODS_START_MERGE_MS (\d+)", f.read())
+        self.assertEqual(int(ms.group(1)) / 1000, mt.START_MERGE_CUT)
+        self.assertLess(mt.LOCK_WAIT, mt.START_MERGE_CUT)
+        self.assertLess(mt.GAME_FILES_WAIT, mt.START_MERGE_CUT / 2)   # (room for its own take-out and the merge)
+
+
 if __name__ == "__main__":
     unittest.main()

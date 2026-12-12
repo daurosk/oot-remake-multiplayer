@@ -22,7 +22,7 @@
 # Prints one line at the end: GATE <tier> <sha> tree=<hash12> PASS|FAIL <steps> total=<s>s receipt=<file>|-
 # Machine-wide cap (tools/dev/gate-slot.ps1): at most -MaxGates (8) gates run at once (others wait for a slot); a heavy
 # step (build+ctest, python, kit) starts only while free commit >= -MinFreeGB (20) and reruns after a memory wait when
-# it died of WinError 1455; pytest gets at most -XdistMax (4) xdist workers. Every wait is a 'gate: ...' line.
+# it died of WinError 1455; pytest gets at most -XdistMax (8) xdist workers. Every wait is a 'gate: ...' line.
 # Exit: 0 pass (or a receipt already there), 1 usage/worktree, 2 a step failed, 5 another gate runs on this worktree.
 param(
     [string]$Ref = '',
@@ -39,7 +39,7 @@ param(
     # machine-wide cap (tooling-gate-global-cap-0143; tools\dev\gate-slot.ps1): gates WAIT, they never fail for memory
     [int]$MaxGates = 0,        # gates at once on this machine (default $env:SQUADALA_GATE_MAX or 8; at most 8)
     [double]$MinFreeGB = -1,   # a heavy step starts only while free commit >= this (default $env:SQUADALA_GATE_MIN_FREE_GB or 20)
-    [int]$XdistMax = 0,        # pytest xdist workers per pytest process (default $env:SQUADALA_XDIST_MAX or 4)
+    [int]$XdistMax = 0,        # pytest xdist workers per pytest process (default $env:SQUADALA_XDIST_MAX or 8; was CPU/2 = 16)
     [string]$SlotDir = '',     # shared slot/lock dir (default <OOT REMAKE>\gate-slots)
     [switch]$NoCap             # no slot, no memory wait (trying the gate itself only)
 )
@@ -60,7 +60,7 @@ if ($TestJobs -le 0) { $TestJobs = [Math]::Min(8, $Jobs) }
 if ($MaxGates -le 0) { $MaxGates = if ($env:SQUADALA_GATE_MAX) { [int]$env:SQUADALA_GATE_MAX } else { 8 } }
 $MaxGates = [Math]::Max(1, [Math]::Min(8, $MaxGates))
 if ($MinFreeGB -lt 0) { $MinFreeGB = if ($env:SQUADALA_GATE_MIN_FREE_GB) { [double]$env:SQUADALA_GATE_MIN_FREE_GB } else { 20 } }
-if ($XdistMax -le 0) { $XdistMax = if ($env:SQUADALA_XDIST_MAX) { [int]$env:SQUADALA_XDIST_MAX } else { 4 } }
+if ($XdistMax -le 0) { $XdistMax = if ($env:SQUADALA_XDIST_MAX) { [int]$env:SQUADALA_XDIST_MAX } else { 8 } }
 if (-not $SlotDir) { $SlotDir = Join-Path $Root 'gate-slots' }
 $memRetries = 3
 . (Join-Path $PSScriptRoot 'gate-slot.ps1')

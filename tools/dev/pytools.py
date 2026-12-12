@@ -98,7 +98,7 @@ def shard(steps, i, n):
 
 
 def xdist_max():
-    """The cap on xdist workers per pytest process: SQUADALA_XDIST_MAX (tools/dev/gate.ps1 sets it, default 4; ~30 gates
+    """The cap on xdist workers per pytest process: SQUADALA_XDIST_MAX (tools/dev/gate.ps1 sets it, default 8; ~30 gates
     at once with 8-16 workers each ran the machine out of commit, WinError 1455). 0 = no cap."""
     try:
         return max(0, int(os.environ.get("SQUADALA_XDIST_MAX", "0")))

@@ -51,6 +51,7 @@
 #include "coop_talk_text.h"
 #include "coop_char_colours.h"
 #include "coop_gear_params.h"
+#include "coop_chat_log.h"
 #include "coop_chatbox.h"
 #include "coop_draw.h"
 #include "coop_map_icons.h"
@@ -1877,6 +1878,11 @@ struct Native {
     std::uint64_t typed_ms = 0;
     std::uint64_t failed_ms = 0;  // the banner was not free: tried again a second later
     bool said_wait = false;
+    // design-chat-global-private-0143 P1: chat lines as rows in the bottom left (CoopChat_00, coop_chat_log.h) while
+    // LICHII_COOP_CHAT_LOG=1 and the screen is found; else 0.14.2's path (the FLAG RULE).
+    CoopChatLog::Intake chat_in;
+    CoopChatLog::Log chat_log;
+    bool chat_found = false, said_no_chat = false;
 };
 Native g_native;                             // the game's thread only
 // chat-box-340: the history key (H; LICHII_COOP_HISTORY_KEY: a letter, a digit, F1 to F12 or off, as the chat key):
@@ -2296,8 +2302,11 @@ void NativeStep(void* ctx) {
     }
     if (g_native.block == Native::Block::kFailed) return;
     if (g_native.block == Native::Block::kNone) {
-        const auto block =
-            game.Call(game.At(CoopNativeUi::addr::kMalloc), {CoopNativeUi::TextRing::kBlockBytes + 16, 0, 0, 0, 0});
+        // (+ kMarkBytes after the ring: CoopNativeUi::kChatLogMark, the name that tells the chat log CoopChat_00 from
+        // the chat window CoopTalk_00, flag on or off: both are the talk window's layout)
+        constexpr std::uint64_t kMarkBytes = 32;
+        const auto block = game.Call(game.At(CoopNativeUi::addr::kMalloc),
+                                     {CoopNativeUi::TextRing::kBlockBytes + 16 + kMarkBytes, 0, 0, 0, 0});
         if (!block || *block == 0) {
             g_native.block = Native::Block::kFailed;
             LOG_WARNING(Core, "coop: native ui: the game gave no memory for its texts; chat drawn as before");
@@ -2305,6 +2314,14 @@ void NativeStep(void* ctx) {
         }
         g_native.ring.SetBlock((*block + 15) & ~std::uint64_t{15});
         g_native.block = Native::Block::kHave;
+        {
+            const std::uint64_t mark = ((*block + 15) & ~std::uint64_t{15}) + CoopNativeUi::TextRing::kBlockBytes;
+            const std::string_view name = CoopNativeUi::kChatLogMark;
+            static_assert(std::char_traits<char>::length(CoopNativeUi::kChatLogMark) < kMarkBytes);
+            if (game.Write(mark, name.data(), name.size()) && game.Write(mark + name.size(), "", 1)) {
+                CoopNativeUi::SetChatLogMark(mark);
+            }
+        }
         // The game's own font (the HUD pack's font-medium.otf) measures every banner line (CoopNativeUi::Width);
         // without the pack the widths are the safe guesses.
         if (const auto dir = CoopHud::Folder()) {
@@ -2358,9 +2375,37 @@ void NativeStep(void* ctx) {
             LOG_INFO(Core, "coop: native ui: chat window: none (no CoopTalk_00 in the pack), chat on the banner");
         }
     }
+    // design-chat-global-private-0143 P1, the FLAG RULE: chat lines go to the bottom left log only while
+    // LICHII_COOP_CHAT_LOG=1 and CoopChat_00 is found; else everything below is 0.14.2's.
+    static const bool chat_log_flag = CoopChatLog::FlagOn(Env("LICHII_COOP_CHAT_LOG"));
+    if (chat_log_flag && !g_native.chat_found && CoopNativeUi::GameUiUp()) {
+        if (CoopNativeUi::ChatLogScreen(game) != 0) {
+            g_native.chat_found = true;
+            LOG_INFO(Core, "coop: chat log: chat lines in the bottom left (CoopChat_00, LICHII_COOP_CHAT_LOG=1)");
+        } else if (!std::exchange(g_native.said_no_chat, true)) {
+            LOG_INFO(Core, "coop: chat log: LICHII_COOP_CHAT_LOG=1 but no CoopChat_00 found yet (an older pack?): chat as before");
+        }
+    }
+    const bool log_mode = chat_log_flag && g_native.chat_found;
     const bool talk_mode = g_native.talk_found;
-    g_native.feed.Update(in, now, [talk_mode](const CoopNativeUi::ChatIn& c) { return c.notice || !talk_mode; });
-    g_native.talk_feed.Update(in, now, [talk_mode](const CoopNativeUi::ChatIn& c) { return !c.notice && talk_mode; });
+    g_native.feed.Update(in, now, [talk_mode, log_mode](const CoopNativeUi::ChatIn& c) {
+        return c.notice || (!talk_mode && !log_mode);
+    });
+    g_native.talk_feed.Update(in, now, [talk_mode, log_mode](const CoopNativeUi::ChatIn& c) {
+        return !c.notice && talk_mode && !log_mode;
+    });
+    g_native.chat_in.Update(in, now, [log_mode](const CoopNativeUi::ChatIn& c) { return !c.notice && log_mode; });
+    // (each frame while a row lives or the log is open: rows fade, and the screen closes once none is left; solo and
+    // a quiet session look at nothing more)
+    if (const bool live = log_mode && g_native.chat_in.Live(now); live || g_native.chat_log.open()) {
+        CoopChatLog::State st;
+        st.hidden = live && TalkBlocked(game);   // (a load, a menu, a cutscene or talk, game over: lines kept)
+        const auto rows = live ? CoopChatLog::Plan(g_native.chat_in.lines(), now, st) : std::vector<CoopChatLog::Row>{};
+        PartyGame party(game, ctx);
+        std::vector<std::string> said;
+        g_native.chat_log.Step(party, rows, now, &said);
+        for (const auto& l : said) LOG_INFO(Core, "coop: {}", l);
+    }
     if (g_replay_ask.exchange(false) && talk_mode) {   // H: the last chat lines again (the history's, any age)
         std::vector<CoopNativeUi::ChatIn> last;
         const auto history = CoopHook::ChatHistory();

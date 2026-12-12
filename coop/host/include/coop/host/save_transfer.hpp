@@ -422,6 +422,15 @@ enum class WriteResult {
 // option.sav and account.sav are copied in from `own_dir` when the co-op
 // folder has none yet (copied, never moved). Refuses any folder that is not
 // a co-op folder.
+// Join with items (design-join-with-items-0142): what a new player (a first join, nothing kept) starts with besides
+// row 328's start. A host option; the joiner's game applies it. off: row 328's start exactly. ammo: every ammo the
+// host's save has room for full (count = that save's capacity, the game's own fill with the item). ammo_potion: that
+// and a red potion in the first bottle the save has (IsValid). Never rupees, Bombchus or Magic Beans; never a kept value.
+enum class StartSupplies : std::uint8_t { off = 0, ammo = 1, ammo_potion = 2 };
+struct OwnValue;  // (below, with the row 249 helpers)
+// "off", "ammo", "ammo+potion" (the log line's word); "?" for any other value.
+std::string_view supplies_text(StartSupplies level);
+
 // Row 249: the guest's own values (keep_own_values first, from the slot there now) go into the host's progress.sav
 // before it is written; `own_kept` (optional) says how many (-1: none kept yet, the first join: a new player's values,
 // new_player_values, are the start; row 328: never the host's wallet, bags and bottles).
@@ -429,9 +438,12 @@ enum class WriteResult {
 // guest's too: from the kept file when it vouches for them (head 2), else from `own_dir`'s newest slot (the pick made
 // in the player's own game), else the pick is 0 (Link), never the host's; the kept file is then rewritten with head 2.
 // `fix` (optional) runs on progress.sav AFTER the own values are in (rows 239-241: a pick with no model here -> Link).
+// `supplies`: the start's level (new_player_values; only on a first join, never with kept values). `given`
+// (optional, cleared first): on a first join, each value the level raised above row 328's start, as written.
 WriteResult write_coop_save(const std::filesystem::path& coop_dir, const SaveSlot& slot,
                             const std::filesystem::path& own_dir, int* own_kept = nullptr,
-                            const std::function<void(std::vector<std::uint8_t>&)>& fix = {});
+                            const std::function<void(std::vector<std::uint8_t>&)>& fix = {},
+                            StartSupplies supplies = StartSupplies::off, std::vector<OwnValue>* given = nullptr);
 
 // Which save folder a game plays from (issue 167). Never from coop.ini's address: an invite join is 127.0.0.1
 // (the join helper) and an old address may be a friend's while this player now hosts.
@@ -695,7 +707,11 @@ std::vector<OwnValue> read_own_values(std::span<const std::uint8_t> progress);
 int put_own_values(std::vector<std::uint8_t>& progress, std::span<const OwnValue> own);
 // Row 328: where a new player's own values start in `progress` (a guest's first join, nothing kept): 0 rupees, no
 // ammo, every bottle empty, full life and magic (as much as that save's MaxLife and MPMax). Only values the save has.
-std::vector<OwnValue> new_player_values(std::span<const std::uint8_t> progress);
+// `supplies` (join with items): ammo -> each of arrows, seeds, bombs, sticks and nuts as much as that save's capacity
+// for it (0xf80f8077 member; 0 or unread: 0); ammo_potion -> that, and the first bottle (A..E) whose IsValid is true
+// holds RedPotion. Rupees, Bombchus and Magic Beans stay 0 at every level.
+std::vector<OwnValue> new_player_values(std::span<const std::uint8_t> progress,
+                                        StartSupplies supplies = StartSupplies::off);
 
 inline constexpr std::string_view kOwnValuesFile = "coop-own-values.txt";
 // `trusted`: head "coop-own-values 2" (row 519 3.5: the extras in it, and in the co-op slot after it, are this

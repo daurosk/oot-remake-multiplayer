@@ -37,10 +37,27 @@ const std::uint32_t kBottleAValid = coop::host::flag_hash("PlayerStatus.Assignab
 const std::uint32_t kPick = coop::host::flag_hash("CharacterMenu_SelectedCharacter");
 constexpr std::uint32_t kOption = 0x5eed0b01;   // (a Bool of Character Select's in these saves)
 
+// Join with items: the other ammo, their capacities (0xf80f8077 members, save_transfer.cpp own_limits), bottle B,
+// Bombchus and Magic Beans (all per player). Written only when set, so the saves above stay as they were.
+const std::uint32_t kArrow = coop::host::flag_hash("PouchData.Item_Arrow_Normal.StockNum");
+const std::uint32_t kSeed = coop::host::flag_hash("PouchData.Item_DekuSeed.StockNum");
+const std::uint32_t kStick = coop::host::flag_hash("PouchData.Item_DekuStick.StockNum");
+const std::uint32_t kNut = coop::host::flag_hash("PouchData.Item_DekuNut.StockNum");
+constexpr std::uint32_t kBombchu = 0xdf7c517a;  // PouchData.Item_Bombchu.StockNum (game_items.cpp)
+constexpr std::uint32_t kBean = 0xb003124d;     // PouchData.Item_MagicBean.StockNum (game_items.cpp)
+constexpr std::uint32_t kCapArrow = 0x418db791, kCapSeed = 0xae8cc742, kCapStick = 0x457616b0, kCapNut = 0x735b00f7;
+constexpr std::uint32_t kBottleB = 0x1edd164a;  // ...BottleB.BottleItem (game_items.hpp kBottles)
+const std::uint32_t kBottleBValid = coop::host::flag_hash("PlayerStatus.AssignableItem.BottleInfo.BottleB.IsValid");
+
 struct Values {
   std::int32_t rupee = 0, bomb = 0, life = 12, max_life = 12, wallet = 1, mp = 0, mp_max = 240, rupee_cap = 999,
                bomb_cap = 40;
   std::uint32_t bottle = 0, bottle_valid = 1;
+  std::optional<std::int32_t> arrow_cap, seed_cap, stick_cap, nut_cap;  // each with its count (0) when set
+  std::int32_t arrow = 0, seed = 0, stick = 0, nut = 0;
+  std::optional<std::uint32_t> bottle_b;  // bottle B's BottleItem, with its IsValid (bottle_b_valid)
+  std::uint32_t bottle_b_valid = 0;
+  bool chu_bean = false;  // Bombchu and Magic Bean counts (5 each)
   std::int32_t pick = 0;   // Character Select's CharacterMenu_SelectedCharacter (Int; row 519 3.5's extras)
   std::uint32_t option = 0;   // a Bool Character Select adds (kOption)
 };
@@ -64,6 +81,7 @@ Bytes FakeSave(const Values& v) {
       rec(kRupee, 1);  // a Bool with a per-player value's hash: never taken for it
       rec(kBottleAValid, v.bottle_valid);
       rec(kOption, v.option);
+      if (v.bottle_b) rec(kBottleBValid, v.bottle_b_valid);
     }
     if (type == 2) {
       rec(kRupee, static_cast<std::uint32_t>(v.rupee));
@@ -76,8 +94,22 @@ Bytes FakeSave(const Values& v) {
       rec(kCapRupee, static_cast<std::uint32_t>(v.rupee_cap));
       rec(kCapBomb, static_cast<std::uint32_t>(v.bomb_cap));
       rec(kPick, static_cast<std::uint32_t>(v.pick));
+      const auto ammo = [&](std::uint32_t cap_hash, const std::optional<std::int32_t>& cap, std::uint32_t count_hash,
+                            std::int32_t count) {
+        if (!cap) return;
+        rec(cap_hash, static_cast<std::uint32_t>(*cap));
+        rec(count_hash, static_cast<std::uint32_t>(count));
+      };
+      ammo(kCapArrow, v.arrow_cap, kArrow, v.arrow);
+      ammo(kCapSeed, v.seed_cap, kSeed, v.seed);
+      ammo(kCapStick, v.stick_cap, kStick, v.stick);
+      ammo(kCapNut, v.nut_cap, kNut, v.nut);
+      if (v.chu_bean) rec(kBombchu, 5), rec(kBean, 5);
     }
-    if (type == 20) rec(kBottleA, v.bottle);
+    if (type == 20) {
+      rec(kBottleA, v.bottle);
+      if (v.bottle_b) rec(kBottleB, *v.bottle_b);
+    }
   }
   rec(0, 0x20);
   rec(0x12345678, 0);
@@ -353,6 +385,158 @@ TEST_CASE("own values: new_player_values: no bottle content where the save has n
   CHECK(At(host, kLife) == 12);
   CHECK(At(host, kMP) == 0);  // no magic meter: none
   CHECK(save::new_player_values(Bytes(10, 0)).empty());
+}
+
+// --- Join with items (design-join-with-items-0142, phase 1): what a first join's level adds to row 328's start ---
+
+namespace {
+using save::StartSupplies;
+const std::uint32_t kRed = coop::host::flag_hash("RedPotion");
+// Three start saves: a child's (bullet bag, sticks, nuts, no quiver, no bomb bag), an adult's (quiver 50, bomb bag 40,
+// bottle A not owned, bottle B owned) and a randomizer start (OOTRR starting items: every bag, Bombchus, beans).
+const Values kChild{.rupee = 80, .bomb = 0, .life = 12, .max_life = 12, .mp_max = 0, .bomb_cap = 0, .bottle = 0,
+                    .bottle_valid = 0, .arrow_cap = 0, .seed_cap = 30, .stick_cap = 10, .nut_cap = 20, .seed = 7};
+const Values kAdult{.rupee = 300, .bomb = 3, .life = 40, .max_life = 60, .mp_max = 480, .rupee_cap = 500, .bomb_cap = 40,
+                    .bottle = 6, .bottle_valid = 0, .arrow_cap = 50, .seed_cap = 40, .stick_cap = 20, .nut_cap = 30,
+                    .arrow = 12, .bottle_b = 0xbe69de49u, .bottle_b_valid = 1};
+const Values kRando{.rupee = 99, .bomb = 20, .bomb_cap = 20, .bottle = 0xbe69de49u, .bottle_valid = 1, .arrow_cap = 30,
+                    .seed_cap = 50, .stick_cap = 30, .nut_cap = 40, .bottle_b = 0xbe69de49u, .bottle_b_valid = 1,
+                    .chu_bean = true};
+Bytes Started(const Values& v, StartSupplies level) {
+  Bytes p = FakeSave(v);
+  save::put_own_values(p, save::new_player_values(p, level));
+  return p;
+}
+}  // namespace
+
+TEST_CASE("join with items: RedPotion is a value of the game's BottleItem Enum, the levels have their log words") {
+  // tools/autotest/ingame/flag_table.json, BottleB.BottleItem (0x1edd164a) from GameDataList.Product.110: its value
+  // list is Empty 0xbe69de49, RedPotion 0xeaba6067, ... (docs/items.md:26's order).
+  CHECK(kRed == 0xeaba6067u);
+  CHECK(save::supplies_text(StartSupplies::off) == "off");
+  CHECK(save::supplies_text(StartSupplies::ammo) == "ammo");
+  CHECK(save::supplies_text(StartSupplies::ammo_potion) == "ammo+potion");
+  CHECK(save::supplies_text(static_cast<StartSupplies>(7)) == "?");
+}
+
+TEST_CASE("join with items: off is row 328's start exactly") {
+  for (const Values& v : {kChild, kAdult, kRando}) {
+    const Bytes p = FakeSave(v);
+    const auto a = save::new_player_values(p), b = save::new_player_values(p, StartSupplies::off);
+    REQUIRE(a.size() == b.size());
+    for (std::size_t i = 0; i < a.size(); ++i) CHECK((a[i].hash == b[i].hash && a[i].value == b[i].value));
+    CHECK(Started(v, StartSupplies::off) == Started(v, StartSupplies{}));
+    const Bytes s = Started(v, StartSupplies::off);
+    for (std::uint32_t h : {kArrow, kSeed, kStick, kNut}) {
+      if (save::save_value_at(s, h)) CHECK(At(s, h) == 0);
+    }
+  }
+}
+
+TEST_CASE("join with items: ammo fills each bag the save has to its capacity, nothing else") {
+  const Bytes child = Started(kChild, StartSupplies::ammo);
+  CHECK(At(child, kSeed) == 30);
+  CHECK(At(child, kStick) == 10);
+  CHECK(At(child, kNut) == 20);
+  CHECK(At(child, kArrow) == 0);  // no quiver: none
+  CHECK(At(child, kBomb) == 0);   // no bomb bag: none
+  CHECK(At(child, kRupee, 2) == 0);
+  CHECK(At(child, kLife) == 12);
+  const Bytes adult = Started(kAdult, StartSupplies::ammo);
+  CHECK(At(adult, kArrow) == 50);  // a large quiver: its 50, not the Bow's 30
+  CHECK(At(adult, kBomb) == 40);
+  CHECK(At(adult, kSeed) == 40);
+  CHECK(At(adult, kStick) == 20);
+  CHECK(At(adult, kNut) == 30);
+  CHECK(At(adult, kRupee, 2) == 0);
+  CHECK(At(adult, kBottleB) == 0xbe69de49u);  // no potion at this level
+  CHECK(At(adult, kMP) == 480);
+  const Bytes rando = Started(kRando, StartSupplies::ammo);
+  CHECK(At(rando, kArrow) == 30);
+  CHECK(At(rando, kBomb) == 20);
+  CHECK(At(rando, kSeed) == 50);
+  CHECK(At(rando, kStick) == 30);
+  CHECK(At(rando, kNut) == 40);
+  CHECK(At(rando, kBombchu) == 0);  // never Bombchus or Magic Beans
+  CHECK(At(rando, kBean) == 0);
+  CHECK(At(rando, kRupee, 2) == 0);
+  // Never above capacity, a capacity below 0 is none.
+  Values odd = kChild;
+  odd.nut_cap = -4;
+  CHECK(At(Started(odd, StartSupplies::ammo), kNut) == 0);
+}
+
+TEST_CASE("join with items: the potion goes in the first bottle the save owns, none when it owns none") {
+  const Bytes adult = Started(kAdult, StartSupplies::ammo_potion);
+  CHECK(At(adult, kBottleA) == 6);     // bottle A not owned: left as it was
+  CHECK(At(adult, kBottleB) == kRed);  // the first owned
+  CHECK(At(adult, kArrow) == 50);      // and the ammo
+  const Bytes rando = Started(kRando, StartSupplies::ammo_potion);
+  CHECK(At(rando, kBottleA) == kRed);
+  CHECK(At(rando, kBottleB) == 0xbe69de49u);  // one potion only
+  const Bytes child = Started(kChild, StartSupplies::ammo_potion);
+  CHECK(At(child, kBottleA) == 0);  // no bottle: nothing
+  CHECK(At(child, kSeed) == 30);
+}
+
+TEST_CASE("join with items: only a first join gets it, kept values win at every level, never raised or lowered") {
+  TempDir base("coop-own-values-supplies-test");
+  const fs::path own = base.path / "5a3c", coop = base.path / "5a3c-coop";
+  const save::SaveSlot host_slot = Slot(kAdult);
+  int kept = 0;
+  std::vector<save::OwnValue> given{{1, 2}};
+  REQUIRE(save::write_coop_save(coop, host_slot, own, &kept, {}, StartSupplies::ammo_potion, &given) ==
+          save::WriteResult::written);
+  CHECK(kept == -1);
+  Bytes p = ReadFile(coop / "slot_00" / "progress.sav");
+  CHECK(At(p, kArrow) == 50);
+  CHECK(At(p, kBottleB) == kRed);
+  // given: each value raised and taken (bottle A is not owned: not in it), with its count
+  const auto has = [&](std::uint32_t h, std::uint32_t value) {
+    return std::any_of(given.begin(), given.end(), [&](const save::OwnValue& g) { return g.hash == h && g.value == value; });
+  };
+  CHECK(given.size() == 6);
+  CHECK(has(kArrow, 50));
+  CHECK(has(kBomb, 40));
+  CHECK(has(kSeed, 40));
+  CHECK(has(kStick, 20));
+  CHECK(has(kNut, 30));
+  CHECK(has(kBottleB, kRed));
+  CHECK(save::new_player_values(host_slot.files[0].bytes).size() > 0);
+  CHECK(host_slot.files[0].bytes == FakeSave(kAdult));  // (the host's slot itself is not changed)
+
+  // A rejoin (kept values from the slot), whatever the level now: nothing raised, nothing lowered.
+  CHECK(save::clear_coop_slots(coop) == 1);
+  REQUIRE(save::write_coop_save(coop, host_slot, own, &kept, {}, StartSupplies::off, &given) ==
+          save::WriteResult::written);
+  CHECK(kept >= 1);
+  CHECK(given.empty());
+  p = ReadFile(coop / "slot_00" / "progress.sav");
+  CHECK(At(p, kArrow) == 50);
+  CHECK(At(p, kBottleB) == kRed);
+
+  // The guest shoots and drinks, saves: kept as played, a higher level gives nothing more.
+  Values played = kAdult;
+  played.arrow = 3;
+  played.bottle_b = 0xbe69de49u;
+  GameSaves(coop, "slot_02", played, 5);
+  CHECK(save::clear_coop_slots(coop) == 2);
+  REQUIRE(save::write_coop_save(coop, host_slot, own, &kept, {}, StartSupplies::ammo_potion, &given) ==
+          save::WriteResult::written);
+  CHECK(given.empty());
+  p = ReadFile(coop / "slot_00" / "progress.sav");
+  CHECK(At(p, kArrow) == 3);
+  CHECK(At(p, kBottleB) == 0xbe69de49u);
+}
+
+TEST_CASE("join with items: a first join at off reports nothing given") {
+  TempDir base("coop-own-values-supplies-off-test");
+  const fs::path own = base.path / "5a3c", coop = base.path / "5a3c-coop";
+  std::vector<save::OwnValue> given{{1, 2}};
+  REQUIRE(save::write_coop_save(coop, Slot(kRando), own, nullptr, {}, StartSupplies::off, &given) ==
+          save::WriteResult::written);
+  CHECK(given.empty());
+  CHECK(At(ReadFile(coop / "slot_00" / "progress.sav"), kArrow) == 0);
 }
 
 // --- Row 519 (3.5): Character Select's saved values (the pick, its options) are each player's own too ---

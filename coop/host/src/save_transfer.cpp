@@ -574,9 +574,20 @@ std::vector<OwnValue> read_extra_values(std::span<const std::uint8_t> progress, 
 
 }  // namespace
 
+std::string_view supplies_text(StartSupplies level) {
+  switch (level) {
+    case StartSupplies::off: return "off";
+    case StartSupplies::ammo: return "ammo";
+    case StartSupplies::ammo_potion: return "ammo+potion";
+  }
+  return "?";
+}
+
 WriteResult write_coop_save(const fs::path& coop_dir, const SaveSlot& host_slot, const fs::path& own_dir,
-                            int* own_kept, const std::function<void(std::vector<std::uint8_t>&)>& fix) {
+                            int* own_kept, const std::function<void(std::vector<std::uint8_t>&)>& fix,
+                            StartSupplies supplies, std::vector<OwnValue>* given) {
   if (own_kept != nullptr) *own_kept = -1;
+  if (given != nullptr) given->clear();
   if (!is_coop_dir(coop_dir) || is_coop_dir(own_dir) || host_slot.files.empty()) return WriteResult::not_coop;
   std::error_code ec;
   if (fs::equivalent(coop_dir, own_dir, ec)) return WriteResult::not_coop;
@@ -591,7 +602,10 @@ WriteResult write_coop_save(const fs::path& coop_dir, const SaveSlot& host_slot,
   std::optional<std::string> trusted_text;
   for (auto& f : slot.files) {
     if (f.name != kSlotFiles[0]) continue;
-    std::vector<OwnValue> own = kept ? kept->values : new_player_values(f.bytes);
+    std::vector<OwnValue> own = kept ? kept->values : new_player_values(f.bytes, supplies);
+    // (join with items: row 328's start, to tell what the level raised; read before our values go in)
+    const std::vector<OwnValue> plain =
+        !kept && given != nullptr && supplies != StartSupplies::off ? new_player_values(f.bytes) : std::vector<OwnValue>{};
     if (!extras.empty()) {
       // Row 519 (3.5): Character Select's saved values (the pick, its options) are each player's own too. From the
       // kept file when it vouches for them (head 2); else (a first join here, or a slot from before this fix, which
@@ -612,6 +626,16 @@ WriteResult write_coop_save(const fs::path& coop_dir, const SaveSlot& host_slot,
     }
     const int n = put_own_values(f.bytes, own);
     if (own_kept != nullptr) *own_kept = kept ? n : -1;
+    if (!plain.empty()) {
+      // (a value the level raised AND the save took: a bottle the save does not have keeps its old content, not ours)
+      given->clear();
+      const std::vector<OwnValue> now = read_own_values(f.bytes);
+      for (const auto& v : own) {
+        const auto was = std::find_if(plain.begin(), plain.end(), [&](const OwnValue& p) { return p.hash == v.hash; });
+        const auto is = std::find_if(now.begin(), now.end(), [&](const OwnValue& p) { return p.hash == v.hash; });
+        if (was != plain.end() && was->value != v.value && is != now.end() && is->value == v.value) given->push_back(v);
+      }
+    }
     // Rows 239-241: the save put right (a pick with no model here -> Link) after our own values are in (3.5(3)).
     if (fix) fix(f.bytes);
     // (row 519 3.5: the kept file vouches for the extras only once every slot holds them: written after the slots)
@@ -872,12 +896,40 @@ int put_own_values(std::vector<std::uint8_t>& progress, std::span<const OwnValue
   return n;
 }
 
-std::vector<OwnValue> new_player_values(std::span<const std::uint8_t> progress) {
+std::vector<OwnValue> new_player_values(std::span<const std::uint8_t> progress, StartSupplies supplies) {
   static const std::uint32_t life = flag_hash("PlayerStatus.Life"), max_life = flag_hash("PlayerStatus.MaxLife");
   static const std::uint32_t mp = flag_hash("PlayerStatus.MP"), mp_max = flag_hash("PlayerStatus.MPMax");
   // An empty bottle's BottleItem: the Enum value "Empty" (murmur3 0xbe69de49, what every bottle of a save with no
   // bottle content holds).
   static const std::uint32_t empty = flag_hash("Empty");
+  // Join with items: the BottleItem Enum value "RedPotion" (GameDataList's value list for BottleItem: 0xeaba6067).
+  static const std::uint32_t red_potion = flag_hash("RedPotion");
+  // The ammo a level fills (each with its capacity in own_limits; never rupees, Bombchus or Magic Beans).
+  static const std::array<std::uint32_t, 5> ammo{
+      flag_hash("PouchData.Item_Arrow_Normal.StockNum"), flag_hash("PouchData.Item_DekuSeed.StockNum"),
+      flag_hash("PouchData.Item_Bomb.StockNum"), flag_hash("PouchData.Item_DekuStick.StockNum"),
+      flag_hash("PouchData.Item_DekuNut.StockNum")};
+  const auto full = [&](std::uint32_t hash) -> std::uint32_t {  // as much as this save's capacity (0: none, unread)
+    const auto limit = std::find_if(own_limits().begin(), own_limits().end(),
+                                    [&](const OwnLimit& l) { return l.value == hash; });
+    if (limit == own_limits().end() || limit->cap == 0) return 0;
+    const auto cap = save_value_at(progress, limit->cap, kSaveTypeInt);
+    if (!cap) return 0;
+    return static_cast<std::uint32_t>(std::max<std::int32_t>(0, static_cast<std::int32_t>(get_u32(progress, cap->offset))));
+  };
+  // The potion's bottle: the first (A..E, own_limits' order) whose IsValid this save has true.
+  std::uint32_t potion_in = 0;
+  if (supplies == StartSupplies::ammo_potion) {
+    for (const auto& l : own_limits()) {
+      if (l.needs == 0) continue;
+      const auto valid = save_value_at(progress, l.needs, kSaveTypeBool);
+      if (valid && get_u32(progress, valid->offset) != 0) {
+        potion_in = l.value;
+        break;
+      }
+    }
+  }
+  const bool fill = supplies == StartSupplies::ammo || supplies == StartSupplies::ammo_potion;
   std::vector<OwnValue> out;
   for (const auto& f : item_flags()) {
     if (!per_player_value(f) || !save_value_at(progress, f.hash)) continue;
@@ -886,9 +938,11 @@ std::vector<OwnValue> new_player_values(std::span<const std::uint8_t> progress) 
       const auto most = save_value_at(progress, f.hash == life ? max_life : mp_max, kSaveTypeInt);
       if (most) out.push_back({f.hash, get_u32(progress, most->offset)});
     } else if (f.kind == proto::FlagKind::uint32 && f.name.ends_with(".BottleItem")) {
-      out.push_back({f.hash, empty});
+      out.push_back({f.hash, potion_in != 0 && f.hash == potion_in ? red_potion : empty});
+    } else if (fill && std::find(ammo.begin(), ammo.end(), f.hash) != ammo.end()) {
+      out.push_back({f.hash, full(f.hash)});
     } else {
-      out.push_back({f.hash, 0});  // rupees and every ammo count
+      out.push_back({f.hash, 0});  // rupees and every ammo count (Bombchus and Magic Beans at every level)
     }
   }
   return out;

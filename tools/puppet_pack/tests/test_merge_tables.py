@@ -2431,9 +2431,9 @@ class MergeMembersTest(unittest.TestCase):
         self.merge()
         stamp = os.path.join(self.mod, mt.MEMBERS_KEEP, *self.ACTOR.split("/")) + ".txt"
         text = read(stamp).decode("utf-8")
-        self.assertTrue(text.startswith("coop-members 4\n"))
+        self.assertTrue(text.startswith(mt.MEMBERS_HEAD + "\n"))   # (4 then; 5 since fix-map-tab-missing-0142)
         with open(stamp, "wb") as f:
-            f.write(text.replace("coop-members 4\n", "coop-members 3\n", 1).encode("utf-8"))
+            f.write(text.replace(mt.MEMBERS_HEAD + "\n", "coop-members 3\n", 1).encode("utf-8"))
         self.merge()
         line = next(l for l in self.lines if self.ACTOR in l)
         self.assertNotIn("already", line)
@@ -2733,8 +2733,8 @@ class MergeMembersTest(unittest.TestCase):
         self.put(os.path.join(self.mods, self.HAND, "romfs", *MALS.split("/")), raw)
         return raw
 
-    def served_by(self, mod):
-        raw = read(os.path.join(self.mods, mod, "romfs", *MALS.split("/")))
+    def served_by(self, mod, rel=MALS):
+        raw = read(os.path.join(self.mods, mod, "romfs", *rel.split("/")))
         return sarc.read(zstandard.ZstdDecompressor().decompressobj().decompress(raw))
 
     def test_a_seed_that_wins_gets_the_character_mods_members_and_the_packs(self):
@@ -2959,6 +2959,99 @@ class MergeMembersTest(unittest.TestCase):
         got = self.served_by(PACK)
         self.assertEqual((got["Char.msbt"], got["Hdr.msbt"], got["Coop.msbt"]),
                          (b"mod only", b"pack header", b"pack only"))
+
+    def pack_wins_common(self):
+        """(the pack wins UI/Layout2Archive/Common over a mod that changed the - strip too: Longshot 4's profile
+        listing coop-puppet last, the owner's 0.14.1 rc)"""
+        os.rename(self.mod, os.path.join(self.mods, "a-menu-mod"))
+        self.mod = os.path.join(self.mods, "a-menu-mod")
+        with open(os.path.join(self.mods, mt.LIST_FILE), "w", encoding="utf-8", newline="\n") as f:
+            f.write("coop-mods 1\n")   # (not named by the list, and under contents/ by name: the pack wins)
+        common = mt.pause_menu.COMMON_ARCHIVE
+        game = {"PlusMenu_00.buil": b"game pages", "MenuOverlay_00.buil": b"game strip", "Y.buil": b"game Y"}
+        self.put(os.path.join(self.romfs, *common.split("/")), self.archive(game))
+        self.put(os.path.join(self.pack, "romfs", *common.split("/")), self.archive(
+            dict(game, **{"MenuOverlay_00.buil": b"game strip+tabs+page", "Y.buil": b"pack Y"})))
+        self.put(os.path.join(self.mod, "romfs", *common.split("/")), self.archive(
+            dict(game, **{"MenuOverlay_00.buil": b"his strip", "Y.buil": b"his Y", "His.buil": b"his only"})))
+        self.put(os.path.join(self.pack, "coop_puppet.json"),
+                 b'{"pause_menu": ["%s", "%s"]}' % (MALS.encode(), common.encode()))
+        return common
+
+    def merge_strip(self):
+        from unittest import mock
+        with mock.patch.object(mt.pause_menu, "shown_page", lambda pages: ((pages, 1.0), (2.0, 3.0))), \
+                mock.patch.object(mt.pause_menu, "add_tab", lambda d: d + b"+tabs"), \
+                mock.patch.object(mt.pause_menu, "add_minus_page", lambda d, place, size: d + b"+page"):
+            return self.merge()
+
+    def test_the_pack_that_wins_common_makes_its_strip_on_the_mods_strip(self):
+        # fix-map-tab-missing-0142 (owner, 0.14.1 rc: the Map tab missing from the - strip, L/R still reached the Map
+        # page): the pack won Common, so "Both changed MenuOverlay_00.buil: coop-puppet's kept" served the pack's strip
+        # without Character Select's header (the strip's slot 3, the Map once his Characters fills slot 0, hidden).
+        common = self.pack_wins_common()
+        failed, _ = self.merge_strip()
+        self.assertEqual(failed, 0)
+        got = self.served_by(PACK, common)
+        self.assertEqual(got["MenuOverlay_00.buil"], b"his strip+tabs+page")   # his header, then co-op's tabs
+        self.assertEqual(got["Y.buil"], b"pack Y")                            # no co-op edit of it: the pack's
+        self.assertEqual(got["His.buil"], b"his only")
+        line = next(l for l in self.lines if common in l)
+        self.assertIn("Both changed MenuOverlay_00.buil: co-op's part made on a-menu-mod's (both kept).", line)
+        self.assertIn("Both changed Y.buil: %s's kept (the other mod's change of it is missing)." % PACK, line)
+        self.assertNotIn("co-op part of it is missing", line)
+        self.merge_strip()                                                     # the next start: nothing new
+        self.assertIn("already", next(l for l in self.lines if common in l))
+        self.assertEqual(self.served_by(PACK, common)["MenuOverlay_00.buil"], b"his strip+tabs+page")
+        mt.undo(self.mods, say=self.lines.append)   # --undo: the pack's own strip back
+        raw = read(os.path.join(self.pack, "romfs", *common.split("/")))
+        self.assertEqual(sarc.read(zstandard.ZstdDecompressor().decompressobj().decompress(raw))["MenuOverlay_00.buil"],
+                         b"game strip+tabs+page")
+
+    def test_a_kit_merged_before_with_the_pack_winning_merges_again_once(self):
+        # (the owner's profiles: stamp 'coop-members 4' over the pack's strip alone; the start after this fix
+        # merges again from the kept copy)
+        common = self.pack_wins_common()
+        self.merge_strip()
+        served = os.path.join(self.pack, "romfs", *common.split("/"))
+        stamp = os.path.join(self.pack, mt.MEMBERS_KEEP, *common.split("/")) + ".txt"
+        text = read(stamp).decode("utf-8")
+        self.assertTrue(text.startswith(mt.MEMBERS_HEAD + "\n"))
+        got = self.served_by(PACK, common)
+        old = sarc.write([(n, d) for n, d in sorted(dict(got, **{"MenuOverlay_00.buil": b"game strip+tabs+page"}).items())],
+                         data_align=16)
+        old_raw = zstandard.ZstdCompressor().compress(old)
+        self.put(served, old_raw)
+        lines = text.split("\n")
+        lines[0] = "coop-members 4"
+        lines[1] = f"out {os.path.relpath(served, self.mods).replace(os.sep, '/')} {len(old_raw)} {mt.fnv64_bytes(old_raw)}"
+        with open(stamp, "wb") as f:
+            f.write("\n".join(lines).encode("utf-8"))
+        self.merge_strip()
+        self.assertFalse(any(common in l and "already" in l for l in self.lines))
+        self.assertEqual(self.served_by(PACK, common)["MenuOverlay_00.buil"], b"his strip+tabs+page")
+
+    def test_the_pack_that_wins_the_title_makes_its_rows_on_the_seeds_title(self):
+        # (the same case on the Title archive: "Both changed Title_00.buil: coop-puppet's kept" dropped a seed's
+        # title change, its Randomizer logo line)
+        from unittest import mock
+        tm = mt.title_menu
+        self.pack_wins_common()
+        title = tm.TITLE_ARCHIVE
+        game = {tm.TITLE_LAYOUT: b"game title", "Z.buil": b"game Z"}
+        self.put(os.path.join(self.romfs, *title.split("/")), self.archive(game))
+        self.put(os.path.join(self.pack, "romfs", *title.split("/")), self.archive(
+            dict(game, **{tm.TITLE_LAYOUT: b"game title+rows"})))
+        self.put(os.path.join(self.pack, "coop_puppet.json"), b'{"pause_menu": ["%s", "%s", "%s"]}' % (
+            MALS.encode(), mt.pause_menu.COMMON_ARCHIVE.encode(), title.encode()))
+        self.put(os.path.join(self.mod, "romfs", *title.split("/")), self.archive(
+            dict(game, **{tm.TITLE_LAYOUT: b"seed title"})))
+        with mock.patch.object(tm, "has_keys", lambda d: False), \
+                mock.patch.object(tm, "add_menu", lambda d: d + b"+rows"):
+            self.assertEqual(self.merge_strip()[0], 0)
+        self.assertEqual(self.served_by(PACK, title)[tm.TITLE_LAYOUT], b"seed title+rows")
+        line = next(l for l in self.lines if title in l)
+        self.assertIn("Both changed %s: co-op's part made on a-menu-mod's (both kept)." % tm.TITLE_LAYOUT, line)
 
 
 class SnailCustomizeTest(MergeMembersTest):

@@ -49,7 +49,7 @@ constexpr std::uint32_t kCapArrow = 0x418db791, kCapSeed = 0xae8cc742, kCapStick
 constexpr std::uint32_t kBottleB = 0x1edd164a;  // ...BottleB.BottleItem (game_items.hpp kBottles)
 const std::uint32_t kBottleBValid = coop::host::flag_hash("PlayerStatus.AssignableItem.BottleInfo.BottleB.IsValid");
 
-struct Values {
+struct SaveValues {
   std::int32_t rupee = 0, bomb = 0, life = 12, max_life = 12, wallet = 1, mp = 0, mp_max = 240, rupee_cap = 999,
                bomb_cap = 40;
   std::uint32_t bottle = 0, bottle_valid = 1;
@@ -63,7 +63,7 @@ struct Values {
 };
 
 // A saved game in tools/autotest/save_flags.py's layout: Bool (type 0), Int (type 2), UInt (type 20), padding.
-Bytes FakeSave(const Values& v) {
+Bytes FakeSave(const SaveValues& v) {
   Bytes d(0x20, 0);
   // The header (the first 0x20 bytes) is written in place; the table after it only grows by appended bytes. (A put that
   // resized the buffer made gcc 15 -O2 see writes past the first 0x20 bytes: -Werror=stringop-overflow/array-bounds.)
@@ -126,7 +126,7 @@ std::uint32_t At(const Bytes& d, std::uint32_t hash, std::optional<std::uint32_t
   return v;
 }
 
-save::SaveSlot Slot(const Values& v) { return {{{"progress.sav", FakeSave(v)}, {"caption.sav", Bytes(40, 7)}}}; }
+save::SaveSlot Slot(const SaveValues& v) { return {{{"progress.sav", FakeSave(v)}, {"caption.sav", Bytes(40, 7)}}}; }
 
 struct TempDir {
   fs::path path;
@@ -146,7 +146,7 @@ Bytes ReadFile(const fs::path& p) {
 }
 
 // The guest's game saving into a slot of the folder it plays from (its own autosave), the newest by a second.
-void GameSaves(const fs::path& dir, const char* slot, const Values& v, int seconds_later) {
+void GameSaves(const fs::path& dir, const char* slot, const SaveValues& v, int seconds_later) {
   fs::create_directories(dir / slot);
   const fs::path p = dir / slot / "progress.sav";
   {
@@ -335,7 +335,7 @@ TEST_CASE("own values: a first join to a late-game host starts as a new player, 
   const fs::path own = base.path / "5a3c", coop = base.path / "5a3c-coop";
   GameSaves(own, "slot_00", {.rupee = 99}, -100);  // the guest's solo save: never read for co-op, never written
   const Bytes solo_before = ReadFile(own / "slot_00" / "progress.sav");
-  const Values host{.rupee = 999, .bomb = 40, .life = 3, .max_life = 20, .wallet = 3, .mp = 0, .mp_max = 480,
+  const SaveValues host{.rupee = 999, .bomb = 40, .life = 3, .max_life = 20, .wallet = 3, .mp = 0, .mp_max = 480,
                     .rupee_cap = 999, .bomb_cap = 40, .bottle = 6, .bottle_valid = 1};
   const save::SaveSlot host_slot = Slot(host);
   int kept = 0;
@@ -394,15 +394,15 @@ using save::StartSupplies;
 const std::uint32_t kRed = coop::host::flag_hash("RedPotion");
 // Three start saves: a child's (bullet bag, sticks, nuts, no quiver, no bomb bag), an adult's (quiver 50, bomb bag 40,
 // bottle A not owned, bottle B owned) and a randomizer start (OOTRR starting items: every bag, Bombchus, beans).
-const Values kChild{.rupee = 80, .bomb = 0, .life = 12, .max_life = 12, .mp_max = 0, .bomb_cap = 0, .bottle = 0,
+const SaveValues kChild{.rupee = 80, .bomb = 0, .life = 12, .max_life = 12, .mp_max = 0, .bomb_cap = 0, .bottle = 0,
                     .bottle_valid = 0, .arrow_cap = 0, .seed_cap = 30, .stick_cap = 10, .nut_cap = 20, .seed = 7};
-const Values kAdult{.rupee = 300, .bomb = 3, .life = 40, .max_life = 60, .mp_max = 480, .rupee_cap = 500, .bomb_cap = 40,
+const SaveValues kAdult{.rupee = 300, .bomb = 3, .life = 40, .max_life = 60, .mp_max = 480, .rupee_cap = 500, .bomb_cap = 40,
                     .bottle = 6, .bottle_valid = 0, .arrow_cap = 50, .seed_cap = 40, .stick_cap = 20, .nut_cap = 30,
                     .arrow = 12, .bottle_b = 0xbe69de49u, .bottle_b_valid = 1};
-const Values kRando{.rupee = 99, .bomb = 20, .bomb_cap = 20, .bottle = 0xbe69de49u, .bottle_valid = 1, .arrow_cap = 30,
+const SaveValues kRando{.rupee = 99, .bomb = 20, .bomb_cap = 20, .bottle = 0xbe69de49u, .bottle_valid = 1, .arrow_cap = 30,
                     .seed_cap = 50, .stick_cap = 30, .nut_cap = 40, .bottle_b = 0xbe69de49u, .bottle_b_valid = 1,
                     .chu_bean = true};
-Bytes Started(const Values& v, StartSupplies level) {
+Bytes Started(const SaveValues& v, StartSupplies level) {
   Bytes p = FakeSave(v);
   save::put_own_values(p, save::new_player_values(p, level));
   return p;
@@ -420,7 +420,7 @@ TEST_CASE("join with items: RedPotion is a value of the game's BottleItem Enum, 
 }
 
 TEST_CASE("join with items: off is row 328's start exactly") {
-  for (const Values& v : {kChild, kAdult, kRando}) {
+  for (const SaveValues& v : {kChild, kAdult, kRando}) {
     const Bytes p = FakeSave(v);
     const auto a = save::new_player_values(p), b = save::new_player_values(p, StartSupplies::off);
     REQUIRE(a.size() == b.size());
@@ -461,7 +461,7 @@ TEST_CASE("join with items: ammo fills each bag the save has to its capacity, no
   CHECK(At(rando, kBean) == 0);
   CHECK(At(rando, kRupee, 2) == 0);
   // Never above capacity, a capacity below 0 is none.
-  Values odd = kChild;
+  SaveValues odd = kChild;
   odd.nut_cap = -4;
   CHECK(At(Started(odd, StartSupplies::ammo), kNut) == 0);
 }
@@ -516,7 +516,7 @@ TEST_CASE("join with items: only a first join gets it, kept values win at every 
   CHECK(At(p, kBottleB) == kRed);
 
   // The guest shoots and drinks, saves: kept as played, a higher level gives nothing more.
-  Values played = kAdult;
+  SaveValues played = kAdult;
   played.arrow = 3;
   played.bottle_b = 0xbe69de49u;
   GameSaves(coop, "slot_02", played, 5);

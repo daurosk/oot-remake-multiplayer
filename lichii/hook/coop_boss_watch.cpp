@@ -167,4 +167,116 @@ std::vector<std::string> Watch::Step(std::uint64_t now_us, bool our_event, std::
     return lines;
 }
 
+
+// design-boss-event-flag-0142 phase 0: the "boss ask:" lines.
+std::string_view SettingOf(std::string_view request) {
+    if (const auto slash = request.rfind('/'); slash != std::string_view::npos) {
+        request.remove_prefix(slash + 1);
+    }
+    if (const auto dot = request.find('.'); dot != std::string_view::npos) {
+        request = request.substr(0, dot);
+    }
+    return request;
+}
+
+std::optional<AskScene> SceneOf(std::string_view actor, std::string_view request) {
+    const std::string_view setting = SettingOf(request);
+    for (const AskScene& s : kAskScenes) {
+        if (actor.substr(0, s.actor.size()) == s.actor && s.setting == setting) {
+            return s;
+        }
+    }
+    return std::nullopt;
+}
+
+void Asks::Rise(std::uint64_t now_us, std::uint64_t key, std::string_view actor, bool copy, std::uint8_t owner) {
+    for (Ask& a : asks_) {
+        if (a.key == key && !a.done && a.taken_at == 0) {
+            ++a.rises;  // (fell and rose again before a request was taken: the same ask)
+            a.fell_at = 0;
+            return;
+        }
+    }
+    if (asks_.size() >= kMaxAsks) {
+        return;
+    }
+    Ask a;
+    a.key = key;
+    a.actor = std::string(actor);
+    a.copy = copy;
+    a.owner = owner;
+    a.risen_at = now_us;
+    asks_.push_back(std::move(a));
+}
+
+void Asks::Fall(std::uint64_t now_us, std::uint64_t key) {
+    for (Ask& a : asks_) {
+        if (a.key == key && !a.done && a.fell_at == 0) {
+            a.fell_at = now_us;
+        }
+    }
+}
+
+void Asks::Request(std::uint64_t now_us, std::string_view name, bool taken) {
+    for (Ask& a : asks_) {
+        if (a.done || now_us < a.risen_at) {
+            continue;
+        }
+        const auto scene = SceneOf(a.actor, name);
+        if (!scene || (!a.name.empty() && a.name != name)) {
+            if (a.others++ == 0) {
+                a.first_other = std::string(name);
+            }
+            continue;
+        }
+        if (a.name.empty()) {
+            a.name = std::string(name);
+            a.scene = scene->key;
+        }
+        ++a.asked;
+        if (taken) {
+            if (a.taken_at == 0) a.taken_at = now_us;
+        } else {
+            ++a.refused;
+        }
+    }
+}
+
+std::string Asks::Line(const Ask& a) {
+    const auto ms = [&a](std::uint64_t at) { return std::to_string((at - a.risen_at) / 1000); };
+    std::string s = "boss ask: " + a.actor + " IsRequestEvent 0->1 " + (a.copy ? "copy" : "owner") + " p" +
+                    std::to_string(a.owner) + ": ";
+    if (a.name.empty()) {
+        s += "the wrap saw no request of its scenes in " + std::to_string(kAskWindowUs / 1'000'000) + " s";
+    } else {
+        s += "wrap saw '" + a.name + "' (" + std::string(a.scene) + ") asked " + std::to_string(a.asked) + "x, refused " +
+             std::to_string(a.refused) + "x, " + (a.taken_at != 0 ? "taken after " + ms(a.taken_at) + " ms" : "not taken");
+    }
+    s += "; flag ";
+    if (a.fell_at == 0) {
+        s += "still up";
+    } else if (a.taken_at != 0 && a.fell_at >= a.taken_at) {
+        s += "up until taken";
+    } else {
+        s += "fell after " + ms(a.fell_at) + " ms" + (a.taken_at != 0 ? " (before taken)" : "");
+    }
+    s += "; rises " + std::to_string(a.rises) + ", other requests " + std::to_string(a.others);
+    if (a.others != 0) {
+        s += " (first '" + a.first_other + "')";
+    }
+    return s;
+}
+
+std::vector<std::string> Asks::Step(std::uint64_t now_us) {
+    std::vector<std::string> out;
+    for (Ask& a : asks_) {
+        if (!a.done && (a.taken_at != 0 || now_us >= a.risen_at + kAskWindowUs)) {
+            a.done = true;
+            out.push_back(Line(a));
+        }
+    }
+    asks_.erase(std::remove_if(asks_.begin(), asks_.end(), [](const Ask& a) { return a.done; }), asks_.end());
+    return out;
+}
+
 } // namespace CoopBossWatch

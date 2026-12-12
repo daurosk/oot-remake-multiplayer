@@ -112,6 +112,16 @@ std::vector<Key> WatchKeysOf(std::string_view boss) {
     return out;
 }
 
+std::vector<Key> AskKeysOf(std::string_view boss) {
+    std::vector<Key> out;
+    for (const Key& k : kAskKeys) {
+        if (k.boss == boss) {
+            out.push_back(k);
+        }
+    }
+    return out;
+}
+
 std::vector<Key> ReadKeysOf(std::string_view boss) {
     std::vector<Key> out;
     for (const Key& k : kReadKeys) {
@@ -240,6 +250,9 @@ void Table::Publish(std::span<const Member> members) {
             }
             for (const Key& k : ReadKeysOf(m.name)) {
                 e.reads.push_back(Slot{k, 0, 0});  // design-boss-part-targets 6a
+            }
+            for (const Key& k : AskKeysOf(m.name)) {
+                e.asks.push_back(Slot{k, 0, 0});  // design-boss-event-flag-0142 P0
             }
         } else if (e.member.role != m.role) {
             e.todo.clear();
@@ -508,6 +521,9 @@ bool Table::FindBoard(CoopPuppet::Guest& guest, Entry& e) {
     for (Slot& s : e.reads) {
         s.name_at = 0;
     }
+    for (Slot& s : e.asks) {
+        s.name_at = 0;
+    }
     for (const Kind kind : {Kind::s32, Kind::boolean}) {
         const bool is_s32 = kind == Kind::s32;
         std::int32_t names = 0;
@@ -524,7 +540,7 @@ bool Table::FindBoard(CoopPuppet::Guest& guest, Entry& e) {
         if (!guest.Read(names_at, at.data(), at.size() * sizeof(std::uint64_t))) {
             continue;
         }
-        for (std::vector<Slot>* list : {&e.slots, &e.watch, &e.reads}) {  // (adult2 P0: watched keys; 6a: read keys)
+        for (std::vector<Slot>* list : {&e.slots, &e.watch, &e.reads, &e.asks}) {  // (adult2 P0: watched; 6a: read; asks)
             for (Slot& s : *list) {
                 if (s.key.kind != kind) {
                     continue;
@@ -609,6 +625,9 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
     }
     if (!after_call) {
         ++frame_;
+        for (auto& [actor, e] : entries_) {
+            AskOf(guest, e);  // design-boss-event-flag-0142 P0: one bool per boss with an ask key
+        }
         if (fight_every_.Due(clock_())) {
             for (auto& [actor, e] : entries_) {
                 FightLineOf(guest, e);
@@ -1042,6 +1061,31 @@ void Table::FightLineOf(CoopPuppet::Guest& guest, Entry& e) {
         watch.push_back(s.key);
     }
     fight_lines_.push_back(FightLine(e.member, keys, *values, watch, *watched, e.back_by_key));
+}
+
+std::vector<AskChange> Table::TakeAskRises() {
+    std::lock_guard lock(mutex_);
+    return std::exchange(ask_changes_, {});
+}
+
+void Table::AskOf(CoopPuppet::Guest& guest, Entry& e) {
+    if (e.asks.empty()) {
+        return;
+    }
+    (void)FindBoard(guest, e);
+    if (e.blackboard == 0 || e.asks.front().name_at == 0) {
+        return;
+    }
+    const std::optional<BrainState> read = ReadValues(guest, e, e.asks);
+    const BrainValue* v = read ? ValueOf(*read, e.asks.front().key.id) : nullptr;
+    if (v == nullptr) {
+        return;
+    }
+    if (e.ask_last >= 0 && v->value != e.ask_last && ask_changes_.size() < 64) {
+        ask_changes_.push_back(AskChange{e.member.actor, e.member.name, e.member.role == Role::copy, e.member.owner,
+                                         v->value != 0});
+    }
+    e.ask_last = v->value;
 }
 
 std::vector<std::uint64_t> Table::TakeChanged() {

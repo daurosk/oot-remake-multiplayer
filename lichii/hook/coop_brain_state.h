@@ -427,6 +427,61 @@ inline constexpr std::array kReadKeys{
     MakeKey("Enemy_DungeonBoss_BongoBongo", "Enemy_DungeonBoss_BongoBongo_ActionEnd", Kind::boolean),
 };
 
+// design-boss-event-flag-0142 phase 0: each boss's own "I ask for a scene" flag, BossCommon.StartEvent's IsRequestEvent
+// (its EventRequestCommon's EventRequestTrigger input is that blackboard bool; docs/boss-multiplayer.md "Who asks which
+// scene"). Read every frame on every walked boss, owner and copy; never carried, put in, put back or written. Its
+// changes go to Table::TakeAskRises (the boss watch's "boss ask:" lines).
+inline constexpr std::array kAskKeys{
+    MakeKey("Enemy_DungeonBoss_Gohma", "IsRequestEvent", Kind::boolean),
+    MakeKey("Enemy_DungeonBoss_Dodongo", "IsRequestEvent", Kind::boolean),
+    MakeKey("Enemy_DungeonBoss_Barinade", "IsRequestEvent", Kind::boolean),
+    MakeKey("Enemy_DungeonBoss_PhantomGanon", "IsRequestEvent", Kind::boolean),
+    MakeKey("Enemy_DungeonBoss_Volvagia", "IsRequestEvent", Kind::boolean),
+    MakeKey("Enemy_DungeonBoss_Morpha", "IsRequestEvent", Kind::boolean),
+    MakeKey("Enemy_DungeonBoss_BongoBongo", "IsRequestEvent", Kind::boolean),
+    MakeKey("Enemy_DungeonBoss_Kotake", "IsRequestEvent", Kind::boolean),
+    MakeKey("Enemy_DungeonBoss_Koume", "IsRequestEvent", Kind::boolean),
+    MakeKey("Enemy_DungeonBoss_Twinrova", "IsRequestEvent", Kind::boolean),
+    MakeKey("Enemy_DungeonBoss_Ganondorf", "IsRequestEvent", Kind::boolean),
+    MakeKey("Enemy_DungeonBoss_Ganon", "IsRequestEvent", Kind::boolean),
+    MakeKey("Enemy_MiddleBoss_GerudoThief", "IsRequestEvent", Kind::boolean),
+    MakeKey("Enemy_MiddleBoss_GerudoThief_02", "IsRequestEvent", Kind::boolean),
+    MakeKey("Enemy_MiddleBoss_GerudoThief_03", "IsRequestEvent", Kind::boolean),
+    MakeKey("Enemy_MiddleBoss_GerudoThief_04", "IsRequestEvent", Kind::boolean),
+    MakeKey("Enemy_MiddleBoss_IronKnuckle_Nabooru", "IsRequestEvent", Kind::boolean),
+};
+
+// An ask key is a blackboard bool, one per actor, and no row, watched or read key of its actor.
+constexpr bool AskFits() {
+    for (std::size_t i = 0; i < kAskKeys.size(); ++i) {
+        const Key& a = kAskKeys[i];
+        if (a.kind != Kind::boolean) return false;
+        for (std::size_t j = 0; j < i; ++j) {
+            if (kAskKeys[j].boss == a.boss) return false;
+        }
+        for (const Key& o : kKeys) {
+            if (o.boss == a.boss && o.id == a.id) return false;
+        }
+        for (const Key& o : kWatchKeys) {
+            if (o.boss == a.boss && o.id == a.id) return false;
+        }
+        for (const Key& o : kReadKeys) {
+            if (o.boss == a.boss && o.id == a.id) return false;
+        }
+    }
+    return true;
+}
+static_assert(AskFits());
+
+// A change of a boss's ask flag, as Table::Step read it (owner or copy alike).
+struct AskChange {
+    std::uint64_t actor = 0;
+    std::string name;
+    bool copy = false;
+    std::uint8_t owner = 0;
+    bool up = false;  // 0->1 (a rise) or 1->0
+};
+
 // A watched key is a blackboard s32 or bool and never one of its actor's rows (a row is logged as a row).
 constexpr bool WatchFits() {
     for (const Key& w : kWatchKeys) {
@@ -479,6 +534,8 @@ static_assert(AimRowsFit());
 std::vector<Key> KeysOf(std::string_view boss);
 // design-boss-sync-adult2 P0: the keys of kWatchKeys of one actor (its fight line's watched keys).
 std::vector<Key> WatchKeysOf(std::string_view boss);
+// design-boss-event-flag-0142 phase 0: the actor's ask key of kAskKeys (none, or one).
+std::vector<Key> AskKeysOf(std::string_view boss);
 // 6a: the keys of kReadKeys of one actor.
 std::vector<Key> ReadKeysOf(std::string_view boss);
 
@@ -621,6 +678,8 @@ public:
     std::vector<std::string> TakeNotes();
     // design-boss-sync-adult2 P0: the fight lines made since the last call (FightLine), logged apart from the notes.
     std::vector<std::string> TakeFightLines();
+    // design-boss-event-flag-0142 phase 0: the ask flags' changes since the last take (oldest first, 64 at most).
+    std::vector<AskChange> TakeAskRises();
     // The steady clock the fight lines are timed by (tests: their own).
     void SetClock(std::uint64_t (*now_us)()) { clock_ = now_us; }
     // Bosses of ours whose hand-over put in at least one value that differed from ours (since the last call): their AI
@@ -644,6 +703,8 @@ private:
         bool planned = false;
         std::optional<BrainState> mine;   // ours: as last read
         std::vector<Slot> reads;         // 6a: its read keys (ReadKeysOf), found in `blackboard` as `slots` are
+        std::vector<Slot> asks;          // design-boss-event-flag-0142 P0: its ask key (AskKeysOf), found as `slots` are
+        std::int32_t ask_last = -1;      // its ask flag as last read (-1: not read yet)
         std::optional<BrainState> read_mine;  // 6a: ours: their values as last read
         std::uint32_t put = 0;           // this hand-over's counts, for its note
         std::uint32_t same = 0;
@@ -711,6 +772,9 @@ private:
     Counts counts_{};
     std::vector<std::string> notes_;
     std::vector<std::string> fight_lines_;           // (TakeFightLines)
+    std::vector<AskChange> ask_changes_;             // (TakeAskRises)
+    // design-boss-event-flag-0142 P0: the entry's ask flag read; a change is kept (mutex_ held).
+    void AskOf(CoopPuppet::Guest& guest, Entry& e);
     CoopEvery::Every fight_every_{kFightLineUs};     // design-boss-sync-adult2 P0
     std::uint64_t (*clock_)() = CoopEvery::NowUs;
     std::vector<std::uint64_t> changed_;  // (TakeChanged)

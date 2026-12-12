@@ -289,3 +289,75 @@ TEST_CASE("bsc-scenes-ledger: the end line says our intro, outro and beaten, a d
         CHECK(Count(left, "intro=yes outro=no beaten=no") == 1);
     }
 }
+
+// design-boss-event-flag-0142 phase 0: the "boss ask:" lines (coop_boss_watch.h Asks).
+TEST_CASE("boss ask: a rise with its requests, one line") {
+    using CoopBossWatch::Asks;
+    using CoopBossWatch::kAskWindowUs;
+    constexpr std::uint64_t kT = 50'000'000;
+    const auto has = [](const std::string& s, const char* part) { return s.find(part) != std::string::npos; };
+    SUBCASE("setting names: a path and a bare name give the same scene") {
+        CHECK(CoopBossWatch::SettingOf("Work/Event/EventSetting/InsideTheDekuTree_BossDie.engine__event__"
+                                       "EventSettingParam.gyml") == "InsideTheDekuTree_BossDie");
+        CHECK(CoopBossWatch::SettingOf("InsideTheDekuTree_BossDie") == "InsideTheDekuTree_BossDie");
+        const auto die = CoopBossWatch::SceneOf("Enemy_DungeonBoss_Gohma", "InsideTheDekuTree_BossDie");
+        REQUIRE(die.has_value());
+        CHECK(die->key == "Die");
+        const auto appear = CoopBossWatch::SceneOf("Enemy_DungeonBoss_Gohma", "InsideTheDekuTree_BossAppear");
+        REQUIRE(appear.has_value());
+        CHECK(appear->key == "Appear");
+        CHECK_FALSE(CoopBossWatch::SceneOf("Enemy_DungeonBoss_Morpha", "InsideTheDekuTree_BossDie").has_value());
+        // a mini-boss's numbered actors share the table's prefix
+        CHECK(CoopBossWatch::SceneOf("Enemy_MiddleBoss_GerudoThief_03", "GerudoFortress_MiddleBossDefeat_03"));
+    }
+    SUBCASE("refused twice, then taken: asked 3x, the line at the take") {
+        Asks a;
+        a.Rise(kT, 0x10, "Enemy_DungeonBoss_Gohma", true, 2);
+        a.Request(kT, "OpenDoor", true);  // another event: counted, not paired
+        a.Request(kT + 16'000, "InsideTheDekuTree_BossDie", false);
+        a.Request(kT + 32'000, "InsideTheDekuTree_BossDie", false);
+        CHECK(a.Step(kT + 40'000).empty());
+        a.Request(kT + 48'000, "InsideTheDekuTree_BossDie", true);
+        a.Fall(kT + 64'000, 0x10);
+        const auto lines = a.Step(kT + 64'000);
+        REQUIRE(lines.size() == 1);
+        CHECK(has(lines[0], "boss ask: Enemy_DungeonBoss_Gohma IsRequestEvent 0->1 copy p2:"));
+        CHECK(has(lines[0], "wrap saw 'InsideTheDekuTree_BossDie' (Die) asked 3x, refused 2x, taken after 48 ms"));
+        CHECK(has(lines[0], "flag up until taken"));
+        CHECK(has(lines[0], "other requests 1 (first 'OpenDoor')"));
+        CHECK(a.Pending() == 0);
+    }
+    SUBCASE("no request of its scenes: the line after the window, flag still up") {
+        Asks a;
+        a.Rise(kT, 0x20, "Enemy_DungeonBoss_Morpha", false, 1);
+        CHECK(a.Step(kT + kAskWindowUs - 1).empty());
+        const auto lines = a.Step(kT + kAskWindowUs);
+        REQUIRE(lines.size() == 1);
+        CHECK(has(lines[0], "owner p1: the wrap saw no request of its scenes in 10 s"));
+        CHECK(has(lines[0], "flag still up"));
+    }
+    SUBCASE("the flag falls before a take, a new rise is the same ask") {
+        Asks a;
+        a.Rise(kT, 0x30, "Enemy_DungeonBoss_Twinrova", false, 1);
+        a.Request(kT + 1000, "SageOfSpirit_BossEnd", false);
+        a.Fall(kT + 2000, 0x30);
+        a.Rise(kT + 3000, 0x30, "Enemy_DungeonBoss_Twinrova", false, 1);
+        a.Fall(kT + 4000, 0x30);
+        CHECK(a.Pending() == 1);
+        const auto lines = a.Step(kT + kAskWindowUs);
+        REQUIRE(lines.size() == 1);
+        CHECK(has(lines[0], "asked 1x, refused 1x, not taken"));
+        CHECK(has(lines[0], "flag fell after 4 ms"));
+        CHECK(has(lines[0], "rises 2"));
+    }
+    SUBCASE("a request before the rise is not its, Forget drops all") {
+        Asks a;
+        a.Request(kT, "SageOfSpirit_BossEnd", true);
+        a.Rise(kT + 1000, 0x30, "Enemy_DungeonBoss_Twinrova", false, 1);
+        a.Request(kT, "SageOfSpirit_BossEnd", true);  // (stamped before the rise)
+        CHECK(a.Step(kT + 2000).empty());
+        a.Forget();
+        CHECK(a.Pending() == 0);
+        CHECK(a.Step(kT + kAskWindowUs * 2).empty());
+    }
+}

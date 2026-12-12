@@ -645,5 +645,65 @@ check 'rando v4: a seed older than the pack is built again from the .nup, keeps 
 out=$(kit_rebuild_stale_seeds "$rm_" "$rs/tools/ootrr" "$rs/game.nup" "$newest" 2>&1)
 check 'rando v4: the next start builds nothing again (same tables)' bash -c '[[ -z $1 && $(wc -l <"$2") == 1 ]]' _ "$out" "$rs/tools/calls.txt"
 
+# --- Squadala's home follows the Longshot / kit file system (fix-disk-path-follows-longshot-0142) ------------------
+# (two fake file systems: paths under $hp/E are device 2, the rest 1; ~/.local/share on 1)
+hp=$tmp/place
+out=$(
+    export HOME=$hp/home KIT_TOP=
+    unset SQUADALA_HOME XDG_DATA_HOME
+    mkdir -p "$HOME/.local/share"
+    squadala_fs() { [[ $1 == "$hp/E"* ]] && echo 2 || echo 1; }
+    squadala_mount() { [[ $1 == "$hp/E"* ]] && echo "$hp/E" || echo "$hp"; }
+    declare -A FREE=([1]=1048576 [2]=943718400)   # (KB: 1 GB on the home's, 900 GB on E)
+    squadala_free_kb() { echo "${FREE[$(squadala_fs "$1")]}"; }
+    t() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fi; }
+    def=$HOME/.local/share/squadala
+    t 'place: no pointer -> ~/.local/share/squadala' '[[ $(squadala_home) == "$def" ]]'
+    lsE=$hp/E/games/Longshot/data/versions/4.1.0 cacheE=$hp/E/games/Longshot/cache/longshot-builder
+    mkdir -p "$lsE" "$cacheE/work"
+    p=$(squadala_home_place "$hp/C/kit" "$lsE" "$cacheE")
+    t 'place: Longshot (cache) on E, kit on the home'"'"'s -> beside the Longshot folder' '[[ $p == "$hp/E/games/squadala-data"$'"'"'\t'"'"'*cache* ]]'
+    p=$(squadala_home_place "$hp/E/kits/Squadala" "" "")
+    t 'place: no Longshot, kit on E -> beside the kit' '[[ ${p%%$'"'"'\t'"'"'*} == "$hp/E/kits/squadala-data" ]]'
+    t 'place: no Longshot, kit on the home'"'"'s -> stays' '! squadala_home_place "$hp/C/kit" "" "" >/dev/null'
+    t 'place: SQUADALA_HOME -> stays' '! SQUADALA_HOME=$hp/mine squadala_home_place "$hp/E/kits/Squadala" "" "" >/dev/null'
+    FREE[2]=10
+    t 'place: no room on E -> stays' '! squadala_home_place "$hp/E/kits/Squadala" "" "" >/dev/null'
+    FREE[2]=943718400
+    t 'cache: no Longshot, home on E -> <home>/longshot-cache' '[[ $(squadala_cache_for "" "$hp/E/sq" "" "$HOME/.cache/longshot/longshot-builder") == "$hp/E/sq/longshot-cache" ]]'
+    t 'cache: no Longshot, home on the default'"'"'s -> the per-user cache' '[[ $(squadala_cache_for "" "$def" "" "$HOME/.cache/x") == "$HOME/.cache/x" ]]'
+    w=$(OOT_COOP_TEST_FREE_KB= squadala_room "$def" "$cacheE" 0 2>&1)
+    t 'room: home on 1, cache on E -> 30 GB there, the way out said' '[[ $w == *"about 30 GB free"* && $w == *SQUADALA_HOME* ]]'
+    t 'room: home and warm cache on E -> room' 'OOT_COOP_TEST_FREE_KB= squadala_room "$hp/E/sq" "$cacheE" 0'
+    # (an install in ~/.local/share moved to E)
+    mkdir -p "$def/longshot-4.1.0/builds/default" "$def/longshot-4.1.0/squadala" "$def/profile/saves/save" "$def/profile/mods/_coop-puppet" "$def/downloads" "$def/game-files" "$hp/C/old/romfs"
+    echo romfs >"$hp/C/old/romfs/a"; ln -s "$hp/C/old/romfs" "$def/game-files/romfs"
+    printf '{"version_dir": "%s"}\n' "$def/longshot-4.1.0" >"$def/install.json"
+    printf '{"game": "%s"}\n' "$def/game-files" >"$def/profile/profile.json"
+    echo prog >"$def/longshot-4.1.0/Longshot"; head -c 1000 /dev/zero >"$def/longshot-4.1.0/builds/default/image.bin"
+    echo 'my save' >"$def/profile/saves/save/slot_01"; echo pack >"$def/profile/mods/_coop-puppet/p"
+    echo nup >"$def/downloads/game.nup"; echo cs >"$def/downloads/cs.zip"
+    mkdir -p "$def/profileB"; ln -s "$def/profile/mods" "$def/profileB/mods"
+    to=$hp/E/games/squadala-data; mkdir -p "$to"
+    said=$(squadala_move_home "$def" "$to" 2>&1)
+    t 'move: the pointer names the new home' '[[ $(squadala_home) == "$to" ]]'
+    t 'move: saves, mods and the program copied; the game folder and dump links not' '[[ $(cat "$to/profile/saves/save/slot_01") == "my save" && -f $to/profile/mods/_coop-puppet/p && -f $to/longshot-4.1.0/Longshot && ! -e $to/longshot-4.1.0/builds && ! -e $to/game-files ]]'
+    t 'move: install.json, profile.json and links name the new home' '[[ $(json_str "$to/install.json" version_dir) == "$to/longshot-4.1.0" && $(json_str "$to/profile/profile.json" game) == "$to/game-files" && $(readlink "$to/profileB/mods") == "$to/profile/mods" ]]'
+    t 'move: on the old place saves, mods, install.json and the .nup stay; the game, program, downloads go; MOVED.txt' '[[ -f $def/profile/saves/save/slot_01 && -f $def/profile/mods/_coop-puppet/p && -f $def/install.json && -f $def/downloads/game.nup && ! -e $def/longshot-4.1.0 && ! -e $def/downloads/cs.zip && ! -e $def/game-files && -f $def/MOVED.txt && $(cat "$hp/C/old/romfs/a") == romfs ]]'
+    t 'move: the lines said' '[[ $said == *"moved its folder from $def to $to"* ]]'
+    t 'move: the next start keeps it' '! squadala_home_place "$hp/C/kit" "$lsE" "$cacheE" >/dev/null'
+    # (review: the pointer gone after a move -> the home on E is named again, never copied over by the spare copy)
+    echo 'newer save' >"$to/profile/saves/save/slot_01"; rm -f "$(squadala_home_pointer)"
+    p=$(squadala_home_place "$hp/C/kit" "$lsE" "$cacheE")
+    t 'pointer gone: the moved home is found again (adopted, install.json there)' '[[ ${p%%$'"'"'\t'"'"'*} == "$to" && -f $to/install.json ]]'
+    t 'pointer gone: the newer save on E is untouched' '[[ $(cat "$to/profile/saves/save/slot_01") == "newer save" ]]'
+    # (a real home in the default place, no MOVED.txt, and a home on E: neither is copied over the other)
+    rm -f "$def/MOVED.txt"
+    p=$(squadala_home_place "$hp/C/kit" "$lsE" "$cacheE")
+    t 'two homes: the busy E place is skipped (the drive top instead)' '[[ ${p%%$'"'"'\t'"'"'*} == "$hp/E/squadala-data" ]]'
+)
+printf '%s\n' "$out"
+failed=$((failed + $(printf '%s\n' "$out" | grep -c '^FAIL')))
+
 ((failed == 0)) || { echo "$failed failed"; exit 1; }
 echo 'All passed.'

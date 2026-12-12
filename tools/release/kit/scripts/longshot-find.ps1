@@ -12,10 +12,20 @@
 #     'cache' as written; else a version under <root>\data\versions uses <root>\cache\longshot-builder; else a standalone
 #     folder with a populated cache\ beside its program keeps it; else %LOCALAPPDATA%\Longshot\cache\longshot-builder.
 
-# Squadala's own home (never inside Longshot\data). SQUADALA_HOME: tests only.
+# Squadala's own home (never inside Longshot\data): SQUADALA_HOME (the player's own choice, docs/setup.md; tests), else
+# the folder %LOCALAPPDATA%\Squadala-home.txt names (a home the start put on the drive of the player's Longshot or kit,
+# longshot-install.ps1 Select-SquadalaHomePlace), else %LOCALAPPDATA%\Squadala.
+function Get-SquadalaDefaultHome { return (Join-Path $env:LOCALAPPDATA 'Squadala') }
+function Get-SquadalaHomePointer { return (Join-Path $env:LOCALAPPDATA 'Squadala-home.txt') }
 function Get-SquadalaHome {
     if ($env:SQUADALA_HOME) { return $env:SQUADALA_HOME }
-    return (Join-Path $env:LOCALAPPDATA 'Squadala')
+    $p = Get-SquadalaHomePointer
+    if ($env:LOCALAPPDATA -and (Test-Path -LiteralPath $p -PathType Leaf)) {
+        $h = ''
+        try { $h = ([System.IO.File]::ReadAllText($p)).Trim() } catch { }
+        if ($h -and [System.IO.Path]::IsPathRooted($h)) { return $h }
+    }
+    return (Get-SquadalaDefaultHome)
 }
 
 # %LOCALAPPDATA% as the finder sees it (SQUADALA_LOCALAPPDATA: tests only, a fake tree).

@@ -60,7 +60,7 @@ building the older game described on the rest of this page. **Your Longshot is o
 
 - It looks for your Longshot (its launcher install first; from a terminal it can ask you for the folder). With none, or
   another version, Squadala downloads its own copy of the program.
-- Squadala lives in `~/.local/share/squadala` (or `$SQUADALA_HOME`): the program and the co-op files in
+- Squadala lives in `~/.local/share/squadala` (or `$SQUADALA_HOME`; from 0.14.1 on another file system, such as an SD card, when your Longshot or the kit is there: then `squadala-data` beside it, named by `~/.local/share/squadala-home.txt`): the program and the co-op files in
   `longshot-<version>/`, its own profile and saves in `profile/`. It uses Longshot's build cache, so a game you already
   built there is mostly reused.
 - Saves are copied once: from this kit's older game (`data/game`) when it has one, else from your Longshot profile.

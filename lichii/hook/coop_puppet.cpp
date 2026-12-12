@@ -3457,7 +3457,9 @@ void Director::KeepOurEquipRegistered(Guest& guest, std::uint64_t now_ms) {
     // game's sead::MainThread); each side is one plain 8-byte store to M+0x470, and every write of ours re-reads the
     // slot right before its store.
     const std::uint64_t link = CoopPose::FindPlayer(guest, input_.main_base);
-    const auto dressed = [this](std::uint64_t actor) { return DressedByUs(actor); };
+    // fix-host-tunic-equip-0142: a copy whose setup registered it before the Director took it from its request is
+    // another player's too (ActorNamedCoop), not only the listed ones.
+    const auto dressed = [this, &guest](std::uint64_t actor) { return DressedByUs(actor) || ActorNamedCoop(guest, actor); };
     const bool dressed_link = link != 0 && DressedByUs(link);
     const std::optional<EquipSlotView> view =
         link != 0 && !dressed_link ? ReadEquipSlot(guest, input_.main_base, link) : std::nullopt;

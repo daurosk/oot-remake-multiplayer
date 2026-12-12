@@ -46,8 +46,9 @@ printf '{"v":1,"version":"v4.0.0","platform":"linux-x64","full":{"name":"x","siz
     "$base_sha" >"$theirs/longshot_release.json"
 game="$root/my games/oot.nup"
 mkdir -p "$(dirname "$game")" && printf 'NUP\001nup\n' >"$game"
-printf '{"v":1,"name":"p","last_played":"2026-12-01T00:00:00Z","language":"en","upscalers":["fsr3"],"game":"%s"}\n' \
-    "$game" >"$data/profiles/default/profile.json"
+# (issue 435: their Longshot builds with DLSS, NVIDIA's license accepted there: Squadala's profile never copies it)
+printf '{"v":1,"name":"p","last_played":"2026-12-01T00:00:00Z","language":"en","upscalers":["fsr3","dlss"],"licenses":{"nvidia":"%s"},"game":"%s"}\n' \
+    "$SQUADALA_DLSS_PIN" "$game" >"$data/profiles/default/profile.json"
 echo theirs >"$data/profiles/default/saves/save/acct/slot_1"
 echo s >"$data/profiles/default/settings/video.txt"
 echo m >"$data/profiles/default/mods/a-mod.txt"
@@ -109,8 +110,59 @@ check 'their saves and settings copied once, no mods' bash -c '
     [[ $(cat "$1/saves/save/acct/slot_1") == theirs && -f $1/settings/video.txt && ! -e $1/mods ]]' _ "$sq/profile"
 check 'our profile: their language and upscaler' eq \
     "$(json_flat_get "$(json_flat "$sq/profile/profile.json")" language) $(json_flat_get "$(json_flat "$sq/profile/profile.json")" upscalers/0)" 'en fsr3'
+check 'issue 435: their DLSS is not copied (only the builder writes it, with its license)' eq "$(squadala_profile_upscalers "$sq/profile")" fsr3
+check 'issue 435: no one to ask: nothing asked, nothing recorded' eq "$(squadala_install_get upscalers_asked)" ''
 check 'install.json names the game folder' eq "$(squadala_install_get game_dir)" "$ver/builds/sq"
 check 'nothing written under their Longshot' eq "$(tree "$data")" "$before"
+
+# --- Issue 435: a profile listing DLSS without NVIDIA's license (a 0.14.0/0.14.1 kit copied it) builds without it --------
+cp "$sq/profile/profile.json" "$tmp/profile-435.json"
+sed -i 's/"upscalers": \["fsr3"\]/"upscalers": ["fsr3", "dlss"]/' "$sq/profile/profile.json"
+check 'issue 435: the profile lists dlss (test setup)' eq "$(squadala_profile_upscalers "$sq/profile")" fsr3,dlss
+: >"$ver/calls.txt"
+out=$(inst); code=$?
+check 'issue 435: no terminal: the build goes on without DLSS (--upscaler fsr3), never refused' bash -c '
+    [[ $1 == 0 ]] && grep -q "^build --profile .* --upscaler fsr3 --output user" "$2"' _ "$code" "$ver/calls.txt"
+check 'issue 435: it says DLSS was left out and how to have it' has "$out" 'To have DLSS: bash start-squadala.sh --dlss from a terminal.'
+cp "$tmp/profile-435.json" "$sq/profile/profile.json"
+
+# squadala_upscaler_args on its own: PROFILE THEIRS ASKED MODE, a terminal faked (kit_tty) with the typed line on stdin
+up_prof=$tmp/up-profile
+mkdir -p "$up_prof"
+up_json() {  # UPSCALERS(json list body) [NVIDIA PIN]
+    printf '{"v": 1, "name": "Squadala", "upscalers": [%s]%s}\n' "$1" "${2:+, \"licenses\": {\"nvidia\": \"$2\"}}" >"$up_prof/profile.json"
+}
+up_run() {  # TTY(0|1) ANSWER THEIRS ASKED MODE: prints "<args>|<asked>"
+    (
+        if (($1)); then kit_tty() { true; }; else kit_tty() { false; }; fi
+        squadala_upscaler_args "$up_prof" "$3" "$4" "$5" >/dev/null <<<"$2"
+        printf '%s|%s' "${SQUADALA_UP_ARGS[*]-}" "$SQUADALA_UP_ASKED"
+    )
+}
+up_json '"fsr3", "dlss"'
+check 'up: dlss without license, no terminal -> --upscaler fsr3, not recorded as asked' eq "$(up_run 0 '' '' '' '')" '--upscaler fsr3|'
+up_json '"dlss"'
+check 'up: only dlss without license, no terminal -> --upscaler none' eq "$(up_run 0 '' '' '' '')" '--upscaler none|'
+up_json '"dlss"' "$SQUADALA_DLSS_PIN"
+check 'up: dlss with the license at the pin -> nothing' eq "$(up_run 1 y dlss '' '')" '|'
+up_json '"dlss"' 0000000000000000000000000000000000000000
+check 'up: dlss with an old pin, yes -> --accept-licenses nvidia, asked' eq "$(up_run 1 y '' '' '')" '--accept-licenses nvidia|dlss'
+check 'up: dlss with an old pin, no -> taken off the list, asked' eq "$(up_run 1 n '' '' '')" '--upscaler none|dlss'
+check 'up: dlss in the profile without license is asked even when asked before' eq "$(up_run 1 y '' dlss '')" '--accept-licenses nvidia|dlss'
+up_json '"fsr3"'
+check 'up: their Longshot has dlss, yes -> the whole list plus dlss, license' eq "$(up_run 1 yes fsr3,dlss '' '')" '--upscaler fsr3,dlss --accept-licenses nvidia|dlss'
+check 'up: their Longshot has dlss, no -> nothing changed, asked' eq "$(up_run 1 n fsr3,dlss '' '')" '|dlss'
+check 'up: their Longshot has dlss, asked before -> not asked again' eq "$(up_run 1 y fsr3,dlss dlss '')" '|dlss'
+check 'up: their Longshot has dlss, no terminal -> nothing, not asked' eq "$(up_run 0 y fsr3,dlss '' '')" '|'
+check 'up: their Longshot has dlss, a restart from the game -> not asked' eq "$(SQUADALA_RESTART=1 up_run 1 y fsr3,dlss '' '')" '|'
+check 'up: --dlss asks even when asked before' eq "$(up_run 1 y '' dlss on)" '--upscaler fsr3,dlss --accept-licenses nvidia|dlss'
+check 'up: --dlss without a terminal -> nothing' eq "$(up_run 0 y '' '' on)" '|'
+up_json '"fsr3", "dlss"' "$SQUADALA_DLSS_PIN"
+check 'up: --no-dlss -> --upscaler fsr3' eq "$(up_run 0 '' '' '' off)" '--upscaler fsr3|dlss'
+check 'up: --dlss when it is in already -> nothing' eq "$(up_run 1 y '' '' on)" '|'
+check 'up: the DLSS pin is the Windows kit'"'"'s (upscalers-v4.ps1 dlss Pin)' \
+    grep -q "Repo = 'NVIDIA/DLSS'; Pin = '$SQUADALA_DLSS_PIN'" "$release/kit/scripts/upscalers-v4.ps1"
+check 'start.sh passes --dlss and --no-dlss on to Longshot 4' grep -q -- '--dlss | --no-dlss) install_args+=' "$scripts/start.sh"
 
 # --- The next start, then an update whose build fails ---------------------------------------------------------------
 echo mine >"$sq/profile/saves/save/acct/slot_1"

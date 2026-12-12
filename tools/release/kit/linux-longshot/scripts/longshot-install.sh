@@ -160,6 +160,9 @@ squadala_copy_v3_saves() {
 
 # squadala_new_profile DIR FROM GAME UPSCALERS V3GAME: Squadala's profile, made once from the player's profile FROM
 # ('' : a fresh one): profile.json, then saves/, settings/ and longshot_env.txt copied once; never mods/ or trust.json.
+# Their upscalers come along, but never NVIDIA DLSS: its license is the builder's to write (licenses), and a first build
+# whose profile lists DLSS without it is refused ("The game could not be built ... --accept-licenses nvidia", issue 435);
+# squadala_upscaler_args asks for it before the build, as the Windows kit (no upscaler or license copied there).
 # The 0.13 kit game's saves come first; a saves/ already there is the player's and is left. An existing profile.json is
 # left as it is. Sets SQUADALA_SAVES_FROM (v3, longshot, kept or ''). Returns 0 when made now, 2 when it was there.
 squadala_new_profile() {
@@ -172,10 +175,15 @@ squadala_new_profile() {
         for ((i = 0; i < 16; i++)); do
             u=$(json_flat_get "$theirs" "upscalers/$i")
             [[ -n $u ]] || break
+            [[ ${u,,} == dlss ]] && continue
             ups+=${ups:+,}$u
         done
     fi
-    [[ -n $ups ]] || ups=$upscalers
+    if [[ -z $ups ]]; then
+        IFS=, read -r -a sub <<<"$upscalers"
+        for u in ${sub[@]+"${sub[@]}"}; do [[ -n $u && ${u,,} != dlss ]] && ups+=${ups:+,}$u; done
+        sub=
+    fi
     json="{\"v\": 1, \"name\": \"Squadala\""
     [[ -n $game ]] && json+=", \"game\": \"$(json_esc "$game")\""
     [[ -n $ups ]] && json+=", \"upscalers\": [\"$(json_esc "$ups" | sed 's/,/", "/g')\"]"
@@ -209,6 +217,92 @@ squadala_profile_game() {
     g=$(json_str "$1/profile.json" game) && [[ -n $g ]] || return 1
     [[ $g == /* ]] || g=$1/$g
     printf '%s\n' "$g"
+}
+
+# NVIDIA DLSS on Longshot 4 (issue 435). The builder (Longshot v4.1 build-driver runtimes.rs check_accepted) refuses a
+# build whose profile lists dlss while profile.json's licenses has no "nvidia" at its DLSS pin (an update only leaves it
+# out: build.rs upscaler_dropped). On Linux DLSS is the one upscaler with a license (runtimes.rs vendors: AMD's and
+# Intel's files are Windows only). The pin is runtimes.rs DLSS_REPO's, as upscalers-v4.ps1's dlss Pin (the test keeps
+# the two the same).
+SQUADALA_DLSS_PIN=9981c6350dc58c0ce21f024fd65e31e851c31689
+SQUADALA_DLSS_NOTICE="NVIDIA DLSS needs NVIDIA's DLSS SDK (v310.9.16), under the NVIDIA RTX SDKs license: https://github.com/NVIDIA/DLSS/blob/$SQUADALA_DLSS_PIN/LICENSE.txt. The files are the vendor's, not Longshot's; they stay on this PC, in the builder's cache and the game folder. Never share a game folder built with them."
+
+# squadala_profile_upscalers PROFILE: profile.json's upscalers, lower case, comma separated ('' for none).
+squadala_profile_upscalers() {
+    local flat u i out=
+    flat=$(json_flat "$1/profile.json") || return 0
+    for ((i = 0; i < 16; i++)); do
+        u=$(json_flat_get "$flat" "upscalers/$i")
+        [[ -n $u ]] || break
+        out+=${out:+,}${u,,}
+    done
+    printf '%s' "$out"
+}
+
+# squadala_dlss_held PROFILE: profile.json holds NVIDIA's license at this builder's DLSS pin.
+squadala_dlss_held() {
+    [[ $(json_flat_get "$(json_flat "$1/profile.json")" licenses/nvidia) == "$SQUADALA_DLSS_PIN" ]]
+}
+
+# squadala_upscaler_args PROFILE THEIRS ASKED MODE: the builder arguments for THIS build so that it never stops on NVIDIA's
+# license (the Windows kit's Get-SquadalaStartUpscalerArgs and Set-SquadalaUpscaler, for DLSS). THEIRS: the upscalers
+# the player's own Longshot builds with (comma separated); ASKED: install.json upscalers_asked; MODE: '' (a start),
+# on (--dlss) or off (--no-dlss). DLSS is asked in a terminal when the profile lists it without the license, when the
+# player's Longshot builds with it and it was never asked, or on --dlss: yes -> "--accept-licenses nvidia" (and dlss
+# added to the list); no -> taken off the list. With nobody to ask, a profile listing DLSS without the license builds
+# without it (taken off the list, said; --dlss from a terminal puts it back). --upscaler replaces the profile's whole
+# list (play.rs), so the whole list is passed. Leaves SQUADALA_UP_ARGS (array) and SQUADALA_UP_ASKED (ASKED, or dlss
+# once someone answered). Never fails.
+squadala_upscaler_args() {
+    local profile=$1 theirs=${2-} asked=${3-} mode=${4-} mine has=0 held=0 want=0 yes=0 drop=0 a= u keep=
+    local -a list=()
+    SQUADALA_UP_ARGS=() SQUADALA_UP_ASKED=$asked
+    mine=$(squadala_profile_upscalers "$profile")
+    [[ -n $mine ]] && IFS=, read -r -a list <<<"$mine"
+    [[ ,$mine, == *,dlss,* ]] && has=1
+    ((has)) && squadala_dlss_held "$profile" && held=1
+    if [[ $mode == off ]]; then
+        ((has)) || { say "NVIDIA DLSS is not in Squadala's game: nothing to change."; return 0; }
+        drop=1 SQUADALA_UP_ASKED=dlss
+        say 'NVIDIA DLSS off: the game is built again without it.'
+    elif ((has && held)); then
+        [[ $mode == on ]] && say "NVIDIA DLSS is in Squadala's game already (Graphics, Upscaler)."
+        return 0
+    else
+        if [[ $mode == on ]] || ((has)); then want=1
+        elif [[ ,${theirs,,}, == *,dlss,* && ,$asked, != *,dlss,* && ${SQUADALA_RESTART:-0} != 1 ]]; then want=1; fi
+        ((want)) || return 0
+        if kit_tty; then
+            say ''
+            if ((has)); then say "NVIDIA DLSS (NVIDIA RTX graphics cards) is chosen in Squadala's profile, but NVIDIA's license is not accepted for it yet:"
+            else say "NVIDIA DLSS (NVIDIA RTX graphics cards): Squadala's builder downloads NVIDIA's files, under NVIDIA's own license:"; fi
+            say "  $SQUADALA_DLSS_NOTICE"
+            read -r -p "  Accept NVIDIA's license and build with DLSS? (y/n; n builds without it) " a || a=
+            SQUADALA_UP_ASKED=dlss
+            if [[ ${a,,} =~ ^(y|yes|j|ja)$ ]]; then yes=1
+            else
+                ((has)) && drop=1
+                say "  NVIDIA's license not accepted: the game is built without DLSS (bash start-squadala.sh --dlss asks again)."
+            fi
+        elif ((has)); then
+            drop=1
+            say "NVIDIA DLSS is left out of this build: NVIDIA's license is not accepted for it in Squadala, and it can only be accepted in a terminal. To have DLSS: bash start-squadala.sh --dlss from a terminal."
+        else
+            [[ $mode == on ]] && say "NVIDIA DLSS needs NVIDIA's license accepted: run bash start-squadala.sh --dlss from a terminal."
+            return 0
+        fi
+    fi
+    if ((yes)); then
+        if ((!has)); then
+            list+=(dlss)
+            SQUADALA_UP_ARGS+=(--upscaler "$(IFS=,; printf '%s' "${list[*]}")")
+        fi
+        SQUADALA_UP_ARGS+=(--accept-licenses nvidia)
+    elif ((drop)); then
+        for u in ${list[@]+"${list[@]}"}; do [[ $u == dlss ]] || keep+=${keep:+,}$u; done
+        SQUADALA_UP_ARGS=(--upscaler "${keep:-none}")
+    fi
+    return 0
 }
 
 # squadala_set_profile_game DIR GAME: profile.json's "game" (the first, as json_str reads it) set to GAME, or put first in
@@ -779,16 +873,19 @@ squadala_is_nup() {
     [[ $(head -c 4 -- "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n') == 4e555001 ]]
 }
 
-# squadala_install KIT [--game FILE] [--repair]: find, say, install, build. Leaves SQUADALA_PROGRAM, SQUADALA_PROFILE
+# squadala_install KIT [--game FILE] [--repair] [--dlss|--no-dlss]: find, say, install, build. Leaves SQUADALA_PROGRAM, SQUADALA_PROFILE
 # and SQUADALA_CACHE for the start. Fails (said) when the game is not ready.
 squadala_install() {
     local kit=$1 repair=0 choose=0 game_arg= sq list bases was_from= none= asked= found line how base= facts= theirs tag version_dir
     local base_exe= base_sha= base_tag= base_profile= base_upscalers= base_game= cache= profile game= stored= v3= built=0 code=0
     local kit_release module_sha was_release was_module was_sha info build_dir record free was_retry= retry_key= f place to prebuilt
+    local up_mode= was_asked=
     shift
     while (($#)); do
         case $1 in
             --repair) repair=1 ;;
+            --dlss) up_mode=on ;;
+            --no-dlss) up_mode=off ;;
             --game) game_arg=${2-}; shift ;;
             --choose-game) choose=1 ;;
         esac
@@ -974,6 +1071,11 @@ squadala_install() {
         longshot_from "${base:-$asked}" longshot_none "$([[ -n $base ]] && echo no || echo yes)" longshot_tag "$base_tag"
         longshot_sha256 "$base_sha" cache "$cache" profile_from "$base_profile" game "$game"
         kit_version "$kit_release" module_sha256 "$module_sha")
+    # (NVIDIA DLSS, issue 435: its license asked before the build, so the build never stops on it; the answer is in the
+    # profile, written by the builder; install.json upscalers_asked only keeps whether it was asked)
+    was_asked=$(squadala_install_get upscalers_asked) || was_asked=
+    squadala_upscaler_args "$profile" "$base_upscalers" "$was_asked" "$up_mode"
+    record+=(upscalers_asked "$SQUADALA_UP_ASKED")
     # (the failed shader key the kit already tried once more: kept across starts, squadala_shader_retry)
     was_retry=$(squadala_install_get shader_retry) || was_retry=
     record+=(shader_retry "$was_retry")
@@ -994,7 +1096,7 @@ squadala_install() {
     squadala_pack_step "$kit" "$profile" "$cache" "$game"
     squadala_approve_kit_code "$SQUADALA_PROGRAM" "$profile" "$cache" "$kit"   # (the kit's own mods' code in this build)
     code=0
-    squadala_run "$SQUADALA_PROGRAM" "$cache" Building build --profile "$profile" --game "$game" --output user || code=$?
+    squadala_run "$SQUADALA_PROGRAM" "$cache" Building build --profile "$profile" --game "$game" ${SQUADALA_UP_ARGS[@]+"${SQUADALA_UP_ARGS[@]}"} --output user || code=$?
     squadala_charsel_done "$kit" "$profile" "$code"
     squadala_shader_retry_result "$([[ $built == 1 ]] && echo "$build_dir")" "$SQUADALA_SHADER_ACTION" "$code"
     if ((code == 123)); then say 'Squadala is already running (or building in another window).'; return 1; fi

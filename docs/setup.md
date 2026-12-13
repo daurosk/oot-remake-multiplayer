@@ -113,6 +113,7 @@ Nothing of the game is in the kit. The built game and the puppet pack are made f
 The start window says what is wrong and what to do. What it checks:
 
 - **"This kit is still inside its zip file."** You opened the zip and double-clicked the file inside it. Close it, right-click the zip, **Extract All...**, and start `Start Squadala.bat` in the folder it made.
+- **"Low memory: this PC has about N GB free (RAM + page file); 2 games need about 20 GB..."**: each game takes about 10 GB, and Windows closes a game when the memory runs out. The games start anyway. Close other programs, or do what the line says (let Windows manage the page file size, or free space on the page file's drive). Fewer local co-op players need less.
 - **"Squadala is already starting in another window."** You double-clicked twice. Wait for the first window (the first build takes a while).
 - **"This folder is in OneDrive"**, **"...letters the game build cannot handle"**, **"...too long"**, **"...cannot be written to"**: the first build cannot work in this folder. It offers to copy the kit to `C:\OoT-Coop` and start it there; say yes (or move the folder yourself). Once the game is built, the kit no longer asks.
 - **"Your antivirus has most likely removed..."**: Windows Security (or another antivirus) took a file of the kit or of the built game. Open **Windows Security > Virus & threat protection > Protection history**, restore the file, and add the kit folder under **Exclusions**. Then start again: the game is not built again.

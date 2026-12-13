@@ -357,6 +357,11 @@ if ((v4)); then
     # Local co-op (design-linux-local-coop P1): 2 to 4 games of this build, each its own profile and controller, game 1
     # hosting (scripts/local-coop.sh). Asked for only by start-squadala-local-coop.sh / --local / OOT_COOP_LOCAL_PLAYERS:
     # a solo start never comes in here. Steam Deck's Game Mode shows one window at a time: the solo game there.
+    # Memory for the games about to start (lib.sh kit_memory_problem): one line, never a stop. Game Mode: one game.
+    mem_games=1
+    case ${OOT_COOP_LOCAL_PLAYERS-} in 2 | 3 | 4) [[ ${XDG_CURRENT_DESKTOP-} == *[Gg]amescope* ]] || mem_games=$OOT_COOP_LOCAL_PLAYERS ;; esac
+    mem_line=$(kit_memory_problem "$mem_games") || mem_line=''
+    [[ -z $mem_line ]] || warn "$mem_line"
     export OOT_COOP_KIT_START=1
     if [[ -f $KIT/scripts/local-coop.sh ]]; then
         . "$KIT/scripts/local-coop.sh"

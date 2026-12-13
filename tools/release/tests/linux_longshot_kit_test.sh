@@ -53,6 +53,16 @@ check 'fix-519 coop-kit.txt: written in each v4 squadala home, a moved kit rewri
     [ -z "$(kit_v4_squadala_homes "$2/sq" | kit_write_coop_kit_file "$2/kitA")" ] &&
     [ -n "$(kit_v4_squadala_homes "$2/sq" | kit_write_coop_kit_file "$2/kitB")" ] &&
     [ "$(cat "$2/sq/longshot-4.0.0/squadala/coop-kit.txt")" = "$2/kitB" ] && [ -z "$(kit_v4_squadala_homes "$2/none")" ]' _ "$lib" "$tmp"
+# Memory before the games start (lib.sh kit_memory_problem, issue 242): a fake /proc/meminfo.
+printf 'MemTotal: 16000000 kB\nMemAvailable: 11000000 kB\nSwapFree: 1000000 kB\n' >"$tmp/meminfo-deck"
+printf 'MemTotal: 32000000 kB\nMemAvailable: 9000000 kB\nSwapFree: 500000 kB\n' >"$tmp/meminfo-short"
+printf 'MemTotal: 64000000 kB\nMemAvailable: 50000000 kB\nSwapFree: 0 kB\n' >"$tmp/meminfo-big"
+printf 'MemTotal: 64000000 kB\n' >"$tmp/meminfo-old"
+check 'memory: Steam Deck (16 GB), 1 game fits: nothing said' bash -c '. "$1"; [ -z "$(KIT_MEMINFO=$2 kit_memory_problem 1)" ]' _ "$lib" "$tmp/meminfo-deck"
+check 'memory: short for 1: one line, what to do' bash -c '. "$1"; m=$(KIT_MEMINFO=$2 kit_memory_problem 1); [[ $m == "Low memory: this PC has about 9."* && $m == *"1 game needs about 10 GB"* && $m == *"Close other programs"* ]]' _ "$lib" "$tmp/meminfo-short"
+check 'memory: 4 games on 50 GB: nothing; 4 on 9.5 GB: said with 40 GB' bash -c '. "$1"; [ -z "$(KIT_MEMINFO=$2 kit_memory_problem 4)" ] && KIT_MEMINFO=$3 kit_memory_problem 4 | grep -q "4 games need about 40 GB"' _ "$lib" "$tmp/meminfo-big" "$tmp/meminfo-short"
+check 'memory: a read that fails (no file, no MemAvailable) says nothing and never fails' bash -c 'set -euo pipefail; . "$1"; [ -z "$(KIT_MEMINFO=$2/none kit_memory_problem 2)" ] && [ -z "$(KIT_MEMINFO=$3 kit_memory_problem 2)" ]' _ "$lib" "$tmp" "$tmp/meminfo-old"
+check 'memory: start.sh says it before the games, local co-op counted, never a stop' bash -c 'grep -q "mem_line=\$(kit_memory_problem \"\$mem_games\") || mem_line=" "$1" && grep -q "warn \"\$mem_line\"" "$1"' _ "$src/scripts/start.sh"
 check 'kit_offline: 1 offline, 0 online; behind a proxy (https_proxy, ALL_PROXY) online with no probe' bash -c '. "$1"
     kit_offline 1 && ! kit_offline 0 && ! https_proxy=http://127.0.0.1:9 kit_offline "" && ! ALL_PROXY=socks5://127.0.0.1:9 kit_offline ""' _ "$lib"
 

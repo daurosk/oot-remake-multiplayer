@@ -186,3 +186,83 @@ function Copy-KitGameFilesFrom([string]$Kit, [string[]]$Others) {
     }
     return ''
 }
+# Memory (issue 242, bot-tracker row 893: games closed with under 1 GB of memory left; the game's own warning,
+# lichii/hook/coop_mem_probe.h, comes a minute before it closes). Said once before the games start, never a stop.
+# The need per game is the docs' own figure (docs/play-lan.md: "Each copy takes about 10 GB of RAM"; the Linux twin
+# is lib.sh kit_memory_problem): change it there too.
+$script:KitMemoryPerGameGB = 10
+
+# What Get-KitMemoryProblem needs, read on this PC, or $null: FreeMB (the commit Windows can still give: RAM + page
+# file, what running games, a second kit's included, already hold is taken off), RamMB, and each page file (Drive, NowMB,
+# MaxMB the most it may grow to, ByHand: sizes set by hand). Win32_OperatingSystem takes about 1 s, so play.ps1 runs
+# this in the background from its start (Start-KitMemoryRead) and takes the answer when the games start.
+$script:KitMemoryRead = {
+    try {
+        $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
+        $ram = [double]$os.TotalVisibleMemorySize / 1KB
+        $now = @{}
+        foreach ($u in @(Get-CimInstance Win32_PageFileUsage -ErrorAction SilentlyContinue)) {
+            if ($u.Name) { $now[$u.Name.Substring(0, 1).ToUpperInvariant()] = [double]$u.AllocatedBaseSize }
+        }
+        $lines = @((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management' -ErrorAction Stop).PagingFiles)
+        $files = @()
+        foreach ($l in $lines) {
+            # "C:\pagefile.sys 4096 8192" set by hand; "C:\pagefile.sys 0 0" or no sizes: Windows sizes it;
+            # "?:\pagefile.sys": Windows manages every drive's (then the drives Win32_PageFileUsage names)
+            $p = "$l".Trim() -split '\s+'
+            if (-not $p[0]) { continue }
+            $min = if ($p.Count -gt 1) { [double]$p[1] } else { 0 }
+            $max = if ($p.Count -gt 2) { [double]$p[2] } else { 0 }
+            $byHand = ($min -gt 0 -or $max -gt 0)
+            $drives = if ($p[0].StartsWith('?')) { @($now.Keys) } else { @($p[0].Substring(0, 1).ToUpperInvariant()) }
+            if (-not $drives.Count) { $drives = @("$env:SystemDrive".Substring(0, 1)) }
+            foreach ($d in $drives) {
+                $di = New-Object System.IO.DriveInfo $d
+                $files += @{ Drive = $d; NowMB = $(if ($now.ContainsKey($d)) { $now[$d] } else { $min }); MaxMB = $(if ($byHand) { [math]::Max($min, $max) } else { 0 })
+                    ByHand = $byHand; DriveFreeMB = [double]$di.AvailableFreeSpace / 1MB; DriveSizeMB = [double]$di.TotalSize / 1MB }
+            }
+        }
+        @{ FreeMB = [double]$os.FreeVirtualMemory / 1KB; RamMB = $ram; PageFiles = $files }
+    } catch { $null }
+}
+function Start-KitMemoryRead {
+    try { $ps = [powershell]::Create().AddScript($script:KitMemoryRead.ToString()); return @{ PS = $ps; Handle = $ps.BeginInvoke() } } catch { return $null }
+}
+# The answer of Start-KitMemoryRead, waited for $WaitMs at most (the start is never held up longer), else $null.
+function Receive-KitMemoryRead($Read, [int]$WaitMs = 200) {
+    if (-not $Read) { return $null }
+    try {
+        if (-not $Read.Handle.AsyncWaitHandle.WaitOne($WaitMs)) { return $null }
+        $out = @($Read.PS.EndInvoke($Read.Handle))
+        $Read.PS.Dispose()
+        if ($out.Count -and $out[-1] -is [hashtable]) { return $out[-1] } else { return $null }
+    } catch { return $null }
+}
+
+# '' when this PC has the memory for $Games games now, else one line: what is free, what they need, what to do. A page
+# file may still grow (Windows: up to 3 x RAM or 4 GB, at most an eighth of its drive; by hand: to its maximum), as
+# far as its drive has room: that counts as free. No reading ($null): ''.
+function Get-KitMemoryProblem([int]$Games, $Memory) {
+    try {
+        if (-not $Memory -or $null -eq $Memory.FreeMB -or $Games -lt 1) { return '' }
+        $free = [double]$Memory.FreeMB
+        $tight = ''   # (a drive whose free space stops a page file growing)
+        $byHand = $false
+        $files = @($Memory.PageFiles | Where-Object { $_ })
+        foreach ($f in $files) {
+            if ($f.ByHand) { $byHand = $true; $cap = [double]$f.MaxMB }
+            else { $cap = [math]::Min([math]::Max(3 * [double]$Memory.RamMB, 4096), [double]$f.DriveSizeMB / 8) }
+            $room = [math]::Max(0, $cap - [double]$f.NowMB)
+            if ($room -gt [double]$f.DriveFreeMB) { $room = [math]::Max(0, [double]$f.DriveFreeMB); if (-not $f.ByHand -and -not $tight) { $tight = $f.Drive } }
+            $free += $room
+        }
+        $needGB = $Games * $script:KitMemoryPerGameGB
+        if ($free -ge $needGB * 1024) { return '' }
+        $what = if (-not $files.Count) { ', or turn the page file on: let Windows manage its size (Windows search: "View advanced system settings", Performance Settings, Advanced, Virtual memory)' }
+            elseif ($byHand) { ', or let Windows manage the page file size (Windows search: "View advanced system settings", Performance Settings, Advanced, Virtual memory)' }
+            elseif ($tight) { ", or free space on drive $($tight): the page file grows there" }
+            else { '' }
+        $need = if ($Games -eq 1) { '1 game needs' } else { "$Games games need" }
+        return ('Low memory: this PC has about {0:N1} GB free (RAM + page file); {1} about {2} GB, so a game may close. Close other programs{3}.' -f ($free / 1024), $need, $needGB, $what)
+    } catch { return '' }
+}

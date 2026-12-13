@@ -847,3 +847,19 @@ json_esc() {   # TEXT: as the inside of a JSON string
     local s=${1//\\/\\\\}
     printf '%s' "${s//\"/\\\"}"
 }
+
+# Memory (the Windows kit's start-checks.ps1 Get-KitMemoryProblem; issue 242): '' when this PC has the memory for $1
+# games now, else one line. Free = MemAvailable + SwapFree of /proc/meminfo (KIT_MEMINFO: tests), what running games
+# hold already taken off. The need per game is the docs' own figure (docs/play-lan.md: about 10 GB each). A read that
+# fails says nothing.
+KIT_MEMORY_PER_GAME_GB=10
+kit_memory_problem() {
+    local games=$1 kb need
+    [[ $games =~ ^[1-9]$ ]] || return 0
+    kb=$(awk '$1 == "MemAvailable:" { a = $2; m++ } $1 == "SwapFree:" { s = $2; m++ } END { if (m == 2) print a + s }' "${KIT_MEMINFO:-/proc/meminfo}" 2>/dev/null) || return 0
+    [[ $kb =~ ^[0-9]+$ ]] || return 0
+    need=$((games * KIT_MEMORY_PER_GAME_GB))
+    ((kb >= need * 1024 * 1024)) && return 0
+    if ((games == 1)); then games='1 game needs'; else games="$games games need"; fi
+    awk -v kb="$kb" -v g="$games" -v n="$need" 'BEGIN { printf "Low memory: this PC has about %.1f GB free (RAM + swap); %s about %d GB, so a game may close. Close other programs, or make the swap larger.\n", kb / 1048576, g, n }'
+}

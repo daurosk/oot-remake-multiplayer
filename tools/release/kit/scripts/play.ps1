@@ -56,6 +56,18 @@ if ($Mode -eq 'choose') {
     try { New-Item -ItemType Directory -Force -Path (Split-Path -Parent $lastMode) | Out-Null; [System.IO.File]::WriteAllText($lastMode, "$Mode`n") } catch { }
 }
 if ($Hookshot) {
+    # Free memory, read in the background from now (start-checks.ps1 Start-KitMemoryRead, about 1 s) and said in one
+    # line just before the games start (Show-KitMemoryLine below): no wait added to the start.
+    $memRead = $null
+    $memChecks = Join-Path $PSScriptRoot 'start-checks.ps1'
+    if (Test-Path -LiteralPath $memChecks) { try { . $memChecks; $memRead = Start-KitMemoryRead } catch { } }
+    # (issue 242: the game says it a minute before it closes; this says it before it starts. Never a stop or a key.)
+    function Show-KitMemoryLine([int]$Games) {
+        if (-not $script:memRead) { return }
+        $line = Get-KitMemoryProblem $Games (Receive-KitMemoryRead $script:memRead)
+        $script:memRead = $null
+        if ($line) { Write-Host $line -ForegroundColor Yellow }
+    }
     # The game Build-Hookshot-Coop.bat built (hookshot-build.ps1 notes where, for -Out); its module
     # reads coop.ini beside longshot.exe. The emulator's own steps below are skipped for it. A game not
     # built yet, or one an update left behind, is brought up to date after the update check below.
@@ -674,6 +686,7 @@ if ($Hookshot) {
     if ((Test-Path $optionsFile) -and @(Get-Content $optionsFile -ErrorAction SilentlyContinue |
             Where-Object { $_ -match '^\s*original_game\s*=\s*(on|1|yes|true)\s*$' }).Count -gt 0) {
         foreach ($l in @(Get-KitSteamInputHint)) { Write-Host $l -ForegroundColor Yellow }   # (player report 202: a Steam Controller outside Steam)
+        Show-KitMemoryLine 1
         Start-Process -FilePath $exe -WorkingDirectory (Split-Path -Parent $exe) | Out-Null
         Write-Host 'Original game is on (Co-op settings): the game started as it came, with no co-op and no mods.'
         Write-Host '  To have them back: the F1 menu''s "Original game" tab, then start the game again.'
@@ -698,6 +711,8 @@ if ($Hookshot) {
         . (Join-Path $PSScriptRoot 'local-coop.ps1')
         $localPlayers = Read-KitLocalPlayers $kit
     }
+    # Memory for the games about to start: one per player, one for all in split screen (Start-KitLocalSplit).
+    Show-KitMemoryLine $(if ($localPlayers -gt 1 -and -not (Get-KitLocalSplitWanted $kit)) { $localPlayers } else { 1 })
     if ($localPlayers -gt 1) {
         $games = @(Start-KitLocalCoop $kit $exe $localPlayers)
         if (-not $games) { exit 1 }

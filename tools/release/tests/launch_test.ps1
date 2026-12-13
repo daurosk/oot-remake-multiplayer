@@ -2203,6 +2203,36 @@ try {
     Write-File "$qg\bin\hookshot_coop.dll" 'x'
     Check ((Get-KitGameQuarantined $qg) -eq '') 'quarantine: all there'
     Check ((Get-KitGameQuarantined (Join-Path $sk 'nogame')) -eq '') 'quarantine: no game built yet is not one'
+    # Memory before the games start (Get-KitMemoryProblem, issue 242): numbers given, no reading of this PC.
+    $gb = 1024
+    $auto = @{ Drive = 'C'; NowMB = 8 * $gb; MaxMB = 0; ByHand = $false; DriveFreeMB = 200 * $gb; DriveSizeMB = 1000 * $gb }
+    $deck = @{ FreeMB = 11 * $gb; RamMB = 16 * $gb; PageFiles = @(@{ Drive = 'C'; NowMB = 2 * $gb; MaxMB = 0; ByHand = $false; DriveFreeMB = 0.5 * $gb; DriveSizeMB = 64 * $gb }) }
+    Check ((Get-KitMemoryProblem 1 $deck) -eq '') 'memory: Steam Deck (16 GB, small page file, full drive), 1 game fits: nothing said'
+    Check ((Get-KitMemoryProblem 1 @{ FreeMB = 40 * $gb; RamMB = 32 * $gb; PageFiles = @($auto) }) -eq '') 'memory: enough for 1: nothing said'
+    $m = Get-KitMemoryProblem 1 @{ FreeMB = 6 * $gb; RamMB = 8 * $gb; PageFiles = @(@{ Drive = 'C'; NowMB = 4 * $gb; MaxMB = 4 * $gb; ByHand = $true; DriveFreeMB = 100 * $gb; DriveSizeMB = 500 * $gb }) }
+    Check ($m -match '^Low memory: ' -and $m -match '1 game needs about 10 GB' -and $m -match 'let Windows manage the page file') "memory: short for 1, page file set by hand -> let Windows manage it [$m]"
+    Check ((Get-KitMemoryProblem 4 @{ FreeMB = 20 * $gb; RamMB = 16 * $gb; PageFiles = @($auto) }) -eq '') 'memory: 4 fit once Windows grows the page file (3 x RAM: 20 + 40 GB room)'
+    $m = Get-KitMemoryProblem 4 @{ FreeMB = 20 * $gb; RamMB = 4 * $gb; PageFiles = @($auto) }
+    Check ($m -match '4 games need about 40 GB' -and $m -match 'Close other programs\.$') "memory: short for 4, nothing a page file can fix [$m]"
+    Check ((Get-KitMemoryProblem 2 @{ FreeMB = 15 * $gb; RamMB = 16 * $gb; PageFiles = @($auto) }) -eq '') 'memory: 2 games fit once Windows grows the page file (15 GB + 40 GB room)'
+    $m = Get-KitMemoryProblem 2 @{ FreeMB = 15 * $gb; RamMB = 16 * $gb; PageFiles = @(@{ Drive = 'D'; NowMB = 2 * $gb; MaxMB = 0; ByHand = $false; DriveFreeMB = 1 * $gb; DriveSizeMB = 500 * $gb }) }
+    Check ($m -match '2 games need about 20 GB' -and $m -match 'free space on drive D') "memory: short, the page file's drive is full -> free space there [$m]"
+    $m = Get-KitMemoryProblem 1 @{ FreeMB = 5 * $gb; RamMB = 8 * $gb; PageFiles = @() }
+    Check ($m -match 'turn the page file on') "memory: no page file -> turn it on [$m]"
+    Check ((Get-KitMemoryProblem 2 $null) -eq '') 'memory: a reading that failed says nothing'
+    Check ((Get-KitMemoryProblem 2 @{ RamMB = 8 }) -eq '') 'memory: a reading with no free figure says nothing'
+    Check ((Get-KitMemoryProblem 1 @{ FreeMB = 'x'; PageFiles = @() }) -eq '') 'memory: a broken reading says nothing, never an error'
+    # A second kit's game already running holds its memory: FreeMB is what Windows can still give, so it counts once.
+    Check ((Get-KitMemoryProblem 1 @{ FreeMB = 9 * $gb; RamMB = 32 * $gb; PageFiles = @(@{ Drive = 'C'; NowMB = 16 * $gb; MaxMB = 16 * $gb; ByHand = $true; DriveFreeMB = 100 * $gb; DriveSizeMB = 500 * $gb }) }) -match '^Low memory') 'memory: another game holds the rest -> said'
+    # The reading on this PC, in the background: never a throw, and the wait for it is bounded.
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $rd = Start-KitMemoryRead
+    $begin = $sw.ElapsedMilliseconds
+    $sw.Restart(); [void](Receive-KitMemoryRead $rd 100)
+    Check ($begin -lt 200 -and $sw.ElapsedMilliseconds -lt 400) "memory: the background reading starts and is waited for briefly ($begin ms, then $($sw.ElapsedMilliseconds) ms)"
+    $mem = Receive-KitMemoryRead (Start-KitMemoryRead) 30000
+    Check ($null -eq $mem -or ($mem.FreeMB -gt 0 -and $mem.RamMB -gt 0)) "memory: this PC's reading has free commit and RAM, or is nothing [$(if ($mem) { '{0:N0} MB free, {1} page file(s)' -f $mem.FreeMB, @($mem.PageFiles).Count })]"
+    Check ((@(Get-Content (Join-Path $kitSrc 'scripts\play.ps1')) -match '^\s*Show-KitMemoryLine ').Count -eq 2) 'memory: play.ps1 says it before the original game and before the games (one or local co-op)'
     # Other kits on this PC: listed, and the game file of an older one reused.
     $list = Join-Path $sk 'appdata\kits.txt'
     $old = Join-Path $sk 'old kit'; $new = Join-Path $sk 'new kit'

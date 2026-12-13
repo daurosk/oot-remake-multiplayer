@@ -742,6 +742,8 @@ jobs:
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/release/tests/paste_test.ps1
       - name: Kit log masking tests
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/release/tests/log_mask_test.ps1
+      - name: Kit Add to Steam tests
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/release/tests/steam_shortcut_test.ps1
       - name: Kit problem report tests
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/release/tests/problem_report_test.ps1
       - name: Kit problem report sending tests

@@ -713,6 +713,27 @@ function Update-KitStartLinks([string]$KitDir) {
                 $(if (Get-Process -Name steam -ErrorAction SilentlyContinue) { ' (after Steam restarts; until then start it from the kit folder).' } else { '.' })
         } catch { }
     }
+    # The Steam entry Tools\Add to Steam.bat made (or one added by hand) whose kit folder is gone now (the kit was moved, or
+    # unzipped somewhere else and the old folder deleted) starts this kit's start file (steam-shortcut.ps1, build-steam-
+    # launch-0143 P3: it reads the whole list and writes only what it proves, backup beside it). Only with Steam closed (it
+    # writes its list again when it closes); skipped silently on any doubt.
+    $ssc = Join-Path (Get-KitHomeDir $root) 'scripts\steam-shortcut.ps1'
+    if ($startName -eq 'Start Squadala.bat' -and (Test-Path -LiteralPath $ssc)) {
+        try {
+            $lists = @(Get-KitSteamLists)
+            # (OOT_COOP_TEST_STEAM_RUNNING: 1 or 0 in place of the process check, tests only)
+            $steamOn = if ($env:OOT_COOP_TEST_STEAM_RUNNING) { $env:OOT_COOP_TEST_STEAM_RUNNING -eq '1' } else { [bool](Get-Process -Name steam -ErrorAction SilentlyContinue) }
+            if ($lists.Count -and -not $steamOn) {
+                . $ssc
+                $ico = Join-Path (Get-KitHomeDir $root) 'scripts\squadala.ico'
+                if (-not (Test-Path -LiteralPath $ico)) { $ico = '' }
+                foreach ($vdf in $lists) {
+                    $r = Update-SteamShortcutList $vdf $root $ico 'retarget'
+                    if ($r.Result -eq 'retargeted') { $lines += 'Your Steam entry for Squadala now starts this kit folder (its old folder is gone).' }
+                }
+            }
+        } catch { }
+    }
     if ($retire) { try { Remove-Item -LiteralPath $old -Force -ErrorAction Stop } catch { } }
     return $lines
 }

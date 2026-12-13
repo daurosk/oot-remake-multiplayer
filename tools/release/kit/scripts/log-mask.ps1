@@ -96,6 +96,8 @@ function Protect-LogText([string]$Text, [hashtable]$State,
     $t = [regex]::Replace($t, '(?im)^([ \t]*server[ \t]*=[ \t]*)(?!localhost\b)([A-Za-z][\w.-]*)', '$1<host>')
     # The user name in paths (C:\Users\name, C:/Users/name, \\?\C:\Users\name).
     $t = [regex]::Replace($t, '(?i)([A-Z]:[\\/]+Users[\\/]+)[^\\/\r\n"''<>|:*?]+', '$1<user>')
+    # A Steam account's number in a Steam path (Steam\userdata\<number>\config\shortcuts.vdf: Tools\Add to Steam.bat, the update).
+    $t = [regex]::Replace($t, '(?i)(\buserdata[\\/]+)\d+(?=[\\/]|\b)', '$1<steam-id>')
     # The user name and the PC name on their own, whole words only. A short or common
     # user name (Link, User, Admin, Player) would mangle every log line, so the user name
     # needs 5 letters or more and must not be one of those.

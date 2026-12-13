@@ -31,7 +31,7 @@ playing together (same server, same version) is not yet proven. Please report wh
    your friends (it is also put on your clipboard); Join takes a room name or an address and the password.
 
 After the first build, `bash start-squadala.sh` starts the game in seconds, and the kit adds a **Squadala** entry to
-your applications menu. Each start checks for a new co-op version and offers it; every player needs the same one.
+your applications menu (Steam's **Games > Add a Non-Steam Game to My Library** lists it: tick **Squadala** to start it from Steam, [more](setup.md#start-from-steam-overlay-and-screenshots)). Each start checks for a new co-op version and offers it; every player needs the same one.
 
 ## Steam Deck
 
@@ -42,7 +42,7 @@ your applications menu. Each start checks for a new co-op version and offers it;
    `.nup`, and let it build (plug the Deck in; it takes about an hour).
 4. When the game has started once, close it. In Steam (still in Desktop Mode): **Games > Add a Non-Steam Game to My
    Library**, tick **Squadala**, **Add Selected Programs**.
-5. Back in **Game Mode**, start Squadala from your library. The controls are the Deck's own (Steam Input gives the
+5. Back in **Game Mode**, start Squadala from your library (what Steam gives a game it starts, and the limits: [Start from Steam](setup.md#start-from-steam-overlay-and-screenshots)). The controls are the Deck's own (Steam Input gives the
    game a standard controller). **Steam + X** opens the on-screen keyboard for the chat box (T on a keyboard) and for
    typing an invite code in the Join page. Game Mode has no clipboard tool: the invite code is shown in the
    Multiplayer tab to read out or type.

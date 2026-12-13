@@ -940,6 +940,26 @@ try {
         $out = & $ps -NoProfile -ExecutionPolicy Bypass -File "$k\scripts\update.ps1" -Kit $k -Tidy 2>&1
         Check ($LASTEXITCODE -eq 0 -and (Get-Link "$one\startmenu\Squadala\My co-op.lnk") -ieq "$k\Start Squadala.bat" -and
             [System.Text.Encoding]::GetEncoding(28591).GetString([System.IO.File]::ReadAllBytes($vdf)).Contains("`"$k\Start Squadala.bat`"")) "one start file: -Tidy after an older updater moves the Start menu and Steam entries [$($out -join ' ')]"
+        # build-steam-launch-0143 P3: a Steam entry (Tools\Add to Steam.bat's) whose kit folder is gone now starts this kit
+        # (steam-shortcut.ps1 beside update.ps1; a whole list it understands; Steam closed, else the list is left alone).
+        Copy-Item -LiteralPath (Join-Path $release 'kit\scripts\steam-shortcut.ps1') -Destination "$k\scripts\steam-shortcut.ps1" -Force
+        $gone = Join-Path $one 'moved-away\Start Squadala.bat'
+        $sv = Join-Path $steam 'userdata\444\config\shortcuts.vdf'
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $sv) | Out-Null
+        $u8 = [System.Text.Encoding]::UTF8
+        [System.IO.File]::WriteAllBytes($sv, [byte[]](@(0) + $u8.GetBytes('shortcuts') + @(0, 0, 0x30, 0, 2) + $u8.GetBytes('appid') + @(0, 1, 2, 3, 4, 1) +
+            $u8.GetBytes('Exe') + @(0) + $u8.GetBytes("`"$gone`"") + @(0, 8, 8, 8)))
+        $svOld = [System.IO.File]::ReadAllBytes($sv)
+        $env:OOT_COOP_TEST_STEAM_RUNNING = '1'
+        try { $out = & $ps -NoProfile -ExecutionPolicy Bypass -File "$k\scripts\update.ps1" -Kit $k -Tidy 2>&1 } finally { Remove-Item env:OOT_COOP_TEST_STEAM_RUNNING -ErrorAction SilentlyContinue }
+        Check (-not (Test-Path "$sv.squadala-bak") -and [System.Linq.Enumerable]::SequenceEqual([byte[]][System.IO.File]::ReadAllBytes($sv), [byte[]]$svOld) -and
+            ($out -join ' ') -notmatch 'Steam entry for Squadala') "Steam entry of a gone kit folder, Steam running: the list left alone, nothing said [$($out -join ' ')]"
+        $env:OOT_COOP_TEST_STEAM_RUNNING = '0'
+        try { $out = & $ps -NoProfile -ExecutionPolicy Bypass -File "$k\scripts\update.ps1" -Kit $k -Tidy 2>&1 } finally { Remove-Item env:OOT_COOP_TEST_STEAM_RUNNING -ErrorAction SilentlyContinue }
+        Check ($LASTEXITCODE -eq 0 -and $u8.GetString([System.IO.File]::ReadAllBytes($sv)).Contains("`"$k\Start Squadala.bat`"") -and (Test-Path "$sv.squadala-bak") -and
+            ($out -join ' ') -match 'Steam entry for Squadala now starts this kit') "Steam entry of a gone kit folder, Steam closed: -Tidy makes it start this kit [$($out -join ' ')]"
+        Remove-Item -LiteralPath (Split-Path -Parent (Split-Path -Parent $sv)) -Recurse -Force
+        Remove-Item -LiteralPath "$k\scripts\steam-shortcut.ps1" -Force
         # A v0.11.4 kit that still has the old file (copied in by hand, or an install that never removed it): the start
         # moves its links and removes it; -Status (every start) does the same, silently.
         Write-File "$k\Start OoT Co-op.bat" 'old name'

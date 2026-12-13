@@ -83,6 +83,7 @@ From 0.14.0 the folder shows five things: the three files below, `Tools\` (what 
 | `Tools\Intel XeSS.bat` | Puts Intel's XeSS library beside the game, no build ([below](#intel-xess)) |
 | `Tools\Reinstall Character Select.bat`, `Tools\Uninstall Character Select.bat` | Gets or removes Snail's Character Select mod |
 | `Tools\check-hosting.cmd` | Says why others cannot connect to the server you host |
+| `Tools\Add to Steam.bat` | Puts Squadala in your Steam library ([below](#start-from-steam-overlay-and-screenshots)) |
 
 Inside `Squadala files\`. Paths in these pages such as `hookshot\`, `logs\` or `scripts\` are inside it:
 
@@ -96,6 +97,21 @@ Inside `Squadala files\`. Paths in these pages such as `hookshot\`, `logs\` or `
 | `logs\`, `VERSION.txt`, `MANIFEST.txt` | Logs, the kit's version, its file list (for the updater) |
 
 Nothing of the game is in the kit. The built game and the puppet pack are made from your game: never share or upload them.
+
+## Start from Steam (overlay and screenshots)
+
+Steam's overlay (**Shift+Tab**), its screenshots (**F12**), the controller layout on a game's Steam page and your "playing" status are only for what Steam starts. To have them, put Squadala! in your Steam library and start it from there:
+
+- **Windows:** close Steam (**Steam > Exit**), double-click `Tools\Add to Steam.bat`, then start Steam. It adds one **Squadala** entry (with its icon) for each Steam account that signed in on this PC, or moves an entry that starts an older kit folder to this one; run again, it says "already there". Steam's list as it was is kept beside it (`shortcuts.vdf.squadala-bak`); a list it does not fully understand is left alone, and it prints the steps by hand.
+- **By hand:** in Steam, **Games > Add a Non-Steam Game to My Library > Browse**, pick `Start Squadala.bat` in your kit folder, **Add Selected Programs**. Linux and Steam Deck: [setup-linux.md](setup-linux.md#steam-deck).
+
+Good to know:
+
+- Solo, Host and Join are the same from Steam or not; nothing needs Steam.
+- A start from Steam says `start: from Steam` in its window and in `hookshot\logs\start-log.txt`, so a bug report shows it. The first start still asks for your game file in that window: drag the `.nup` in as usual.
+- Kit folder moved? The next start with Steam closed moves the entry to the new folder (or run `Tools\Add to Steam.bat` again).
+- The Steam overlay hooks the game's drawing like other overlays: on a graphics driver crash or `device lost`, try once with it off (the game's Steam page > **Properties** > **Enable the Steam Overlay**).
+- Not yet tried: Steam starts `Start Squadala.bat`, whose window starts the game and closes. Whether the overlay and screenshots reach the game, whether Steam still shows it as running after that window closes, after a start that updates or a restart from the game's menu, and in Local co-op (several games) is not known yet. Tell us on Discord what you see.
 
 <a id="troubleshooting"></a>
 
@@ -128,9 +144,9 @@ The start window says what is wrong and what to do. What it checks:
 - **Note: another co-op kit is on this PC.** An older kit folder: you can delete it once this one works. The new kit takes your game file from it, so it does not ask again.
 - **The game closes at the start or the screen goes black:** check that your card has mesh shaders (above) and that its driver is up to date. Longshot's own open problems are on [Longshot's page](https://git.magicbean.dev/MagicBeanDev/Longshot/issues). To see whether co-op is the cause, try the same without co-op: from 0.14.0 in your own Longshot 4 (it has no co-op); 0.13 kits: set `HOS_COOP=0` before starting `longshot.exe`. If it crashes without co-op too, it is Longshot's problem, not co-op's.
 - **The game looks like plain Longshot (no Multiplayer tab, no Host or Join):** that game was not started by the kit. Start **Start Squadala.bat**, not Longshot, its launcher or its shortcut, and not a `squadala-builder-...` file (release pages up to 0.14.0 list them; from 0.14.1 they sit on a separate "not for players" release): the kit downloads those itself, and started by hand one is plain Longshot without co-op (delete it). Linux and Steam Deck: [setup-linux.md](setup-linux.md#if-something-goes-wrong).
-- **A Steam Controller (or another pad Steam Input runs) does nothing in play, or the camera only swings around:** started outside Steam while Steam is open, Steam turns the pad into a mouse and keyboard (its Desktop layout), so the menus seem to work and play does not. Add `Start Squadala.bat` to Steam (**Games > Add a Non-Steam Game to My Library**), start it from Steam, and set its controller layout (the game's page in Steam > **Controller**) to a gamepad layout. If you picked a pad in the Multiplayer tab's **Settings > Controller**, set it back to **Auto**.
-- **The game crashes in the graphics driver**: OBS game capture, Overwolf and similar overlays hook into the game's drawing, and when the log names `graphics-hook64.dll`, `ow-graphics-hook64.dll` or `nvoglv64.dll` that is the cause. Close them (in OBS use Window or Display capture), update your GPU driver, and start again.
-- **The game says `device lost` soon after the start or in the middle of a session**: it may also be an overlay, but that is not proven. Try the same: close overlays, update your GPU driver, start again. If it keeps happening, send the log.
+- **A Steam Controller (or another pad Steam Input runs) does nothing in play, or the camera only swings around:** started outside Steam while Steam is open, Steam turns the pad into a mouse and keyboard (its Desktop layout), so the menus seem to work and play does not. Add Squadala to Steam ([Start from Steam](#start-from-steam-overlay-and-screenshots)), start it from there, and set its controller layout (the game's page in Steam > **Controller**) to a gamepad layout. If you picked a pad in the Multiplayer tab's **Settings > Controller**, set it back to **Auto**.
+- **The game crashes in the graphics driver**: OBS game capture, Overwolf and similar overlays hook into the game's drawing, and when the log names `graphics-hook64.dll`, `ow-graphics-hook64.dll` or `nvoglv64.dll` that is the cause. Close them (in OBS use Window or Display capture; the Steam overlay: [Start from Steam](#start-from-steam-overlay-and-screenshots)), update your GPU driver, and start again.
+- **The game says `device lost` soon after the start or in the middle of a session**: it may also be an overlay, but that is not proven. Try the same: close overlays (the Steam overlay too), update your GPU driver, start again. If it keeps happening, send the log.
 - **Host or Join says a router blocks the way in**, or friends cannot reach you: the Host screen says what to do (the answer code, UPnP, **Same network**, **VPN**); [play-online.md](play-online.md) has more.
 
 ## Built Longshot yourself?

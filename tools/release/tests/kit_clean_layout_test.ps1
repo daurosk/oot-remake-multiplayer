@@ -33,7 +33,7 @@ function New-CleanKit([string]$Top) {
     foreach ($f in $KitTools) { Copy-KitText (Join-Path $src "Tools\$f") (Join-Path $Top "Tools\$f") 27510 }
     foreach ($f in $KitHomeTop) { Copy-KitText (Join-Path $src $f) (Join-Path $h $f) 27510 }
     Write-File (Join-Path $Top 'Tools\Update.bat') "@echo off`r`n>>""%~dp0..\$KitHomeName\calls.txt"" echo Update.bat %*`r`n"
-    foreach ($s in 'start', 'character-select', 'check-hosting', 'hookshot-build', 'uninstall', 'collect-logs', 'puppet-pack', 'start-server') {
+    foreach ($s in 'start', 'character-select', 'check-hosting', 'hookshot-build', 'uninstall', 'collect-logs', 'puppet-pack', 'start-server', 'steam-shortcut') {
         Write-File (Join-Path $h "scripts\$s.ps1") ("Add-Content -LiteralPath (Join-Path (Split-Path -Parent `$PSScriptRoot) 'calls.txt') -Value ('$s.ps1 ' + (`$args -join ' '))`r`n")
     }
     Write-File (Join-Path $h 'scripts\console-mode.ps1') "function Disable-KitQuickEdit { `$true }`r`n"

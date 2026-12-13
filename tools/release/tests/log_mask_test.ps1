@@ -56,6 +56,11 @@ $got = Mask 'path c:/users/jdoe/AppData'
 Check ($got -eq 'path c:/users/<user>/AppData') "user name in a forward-slash path (got '$got')"
 $got = Mask 'D:\games\Testuser\kit on TESTPC-01'
 Check ($got -eq 'D:\games\<user>\kit on <pc>') "user name and PC name on their own (got '$got')"
+# Steam (build-steam-launch-0143): the account number in a Steam path; the start line has nothing to mask.
+$got = Mask 'list E:\Program Files (x86)\Steam\userdata\123456789\config\shortcuts.vdf and ~/.steam/steam/userdata/987654321/config'
+Check ($got -eq 'list E:\Program Files (x86)\Steam\userdata\<steam-id>\config\shortcuts.vdf and ~/.steam/steam/userdata/<steam-id>/config') "Steam account number in a Steam path (got '$got')"
+$got = Mask 'start: from Steam'
+Check ($got -eq 'start: from Steam') "the 'start: from Steam' line is left as it is (got '$got')"
 
 # Passwords in coop.ini and coop-options.ini; an empty one stays empty.
 $got = Mask "[coop]`r`nserver = 25.1.2.3`r`npassword = hunter2 x`r`n"

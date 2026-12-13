@@ -160,6 +160,7 @@ $near13 = '[hos host] warning: coop: save: player 2 asked for our save again: co
 Check ((Get-ProblemKind $ctx13) -eq 'context' -and -not (Test-ProblemLine $ctx13)) 'the not-started notice is context, not a problem'
 Check ((Get-ProblemKind $pair13) -eq 'pair' -and -not (Test-ProblemLine $pair13)) 'a request timed out line is a pair line'
 Check (-not (Test-ProblemLine $save13)) 'the repeat save ask is routine'
+Check ((Get-ProblemKind 'start: from Steam') -eq '' -and -not (Test-ProblemLine 'start: from Steam')) 'the start line "start: from Steam" is never a problem (build-steam-launch-0143)'
 Check ((Test-ProblemLine $near13) -and (Test-ProblemLine $abandon13)) 'a real neighbour (save could not answer, create abandoned) is a problem'
 function Get-Report13([string]$N, [string[]]$Lines) {
     $l = New-Log "longshot_log.f13$N.txt" ($N * 32) $Lines

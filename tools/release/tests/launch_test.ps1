@@ -107,6 +107,13 @@ foreach ($n in 'SteamGameId', 'SteamAppId', 'SteamClientLaunch', 'SteamOverlayGa
 Check ([bool](Get-KitSteamInputHint @{ SteamGameId = '  ' } $steamOn)) 'a blank SteamGameId is not a Steam start: the warning'
 Check (-not (Get-KitSteamInputHint @{} $steamOff)) 'Steam not running: no warning'
 Check (-not (Get-KitSteamInputHint @{} { throw 'no process list' })) 'a failing check: no warning'
+# Started by Steam (kit-paths.ps1 Test-KitSteamStart, build-steam-launch-0143): each of the four names; blank or none is not.
+foreach ($n in 'SteamGameId', 'SteamAppId', 'SteamClientLaunch', 'SteamOverlayGameId') {
+    Check ((Test-KitSteamStart @{ $n = '12345' }) -eq $true) "Test-KitSteamStart: $n set"
+    Check ((Test-KitSteamStart @{ $n = " `t" }) -eq $false) "Test-KitSteamStart: $n blank is not a Steam start"
+}
+Check ((Test-KitSteamStart @{}) -eq $false) 'Test-KitSteamStart: none set'
+Check ((Test-KitSteamStart @{ Other = '1' }) -eq $false) 'Test-KitSteamStart: other names only'
 
 $opt = Join-Path ([System.IO.Path]::GetTempPath()) ('oot-coop-options-' + [Guid]::NewGuid().ToString('N').Substring(0, 8) + '.ini')
 try {
@@ -2274,6 +2281,23 @@ try {
     $r = Start-Kit $ka
     Check ($r[0] -eq 0 -and (Read-File "$ka\played.txt") -eq "choose True True $ka" -and (Test-Path -LiteralPath "$ka\logs\windows-checks.txt") -and $r[1] -notmatch 'Unexpected token') "start: a kit path with an apostrophe starts, the Windows checks ran [$($r[1])]"
     Remove-Item -LiteralPath (TopOf $ka) -Recurse -Force -ErrorAction SilentlyContinue
+    # Started from Steam (build-steam-launch-0143): "start: from Steam" once in the window and in start-log.txt; nothing
+    # otherwise. (The test's own Steam names are put aside, so a test run started from Steam checks the same.)
+    $steamNames = 'SteamGameId', 'SteamAppId', 'SteamClientLaunch', 'SteamOverlayGameId'
+    $steamKept = @{}
+    foreach ($n in $steamNames) { $steamKept[$n] = [Environment]::GetEnvironmentVariable($n); [Environment]::SetEnvironmentVariable($n, $null) }
+    try {
+        $slog = Join-Path $k 'hookshot\logs\start-log.txt'
+        $r = Start-Kit $k
+        Check ($r[0] -eq 0 -and $r[1] -notmatch 'start: from Steam' -and (Read-File $slog) -notmatch 'start: from Steam') "start: not from Steam: no Steam line [$($r[1])]"
+        $env:SteamGameId = '12345678901234567'
+        $r = Start-Kit $k
+        $inLog = @([regex]::Matches((Read-File $slog), 'start: from Steam')).Count
+        $inWin = @([regex]::Matches($r[1], 'start: from Steam')).Count
+        Check ($r[0] -eq 0 -and $inWin -eq 1 -and $inLog -eq 1 -and (Read-File "$k\played.txt") -eq "choose True True $k") "start: from Steam: the line once in the window ($inWin) and in start-log.txt ($inLog), the start as before [$($r[1])]"
+    } finally {
+        foreach ($n in $steamNames) { [Environment]::SetEnvironmentVariable($n, $steamKept[$n]) }
+    }
     # The 80-letter limit on both sides, measured on the TOP the player picked (as up to 0.13.x; the home is 15 deeper):
     # a top of exactly 80 starts with no copy offer, 81 is 'long' (answer no: no copy, says where to move it).
     $lim = Join-Path $sk 'lim'

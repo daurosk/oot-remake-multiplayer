@@ -50,6 +50,9 @@ if (-not $lock) { Stop-Start @('Squadala is already starting in another window (
 # (this window's lines from here on into hookshot\logs\start-log.txt, the start before kept as start-log.1.txt: kit-paths.ps1
 # Start-KitStartLog; play.ps1 and update.ps1 add theirs; collect-logs.ps1 zips both)
 [void](Start-KitStartLog $kit -Fresh)
+# Started from Steam (Tools\Add to Steam.bat, docs/setup.md "Start from Steam"): one line, so a log or a problem report shows
+# it (kit-paths.ps1 Test-KitSteamStart; nothing said otherwise). A restart after an update or from the game's menu says it again.
+if (Test-KitSteamStart) { Write-Host 'start: from Steam' }
 # 2b. A new kit unzipped or copied over an old kit folder (design-kit-cleanup K2): the old top is tidied into Tools\ and
 # "Squadala files\" before anything else uses the kit (kit-layout.ps1 Invoke-KitLayoutMove: moves only, nothing of the
 # player's deleted, a stopped tidy-up finished here; a clean top: nothing to do). Never for an old-layout kit itself.

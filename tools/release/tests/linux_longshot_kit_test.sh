@@ -64,6 +64,15 @@ check 'kit_steam_input_hint: started by Steam (any of its four names), Steam not
         [[ -z $(env "$n=1" bash -c ". \"\$1\"; kit_steam_input_hint true" _ "$1") ]] || exit 1
     done
     [[ -z $(kit_steam_input_hint false) ]] && kit_steam_input_hint false && kit_steam_input_hint true >/dev/null' _ "$lib"
+check 'kit_steam_start (build-steam-launch-0143): each of the four names set; blank or none is not a Steam start' bash -c '. "$1"
+    for n in SteamGameId SteamAppId SteamClientLaunch SteamOverlayGameId; do
+        env "$n=1" bash -c ". \"\$1\"; kit_steam_start" _ "$1" || exit 1
+        ! env -u SteamGameId -u SteamAppId -u SteamClientLaunch -u SteamOverlayGameId "$n= 	" bash -c ". \"\$1\"; kit_steam_start" _ "$1" || exit 1
+    done
+    ! env -u SteamGameId -u SteamAppId -u SteamClientLaunch -u SteamOverlayGameId bash -c ". \"\$1\"; kit_steam_start" _ "$1"' _ "$lib"
+check 'start.sh: "start: from Steam" said once, only for a Steam start, after the log copy begins' bash -c '
+    [[ $(grep -c "start: from Steam" "$1") == 1 ]] && grep -qx "kit_steam_start && say '"'"'start: from Steam'"'"'" "$1" &&
+    (( $(grep -n "start: from Steam" "$1" | cut -d: -f1) > $(grep -n "tee -a \"\$LOGS/start.log\"" "$1" | cut -d: -f1) ))' _ "$src/scripts/start.sh"
 
 # --- A kit, as make_kit_linux.sh lays it out ----------------------------------------------------
 # The stand-in builder: what --appimage-extract unpacks.

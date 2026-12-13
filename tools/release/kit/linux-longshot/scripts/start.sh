@@ -78,6 +78,8 @@ if ! kit_tty && [[ -w $LOGS ]]; then
     exec > >(tee -a "$LOGS/start.log") 2>&1
     say "--- $(date '+%Y-%m-%d %H:%M:%S') start without a terminal"
 fi
+# Started from Steam (a non-Steam game entry, Game Mode): one line in data/logs/start.log (lib.sh kit_steam_start).
+kit_steam_start && say 'start: from Steam'
 
 # --- 1: this PC and this folder -----------------------------------------------------------------
 [[ $(id -u) != 0 ]] || fail 'Do not start this as root (no sudo): start it as yourself.'

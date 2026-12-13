@@ -635,12 +635,17 @@ kit_steam_running() {
     done
     return 1
 }
-kit_steam_input_hint() {
+# Started by Steam? (the Windows kit's Test-KitSteamStart): one of the four names set and not blank.
+kit_steam_start() {
     local n v
     for n in SteamGameId SteamAppId SteamClientLaunch SteamOverlayGameId; do
         v=${!n-}
         [[ -n ${v//[[:space:]]/} ]] && return 0
     done
+    return 1
+}
+kit_steam_input_hint() {
+    kit_steam_start && return 0
     "${1:-kit_steam_running}" 2>/dev/null || return 0
     say 'Steam is open, but this game was not started from Steam. A Steam Controller (or a pad Steam Input runs) then works as a mouse and keyboard, not as a controller.'
     say '  To play with it: start start-squadala.sh from Steam (add it as a non-Steam game) with a gamepad controller layout, or turn Steam Input off for that pad.'

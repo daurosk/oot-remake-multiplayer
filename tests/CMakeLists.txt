@@ -579,6 +579,13 @@ if(coop_tests_shared_names)
   add_dependencies(coop_tests_code hookshot_coop)
 endif()
 coop_tests_copy_props(coop_tests_code)
+# What the code needs links AFTER it in every program (a static library's deps, as target_link_libraries PRIVATE
+# would give it; the property copy above sets LINK_LIBRARIES only, so GNU ld, one pass, missed them: dev 12-14).
+get_target_property(coop_tests_code_libs coop_tests LINK_LIBRARIES)
+if(coop_tests_code_libs)
+  list(TRANSFORM coop_tests_code_libs REPLACE "^(.+)$" "$<LINK_ONLY:\\1>")
+  set_property(TARGET coop_tests_code PROPERTY INTERFACE_LINK_LIBRARIES "${coop_tests_code_libs}")
+endif()
 
 set(coop_tests_main "${CMAKE_CURRENT_SOURCE_DIR}/main.cpp")
 foreach(area IN ITEMS protocol host hook)

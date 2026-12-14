@@ -374,7 +374,8 @@ std::size_t Spawner::Pulse(std::uint64_t now_ms, std::span<const Marker> candida
         }
     }
     std::size_t asked = 0;
-    while (asked < kPerPulse && Live(now_ms) < kMostLive) {
+    const std::size_t most = MostLive();
+    while (asked < kPerPulse && Live(now_ms) < most) {
         const auto b = std::find_if(batches_.begin(), batches_.end(), [](const Batch& x) { return x.waiting > 0; });
         if (b == batches_.end()) {
             break;
@@ -394,8 +395,17 @@ std::size_t Spawner::Pulse(std::uint64_t now_ms, std::span<const Marker> candida
         apart.push_back(*spot);
         ++asked;
     }
+    RingFill ring;
+    ring.asked = asked;
+    ring.made = std::exchange(bound_since_pulse_, 0u);
+    for (const Batch& b : batches_) {
+        ring.waited += b.waiting;
+    }
+    ring_ = ring;
     return asked;
 }
+
+std::size_t Spawner::MostLive() const { return IsFieldScene(scene_) ? kMostLiveField : kMostLive; }
 
 std::vector<std::pair<std::uint64_t, std::string>> Spawner::Bind(const std::map<std::uint64_t, std::uint64_t>& live,
                                                                  std::uint64_t now_ms) {
@@ -409,6 +419,7 @@ std::vector<std::pair<std::uint64_t, std::string>> Spawner::Bind(const std::map<
             continue;
         }
         m.address = it->second;
+        ++bound_since_pulse_;
         Batch& b = batches_[m.batch];
         ++b.made;
         b.last_ms = now_ms;
@@ -518,7 +529,171 @@ void Spawner::Reset() {
     made_.clear();
     batches_.clear();
     run_events_.clear();
-    pulse_ms_ = 0;  // (next_key_ goes on: a key the director may still hold is never asked again)
+    pulse_ms_ = 0;
+    bound_since_pulse_ = 0;
+    ring_.reset();  // (next_key_ goes on: a key the director may still hold is never asked again)
+}
+
+// ---- design-rogue-field-arena F0 ----
+
+bool IsFieldScene(std::string_view scene) { return scene.starts_with("HyruleField"); }
+
+std::optional<unsigned> ParseHour(std::string_view text) {
+    const auto words = Words(text);
+    if (words.size() != 1 || words[0].empty() || words[0].size() > 2) {
+        return std::nullopt;
+    }
+    unsigned h = 0;
+    for (const char c : words[0]) {
+        if (c < '0' || c > '9') {
+            return std::nullopt;
+        }
+        h = h * 10 + static_cast<unsigned>(c - '0');
+    }
+    if (h > 23) {
+        return std::nullopt;
+    }
+    return h;
+}
+
+std::string CentreLine(std::string_view scene, const Point& at) {
+    char text[96];
+    std::snprintf(text, sizeof(text), " %.1f %.1f %.1f", at[0], at[1], at[2]);
+    return "rogue: field centre " + std::string(scene) + text;
+}
+
+std::string RingLine(const Spawner::RingFill& r) {
+    return "rogue: ring fill asked " + std::to_string(r.asked) + " made " + std::to_string(r.made) + " waited " +
+           std::to_string(r.waited);
+}
+
+std::optional<std::string> FieldWatch::Step(std::uint64_t now_ms, std::size_t live, const FrameMeter& meter,
+                                            std::uint64_t samples_total) {
+    if (live == 0) {
+        start_ms_ = 0;
+        return std::nullopt;
+    }
+    if (start_ms_ == 0 || samples_total < start_samples_) {
+        start_ms_ = now_ms == 0 ? 1 : now_ms;
+        start_samples_ = samples_total;
+        return std::nullopt;
+    }
+    if (now_ms < start_ms_ + kEveryMs) {
+        return std::nullopt;
+    }
+    const double seconds = static_cast<double>(now_ms - start_ms_) / 1000.0;
+    const std::uint64_t sent = samples_total - start_samples_;
+    const double limit = kServerSamplesPerS * seconds;
+    const std::uint64_t dropped =
+        static_cast<double>(sent) > limit ? static_cast<std::uint64_t>(static_cast<double>(sent) - limit) : 0;
+    char rate[32];
+    std::snprintf(rate, sizeof(rate), "%.1f", static_cast<double>(sent) / seconds);
+    std::string line = "rogue: field live " + std::to_string(live) + " frame ms " + Ms(meter.Mean(start_ms_, now_ms)) +
+                       " samples/s " + rate + " dropped " + std::to_string(dropped);
+    start_ms_ = now_ms;
+    start_samples_ = samples_total;
+    return line;
+}
+
+FarCount CountFar(const std::vector<Spawner::Made>& made, const std::map<std::uint64_t, std::uint32_t>& states,
+                  std::uint32_t asleep_state) {
+    FarCount c;
+    for (const Spawner::Made& m : made) {
+        if (m.address == 0 || m.given_up || m.died) {
+            continue;  // (never made, or killed: neither far nor deleted)
+        }
+        if (m.gone) {
+            ++c.gone;
+        } else if (const auto it = states.find(m.address); it != states.end() && it->second == asleep_state) {
+            ++c.asleep;
+        } else {
+            ++c.awake;
+        }
+    }
+    return c;
+}
+
+std::string FarLine(const FarCount& c) {
+    return "rogue: far check awake " + std::to_string(c.awake) + " asleep " + std::to_string(c.asleep) + " gone " +
+           std::to_string(c.gone);
+}
+
+void FarCheck::Arm(const Point& at) {
+    if (!origin_) {
+        origin_ = at;
+        started_ms_ = 0;
+        next_ms_ = 0;
+    }
+}
+
+bool FarCheck::Due(const Point& link, std::uint64_t now_ms) {
+    if (!origin_) {
+        return false;
+    }
+    if (started_ms_ == 0) {
+        if (Flat(*origin_, link) < kOffM) {
+            return false;
+        }
+        started_ms_ = now_ms == 0 ? 1 : now_ms;
+        next_ms_ = started_ms_ + kEveryMs;
+        return false;
+    }
+    if (now_ms < next_ms_) {
+        return false;
+    }
+    next_ms_ += kEveryMs;
+    if (next_ms_ > started_ms_ + kForMs) {
+        Reset();  // (the last line, at kForMs: done)
+    }
+    return true;
+}
+
+void FarCheck::Reset() {
+    origin_.reset();
+    started_ms_ = 0;
+    next_ms_ = 0;
+}
+
+std::optional<Point> PullCheck::Target(const Spots& spots, const Point& at) {
+    const auto& points = spots.Points();
+    if (points.empty()) {
+        return std::nullopt;
+    }
+    for (auto it = points.rbegin(); it != points.rend(); ++it) {
+        if (Flat(*it, at) >= kAwayM) {
+            return *it;
+        }
+    }
+    return points.back();
+}
+
+void PullCheck::Asked(const Point& to, std::uint64_t now_ms) {
+    to_ = to;
+    asked_ms_ = now_ms;
+}
+
+std::optional<std::string> PullCheck::Step(const std::optional<Point>& link, std::uint64_t now_ms,
+                                           std::string_view player) {
+    if (!to_) {
+        return std::nullopt;
+    }
+    const std::string head = "rogue: edge pull-back " + std::string(player);
+    if (link && Full(*link, *to_) <= kNearM) {
+        to_.reset();
+        return head + " ok";
+    }
+    if (now_ms - asked_ms_ < kWaitMs) {
+        return std::nullopt;
+    }
+    char text[96];
+    if (link) {
+        std::snprintf(text, sizeof(text), " failed (Link at %.1f %.1f %.1f, %.1f m off the target)", (*link)[0],
+                      (*link)[1], (*link)[2], Full(*link, *to_));
+    } else {
+        std::snprintf(text, sizeof(text), " failed (our Link not read)");
+    }
+    to_.reset();
+    return head + text;
 }
 
 }  // namespace CoopRogueSpawn

@@ -2327,6 +2327,11 @@ std::atomic<int>& SoloLinkRidingAtomic() {
     return v;
 }
 
+// design-rogue-field-arena F0 (F7): "/trial here" asked one pull-back place move (AskRoguePullBack). Any thread.
+std::atomic<bool>& TheRoguePullAsk() {
+    static std::atomic<bool> asked{false};
+    return asked;
+}
 std::atomic<u64>& TheLinkActor() {
     static std::atomic<u64> actor{0};
     return actor;
@@ -3716,7 +3721,7 @@ public:
                 PlanExtras(*scene, seen, enemies);
                 PlanHorde(*scene, self, server_now_us, seen, enemies);
             }
-            PlanRogue(r, *scene, seen, enemies);  // Trial of Courage P0: returns at once with the dev switch off
+            PlanRogue(system, r, *scene, self, seen, enemies);  // Trial of Courage P0: returns at once, dev switch off
             PlanTokens(enemies);
             CoopSpawn::TheDirector().SetEnemies(main_, std::move(enemies));
         }
@@ -7667,7 +7672,8 @@ private:
     }
     // The commands, bind, keep, pulse and log lines; the director's copies go into "enemies". Answers the ones bound
     // now (address, name).
-    std::vector<std::pair<u64, std::string>> RogueStep(Reader& r, const std::string& scene, const RogueWalk& walk,
+    std::vector<std::pair<u64, std::string>> RogueStep(Core::System& system, Reader& r, const std::string& scene,
+                                                       const RogueWalk& walk, std::string_view player,
                                                        std::vector<CoopSpawn::Copy>& enemies, bool session) {
         using Spawner = CoopRogueSpawn::Spawner;
         const u64 now = SteadyNowMs();
@@ -7682,6 +7688,9 @@ private:
                            rogue_frames_.Mean(now > Spawner::kFrameBeforeMs ? now - Spawner::kFrameBeforeMs : 0, now));
                 LOG_INFO(Core, "coop: rogue: make {} {} in {} ({} learned points, live {})", c.count, c.row->actor,
                          scene, rogue_spots_.Learned(), rogue_.Live(now));
+                if (CoopRogueSpawn::IsFieldScene(scene) && walk.link) {
+                    rogue_far_.Arm(walk.link->at);  // field arena F0 (F2): the far check counts from here
+                }
             } else if (c.kind == CoopRogueSpawn::Command::Kind::clear) {
                 const std::vector<u64> live = rogue_.Clear();
                 for (const u64 a : live) {
@@ -7694,6 +7703,7 @@ private:
         if (!doomed.empty()) {
             CoopSpawn::TheDirector().SetDoomed(std::move(doomed));
         }
+        RogueField(system, r, scene, walk, player, now);  // field arena F0: its lines (nothing outside the field)
         std::vector<std::pair<u64, std::string>> bound;
         if (!rogue_.Active()) {
             return bound;
@@ -7715,6 +7725,10 @@ private:
         const std::vector<CoopRogueSpawn::Marker> candidates = rogue_spots_.Candidates(
             rogue_run_.Running() ? CoopRogueSpawn::ArenaSpots(scene) : std::span<const CoopRogueSpawn::Marker>{});
         rogue_.Pulse(now, candidates, players, walk.enemies);
+        if (const auto ring = rogue_.TakeRingFill();
+            ring && CoopRogueSpawn::IsFieldScene(scene) && ring->asked + ring->made + ring->waited > 0) {
+            LOG_INFO(Core, "coop: {}", CoopRogueSpawn::RingLine(*ring));  // field arena F0 (F3), per pulse
+        }
         for (const std::string& line : rogue_.Says(now, rogue_frames_)) {
             LOG_INFO(Core, "coop: {}", line);
         }
@@ -7851,8 +7865,68 @@ private:
         kinds.Sweep();
         rogue_kinds_marked_ = true;
     }
+    // design-rogue-field-arena F0 (measure only; coop_rogue_spawn.h): in a Hyrule Field scene the field line (F1),
+    // the far check (F2); in any scene "/trial here"'s one pull-back move (F7). Nothing changes play.
+    void RogueField(Core::System& system, Reader& r, const std::string& scene, const RogueWalk& walk,
+                    std::string_view player, u64 now) {
+        if (scene != rogue_field_scene_) {
+            rogue_field_scene_ = scene;
+            rogue_field_.Reset();
+            rogue_far_.Reset();
+        }
+        const std::optional<CoopRogueSpawn::Point> link =
+            walk.link ? std::optional<CoopRogueSpawn::Point>(walk.link->at) : std::nullopt;
+        if (TheRoguePullAsk().exchange(false)) {
+            // F7: the pull-back's place move (the one the edge rule will use), onto a floor point our Link stood on.
+            const auto to = link ? CoopRogueSpawn::PullCheck::Target(rogue_spots_, *link) : std::nullopt;
+            if (!link) {
+                LOG_INFO(Core, "coop: rogue: edge pull-back {} failed (our Link not read)", player);
+            } else if (!to) {
+                LOG_INFO(Core, "coop: rogue: edge pull-back {} failed (no learned point yet: walk a few steps)",
+                         player);
+            } else if (main_ == 0 ||
+                       !CoopBoss::MoveLink(system, main_, CoopBoss::Vec{(*to)[0], (*to)[1], (*to)[2]})) {
+                LOG_INFO(Core,
+                         "coop: rogue: edge pull-back {} failed (the place move was not asked: LICHII_COOP_BOSS=0?)",
+                         player);
+            } else {
+                rogue_pull_.Asked(*to, now);
+                LOG_INFO(Core,
+                         "coop: rogue: edge pull-back: place move asked to {:.1f} {:.1f} {:.1f} ({} learned points)",
+                         (*to)[0], (*to)[1], (*to)[2], rogue_spots_.Learned());
+            }
+        }
+        if (const auto line = rogue_pull_.Step(link, now, player)) {
+            LOG_INFO(Core, "coop: {}", *line);
+        }
+        if (!CoopRogueSpawn::IsFieldScene(scene)) {
+            return;
+        }
+        if (!rogue_field_said_) {
+            rogue_field_said_ = true;
+            // (F0 guess, design left it open: D is counted here, not read from the server)
+            LOG_INFO(Core, "coop: rogue: field lines on in {}: samples/s = our OBJECT_SAMPLEs sent, dropped = those "
+                           "over the server's {:.0f} a second (our count, not the server's)",
+                     scene, CoopRogueSpawn::kServerSamplesPerS);
+        }
+        if (const auto line = rogue_field_.Step(now, rogue_.Live(now), rogue_frames_, sync_.SamplesSent())) {
+            LOG_INFO(Core, "coop: {}", *line);
+        }
+        if (link && rogue_far_.Due(*link, now)) {
+            std::map<u64, u32> states;
+            for (const auto& m : rogue_.All()) {
+                if (!m.gone && m.address != 0) {
+                    if (const auto state = r.Get<u32>(m.address + kActorState)) {
+                        states[m.address] = *state;
+                    }
+                }
+            }
+            const auto counts = CoopRogueSpawn::CountFar(rogue_.All(), states, kStateAsleep);
+            LOG_INFO(Core, "coop: {}", CoopRogueSpawn::FarLine(counts));
+        }
+    }
     // In a session: the share walk's enemies; each one bound becomes a made id of ours (Sync::ShareMade).
-    void PlanRogue(Reader& r, const std::string& scene, const std::vector<Seen>& seen,
+    void PlanRogue(Core::System& system, Reader& r, const std::string& scene, u8 self, const std::vector<Seen>& seen,
                    std::vector<CoopSpawn::Copy>& enemies) {
         if (!RogueOn()) {
             return;
@@ -7872,7 +7946,7 @@ private:
             walk.enemies.push_back({s.position[0], s.position[1], s.position[2]});
         }
         RogueLink(r, scene, our_link_, walk);
-        for (auto& [address, name] : RogueStep(r, scene, walk, enemies, true)) {
+        for (auto& [address, name] : RogueStep(system, r, scene, walk, "player " + std::to_string(self), enemies, true)) {
             sync_.ShareMade(address, std::move(name));
         }
         // P1: in a session the host counts each rogue id's death once, ours or another owner's (Sync's deaths).
@@ -7932,7 +8006,7 @@ private:
         rogue_names_ = std::move(names);
         RogueLink(r, *scene, link, walk);
         std::vector<CoopSpawn::Copy> enemies;
-        RogueStep(r, *scene, walk, enemies, false);
+        RogueStep(system, r, *scene, walk, "solo", enemies, false);
         RogueKinds(r, *scene, link);
         if (!enemies.empty() || rogue_listed_) {
             rogue_listed_ = !enemies.empty();
@@ -9427,6 +9501,12 @@ private:
     CoopRogueDirector::Director rogue_run_;
     std::string rogue_kinds_scene_;   // RogueKinds: the scene its marks are of
     bool rogue_kinds_marked_ = false;
+    // design-rogue-field-arena F0 (RogueField; measure only).
+    std::string rogue_field_scene_;
+    CoopRogueSpawn::FieldWatch rogue_field_;
+    CoopRogueSpawn::FarCheck rogue_far_;
+    CoopRogueSpawn::PullCheck rogue_pull_;
+    bool rogue_field_said_ = false;
     std::vector<u64> rally_said_;    // rows 177/211: the rally balls sent back by our Link in the last walk (said once)
     u64 share_now_us_ = 0;  // this Share's server time (WriteLife)
     // The scene the save's Gold Skulltula keys were fed for (issue 89, Share's
@@ -9575,6 +9655,14 @@ void ProbeLink(Core::System& system, std::uint64_t main, std::uint64_t* bsa, int
 
 std::uint64_t SoloLinkBsa() { return SoloLinkBsaAtomic().load(std::memory_order_acquire); }
 int SoloLinkRiding() { return SoloLinkRidingAtomic().load(std::memory_order_acquire); }
+
+bool AskRoguePullBack() {
+    if (!CoopRogueEffectsGame::DevOn()) {
+        return false;  // (the learned points are the rogue walk's: only with LICHII_COOP_ROGUE_DEV=1)
+    }
+    TheRoguePullAsk().store(true);
+    return true;
+}
 
 std::optional<std::uint64_t> OurLinkActor() {
     const u64 at = TheLinkActorAt().load();

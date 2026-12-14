@@ -1,7 +1,7 @@
 // Trial of Courage P0 (lichii/hook/coop_rogue_spawn.h; coord reports/design-rogue-hordes.md "Phase 0" step 6 and
 // appendix C): PickSpot's rules (near, apart, floor, door, cone first, 15 m, farthest in a cone, none), the learned
 // points, the dev command's parse, and the made list (pulse, live cap, bind, give-up after 4 s, Holds, clear, Reset,
-// the log lines).
+// the log lines). Field arena F0 (coord reports/design-rogue-field-arena.md): the parsers, line formats and watches.
 #include <doctest/doctest.h>
 
 #include <cmath>
@@ -336,4 +336,180 @@ TEST_CASE("rogue spawn: the arena table (P1): only an arena's scene, never the f
             CHECK(std::isfinite(m.at[0]));
         }
     }
+}
+
+// ---- design-rogue-field-arena phase F0 (measure only): the parsers, the line formats and the watches ----
+
+TEST_CASE("rogue field F0: field scenes, the hour, the centre and ring lines") {
+    CHECK(rs::IsFieldScene("HyruleField_Child"));
+    CHECK(rs::IsFieldScene("HyruleField_Adult"));
+    CHECK_FALSE(rs::IsFieldScene("BarinadeStage"));
+    CHECK_FALSE(rs::IsFieldScene("Field"));
+    CHECK(rs::ParseHour("19") == std::optional<unsigned>(19));
+    CHECK(rs::ParseHour(" 0 ") == std::optional<unsigned>(0));
+    CHECK(rs::ParseHour("7") == std::optional<unsigned>(7));
+    CHECK(rs::ParseHour("23") == std::optional<unsigned>(23));
+    CHECK_FALSE(rs::ParseHour("24").has_value());
+    CHECK_FALSE(rs::ParseHour("").has_value());
+    CHECK_FALSE(rs::ParseHour("-1").has_value());
+    CHECK_FALSE(rs::ParseHour("12 30").has_value());
+    CHECK_FALSE(rs::ParseHour("noon").has_value());
+    CHECK_FALSE(rs::ParseHour("123").has_value());
+    CHECK(rs::CentreLine("HyruleField_Child", Point{100.04f, 2.5f, -99.96f}) ==
+          "rogue: field centre HyruleField_Child 100.0 2.5 -100.0");
+    rs::Spawner::RingFill r;
+    r.asked = 4;
+    r.made = 3;
+    r.waited = 9;
+    CHECK(rs::RingLine(r) == "rogue: ring fill asked 4 made 3 waited 9");
+}
+
+TEST_CASE("rogue field F0: 48 live in a field scene (F1's top N), 32 elsewhere, each pulse's ring fill taken once") {
+    const auto& stal = Kind("Stalchild");
+    const std::vector<Player> players{At(0, 0)};
+    const auto spots = Ring(15, 40);
+    // Each pulse's asks bound at once (bound ones stand in the walk: live until they go).
+    const auto fill = [&](rs::Spawner& s) {
+        for (std::uint64_t t = 1000; t <= 10'000; t += 500) {
+            s.Pulse(t, spots, players, {});
+            std::map<std::uint64_t, std::uint64_t> live;
+            for (const auto& m : s.All()) {
+                live[m.key] = 0x1000 + m.key;
+            }
+            s.Bind(live, t);
+        }
+    };
+    rs::Spawner field;
+    field.Add("HyruleField_Adult", stal, 32, 0, std::nullopt);
+    field.Add("HyruleField_Adult", stal, 20, 0, std::nullopt);
+    CHECK(field.MostLive() == rs::kMostLiveField);
+    CHECK_FALSE(field.TakeRingFill().has_value());  // no pulse yet
+    fill(field);
+    CHECK(field.Live(10'000) == 48);
+    rs::Spawner room;
+    room.Add("BarinadeStage", stal, 32, 0, std::nullopt);
+    room.Add("BarinadeStage", stal, 20, 0, std::nullopt);
+    CHECK(room.MostLive() == rs::Spawner::kMostLive);
+    fill(room);
+    CHECK(room.Live(10'000) == 32);
+
+    rs::Spawner s;
+    s.Add("HyruleField_Child", stal, 6, 0, std::nullopt);
+    CHECK(s.Pulse(1000, spots, players, {}) == 4);
+    auto ring = s.TakeRingFill();
+    REQUIRE(ring);
+    CHECK(ring->asked == 4);
+    CHECK(ring->made == 0);
+    CHECK(ring->waited == 2);
+    CHECK_FALSE(s.TakeRingFill().has_value());  // taken once
+    std::map<std::uint64_t, std::uint64_t> live;
+    for (const auto& m : s.All()) {
+        live[m.key] = 0x500 + m.key;
+    }
+    CHECK(s.Bind(live, 1200).size() == 4);
+    CHECK(s.Pulse(1200, spots, players, {}) == 0);  // not a pulse yet: nothing to take
+    CHECK_FALSE(s.TakeRingFill().has_value());
+    // No spot: nothing asked, the 4 binds since the last pulse counted, 2 still wait.
+    CHECK(s.Pulse(1500, std::vector<Marker>{}, players, {}) == 0);
+    ring = s.TakeRingFill();
+    REQUIRE(ring);
+    CHECK(ring->asked == 0);
+    CHECK(ring->made == 4);
+    CHECK(ring->waited == 2);
+}
+
+TEST_CASE("rogue field F0: the field line every 5 s: frame, samples a second, those over the server's 240") {
+    rs::FieldWatch w;
+    rs::FrameMeter meter;
+    for (std::uint64_t t = 1000; t <= 12'000; t += 20) {
+        meter.Note(t);
+    }
+    CHECK_FALSE(w.Step(1000, 0, meter, 0).has_value());    // nothing live: nothing
+    CHECK_FALSE(w.Step(1000, 8, meter, 100).has_value());  // the window starts
+    CHECK_FALSE(w.Step(5999, 8, meter, 900).has_value());
+    auto line = w.Step(6000, 8, meter, 100 + 5 * 100);      // 100 a second
+    REQUIRE(line);
+    CHECK(*line == "rogue: field live 8 frame ms 20.0 samples/s 100.0 dropped 0");
+    line = w.Step(11'000, 48, meter, 600 + 5 * 300);  // 300 a second: 60 a second over 240 for 5 s
+    REQUIRE(line);
+    CHECK(*line == "rogue: field live 48 frame ms 20.0 samples/s 300.0 dropped 300");
+    CHECK_FALSE(w.Step(12'000, 0, meter, 2100).has_value());   // all gone: the window ends ...
+    CHECK_FALSE(w.Step(13'000, 4, meter, 2100).has_value());   // ... and starts again
+    CHECK_FALSE(w.Step(17'999, 4, meter, 2100).has_value());
+    line = w.Step(18'000, 4, meter, 2100);  // solo: no samples
+    REQUIRE(line);
+    CHECK(*line == "rogue: field live 4 frame ms - samples/s 0.0 dropped 0");  // (no frame noted in that window)
+}
+
+TEST_CASE("rogue field F0: the far check counts awake, asleep and deleted made enemies, never killed ones") {
+    std::vector<rs::Spawner::Made> made(6);
+    made[0].address = 0x10;  // awake (state 4)
+    made[1].address = 0x20;  // asleep (state 6)
+    made[2].address = 0x30;  // gone: the game deleted it
+    made[2].gone = true;
+    made[3].address = 0x40;  // killed: not counted
+    made[3].gone = true;
+    made[3].died = true;
+    made[4].gone = true;     // given up, never bound
+    made[4].given_up = true;
+    made[5].address = 0x60;  // its state not read: awake
+    const std::map<std::uint64_t, std::uint32_t> states{{0x10, 4}, {0x20, 6}};
+    const auto c = rs::CountFar(made, states, 6);
+    CHECK(c.awake == 2);
+    CHECK(c.asleep == 1);
+    CHECK(c.gone == 1);
+    CHECK(rs::FarLine(c) == "rogue: far check awake 2 asleep 1 gone 1");
+}
+
+TEST_CASE("rogue field F0: the far check starts 60 m off, says every 5 s for 60 s, then waits for the next make") {
+    rs::FarCheck f;
+    CHECK_FALSE(f.Due(Point{500, 0, 0}, 1000));  // not armed
+    f.Arm(Point{0, 0, 0});
+    f.Arm(Point{40, 0, 0});  // armed already: the first place stays
+    CHECK_FALSE(f.Due(Point{59, 30, 0}, 2000));  // flat 59 m (the height is not counted)
+    CHECK_FALSE(f.Due(Point{0, 0, 60}, 3000));   // 60 m: starts, no line yet
+    CHECK_FALSE(f.Due(Point{0, 0, 0}, 7999));    // (back near: the check goes on)
+    int lines = 0;
+    for (std::uint64_t t = 8000; t <= 70'000; t += 100) {
+        lines += f.Due(Point{0, 0, 80}, t) ? 1 : 0;
+    }
+    CHECK(lines == 12);
+    CHECK_FALSE(f.Armed());
+    f.Arm(Point{0, 0, 80});
+    CHECK(f.Armed());
+    f.Reset();
+    CHECK_FALSE(f.Armed());
+}
+
+TEST_CASE("rogue field F0: the pull-back's target and its ok or failed line") {
+    rs::Spots spots;
+    CHECK_FALSE(rs::PullCheck::Target(spots, Point{0, 0, 0}).has_value());
+    for (int i = 0; i <= 8; ++i) {
+        spots.Learn("HyruleField_Child", Point{static_cast<float>(i) * 3.0f, 0, 0});  // 0, 3, ... 24
+    }
+    // The newest at least 5 m from Link: Link stands at the newest (24): 18.
+    auto to = rs::PullCheck::Target(spots, Point{24, 0, 0});
+    REQUIRE(to);
+    CHECK((*to)[0] == doctest::Approx(18));
+    // Every point within 5 m: the newest.
+    rs::Spots one;
+    one.Learn("HyruleField_Child", Point{1, 0, 0});
+    to = rs::PullCheck::Target(one, Point{0, 0, 0});
+    REQUIRE(to);
+    CHECK((*to)[0] == doctest::Approx(1));
+
+    rs::PullCheck p;
+    CHECK_FALSE(p.Step(Point{0, 0, 0}, 0, "solo").has_value());  // nothing asked
+    p.Asked(Point{18, 0, 0}, 1000);
+    CHECK(p.Waiting());
+    CHECK_FALSE(p.Step(Point{24, 0, 0}, 1100, "solo").has_value());  // not there yet
+    CHECK(p.Step(Point{18.5f, 0.5f, 0}, 1300, "solo") == std::optional<std::string>("rogue: edge pull-back solo ok"));
+    CHECK_FALSE(p.Waiting());
+    p.Asked(Point{18, 0, 0}, 5000);
+    const auto failed = p.Step(Point{24, 0, 0}, 7000, "player 2");
+    REQUIRE(failed);
+    CHECK(failed->starts_with("rogue: edge pull-back player 2 failed (Link at 24.0 0.0 0.0, 6.0 m off"));
+    p.Asked(Point{18, 0, 0}, 8000);
+    CHECK(p.Step(std::nullopt, 10'000, "solo") ==
+          std::optional<std::string>("rogue: edge pull-back solo failed (our Link not read)"));
 }

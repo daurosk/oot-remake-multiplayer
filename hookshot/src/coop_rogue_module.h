@@ -19,6 +19,15 @@
 //                         the run (idle, a line); once it is mounted the run ends and the trip home starts.
 //   /trial end            the run ends (leaving): the /trial back trip, then idle. Also when the title is opened by
 //                         hand mid-run. While a run is on, /trial kit and /trial arena are refused, /trial back = end.
+//
+// Field arena F0 (coord reports/design-rogue-field-arena.md phase F0; measure only, also during a run):
+//   /trial here           "rogue: field centre <scene> x y z" (where our Link stands: F4's centre candidate), and one
+//                         pull-back place move onto a floor point he stood on: "rogue: edge pull-back <player>
+//                         ok|failed" (F7; needs LICHII_COOP_ROGUE_DEV=1 too, whose walk keeps the learned points).
+//   /trial time <h>       our clock to h:00 by the game's own setter (F5); a run file only, solo.
+//   With LICHII_COOP_ROGUE_DEV=1 in a Hyrule Field scene the rogue walk adds 'rogue: field live N frame ms F
+//   samples/s S dropped D', 'rogue: far check awake a asleep s gone g' and 'rogue: ring fill asked A made M
+//   waited W' (coop_rogue_spawn.h, F1-F3).
 #pragma once
 
 #include <cstdint>

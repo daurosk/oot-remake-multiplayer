@@ -71,6 +71,8 @@ public:
     // The arena table's markers (none in P0) then the learned points.
     std::vector<Marker> Candidates(std::span<const Marker> table = {}) const;
     std::size_t Learned() const { return learned_.size(); }
+    // The learned points, oldest first (field arena F0: the pull-back's target, PullCheck::Target).
+    const std::deque<Point>& Points() const { return learned_; }
     void Reset();
 
 private:
@@ -196,6 +198,16 @@ public:
     const std::vector<Batch>& Batches() const { return batches_; }
     // Anything asked, live or still to say.
     bool Active() const;
+    // Field arena F0 (F3, ring fill): what the last pulse did, taken once: its asks, the binds since the pulse
+    // before, the asks still waiting after it (no spot or the live cap). Nothing when no pulse ran since.
+    struct RingFill {
+        std::size_t asked = 0;
+        unsigned made = 0;
+        unsigned waited = 0;
+    };
+    std::optional<RingFill> TakeRingFill() { return std::exchange(ring_, std::nullopt); }
+    // The live cap in this list's scene: kMostLive, kMostLiveField in a field scene (F1's 48).
+    std::size_t MostLive() const;
     void Reset();
 
 private:
@@ -205,6 +217,89 @@ private:
     std::uint64_t next_key_ = 1;
     std::uint64_t pulse_ms_ = 0;
     std::vector<RunEvent> run_events_;
+    unsigned bound_since_pulse_ = 0;
+    std::optional<RingFill> ring_;
+};
+
+// ---- design-rogue-field-arena phase F0 (measure only; LICHII_COOP_ROGUE_DEV / LICHII_COOP_TRIAL_DEV, solo) ----
+// The four logs that answer F1-F5 and F7 in HyruleField_Child / _Adult; nothing here changes play.
+// F1: the dev command's live cap in a field scene (N = 8, 16, 24, 32, 48: two commands for 48).
+inline constexpr std::size_t kMostLiveField = 48;
+// The server's OBJECT_SAMPLE limit per player (channel 4, docs/objects.md :465).
+inline constexpr double kServerSamplesPerS = 240.0;
+// A Hyrule Field scene ("HyruleField_Child", "HyruleField_Adult").
+bool IsFieldScene(std::string_view scene);
+// "/trial time <h>": the hour 0-23 (one or two digits); nothing for anything else.
+std::optional<unsigned> ParseHour(std::string_view text);
+// F4: "rogue: field centre <scene> x y z".
+std::string CentreLine(std::string_view scene, const Point& at);
+// F3: "rogue: ring fill asked A made M waited W".
+std::string RingLine(const Spawner::RingFill& r);
+
+// F1: "rogue: field live N frame ms F samples/s S dropped D" every kEveryMs while made enemies are live in a field
+// scene. S: our OBJECT_SAMPLEs sent a second over the window (0 solo); D: those over kServerSamplesPerS in the window
+// (the client's count of what the server would refuse; the server's own drop count is not read).
+class FieldWatch {
+public:
+    static constexpr std::uint64_t kEveryMs = 5000;
+    // Each step: live made enemies, the frame meter, our running count of samples sent. The line when due; the first
+    // call after Reset (or after live was 0) only starts the window.
+    std::optional<std::string> Step(std::uint64_t now_ms, std::size_t live, const FrameMeter& meter,
+                                    std::uint64_t samples_total);
+    void Reset() { start_ms_ = 0; }
+
+private:
+    std::uint64_t start_ms_ = 0;
+    std::uint64_t start_samples_ = 0;
+};
+
+// F2: what a made enemy does once our Link is far: the counts of the made list's bound enemies.
+struct FarCount {
+    unsigned awake = 0;   // on the walk, any state but asleep (a state not read counts here)
+    unsigned asleep = 0;  // on the walk in state `asleep_state` (6)
+    unsigned gone = 0;    // off the walk with no death of its own (the game deleted it)
+};
+FarCount CountFar(const std::vector<Spawner::Made>& made, const std::map<std::uint64_t, std::uint32_t>& states,
+                  std::uint32_t asleep_state);
+// "rogue: far check awake a asleep s gone g".
+std::string FarLine(const FarCount& c);
+// The far check's clock: armed at a make in a field scene where our Link stands; once he is kOffM (flat) from there,
+// a line every kEveryMs for kForMs, then done (the next make arms it again).
+class FarCheck {
+public:
+    static constexpr float kOffM = 60.0f;
+    static constexpr std::uint64_t kEveryMs = 5000;
+    static constexpr std::uint64_t kForMs = 60'000;
+    // A make: armed at `at` unless a check is armed already.
+    void Arm(const Point& at);
+    // Each step: our Link's place; true when a line is due now.
+    bool Due(const Point& link, std::uint64_t now_ms);
+    bool Armed() const { return origin_.has_value(); }
+    void Reset();
+
+private:
+    std::optional<Point> origin_;
+    std::uint64_t started_ms_ = 0;
+    std::uint64_t next_ms_ = 0;
+};
+
+// F7: the pull-back's place move (CoopBoss::MoveLink) tried once by "/trial here", onto a learned point.
+class PullCheck {
+public:
+    static constexpr float kAwayM = 5.0f;          // a target this far from Link at least (a real move)...
+    static constexpr float kNearM = 2.0f;          // ... reached when Link stands this near it ...
+    static constexpr std::uint64_t kWaitMs = 2000; // ... within this
+    // The newest learned point at least kAwayM (flat) from `at`, else the newest; nothing with none.
+    static std::optional<Point> Target(const Spots& spots, const Point& at);
+    void Asked(const Point& to, std::uint64_t now_ms);
+    // Each step: our Link's place (nothing: not read). The line once: "rogue: edge pull-back <player> ok" when he
+    // stands within kNearM of the target, "... failed (...)" after kWaitMs.
+    std::optional<std::string> Step(const std::optional<Point>& link, std::uint64_t now_ms, std::string_view player);
+    bool Waiting() const { return to_.has_value(); }
+
+private:
+    std::optional<Point> to_;
+    std::uint64_t asked_ms_ = 0;
 };
 
 }  // namespace CoopRogueSpawn

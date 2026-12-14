@@ -1682,6 +1682,8 @@ public:
         std::string name;
     };
     std::vector<RogueDeath> TakeRogueDeaths() { return std::exchange(rogue_deaths_, {}); }
+    // Field arena F0 (coop_rogue_spawn.h FieldWatch): OBJECT_SAMPLEs our Tick has sent this game run (present thread).
+    std::uint64_t SamplesSent() const { return samples_sent_; }
     // Difficulty's night horde (coop_difficulty.h Horde): how many players'
     // Links stand within kRollNearM of `at`, we among them: the others in our
     // scene whose last place (under kSceneStaleUs old) is that near.
@@ -2277,6 +2279,7 @@ private:
     std::set<coop::protocol::ObjectId> rogue_ids_;         // IsRogue
     std::vector<RogueDeath> rogue_deaths_;                 // TakeRogueDeaths
     std::set<coop::protocol::ObjectId> rogue_dead_;        // (each id's death once)
+    std::uint64_t samples_sent_ = 0;                       // SamplesSent
     std::uint8_t decider_ = 0;
     std::set<std::uint64_t> refused_;  // our own rolls, to delete
     std::size_t refused_count_ = 0;

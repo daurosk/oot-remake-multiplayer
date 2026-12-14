@@ -80,6 +80,10 @@ std::optional<std::int32_t> OurLinkLife();
 // Rows 93/103 (docs/items.md, "The game's own equip"): our Link's actor (Player_Child or Player_Adult) as the
 // object walk last saw it; nothing when no walk saw it in the last 1.5 s. Any thread.
 std::optional<std::uint64_t> OurLinkActor();
+// design-rogue-field-arena F0 (F7, "/trial here"): one place move of our Link (CoopBoss::MoveLink, the pull-back's
+// move) onto a floor point he stood on, at the next rogue walk; logged 'rogue: edge pull-back <player> ok|failed'.
+// False, nothing asked, without LICHII_COOP_ROGUE_DEV=1 (the learned points are the rogue walk's). Any thread.
+bool AskRoguePullBack();
 // Solo play (no session: the objects walk does not run, SoloWorld does): our Link's BSA (0: none seen) and whether he
 // rides (-1 not known, 0 on foot, 1 riding). For the play-test state; any thread.
 // The play-test's own read of our Link from the actor list (any thread; no session, walk or store needed): its BSA

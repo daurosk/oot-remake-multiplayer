@@ -4042,6 +4042,7 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
                     sample.state.strike = o.strike_out;  // row 230: its scream froze our Link
                 }
                 send.emplace_back(sample);
+                ++samples_sent_;  // field arena F0: SamplesSent
                 o.sent_at = now_us;
                 o.sent_once = true;
                 o.sent_life = life;

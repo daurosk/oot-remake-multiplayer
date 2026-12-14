@@ -104,13 +104,37 @@ void Director::Resume(std::uint32_t run_id, std::uint64_t seed, std::uint16_t wa
     }
 }
 
-void Director::PlanWave(std::uint16_t wave, unsigned players, std::uint32_t skip) {
+std::uint8_t DayKind(std::uint8_t kind, std::uint16_t wave) {
+    const auto& kinds = CoopRogueWaves::kKinds;
+    if (kind >= kinds.size()) {
+        return kind;
+    }
+    for (std::size_t step = 1; step < kinds.size(); ++step) {
+        const std::size_t i = (kind + step) % kinds.size();
+        const CoopRogueWaves::KindRow& k = kinds[i];
+        if (k.cost == kinds[kind].cost && k.phase == 1 && k.first_wave <= std::max<std::uint16_t>(wave, 1) &&
+            !CoopRogueArena::NightOnly(k.actor)) {
+            return static_cast<std::uint8_t>(i);
+        }
+    }
+    return kind;
+}
+
+void Director::PlanWave(std::uint16_t wave, unsigned players, std::uint32_t skip, CoopRogueArena::Share share) {
     const auto plan = CoopRogueWaves::Plan(seed_, wave, players);
     WaveCount& c = waves_[wave];
     c.budget = CoopRogueWaves::Budget(wave, players);
-    c.planned = static_cast<unsigned>(plan.size());
-    for (std::size_t i = skip; i < plan.size(); ++i) {
-        queue_.push_back(Entry{plan[i].kind, plan[i].elite, wave, 0, false});
+    c.share = share;
+    share_ = share;
+    c.planned = 0;
+    for (std::size_t i = 0; i < plan.size(); ++i) {
+        if (!CoopRogueArena::Mine(static_cast<std::uint32_t>(i), share)) {
+            continue;   // (F2: another game's share)
+        }
+        ++c.planned;
+        if (i >= skip) {
+            queue_.push_back(Entry{plan[i].kind, plan[i].elite, wave, 0, false});
+        }
     }
     wave_ = wave;
     made_index_ = 0;
@@ -121,13 +145,24 @@ void Director::SayWave(std::uint16_t wave) {
     if (it == waves_.end()) {
         return;
     }
-    lines_.push_back("rogue: wave " + std::to_string(wave) + " budget " + std::to_string(it->second.budget) +
-                     " made " + std::to_string(it->second.made) + " of " + std::to_string(it->second.planned));
+    const WaveCount& c = it->second;
+    std::string line = "rogue: wave " + std::to_string(wave) + " budget " + std::to_string(c.budget) + " made " +
+                       std::to_string(c.made) + " of " + std::to_string(c.planned);
+    if (c.share.n != 1 || c.share.rank != 0) {
+        line += " (share " + std::to_string(c.share.rank) + " of " + std::to_string(c.share.n) + ")";
+    }
+    if (c.recycled != 0) {
+        line += ", recycled " + std::to_string(c.recycled);
+    }
+    if (c.swapped != 0) {
+        line += ", night kinds swapped " + std::to_string(c.swapped);
+    }
+    lines_.push_back(std::move(line));
     waves_.erase(it);
 }
 
 std::vector<Ask> Director::Tick(std::uint64_t now_ms, std::uint16_t wave, unsigned players, const Counts& live,
-                                const Caps& caps) {
+                                const Caps& caps, CoopRogueArena::Share share, bool swap_night) {
     std::vector<Ask> asks;
     if (!running_ || wave == 0) {
         return asks;
@@ -153,7 +188,7 @@ std::vector<Ask> Director::Tick(std::uint64_t now_ms, std::uint16_t wave, unsign
                              " unmade from older waves");
         }
         queue_ = std::move(keep);
-        PlanWave(wave, players, 0);
+        PlanWave(wave, players, 0, share);
     }
     if (pulsed_ && now_ms - pulse_ms_ < CoopRogueWaves::kWaveRules.pulse_ms) {
         return asks;
@@ -161,10 +196,18 @@ std::vector<Ask> Director::Tick(std::uint64_t now_ms, std::uint16_t wave, unsign
     pulsed_ = true;
     pulse_ms_ = now_ms;
     Counts n = live;
-    while (asks.size() < CoopRogueWaves::kWaveRules.per_pulse && !queue_.empty() && n.awake < caps.awake &&
-           n.own < caps.own && n.total < caps.total) {
+    while (asks.size() < CoopRogueWaves::kWaveRules.per_pulse && !queue_.empty() && MayMake(n, caps)) {
         Entry e = queue_.front();
         queue_.pop_front();
+        if (swap_night && e.kind < CoopRogueWaves::kKinds.size() &&
+            CoopRogueArena::NightOnly(CoopRogueWaves::kKinds[e.kind].actor)) {
+            if (const std::uint8_t day = DayKind(e.kind, e.wave); day != e.kind) {
+                e.kind = day;   // (counted as the kind it is made as)
+                if (const auto c = waves_.find(e.wave); c != waves_.end()) {
+                    ++c->second.swapped;
+                }
+            }
+        }
         const std::uint64_t tag = next_tag_++;
         asks.push_back(Ask{tag, e.kind, e.elite, e.wave});
         asked_[tag] = e;
@@ -226,6 +269,23 @@ std::optional<Kill> Director::Died(std::uint64_t tag) {
     return KillOf(e);
 }
 
+bool Director::Recycle(std::uint64_t tag) {
+    const auto it = asked_.find(tag);
+    if (it == asked_.end() || !it->second.bound) {
+        return false;
+    }
+    Entry e = it->second;
+    asked_.erase(it);
+    e.bound = false;
+    e.tries = 0;
+    queue_.push_front(e);
+    ++recycled_;
+    if (const auto c = waves_.find(e.wave); c != waves_.end()) {
+        ++c->second.recycled;
+    }
+    return true;
+}
+
 std::optional<Kill> Director::DiedKey(std::uint64_t key, std::uint8_t kind, bool elite, std::uint16_t wave) {
     constexpr std::uint64_t kKeyBit = std::uint64_t{1} << 63;
     if (!running_ || !counted_.insert(key | kKeyBit).second) {
@@ -251,7 +311,8 @@ void Director::End() {
     }
     lines_.push_back("rogue: run " + std::to_string(run_id_) + " director end: wave " + std::to_string(wave_) +
                      ", kills " + std::to_string(kills_) + ", xp " + std::to_string(xp_) + ", unmade " +
-                     std::to_string(queue_.size()) + ", dropped " + std::to_string(dropped_));
+                     std::to_string(queue_.size()) + ", dropped " + std::to_string(dropped_) + ", recycled " +
+                     std::to_string(recycled_));
     std::vector<std::string> lines = std::move(lines_);
     *this = Director{};
     lines_ = std::move(lines);

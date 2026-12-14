@@ -488,6 +488,26 @@ std::size_t Spawner::Live(std::uint64_t now_ms) const {
     }));
 }
 
+std::size_t Spawner::Unbound(std::uint64_t now_ms) const {
+    return static_cast<std::size_t>(std::count_if(made_.begin(), made_.end(), [&](const Made& m) {
+        return !m.gone && m.address == 0 && now_ms - m.asked_ms < kBindWaitMs;
+    }));
+}
+
+std::optional<std::uint64_t> Spawner::Recycle(std::uint64_t address) {
+    if (address == 0) {
+        return std::nullopt;
+    }
+    for (Made& m : made_) {
+        if (m.gone || m.address != address || !batches_[m.batch].run) {
+            continue;
+        }
+        m.gone = true;   // (no run event: the director re-queues it by its tag)
+        return batches_[m.batch].tag;
+    }
+    return std::nullopt;
+}
+
 std::vector<std::uint64_t> Spawner::Clear() {
     std::vector<std::uint64_t> out;
     for (const Made& m : made_) {
@@ -600,6 +620,31 @@ std::optional<std::string> FieldWatch::Step(std::uint64_t now_ms, std::size_t li
                        " samples/s " + rate + " dropped " + std::to_string(dropped);
     start_ms_ = now_ms;
     start_samples_ = samples_total;
+    return line;
+}
+
+std::string SamplesInLine(double all_per_s, double rogue_per_s) {
+    char buf[96];
+    std::snprintf(buf, sizeof(buf), "rogue: samples in/s %.1f (rogue %.1f)", all_per_s, rogue_per_s);
+    return buf;
+}
+
+std::optional<std::string> InWatch::Step(std::uint64_t now_ms, std::uint64_t all_total, std::uint64_t rogue_total) {
+    if (start_ms_ == 0 || all_total < start_all_ || rogue_total < start_rogue_) {
+        start_ms_ = now_ms == 0 ? 1 : now_ms;
+        start_all_ = all_total;
+        start_rogue_ = rogue_total;
+        return std::nullopt;
+    }
+    if (now_ms < start_ms_ + kEveryMs) {
+        return std::nullopt;
+    }
+    const double seconds = static_cast<double>(now_ms - start_ms_) / 1000.0;
+    std::string line = SamplesInLine(static_cast<double>(all_total - start_all_) / seconds,
+                                     static_cast<double>(rogue_total - start_rogue_) / seconds);
+    start_ms_ = now_ms;
+    start_all_ = all_total;
+    start_rogue_ = rogue_total;
     return line;
 }
 

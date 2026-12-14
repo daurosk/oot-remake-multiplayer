@@ -132,6 +132,11 @@ std::atomic<std::uint64_t> g_game_set{0};
 std::atomic<std::uint64_t> g_game_sets{0};
 AskedSet g_asked_set;  // RequestSet's time (tests only: the play-test bridge's settime)
 std::atomic<bool> g_test_run{false};  // SetTestRun: the play-test bridge is on
+// ClockSeconds: bit 63 set once read, the seconds below.
+std::atomic<std::uint64_t> g_clock_read{0};
+void KeepClock(const std::optional<std::uint32_t>& seconds) {
+    if (seconds) g_clock_read.store((1ull << 63) | *seconds, std::memory_order_release);
+}
 
 struct Glue {
     bool on = false;
@@ -417,8 +422,12 @@ struct Glue {
             catch_ups_dropped_logged = 0;
         }
         if (step == CoopSessionGate::Step::forget || step == CoopSessionGate::Step::idle) {
-            if (main != 0 && debug && every.Due(CoopEvery::NowUs())) {
-                (void)Read(system, main, now_us);
+            // (field arena F2: the clock for the night swap, solo too, once a second)
+            static std::uint64_t clock_at_us = 0;
+            const std::uint64_t mono_us = CoopEvery::NowUs();
+            if (main != 0 && ((debug && every.Due(mono_us)) || mono_us - clock_at_us >= 1'000'000)) {
+                clock_at_us = mono_us;
+                KeepClock(Read(system, main, now_us));
             }
             return;
         }
@@ -426,6 +435,7 @@ struct Glue {
             return;
         }
         const auto now = Read(system, main, now_us);
+        KeepClock(now);
         Standing(now, now_us);
         if (step == CoopSessionGate::Step::join) {
             joined_at = now_us;
@@ -528,6 +538,12 @@ Glue& TheGlue() {
 void Frame(Core::System& system, std::uint64_t main_base, coop::host::Session* session,
            std::uint64_t server_now_us, bool in_event, bool paused) {
     TheGlue().Frame(system, main_base, session, server_now_us, in_event, paused);
+}
+
+std::optional<std::uint32_t> ClockSeconds() {
+    const std::uint64_t v = g_clock_read.load(std::memory_order_acquire);
+    if ((v >> 63) == 0) return std::nullopt;
+    return static_cast<std::uint32_t>(v & 0xffffffffu);
 }
 
 bool RequestSet(std::uint32_t seconds) {

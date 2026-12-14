@@ -10,8 +10,10 @@
 #include <cstdint>
 #include <deque>
 #include <optional>
+#include <map>
 #include <span>
 #include <string_view>
+#include <vector>
 
 namespace CoopRogueArena {
 
@@ -98,5 +100,51 @@ bool FieldReached(std::optional<std::uint32_t> arrive_entrance, std::optional<st
 
 // The run's dusk (design 4.4 "Time"): the owner sets the clock once at the countdown in a circle arena.
 inline constexpr unsigned kDuskHour = 19;
+
+// ---- phase F2 (design 2 rules 2 and 3) ----
+// Shares: the wave's plan stays one pure list (the host's seed, wave, party); in a circle arena with players together
+// entry i is made by the game of rank i mod n, the roster being the standing players at the wave's start by player
+// number. rank == n: not in the roster (we make nothing this wave). Solo and a sealed room: {0, 1} = every entry.
+struct Share {
+    std::uint8_t rank = 0;
+    std::uint8_t n = 1;
+    bool operator==(const Share&) const = default;
+};
+inline bool Mine(std::uint32_t index, const Share& s) { return s.n != 0 && s.rank < s.n && index % s.n == s.rank; }
+// The roster (player numbers, any order, repeats ignored) and our number -> our share. Empty roster: solo {0, 1}.
+Share ShareOf(std::span<const std::uint8_t> roster, std::uint8_t self);
+
+// Night: the game's night (18:00 to 06:00), when its own Stalchild rise. A run's dusk (19:00) keeps it night to about
+// wave 12 (one in-game hour a 30 s wave).
+inline constexpr std::uint32_t kNightFromS = 18u * 3600u;
+inline constexpr std::uint32_t kNightToS = 6u * 3600u;
+inline bool IsNight(std::uint32_t seconds) { return seconds >= kNightFromS || seconds < kNightToS; }
+// Appendix A as amended (section 8): Stalchild is night-only in a circle arena; with players together its copies sink
+// on the other games (docs/objects.md :158-159), so co-op leans on the next kind of its cost there too (section 5 way 1).
+inline bool NightOnly(std::string_view actor) { return actor == "Enemy_Stalchild"; }
+// Whether a night-only kind is swapped at make time: a circle arena, and day (a known clock) or players together.
+inline bool SwapNightKind(bool circle, std::optional<std::uint32_t> clock_s, std::uint8_t share_n) {
+    return circle && ((clock_s && !IsNight(*clock_s)) || share_n >= 2);
+}
+
+// Rule 3, recycle: an enemy its owner sees asleep (state 6, far from its Link) this long is deleted by the owner and
+// its entry goes back to the front of that game's share (it rises again in the ring).
+inline constexpr std::uint64_t kRecycleAsleepMs = 10'000;
+inline bool Recycle(std::uint64_t asleep_ms) { return asleep_ms >= kRecycleAsleepMs; }
+// The owner's watch over its own run enemies: each step every one (its key, asleep now); answers the keys asleep
+// kRecycleAsleepMs without a waking (each once). A key not in a step is forgotten.
+class AsleepWatch {
+public:
+    struct Seen {
+        std::uint64_t key = 0;
+        bool asleep = false;
+    };
+    std::vector<std::uint64_t> Step(std::span<const Seen> seen, std::uint64_t now_ms);
+    void Reset() { since_.clear(); }
+    std::size_t Asleep() const { return since_.size(); }
+
+private:
+    std::map<std::uint64_t, std::uint64_t> since_;  // key -> asleep since
+};
 
 }  // namespace CoopRogueArena

@@ -1690,6 +1690,42 @@ public:
     std::vector<RogueDeath> TakeRogueDeaths() { return std::exchange(rogue_deaths_, {}); }
     // Field arena F0 (coop_rogue_spawn.h FieldWatch): OBJECT_SAMPLEs our Tick has sent this game run (present thread).
     std::uint64_t SamplesSent() const { return samples_sent_; }
+    // Field arena F2 / F6: OBJECT_SAMPLEs taken from other games (all, and those of rogue ids), this game run.
+    std::uint64_t SamplesIn() const { return samples_in_; }
+    std::uint64_t RogueSamplesIn() const { return rogue_samples_in_; }
+    // F2 rule 3 (MayMake): the session's rogue ids not yet removed (no OBJECT_REMOVE sent or taken), and of those the
+    // ones we own now: made here, or handed over to us (the design's review fix: "budget after hand-overs").
+    struct RogueCount {
+        std::size_t own = 0;
+        std::size_t total = 0;
+    };
+    RogueCount RogueCounts() const {
+        RogueCount c;
+        for (const auto& id : rogue_ids_) {
+            if (rogue_ended_.contains(id)) {
+                continue;
+            }
+            ++c.total;
+            if (const auto o = owners_.find(id); o != owners_.end() && o->second.player == self_ && self_ != 0) {
+                ++c.own;
+            }
+        }
+        return c;
+    }
+    // F2 rule 3 (recycle): whether the actor at 'address' is a rogue id we made and own now.
+    bool OwnsOurRogue(std::uint64_t address) const {
+        const auto id = IdOf(address);
+        if (!id || !rogue_ids_.contains(*id) || rogue_ended_.contains(*id) || id->maker != self_ || self_ == 0) {
+            return false;
+        }
+        const auto o = owners_.find(*id);
+        return o != owners_.end() && o->second.player == self_;
+    }
+    // F2 (awake cap): whether the actor at 'address' is a rogue id (any owner's).
+    bool IsRogueAt(std::uint64_t address) const {
+        const auto id = IdOf(address);
+        return id && rogue_ids_.contains(*id);
+    }
     // Difficulty's night horde (coop_difficulty.h Horde): how many players'
     // Links stand within kRollNearM of `at`, we among them: the others in our
     // scene whose last place (under kSceneStaleUs old) is that near.
@@ -2288,6 +2324,9 @@ private:
     std::vector<RogueDeath> rogue_deaths_;                 // TakeRogueDeaths
     std::set<coop::protocol::ObjectId> rogue_dead_;        // (each id's death once)
     std::uint64_t samples_sent_ = 0;                       // SamplesSent
+    std::uint64_t samples_in_ = 0;                         // SamplesIn
+    std::uint64_t rogue_samples_in_ = 0;                   // RogueSamplesIn
+    std::set<coop::protocol::ObjectId> rogue_ended_;       // RogueCounts: removed (sent or taken)
     std::uint8_t decider_ = 0;
     std::set<std::uint64_t> refused_;  // our own rolls, to delete
     std::size_t refused_count_ = 0;

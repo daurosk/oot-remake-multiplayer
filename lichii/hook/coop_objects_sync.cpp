@@ -16,6 +16,7 @@
 #include "coop_kill_gate.h"
 #include "coop_pickups.h"
 #include "coop_rogue_arena.h"
+#include "coop_rogue_waves.h"   // field arena F2: another game's share spawn (FindKind)
 #include "coop_world.h"
 
 #include <algorithm>
@@ -1540,6 +1541,7 @@ void Sync::Reset() {
     rogue_ids_.clear();
     rogue_deaths_.clear();
     rogue_dead_.clear();
+    rogue_ended_.clear();
     CoopKillGate::TheTable().Forget();  // design-form-unlock-counts 2b: none of these actors is ours to judge now
     taken_.clear();  // a new scene's actors were made knowing every key
     chest_animations_.clear();
@@ -3324,6 +3326,9 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
             if (r.reason == proto::RemoveReason::dead && rogue_ids_.contains(o.id) && rogue_dead_.insert(o.id).second) {
                 rogue_deaths_.push_back({o.id, o.name});   // (Trial of Courage P1: a kill of the run)
             }
+            if (rogue_ids_.contains(o.id)) {
+                rogue_ended_.insert(o.id);  // (field arena F2: RogueCounts)
+            }
             if (IsHatchingEgg(o.name) && r.reason == proto::RemoveReason::gone &&
                 !(o.animation && IsDeathAnimation(o.animation->name))) {
                 EndMadeEgg(self, o, owner->second.epoch, now_us, send, false);  // (its remove just went)
@@ -4818,7 +4823,15 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
             if (made && IsRolled(spawn->actor) && CoopRogueArena::RollIsRogue(rogue_run_on_, rogue_arena_, spawn->actor)) {
                 rogue_ids_.insert(spawn->id);  // field arena F1: another roller's roll is a run enemy too (rule 4)
             }
-            if (made && IsRunTimeSpawn(spawn->actor) && find(spawn->id) == nullptr) {
+            // Field arena F2 (shares): with a run on in a circle arena every game makes its share of the wave; another
+            // game's made enemy of an appendix A kind is a run enemy (the caps, the kill count, the kill gate). It is
+            // no twin of ours (row 348): two shares make the same kind side by side by design.
+            const bool rogue_share = made && rogue_run_on_ && CoopRogueArena::RowOf(rogue_arena_).Circle() &&
+                                     CoopRogueWaves::FindKind(spawn->actor) != nullptr;
+            if (rogue_share) {
+                rogue_ids_.insert(spawn->id);
+            }
+            if (made && IsRunTimeSpawn(spawn->actor) && !rogue_share && find(spawn->id) == nullptr) {
                 // Row 348: two games made the same enemy at once and each shared its own (a wave both games'
                 // Links set off). The lower player number's is the one: a higher one's is not made here (it
                 // deletes its own when ours reaches it); ours goes for a lower one's (OBJECT_REMOVE gone), one
@@ -4828,7 +4841,8 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
                 for (auto it = objects_.begin(); it != objects_.end(); ++it) {
                     const Object& o = it->second;
                     if (o.id.kind != proto::ObjectKind::made || o.id.maker != self || o.spawned_us == 0 ||
-                        o.name != spawn->actor || o.dead_at != 0 || now_us - o.spawned_us > kSpawnTwinUs) {
+                        o.name != spawn->actor || o.dead_at != 0 || now_us - o.spawned_us > kSpawnTwinUs ||
+                        rogue_ids_.contains(o.id)) {  // (field arena F2: a run enemy of ours is no twin)
                         continue;
                     }
                     const float d = Distance(o.first_position, *spawn->state.position);
@@ -4961,6 +4975,9 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
             }
         } else if (const auto* remove = std::get_if<proto::ObjectRemove>(&m)) {
             held_.erase(remove->id);
+            if (rogue_ids_.contains(remove->id)) {
+                rogue_ended_.insert(remove->id);  // (field arena F2: RogueCounts)
+            }
             if (remove->reason == proto::RemoveReason::dead && rogue_ids_.contains(remove->id) &&
                 rogue_dead_.insert(remove->id).second) {
                 // Trial of Courage P1: one of ours died where another game owned it (a hand-over): a kill of the run.
@@ -5185,6 +5202,10 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
                 lost_ours_[owner->id] = walk_;
             }
         } else if (const auto* sample = std::get_if<proto::ObjectSample>(&m)) {
+            ++samples_in_;  // field arena F6: SamplesIn
+            if (rogue_ids_.contains(sample->id)) {
+                ++rogue_samples_in_;
+            }
             if (const auto h = held_.find(sample->id); h != held_.end()) {
                 h->second.heard_us = now_us;  // its owner still has it
                 if (sample->state.position && Finite(*sample->state.position)) {

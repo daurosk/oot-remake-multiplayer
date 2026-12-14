@@ -197,6 +197,11 @@ public:
     bool Ours(std::uint64_t address) const;
     // Bound and not gone, plus asks still within kBindWaitMs.
     std::size_t Live(std::uint64_t now_ms) const;
+    // Field arena F2: the asks still within kBindWaitMs and not bound (they stand in every cap until they bind).
+    std::size_t Unbound(std::uint64_t now_ms) const;
+    // F2 rule 3: a bound run one at 'address' its owner (we) deletes asleep: off the list now with no event (the
+    // director re-queues it by the tag answered). Nothing for an address not a live run one of ours.
+    std::optional<std::uint64_t> Recycle(std::uint64_t address);
     // "/rogue clear": the bound live actors to delete (the game's delete request); the list is forgotten.
     std::vector<std::uint64_t> Clear();
     // The log lines due now (P0 step 5), each once: "rogue: made M of N kind K, frame ms before B after A",
@@ -259,6 +264,23 @@ public:
 private:
     std::uint64_t start_ms_ = 0;
     std::uint64_t start_samples_ = 0;
+};
+
+// F6 (receive side): the OBJECT_SAMPLEs this game took a second, all and the rogue ids' among them, every kEveryMs
+// while a run is on (or the dev command's enemies live) in a field scene in a session:
+// "rogue: samples in/s N (rogue R)".
+std::string SamplesInLine(double all_per_s, double rogue_per_s);
+class InWatch {
+public:
+    static constexpr std::uint64_t kEveryMs = 5000;
+    // Each step: the running counts. The line when due; the first call after Reset only starts the window.
+    std::optional<std::string> Step(std::uint64_t now_ms, std::uint64_t all_total, std::uint64_t rogue_total);
+    void Reset() { start_ms_ = 0; }
+
+private:
+    std::uint64_t start_ms_ = 0;
+    std::uint64_t start_all_ = 0;
+    std::uint64_t start_rogue_ = 0;
 };
 
 // F2: what a made enemy does once our Link is far: the counts of the made list's bound enemies.

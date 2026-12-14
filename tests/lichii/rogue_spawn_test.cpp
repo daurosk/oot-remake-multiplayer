@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -512,4 +513,40 @@ TEST_CASE("rogue field F0: the pull-back's target and its ok or failed line") {
     p.Asked(Point{18, 0, 0}, 8000);
     CHECK(p.Step(std::nullopt, 10'000, "solo") ==
           std::optional<std::string>("rogue: edge pull-back solo failed (our Link not read)"));
+}
+
+TEST_CASE("rogue field F2: unbound asks stand in the caps, recycle takes a bound run one off the list with no event") {
+    const auto& moblin = Kind("Moblin");
+    rs::Spawner s;
+    s.AddRun("HyruleField_Child", moblin, 21, 0);
+    s.AddRun("HyruleField_Child", moblin, 22, 0);
+    s.Add("HyruleField_Child", moblin, 1, 0, std::nullopt);   // (a dev command's: never recycled)
+    const std::vector<Player> players{At(0, 0)};
+    CHECK(s.Pulse(0, Ring(15.0f, 16), players, {}) == 3);
+    CHECK(s.Unbound(100) == 3);
+    std::map<std::uint64_t, std::uint64_t> live{{s.All()[0].key, 0xa0}, {s.All()[2].key, 0xc0}};
+    s.Bind(live, 100);
+    (void)s.TakeRunEvents();
+    CHECK(s.Unbound(100) == 1);
+    CHECK(s.Unbound(rs::Spawner::kBindWaitMs) == 0);   // (given up by then: in no cap)
+    CHECK_FALSE(s.Recycle(0xc0).has_value());          // (the dev command's)
+    CHECK_FALSE(s.Recycle(0xd0).has_value());
+    CHECK(s.Recycle(0xa0) == std::optional<std::uint64_t>{21});
+    CHECK_FALSE(s.Ours(0xa0));
+    CHECK_FALSE(s.Recycle(0xa0).has_value());          // (once)
+    s.Keep({0xc0}, {}, 200);
+    CHECK(s.TakeRunEvents().empty());                  // (no lost event for the recycled one)
+}
+
+TEST_CASE("rogue field F6: the receive line every 5 s: samples in a second, the rogue ids' among them") {
+    CHECK(rs::SamplesInLine(312.0, 160.5) == "rogue: samples in/s 312.0 (rogue 160.5)");
+    rs::InWatch w;
+    CHECK_FALSE(w.Step(1000, 50, 10).has_value());   // (starts the window)
+    CHECK_FALSE(w.Step(1000 + rs::InWatch::kEveryMs - 1, 500, 100).has_value());
+    const auto line = w.Step(1000 + rs::InWatch::kEveryMs, 1050, 510);
+    REQUIRE(line.has_value());
+    CHECK(*line == "rogue: samples in/s 200.0 (rogue 100.0)");
+    CHECK_FALSE(w.Step(7000, 10, 0).has_value());    // (a count that went back: a new window)
+    w.Reset();
+    CHECK_FALSE(w.Step(20000, 10, 0).has_value());
 }

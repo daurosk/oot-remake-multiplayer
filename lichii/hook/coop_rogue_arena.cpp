@@ -3,6 +3,7 @@
 // Trial of Courage, the arena rows (coop_rogue_arena.h; design-rogue-field-arena F1).
 #include "coop_rogue_arena.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace CoopRogueArena {
@@ -67,6 +68,34 @@ bool RollIsRogue(bool run_on, std::uint8_t arena, std::string_view actor) {
 
 bool FieldReached(std::optional<std::uint32_t> arrive_entrance, std::optional<std::uint32_t> entered_first_adult) {
     return arrive_entrance.value_or(0) != 0 && entered_first_adult.value_or(0) != 1;
+}
+
+Share ShareOf(std::span<const std::uint8_t> roster, std::uint8_t self) {
+    std::vector<std::uint8_t> sorted(roster.begin(), roster.end());
+    std::sort(sorted.begin(), sorted.end());
+    sorted.erase(std::unique(sorted.begin(), sorted.end()), sorted.end());
+    if (sorted.empty()) return {0, 1};
+    const auto n = static_cast<std::uint8_t>(std::min<std::size_t>(sorted.size(), 255));
+    const auto it = std::find(sorted.begin(), sorted.end(), self);
+    if (it == sorted.end()) return {n, n};
+    return {static_cast<std::uint8_t>(it - sorted.begin()), n};
+}
+
+std::vector<std::uint64_t> AsleepWatch::Step(std::span<const Seen> seen, std::uint64_t now_ms) {
+    std::vector<std::uint64_t> due;
+    std::map<std::uint64_t, std::uint64_t> next;
+    for (const Seen& s : seen) {
+        if (!s.asleep) continue;
+        const auto it = since_.find(s.key);
+        const std::uint64_t since = it != since_.end() ? it->second : now_ms;
+        if (Recycle(now_ms - since)) {
+            due.push_back(s.key);   // (forgotten: a new sleep counts from 0)
+            continue;
+        }
+        next[s.key] = since;
+    }
+    since_ = std::move(next);
+    return due;
 }
 
 }  // namespace CoopRogueArena

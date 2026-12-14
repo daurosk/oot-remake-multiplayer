@@ -78,6 +78,7 @@
 #include "coop_rogue_spawn.h"         // Trial of Courage P0: the dev command's made enemies
 #include "coop_rogue_director.h"      // Trial of Courage P1: the run's waves (design-rogue-hordes phase 1)
 #include "coop_rogue_arena.h"         // Trial of Courage field arena F1: the circle's edge rule, rolls as run enemies
+#include "coop_time.h"                // field arena F2: the night swap reads the game's clock (ClockSeconds)
 #include "coop_teleport.h"            // Grounded: where our Link stood on the floor (the rogue's learned points)
 #include "coop_shooter_probe.h"
 #include "coop_stance_probe.h"
@@ -7641,7 +7642,9 @@ private:
         std::set<u64> dead;                            // ours whose life is 0
         std::vector<CoopRogueSpawn::Point> enemies;    // every living enemy's place (kept apart from)
         std::optional<CoopRogueSpawn::Player> link;    // our Link
-        std::size_t rolls = 0;                         // field arena F1: the game's own rolls alive that count (rule 4)
+        // Field arena F2 (the awake cap): run enemies awake in our walk that are not on our made list: solo the game's
+        // own rolls that count (F1 rule 4), a session every rogue id of another owner's or a roll (any owner's).
+        std::size_t others_awake = 0;
     };
     // Our Link: where he stands and faces (column 2 of his rotation is the way he faces, as Drive's), and the floor
     // he stood on (CoopTeleport::Grounded, the teleport's landing rule: height steady for 300 ms, no event) learned.
@@ -7683,7 +7686,7 @@ private:
             LOG_INFO(Core, "coop: rogue: cleared {} (another scene: its unload removes them), live 0", left);
         }
         std::vector<CoopSpawn::Doomed> doomed;
-        RogueRun(r, scene, now, session, walk.rolls, doomed);
+        RogueRun(r, scene, now, session, walk, doomed);
         for (const CoopRogueSpawn::Command& c : CoopRogueSpawn::TakeCommands()) {
             if (c.kind == CoopRogueSpawn::Command::Kind::make && c.row != nullptr) {
                 rogue_.Add(scene, *c.row, c.count, now,
@@ -7705,7 +7708,7 @@ private:
         if (!doomed.empty()) {
             CoopSpawn::TheDirector().SetDoomed(std::move(doomed));
         }
-        RogueField(system, r, scene, walk, player, now);  // field arena F0: its lines (nothing outside the field)
+        RogueField(system, r, scene, walk, player, now, session);  // field arena F0/F2: its lines (only in the field)
         RogueEdge(system, scene, walk, player, now);       // field arena F1: the circle's edge (a run on, its scene)
         std::vector<std::pair<u64, std::string>> bound;
         if (!rogue_.Active()) {
@@ -7815,16 +7818,20 @@ private:
             LOG_INFO(Core, "coop: {}", line);
         }
     }
-    void RogueRun(Reader& r, const std::string& scene, u64 now, bool session, std::size_t rolls,
+    void RogueRun(Reader& r, const std::string& scene, u64 now, bool session, const RogueWalk& walk,
                   std::vector<CoopSpawn::Doomed>& doomed) {
         const CoopRogueDirector::RunView run = CoopRogueDirector::Current();
-        const bool make = run.waves && run.owner;
+        // design-rogue-field-arena F2 (rule 2, shares): in a circle arena with players together every game makes its
+        // share of the host's plan around its own Link; solo and a sealed room: the run's owner only (as before).
+        const bool shares = session && CoopRogueArena::RowOf(run.arena).Circle();
+        const bool make = run.waves && (run.owner || shares);
         if (rogue_run_.Running() && (!make || run.run_id != rogue_run_.RunId())) {
             const std::vector<u64> live = rogue_.Clear();
             for (const u64 a : live) {
                 doomed.push_back({a, r.Get<u64>(a).value_or(0), 0});  // (only while the actor is still that one)
             }
             rogue_run_.End();
+            rogue_asleep_.Reset();
             RogueSay(rogue_run_.TakeLines());
             // Guess (design 4.4 "Drops"): the run keeps no list of its own drops; the trip home's title unloads the
             // arena with them (no save happens in a run, C4).
@@ -7835,24 +7842,62 @@ private:
             return;
         }
         const CoopRogueDirector::Caps caps = CoopRogueDirector::CapsFor(session);
+        const CoopRogueArena::Share share = shares ? run.share : CoopRogueArena::Share{};
         if (!rogue_run_.Running()) {
             rogue_run_.Start(run.run_id, run.seed, run.players);
             LOG_INFO(Core, "coop: rogue: run {} waves in {}: director on ({} players, caps awake {} own {} total {}, "
-                           "arena table {} markers + learned points{})",
+                           "arena table {} markers + learned points{}{})",
                      run.run_id, scene, run.players, caps.awake, caps.own, caps.total,
                      CoopRogueSpawn::ArenaSpots(scene).size(),
-                     session ? "; guess: own cap = 200 / 25 samples a second per enemy, N6 not measured" : "");
+                     session ? "; guess: own cap = 200 / 25 samples a second per enemy, N6 not measured" : "",
+                     shares ? "; shares: rank " + std::to_string(share.rank) + " of " + std::to_string(share.n) : "");
         }
-        // (Solo: every live one is ours and awake. A session: the same count stands for all three until F2 reads
-        // the owners and the session's rogue ids.)
-        // (field arena F1, rule 4: the game's own rolls that count stand in the awake and total caps: our makes
-        // yield to them; they are not ours to move, so not in the own cap)
-        const std::size_t live = rogue_.Live(now);
-        const CoopRogueDirector::Counts counts{live + rolls, live, live + rolls};
-        for (const CoopRogueDirector::Ask& a : rogue_run_.Tick(now, run.wave, run.players, counts, caps)) {
+        // F2 rule 3, recycle (a circle arena, solo too): a bound one of ours that we own now, asleep 10 s (far from
+        // our Link), is deleted by us and its entry goes in front of our share again.
+        const bool circle = CoopRogueArena::RowOf(run.arena).Circle() && CoopRogueArena::InScene(
+                                                                              CoopRogueArena::RowOf(run.arena), scene);
+        std::size_t ours_awake = 0;
+        std::vector<CoopRogueArena::AsleepWatch::Seen> sleeping;
+        for (const auto& m : rogue_.All()) {
+            if (m.gone || m.address == 0) {
+                continue;
+            }
+            const bool asleep = r.Get<u32>(m.address + kActorState).value_or(kStateAlive) == kStateAsleep;
+            ours_awake += asleep ? 0 : 1;
+            if (circle && (!session || sync_.OwnsOurRogue(m.address))) {
+                sleeping.push_back({m.address, asleep});
+            }
+        }
+        for (const u64 a : rogue_asleep_.Step(sleeping, now)) {
+            const auto tag = rogue_.Recycle(a);
+            if (tag && rogue_run_.Recycle(*tag)) {
+                doomed.push_back({a, r.Get<u64>(a).value_or(0), 0});  // (only while the actor is still that one)
+                LOG_INFO(Core, "coop: rogue: recycle: ours asleep {} s far from our Link: deleted, back in front of "
+                               "our share (recycled {})",
+                         CoopRogueArena::kRecycleAsleepMs / 1000, rogue_run_.Recycled());
+            }
+        }
+        // F2 rule 3 (MayMake): awake = ours awake + our asks waiting to bind + the other run enemies awake in our walk
+        // (solo: the counted rolls); own = the rogue ids we own now (made here or handed over) + our waiting asks;
+        // total = the session's rogue ids not removed + our waiting asks. Solo: all three the awake count.
+        const std::size_t unbound = rogue_.Unbound(now);
+        const std::size_t awake = ours_awake + unbound + walk.others_awake;
+        CoopRogueDirector::Counts counts{awake, awake, awake};
+        if (session) {
+            const Sync::RogueCount sc = sync_.RogueCounts();
+            counts.own = sc.own + unbound;
+            counts.total = sc.total + unbound;
+        }
+        const bool swap = CoopRogueArena::SwapNightKind(circle, CoopTime::ClockSeconds(), share.n);
+        const std::vector<CoopRogueDirector::Ask> asks =
+            rogue_run_.Tick(now, run.wave, run.players, counts, caps, share, swap);
+        for (const CoopRogueDirector::Ask& a : asks) {
             if (a.kind < CoopRogueWaves::kKinds.size()) {
                 rogue_.AddRun(scene, CoopRogueWaves::kKinds[a.kind], a.tag, now);
             }
+        }
+        if (!asks.empty() && CoopRogueSpawn::IsFieldScene(scene) && walk.link) {
+            rogue_far_.Arm(walk.link->at);  // field arena F2's check: a run's make arms the far line as the command's
         }
         RogueSay(rogue_run_.TakeLines());
     }
@@ -7881,7 +7926,14 @@ private:
                 }
                 break;
             case Ev::Kind::lost:
-                break;  // (left our walk alive: no kill)
+                // (left our walk alive: no kill.) Field arena F2 ("gone"): in a circle arena the game deleted a far
+                // one of ours itself: recycle = the re-queue only.
+                if (CoopRogueArena::RowOf(CoopRogueDirector::Current().arena).Circle() && rogue_run_.Recycle(e.tag)) {
+                    LOG_INFO(Core, "coop: rogue: recycle: ours left our walk alive (deleted by the game): back in "
+                                   "front of our share (recycled {})",
+                             rogue_run_.Recycled());
+                }
+                break;
             }
         }
         RogueSay(rogue_run_.TakeLines());
@@ -7928,11 +7980,12 @@ private:
     // design-rogue-field-arena F0 (measure only; coop_rogue_spawn.h): in a Hyrule Field scene the field line (F1),
     // the far check (F2); in any scene "/trial here"'s one pull-back move (F7). Nothing changes play.
     void RogueField(Core::System& system, Reader& r, const std::string& scene, const RogueWalk& walk,
-                    std::string_view player, u64 now) {
+                    std::string_view player, u64 now, bool session) {
         if (scene != rogue_field_scene_) {
             rogue_field_scene_ = scene;
             rogue_field_.Reset();
             rogue_far_.Reset();
+            rogue_in_.Reset();
         }
         const std::optional<CoopRogueSpawn::Point> link =
             walk.link ? std::optional<CoopRogueSpawn::Point>(walk.link->at) : std::nullopt;
@@ -7972,6 +8025,12 @@ private:
         if (const auto line = rogue_field_.Step(now, rogue_.Live(now), rogue_frames_, sync_.SamplesSent())) {
             LOG_INFO(Core, "coop: {}", *line);
         }
+        // F6 (receive side): what this game takes from every owner, a guest's line as much as the host's.
+        if (session) {
+            if (const auto line = rogue_in_.Step(now, sync_.SamplesIn(), sync_.RogueSamplesIn())) {
+                LOG_INFO(Core, "coop: {}", *line);
+            }
+        }
         if (link && rogue_far_.Due(*link, now)) {
             std::map<u64, u32> states;
             for (const auto& m : rogue_.All()) {
@@ -7999,9 +8058,10 @@ private:
             if (!CoopDifficulty::IsEnemy(s.name, false)) {
                 continue;
             }
-            if (CoopRogueArena::RollIsRogue(run.on, run.arena, s.name) && !rogue_.Ours(s.address) &&
-                !(s.life && s.life->life <= 0)) {
-                ++walk.rolls;  // (their deaths count by the sync's rogue ids: TakeRogueDeaths below)
+            if (!rogue_.Ours(s.address) && !(s.life && s.life->life <= 0) &&
+                (sync_.IsRogueAt(s.address) || CoopRogueArena::RollIsRogue(run.on, run.arena, s.name)) &&
+                r.Get<u32>(s.address + kActorState).value_or(kStateAlive) != kStateAsleep) {
+                ++walk.others_awake;  // (F2: another owner's run enemy or a roll; deaths by TakeRogueDeaths below)
             }
             if (s.life && s.life->life <= 0) {
                 if (rogue_.Ours(s.address)) {
@@ -8016,9 +8076,10 @@ private:
             sync_.ShareMade(address, std::move(name));
         }
         // P1: in a session the host counts each rogue id's death once, ours or another owner's (Sync's deaths).
+        // (F2: a guest's director runs for its share in a circle arena; only the run's owner counts the kills.)
         for (const Sync::RogueDeath& d : sync_.TakeRogueDeaths()) {
             const auto* row = CoopRogueWaves::FindKind(d.name);
-            if (!rogue_run_.Running() || row == nullptr) {
+            if (!rogue_run_.Running() || !run.owner || row == nullptr) {
                 continue;
             }
             const auto kind = static_cast<std::uint8_t>(row - CoopRogueWaves::kKinds.data());
@@ -8069,7 +8130,8 @@ private:
                     }
                 } else if (at) {
                     walk.enemies.push_back({(*at)[0], (*at)[1], (*at)[2]});
-                    walk.rolls += roll ? 1 : 0;
+                    walk.others_awake +=
+                        roll && r.Get<u32>(a + kActorState).value_or(kStateAlive) != kStateAsleep ? 1 : 0;
                 }
             }
             names.emplace(a, std::make_pair(stamp, std::move(name)));
@@ -9581,6 +9643,8 @@ private:
     std::string rogue_field_scene_;
     CoopRogueSpawn::FieldWatch rogue_field_;
     CoopRogueSpawn::FarCheck rogue_far_;
+    CoopRogueSpawn::InWatch rogue_in_;            // field arena F6: samples in/s
+    CoopRogueArena::AsleepWatch rogue_asleep_;    // field arena F2 rule 3: our own asleep run enemies
     CoopRogueSpawn::PullCheck rogue_pull_;
     bool rogue_field_said_ = false;
     std::vector<u64> rally_said_;    // rows 177/211: the rally balls sent back by our Link in the last walk (said once)

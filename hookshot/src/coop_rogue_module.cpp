@@ -612,6 +612,25 @@ CoopRogue::Party PartyNow() {
     return p;
 }
 
+// design-rogue-field-arena F2 (shares): the roster is every player whose trial_me says in_arena (we: our trip reached
+// the arena), by player number; our rank in it. Each game reads the same MOD_DATA, so every game finds the same split
+// (a game one value late makes one entry late, never a foreign one). Downed players are not left out: each wave's start
+// brings the spectating ones back up beside one standing (SignalWaveStart), so at a wave's start nobody is down.
+// Solo: {0, 1}. The director takes it when it plans a wave, and uses it only in a circle arena.
+CoopRogueArena::Share ShareNow() {
+    if (!CoopSave::SessionLive()) return {};
+    const std::uint8_t me = CoopModData::MyNumber();
+    std::vector<std::uint8_t> roster;
+    if (g_in_arena) roster.push_back(me);
+    for (const auto& [n, name] : CoopModData::Players()) {
+        if (n == me) continue;
+        const auto b = CoopModData::Get(n, CoopModData::kCoopModId, "trial_me");
+        const auto m = b ? CoopRogue::UnpackMe(*b) : std::nullopt;
+        if (m && m->phase == CoopRogue::Phase::in_arena) roster.push_back(n);
+    }
+    return CoopRogueArena::ShareOf(roster, me);
+}
+
 // The owner's trial_run (design 4.2), in a session only: on a state or wave change, else every 1 s in waves; the
 // cleared value once after a run. Our trial_me each frame it changes.
 void Publish(std::uint64_t now) {
@@ -932,6 +951,7 @@ void PublishRun(std::uint64_t now) {
         v.wave = r.wave;
         v.arena = r.arena;
         v.players = static_cast<std::uint8_t>(r.party_size == 0 ? 1 : r.party_size);
+        v.share = ShareNow();
     }
     if (v == said) return;
     if (said.waves && !v.waves) CoopRogueDirector::DropKills();   // (a kill after the waves' end counts nothing)

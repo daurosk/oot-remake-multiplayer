@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "coop_rogue_director.h"
+#include "coop_rogue_arena.h"
 #include "coop_rogue_waves.h"
 
 using namespace CoopRogueDirector;
@@ -273,4 +274,274 @@ TEST_CASE("rogue director: the published run and the kill queue") {
     Publish(RunView{});
     CHECK_FALSE(RunOn());
     CHECK(Current() == RunView{});
+}
+
+// ---- design-rogue-field-arena F2: shares, caps, recycle, night swap ----
+namespace {
+
+namespace RA = CoopRogueArena;
+
+// Every ask of one wave for one share (no caps reached), as plan indexes are not visible: the kinds in ask order.
+std::vector<Ask> DrainShare(Director& d, std::uint64_t& now, std::uint16_t wave, unsigned players, RA::Share s) {
+    std::vector<Ask> all;
+    for (int i = 0; i < 200; ++i) {
+        const auto asks = d.Tick(now, wave, players, Counts{}, CapsFor(true), s);
+        all.insert(all.end(), asks.begin(), asks.end());
+        now += kPulse;
+        if (asks.empty() && d.Waiting() == 0) {
+            break;
+        }
+    }
+    return all;
+}
+
+std::vector<std::uint8_t> Kinds(const std::vector<Ask>& asks) {
+    std::vector<std::uint8_t> out;
+    for (const Ask& a : asks) {
+        out.push_back(a.kind);
+    }
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("rogue field F2: ShareOf over 1-8 players: every plan entry made by exactly one game, solo = every entry") {
+    for (unsigned n = 1; n <= 8; ++n) {
+        std::vector<std::uint8_t> roster;
+        for (unsigned p = 0; p < n; ++p) {
+            roster.push_back(static_cast<std::uint8_t>(10 + 3 * p));   // (player numbers with gaps)
+        }
+        const auto plan = W::Plan(kSeed, 7, n);
+        std::vector<std::uint8_t> joined(plan.size(), 0xff);
+        std::vector<unsigned> count(n, 0);
+        for (unsigned p = 0; p < n; ++p) {
+            const RA::Share s = RA::ShareOf(roster, roster[p]);
+            CHECK(s.n == n);
+            CHECK(s.rank == p);
+            Director d;
+            d.Start(1, kSeed, n);
+            std::uint64_t now = 0;
+            // (wave 7 planned at once: the first Tick)
+            const auto asks = DrainShare(d, now, 7, n, s);
+            count[p] = static_cast<unsigned>(asks.size());
+            // Our share is the plan's entries i with i mod n == rank, in plan order.
+            std::size_t k = 0;
+            for (std::size_t i = 0; i < plan.size(); ++i) {
+                if (RA::Mine(static_cast<std::uint32_t>(i), s)) {
+                    REQUIRE(k < asks.size());
+                    CHECK(asks[k].kind == plan[i].kind);
+                    CHECK(joined[i] == 0xff);
+                    joined[i] = static_cast<std::uint8_t>(p);
+                    ++k;
+                }
+            }
+            CHECK(k == asks.size());
+        }
+        CHECK(std::count(joined.begin(), joined.end(), 0xff) == 0);
+        const auto [lo, hi] = std::minmax_element(count.begin(), count.end());
+        CHECK(*hi - *lo <= 1);   // (an even split)
+    }
+    // Solo / sealed: {0, 1} = today's rule.
+    CHECK(RA::ShareOf({}, 4) == RA::Share{0, 1});
+    const std::uint8_t one[] = {4};
+    CHECK(RA::ShareOf(one, 4) == RA::Share{0, 1});
+    Director solo, share1;
+    solo.Start(1, kSeed, 1);
+    share1.Start(1, kSeed, 1);
+    std::uint64_t a = 0, b = 0;
+    CHECK(Kinds(Drain(solo, a, 3, 1)) == Kinds(DrainShare(share1, b, 3, 1, RA::Share{0, 1})));
+}
+
+TEST_CASE("rogue field F2: the roster is by player number, a player not in it makes nothing, repeats ignored") {
+    const std::uint8_t roster[] = {7, 2, 5, 2};
+    CHECK(RA::ShareOf(roster, 2) == RA::Share{0, 3});
+    CHECK(RA::ShareOf(roster, 5) == RA::Share{1, 3});
+    CHECK(RA::ShareOf(roster, 7) == RA::Share{2, 3});
+    const RA::Share out = RA::ShareOf(roster, 9);   // (not in the arena at the wave's start)
+    CHECK(out == RA::Share{3, 3});
+    for (std::uint32_t i = 0; i < 30; ++i) {
+        CHECK_FALSE(RA::Mine(i, out));
+    }
+    Director d;
+    d.Start(1, kSeed, 3);
+    std::uint64_t now = 0;
+    CHECK(DrainShare(d, now, 4, 3, out).empty());
+}
+
+TEST_CASE("rogue field F2: a leave mid-wave: the wave keeps its split, the next wave splits among those left") {
+    // Three players at wave 2's start; player 3 (rank 2) leaves during it. Wave 3 is planned with the roster then.
+    const std::uint8_t three[] = {1, 2, 3};
+    const std::uint8_t two[] = {1, 2};
+    Director p1, p2;
+    p1.Start(1, kSeed, 3);
+    p2.Start(1, kSeed, 3);
+    std::uint64_t t1 = 0, t2 = 0;
+    const auto w2a = DrainShare(p1, t1, 2, 3, RA::ShareOf(three, 1));
+    const auto w2b = DrainShare(p2, t2, 2, 3, RA::ShareOf(three, 2));
+    CHECK(p1.ShareNow() == RA::Share{0, 3});
+    // (the share a Tick gets mid-wave does not change the wave already planned)
+    CHECK(p1.Tick(t1, 2, 3, Counts{}, CapsFor(true), RA::ShareOf(two, 1)).empty());
+    CHECK(p1.ShareNow() == RA::Share{0, 3});
+    const auto plan3 = W::Plan(kSeed, 3, 3);   // (the party at the countdown: the budget does not shrink)
+    const auto w3a = DrainShare(p1, t1, 3, 3, RA::ShareOf(two, 1));
+    const auto w3b = DrainShare(p2, t2, 3, 3, RA::ShareOf(two, 2));
+    CHECK(p1.ShareNow() == RA::Share{0, 2});
+    CHECK(w3a.size() + w3b.size() == plan3.size());
+    CHECK(w2a.size() + w2b.size() < W::Plan(kSeed, 2, 3).size());   // (rank 2's third of wave 2 went with him)
+}
+
+TEST_CASE("rogue field F2: far-apart players: each game's caps are its own, one at its awake cap stops only itself") {
+    const std::uint8_t roster[] = {1, 2};
+    Director near, far;
+    near.Start(1, kSeed, 2);
+    far.Start(1, kSeed, 2);
+    const Counts full{kAwakeCap, 3, 20};   // (its walk is full; its own and the session's are not)
+    CHECK(near.Tick(0, 5, 2, full, CapsFor(true), RA::ShareOf(roster, 1)).empty());
+    CHECK(far.Tick(0, 5, 2, Counts{0, 0, 20}, CapsFor(true), RA::ShareOf(roster, 2)).size() ==
+          W::kWaveRules.per_pulse);
+}
+
+TEST_CASE("rogue field F2: MayMake under each cap, and the budget after hand-overs (own = made + handed over)") {
+    const Caps c = CapsFor(true);
+    CHECK(MayMake(Counts{0, 0, 0}, c));
+    CHECK_FALSE(MayMake(Counts{kAwakeCap, 0, 0}, c));
+    CHECK_FALSE(MayMake(Counts{0, kOwnCap, 0}, c));
+    CHECK_FALSE(MayMake(Counts{0, 0, kTotalCap}, c));
+    CHECK(MayMake(Counts{kAwakeCap - 1, kOwnCap - 1, kTotalCap - 1}, c));
+    // Five made here and three handed over to us by the near rule: we own eight now, the own cap holds.
+    Director d;
+    d.Start(1, kSeed, 2);
+    const Counts handed{6, 5 + 3, 12};
+    CHECK(d.Tick(0, 6, 2, handed, c).empty());
+    // One of them dies: one ask, and never past the cap within a pulse (asks count as they go).
+    const auto asks = d.Tick(kPulse, 6, 2, Counts{5, 7, 11}, c);
+    CHECK(asks.size() == 1);
+}
+
+TEST_CASE("rogue field F2: the sample budget per owner stays under 200 a second") {
+    CHECK(OwnSamplesMost(kOwnCap) <= kOwnSampleBudget);
+    CHECK(OwnSamplesMost(kOwnCap + 1) > kOwnSampleBudget);   // (the cap is the largest that fits)
+    CHECK(kOwnSampleBudget < 240);                           // (under the server's channel-4 limit)
+    // An owner asked pulse after pulse with nothing dying never owns more than kOwnCap.
+    Director d;
+    d.Start(1, kSeed, 4);
+    std::size_t own = 0;
+    for (int i = 0; i < 40; ++i) {
+        own += d.Tick(static_cast<std::uint64_t>(i) * kPulse, 10, 4, Counts{0, own, own}, CapsFor(true)).size();
+    }
+    CHECK(own == kOwnCap);
+    CHECK(OwnSamplesMost(own) <= 200);
+}
+
+TEST_CASE("rogue field F2: the cap by player count (section 5's table), players spread") {
+    // Each game: its own awake walk (spread: only its own crowd), its own owned count, the session's total.
+    const auto most = [](unsigned n) {
+        std::vector<Director> games(n);
+        std::vector<std::size_t> own(n, 0);
+        std::vector<std::uint8_t> roster;
+        for (unsigned p = 0; p < n; ++p) {
+            roster.push_back(static_cast<std::uint8_t>(p + 1));
+            games[p].Start(1, kSeed, n);
+        }
+        const bool session = n > 1;
+        for (int pulse = 0; pulse < 60; ++pulse) {
+            for (unsigned p = 0; p < n; ++p) {
+                std::size_t total = 0;
+                for (const std::size_t o : own) {
+                    total += o;
+                }
+                const Counts c{own[p], session ? own[p] : own[p], session ? total : own[p]};
+                own[p] += games[p]
+                              .Tick(static_cast<std::uint64_t>(pulse) * kPulse, 60, n, c, CapsFor(session),
+                                    session ? RA::ShareOf(roster, roster[p]) : RA::Share{})
+                              .size();
+            }
+        }
+        std::size_t total = 0;
+        for (const std::size_t o : own) {
+            total += o;
+        }
+        return total;
+    };
+    CHECK(most(1) == kAwakeCap);    // solo: 18 (frame only)
+    CHECK(most(2) == 2 * kOwnCap);  // 2: 16-20
+    CHECK(most(4) == 4 * kOwnCap);  // 4: 32-40 spread
+    CHECK(most(8) == kTotalCap);    // 8+: 64 (kTotalCap)
+    CHECK(most(12) == kTotalCap);
+}
+
+TEST_CASE("rogue field F2: recycle after 10 s asleep: the entry goes in front again, no kill, the lines say it") {
+    Director d;
+    d.Start(1, kSeed, 1);
+    std::uint64_t now = 0;
+    const auto first = d.Tick(now, 3, 1, Counts{}, CapsFor(false));
+    REQUIRE(!first.empty());
+    CHECK_FALSE(d.Recycle(first[0].tag));   // (not bound yet: nothing)
+    d.Bound(first[0].tag);
+    CHECK(d.Recycle(first[0].tag));
+    CHECK_FALSE(d.Recycle(first[0].tag));   // (once)
+    CHECK(d.Recycled() == 1);
+    CHECK_FALSE(d.Died(first[0].tag).has_value());   // (no kill)
+    CHECK(d.Kills() == 0);
+    now += kPulse;
+    const auto again = d.Tick(now, 3, 1, Counts{}, CapsFor(false));
+    REQUIRE(!again.empty());
+    CHECK(again[0].kind == first[0].kind);   // (in front)
+    CHECK(again[0].tag != first[0].tag);
+    d.End();
+    const auto lines = d.TakeLines();
+    CHECK(Has(lines, "recycled 1"));
+
+    RA::AsleepWatch w;
+    using S = RA::AsleepWatch::Seen;
+    const S asleep[] = {{0xa0, true}, {0xb0, false}};
+    CHECK(w.Step(asleep, 1000).empty());
+    CHECK(w.Step(asleep, 1000 + RA::kRecycleAsleepMs - 1).empty());
+    const auto due = w.Step(asleep, 1000 + RA::kRecycleAsleepMs);
+    CHECK(due == std::vector<std::uint64_t>{0xa0});
+    // A waking starts it again from 0; one off the list is forgotten.
+    const S woke[] = {{0xa0, false}};
+    CHECK(w.Step(woke, 20'000).empty());
+    const S slept[] = {{0xa0, true}};
+    CHECK(w.Step(slept, 21'000).empty());
+    CHECK(w.Step(slept, 21'000 + RA::kRecycleAsleepMs - 1).empty());
+    CHECK(w.Step({}, 40'000).empty());
+    CHECK(w.Asleep() == 0);
+}
+
+TEST_CASE("rogue field F2: the night swap: Stalchild by day or with players together becomes the next kind of its cost") {
+    const auto stal = static_cast<std::uint8_t>(W::FindKind("Stalchild") - W::kKinds.data());
+    const auto dodongo = static_cast<std::uint8_t>(W::FindKind("BabyDodongo") - W::kKinds.data());
+    CHECK(DayKind(stal, 1) == dodongo);
+    CHECK(DayKind(dodongo, 1) == dodongo);   // (no other cost-1 day kind by wave 1: itself)
+    CHECK(W::kKinds[DayKind(stal, 9)].cost == W::kKinds[stal].cost);
+    CHECK(RA::IsNight(19u * 3600u));
+    CHECK(RA::IsNight(3u * 3600u));
+    CHECK_FALSE(RA::IsNight(6u * 3600u));
+    CHECK_FALSE(RA::IsNight(12u * 3600u));
+    CHECK_FALSE(RA::SwapNightKind(false, 12u * 3600u, 4));   // (a sealed room: never)
+    CHECK_FALSE(RA::SwapNightKind(true, 20u * 3600u, 1));    // (solo at night: the Stalchild rise)
+    CHECK_FALSE(RA::SwapNightKind(true, std::nullopt, 1));   // (no clock read: as planned)
+    CHECK(RA::SwapNightKind(true, 12u * 3600u, 1));          // (solo by day)
+    CHECK(RA::SwapNightKind(true, 20u * 3600u, 2));          // (together: copies sink)
+    // A wave asked with the swap has no Stalchild; the wave line counts the swaps; the plan is unchanged.
+    Director d;
+    d.Start(1, kSeed, 1);
+    std::uint64_t now = 0;
+    std::size_t stals = 0;
+    for (const auto& e : W::Plan(kSeed, 1, 1)) {
+        stals += e.kind == stal ? 1 : 0;
+    }
+    std::vector<Ask> all;
+    for (int i = 0; i < 20; ++i) {
+        const auto asks = d.Tick(now, 1, 1, Counts{}, CapsFor(false), RA::Share{}, true);
+        all.insert(all.end(), asks.begin(), asks.end());
+        now += kPulse;
+    }
+    CHECK(std::none_of(all.begin(), all.end(), [&](const Ask& a) { return a.kind == stal; }));
+    d.End();
+    const auto lines = d.TakeLines();
+    if (stals != 0) {
+        CHECK(Has(lines, "night kinds swapped " + std::to_string(stals)));
+    }
 }

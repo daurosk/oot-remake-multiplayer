@@ -182,6 +182,12 @@ hosts on this PC) and, once it runs, games 2-4 (controllers 2-4, mouse camera of
   links: no extra space on the same disk).
 - On an X11 desktop or XWayland each window goes to its place of the layout (its part of a monitor, or its own monitor,
   full screen where `local_full` says so) and its picture has that shape. Without X, your desktop places them.
+- Window memory (as on Windows): on X11 (or XWayland) a game you moved, resized or put full screen comes back there at
+  the next start, and after Longshot's own restart of that game; the plan line says "your own place". The game writes
+  `profileB/squadala/window-now.txt`, the start keeps it in `window-places.txt` per layout slot. A monitor is known by
+  its X name (DP-1, HDMI-1); unplugged, the layout's place is used and the remembered one kept for when it is back.
+  Move a window back to its place to forget it (Place the windows does not move running games on Linux). A game on
+  Wayland without XWayland has no window position: nothing is remembered there (its log says so).
 - `local_fps = 30` or `60` in `coop-options.ini` caps every game, as on Windows.
 - The kit's log: `Squadala files/data/logs/local-coop.log`; each game's output: `data/logs/game-output-player<N>.log`
   (`bash start-squadala.sh --logs` takes them).

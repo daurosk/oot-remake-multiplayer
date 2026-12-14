@@ -1,0 +1,148 @@
+coop: v4 window state on Linux for local co-op's window memory (HOS_COOP_WINDOW_STATE, window-now.txt)
+
+Base: Longshot v4.1.0 (73526462e) + patches-v4 0001-0064. Apply with: git apply hookshot/patches-v4/0065-coop-v4-window-state-linux.patch
+
+build-local-coop-remember-0143-p4 (design-local-coop-remember-0143 phase 4): patch-v4 0049's window memory for the Linux
+game. The launcher (local-coop.sh) sets HOS_COOP_WINDOW_STATE=<profile>/squadala/window-now.txt for its seats on X alone;
+without it nothing changes.
+- host/posix/display_sdl.c: the window's state in host/hos_coop_state.h's text (0049) with rect = the window's own area in
+  X's root coordinates (SDL_GetWindowPosition + SDL_GetWindowSize) and a line "area=client" (the launcher's local_place.py
+  adds the frame it measured), full = the game's own full screen or SDL's flag (the placer's full screen), monitor_id = the
+  current monitor's Longshot id (sdl<n>:<driver>:<name>, hos_sdl_monitor_list), monitor_rect and dpi 0 (the launcher
+  knows the monitor by the place on X's list). Written (temp file, renamed over) when it changed and held for one look of
+  the main loop's once-a-second refresh (X tells no end of a move), and at the close (the window's close event, the Insert
+  menu's Restart now and Quit). While full screen the windowed place before it is kept. SDL's x11 driver only: on Wayland
+  a window has no position (said once in the log, nothing written). Nothing is read at the window's creation: the
+  launcher's placer puts the window (its restart too: local_place.py reads window-now.txt for Longshot's own restart).
+- switches.def: the 0049 row names the Linux writer. Rebuilds the game.
+
+diff --git a/gpu/vk/switches.def b/gpu/vk/switches.def
+index b3a31b869..ee45de1d5 100644
+--- a/gpu/vk/switches.def
++++ b/gpu/vk/switches.def
+@@ -40,7 +40,7 @@ SW(HOS_CONTROL_EVAL, diag, bool, "off: the control bridge's mod_eval is refused"
+ SW(HOS_CONTROL_MEM, diag, enum, "off: the control bridge cannot read or write guest memory", "ro or rw lets control bridge clients read (or read and write) the game's memory.")
+ SW(HOS_CONTROL_PEER_SID, diag, string, "unset: the control pipe is this user's alone", "Lets one more Windows account (by SID) connect to the control bridge's pipe, the builder's (build_core::control).")
+ SW(HOS_COOP_WINDOW_RECT, player, string, "unset: the window opens where Windows puts it", "<x>,<y>,<w>,<h> (co-op, patch-v4 0032, set by Squadala's local co-op launcher): the window's outer rect in physical pixels, made there and set to it after the DPI step, over HOS_WINDOW_SIZE; an environment switch, so the window comes back in its place after Longshot's own restart.")
+-SW(HOS_COOP_WINDOW_STATE, player, string, "unset: the window's place is not written", "<file> (co-op, patch-v4 0049, set by Squadala's local co-op launcher to <profile>\\squadala\\window-now.txt): the window's own state (rect=, full=, monitor_id=, monitor_rect=, dpi=) written there when a move or resize ends, at each full-screen change and at the close; a file that is there when the window is made wins over HOS_COOP_WINDOW_RECT, so Longshot's own restart comes back at the player's place.")
++SW(HOS_COOP_WINDOW_STATE, player, string, "unset: the window's place is not written", "<file> (co-op, patch-v4 0049; Linux: 0065, set by Squadala's local co-op launcher to <profile>\\squadala\\window-now.txt): the window's own state (rect=, full=, monitor_id=, monitor_rect=, dpi=) written there when a move or resize ends, at each full-screen change and at the close (Linux, X11 only: the window's own area with area=client, once it held for a second, and at the close); a file that is there when the window is made wins over HOS_COOP_WINDOW_RECT, so Longshot's own restart comes back at the player's place.")
+ SW(HOS_CRASH_MINIDUMP, diag, bool, "off: no minidump", "=1 has a worker made at startup write a Windows minidump when the game crashes.")
+ SW(HOS_CRASH_TEST, diag, string, "off", "Crashes the game on purpose (=start, or after <seconds>) to see its crash record and the builder's crash window.")
+ SW(HOS_CV_SIGNAL_ALWAYS, kill, bool, "off: a signal with no waiter returns at once", "SignalConditionVariable always takes its lock and wakes, as before.")
+diff --git a/host/posix/display_sdl.c b/host/posix/display_sdl.c
+index 4ffcbcb33..6cbd4073b 100644
+--- a/host/posix/display_sdl.c
++++ b/host/posix/display_sdl.c
+@@ -27,6 +27,7 @@ void hos_input_clear_toggles(void);
+ #include "../hos_video_order.h"   /* (the driver order a run asks for) */
+ #include "../launcher_startup.h"
+ #include "../fullscreen_monitor.h"
++#include "../hos_coop_state.h"   /* (co-op, patch-v4 0065: HOS_COOP_WINDOW_STATE, local co-op's window memory) */
+ #include <math.h>
+ #include <limits.h>
+ #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
+@@ -569,6 +570,74 @@ static void set_fullscreen(int on) {
+     hos_log("display: %s", fullscreen ? "fullscreen (F11 for a window)" : "windowed");
+ }
+ 
++/* (co-op, patch-v4 0065: local co-op's window memory on Linux, design-local-coop-remember-0143 phase 4)
++   HOS_COOP_WINDOW_STATE=<file>, set by Squadala's local co-op launcher (local-coop.sh) for its seats on X alone (never a
++   game started by itself): the window's own state written there (temp file, renamed over) in hos_coop_state.h's text,
++   with rect = the window's own area in X's root coordinates and a line "area=client" (the launcher's local_place.py adds
++   the frame it measured), monitor_id = the window's monitor as Longshot's full-screen row names it (sdl<n>:<driver>:
++   <name>), monitor_rect and dpi 0 (the launcher finds the monitor by the place on X's list). Written when it changed and
++   held for one look (the main loop's once a second: X tells no end of a move), and at the close (the window's close,
++   the Insert menu's Restart now and Quit). While full screen the windowed place before it is kept. SDL's x11 driver
++   only: a Wayland window has no position (said once in the log, nothing written). */
++static int coop_state_on = -1;   /* (-1: not looked at yet, 0: off, 1: on) */
++static char coop_state_file[1024];
++static HosCoopWindowState coop_state_seen, coop_state_written;
++static int coop_windowed_known, coop_wx, coop_wy, coop_ww, coop_wh;
++static int coop_state_now(HosCoopWindowState *s) {
++    if (coop_state_on < 0) {
++        const char *file = getenv("HOS_COOP_WINDOW_STATE"), *driver = hos_sdl_video_driver();
++        coop_state_on = 0;
++        if (file && *file) {
++            if (strlen(file) >= sizeof coop_state_file)
++                hos_log("display: HOS_COOP_WINDOW_STATE: the path is too long: the window's place is not written");
++            else if (strcmp(driver, "x11"))
++                hos_log("display: HOS_COOP_WINDOW_STATE: SDL's %s video driver gives no window position: the window's place is not written", driver);
++            else
++                strcpy(coop_state_file, file), coop_state_on = 1;
++        }
++    }
++    if (coop_state_on != 1 || !window) return 0;
++    int x = 0, y = 0, w = 0, h = 0;
++    hos_sdl_window_position(window, &x, &y);
++    hos_sdl_window_size(window, &w, &h);
++    const int full = fullscreen || hos_sdl_is_fullscreen(window);   /* (the placer's full screen is the desktop's, not set_fullscreen's) */
++    if (!full && w >= 64 && h >= 64) coop_windowed_known = 1, coop_wx = x, coop_wy = y, coop_ww = w, coop_wh = h;
++    memset(s, 0, sizeof *s);
++    if (coop_windowed_known) s->x = coop_wx, s->y = coop_wy, s->w = coop_ww, s->h = coop_wh;
++    else if (w >= 64 && h >= 64) s->x = x, s->y = y, s->w = w, s->h = h;   /* (full screen from the start: its place there) */
++    else return 0;
++    s->full = full;
++    for (int i = 0; i < window_monitor_count; i++)
++        if (window_monitors[i].flags & HOS_MONITOR_CURRENT) { snprintf(s->monitor_id, sizeof s->monitor_id, "%s", window_monitors[i].id); break; }
++    return 1;
++}
++static void coop_state_write(const HosCoopWindowState *s) {
++    static int failed_logged;
++    char text[1200], tmp[sizeof coop_state_file + 8];
++    int n = hos_coop_state_format(text, sizeof text - 16, s);
++    if (!n) return;
++    n += snprintf(text + n, sizeof text - (size_t)n, "area=client\n");
++    snprintf(tmp, sizeof tmp, "%s.tmp", coop_state_file);
++    FILE *f = fopen(tmp, "wb");
++    int ok = f && fwrite(text, 1, (size_t)n, f) == (size_t)n;
++    if (f && fclose(f)) ok = 0;
++    if (ok && rename(tmp, coop_state_file)) ok = 0;
++    if (!ok) {
++        if (f) remove(tmp);
++        if (!failed_logged) failed_logged = 1, hos_log("display: HOS_COOP_WINDOW_STATE: %s could not be written", coop_state_file);
++        return;
++    }
++    coop_state_written = *s;
++}
++/* (the loop's look, once a second: written when it changed and was the same at the look before; closing: written) */
++static void coop_state_tick(int closing) {
++    HosCoopWindowState s;
++    if (!coop_state_now(&s)) return;
++    const int held = !memcmp(&s, &coop_state_seen, sizeof s);
++    coop_state_seen = s;
++    if (closing || (held && memcmp(&s, &coop_state_written, sizeof s))) coop_state_write(&s);
++}
++
+ static DWORD WINAPI renderer_main(void *p) {
+     (void)p;
+     const int ok = rx_start(&vk_window);
+@@ -1259,6 +1328,7 @@ void hos_display_loop(void) {
+                refresh_monitors and the retarget below still follow a display change.) */
+             refresh_monitors();
+             if (fullscreen) set_fullscreen(1);
++            coop_state_tick(0);   /* (co-op, patch-v4 0065) */
+             int dw,dh;
+             if (hos_monitor_screen_size(&dw,&dh)) {
+                 __atomic_store_n(&desktop_w,dw,__ATOMIC_RELAXED);
+@@ -1281,6 +1351,7 @@ void hos_display_loop(void) {
+                 switch (e.type) {
+                 case HOS_SDL_EV_QUIT:
+                 case HOS_SDL_EV_CLOSE:
++                    coop_state_tick(1);   /* (co-op, patch-v4 0065: the window's place at its close) */
+                     rx_close_asked();
+                     hos_window_closed_exit();
+                 case HOS_SDL_EV_RESIZED:
+@@ -1441,11 +1512,13 @@ void hos_display_loop(void) {
+         if (menu >= 0) menu_mouse(menu);
+         game_menu_take();
+         if (__atomic_load_n(&restart_asked, __ATOMIC_ACQUIRE)) {
++            coop_state_tick(1);   /* (co-op, patch-v4 0065) */
+             hos_restart_ask();
+             rx_close_asked();
+             hos_window_closed_exit();
+         }
+         if (__atomic_load_n(&close_asked, __ATOMIC_ACQUIRE)) {
++            coop_state_tick(1);   /* (co-op, patch-v4 0065) */
+             rx_close_asked();
+             hos_window_closed_exit();
+         }

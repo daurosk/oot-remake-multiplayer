@@ -106,6 +106,25 @@ class CoopWindowState(unittest.TestCase):
         self.assertEqual(added.count('coop_state_write(w, "closed")'), 1)
         self.assertIn("SW(HOS_COOP_WINDOW_STATE,", text)
 
+    def test_linux_display_sdl_writes_on_x11_when_a_change_held_and_at_the_close(self):
+        # (patch-v4 0065, design-local-coop-remember-0143 phase 4: the same file from the Linux game; read by local_place.py)
+        text = patch_text("0065")
+        display = file_part(text, "host/posix/display_sdl.c")
+        added = "\n".join(line[1:] for line in display.split("\n") if line.startswith("+") and not line.startswith("+++"))
+        self.assertIn('#include "../hos_coop_state.h"', added)
+        self.assertIn('getenv("HOS_COOP_WINDOW_STATE")', added)
+        self.assertIn('strcmp(driver, "x11")', added)   # (Wayland: no position, nothing written)
+        self.assertIn('hos_coop_state_format(text,', added)
+        self.assertIn('"area=client\\n"', added)
+        self.assertIn('rename(tmp, coop_state_file)', added)
+        self.assertIn('fullscreen || hos_sdl_is_fullscreen(window)', added)
+        self.assertEqual(added.count("coop_state_tick(0);"), 1)   # (the main loop's once-a-second look)
+        self.assertEqual(added.count("coop_state_tick(1);"), 3)   # (the window's close, Restart now, Quit)
+        close = display[display.index("case HOS_SDL_EV_CLOSE:"):display.index("case HOS_SDL_EV_CLOSE:") + 200]
+        self.assertIn("coop_state_tick(1);", close)
+        self.assertIn("SW(HOS_COOP_WINDOW_STATE,", text)
+        self.assertIn("Linux: 0065", text)
+
     @unittest.skipUnless(compiler(), "no C compiler")
     def test_the_file_text_round_trips_and_a_bad_one_is_no_state(self):
         with tempfile.TemporaryDirectory() as d:

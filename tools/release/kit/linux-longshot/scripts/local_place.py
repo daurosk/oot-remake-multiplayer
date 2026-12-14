@@ -6,18 +6,21 @@ Get-KitLocalPlan / Get-KitLocalRects / Get-KitLocalGrid / Get-KitLocalLayout / G
 Get-KitLocalShapeEnv): the SAME coop-options.ini keys and values (local_layout, local_monitors, local_full, local_share,
 local_fit), the same plan. Kit Python only (ctypes on libX11 / libXrandr; nothing to install). Called by local-coop.sh:
 
-  local_place.py plan --data DIR --players N [--frame FILE] [--out FILE]
+  local_place.py plan --data DIR --players N [--frame FILE] [--out FILE] [--profiles LINES]
       The monitors (XRRGetMonitors; each one's work area = its rect less the panels' struts), the plan, and per seat
       the shape switches. Prints lines for local-coop.sh: "say:TEXT" (say and log), "log:TEXT" (log only),
       "env:P:KEY=VALUE" (seat P's HOS_ASPECT, HOS_OUTPUT_RES, OUTPUT_SET, HOS_WINDOW_SIZE), "place:P" (seat P is placed:
       it runs with SDL_VIDEODRIVER=x11), "x11" (the monitors came from X: start the placers). --out keeps the plan
       (JSON) for "place". Exit 3: no X to ask (no DISPLAY, a Wayland session without XWayland, no libX11): the
-      "say:" line says why and local-coop.sh does as phase 1 did.
-  local_place.py place --plan FILE --player P --pid BUILDER --log FILE [--frame FILE]
+      "say:" line says why and local-coop.sh does as phase 1 did. --profiles (window memory, design-local-coop-remember-0143
+      phase 4): one line per player, the profile of each seat about to start ('' a seat that runs): its window-now.txt
+      folded, its own place used (set_own_places), its run-shape.txt slot lines written.
+  local_place.py place --plan FILE --player P --pid BUILDER --log FILE [--frame FILE] [--state FILE]
       Runs beside seat P's builder until it ends: each window of its game (found by _NET_WM_PID of the game pid, the
       builder itself or its longshot-game child, up to 120 s) goes to its slot (_NET_MOVERESIZE_WINDOW, else
       XMoveResizeWindow), full screen (_NET_WM_STATE_FULLSCREEN) where the plan says; a new window (Longshot's own
-      restart of the seat: a new game process) goes there again. Logs asked vs got per window; the window frame it
+      restart of the seat: a new game process) goes there again, or where --state (the seat's window-now.txt) says the
+      old window was (window memory). Logs asked vs got per window; the window frame it
       measured goes to --frame for the next start's sizes.
   local_place.py monitors
       The monitors for local-coop.sh's setup questions (phase 3): "mon<TAB>INDEX<TAB>NAME<TAB>WxH<TAB>PRIMARY" each,
@@ -268,21 +271,23 @@ def layout(mons, players, choice, frame=FRAME_DEFAULT):
     the Linux game's display_sdl.c reads none; the placer puts the window there). The player's own output_res is not
     lowered on Linux (phase 1's k = 1)."""
     pl = plan(mons, players, choice)
-    shapes = []
-    for s in pl['Slots']:
-        if not s['Rect'] or pl['Fit'] == '16:9':
-            cl = (0, 0)
-        elif s['Full']:
-            cl = (s['Screen'][2], s['Screen'][3])
-        else:
-            cl = client(s['Rect'], frame)
-        env = shape_env(cl, s['Dpi'])
-        if s['Full'] and env.get('HOS_WINDOW_SIZE') and s['Rect']:
-            c = client(s['Rect'], frame)
-            if c[0] > 0:
-                env['HOS_WINDOW_SIZE'] = '%dx%d' % (round_half_even(c[0] * 96 / s['Dpi']), round_half_even(c[1] * 96 / s['Dpi']))
-        shapes.append(env)
-    return pl, shapes
+    return pl, [slot_shape(s, pl['Fit'], frame) for s in pl['Slots']]
+
+
+def slot_shape(s, fit, frame=FRAME_DEFAULT):
+    """One slot's shape switches (Get-KitLocalPlayerShape): its client, or its monitor's size when full screen."""
+    if not s['Rect'] or fit == '16:9':
+        cl = (0, 0)
+    elif s['Full']:
+        cl = (s['Screen'][2], s['Screen'][3])
+    else:
+        cl = client(s['Rect'], frame)
+    env = shape_env(cl, s['Dpi'])
+    if s['Full'] and env.get('HOS_WINDOW_SIZE') and s['Rect']:
+        c = client(s['Rect'], frame)
+        if c[0] > 0:
+            env['HOS_WINDOW_SIZE'] = '%dx%d' % (round_half_even(c[0] * 96 / s['Dpi']), round_half_even(c[1] * 96 / s['Dpi']))
+    return env
 
 
 def plan_lines(mons, pl):
@@ -292,9 +297,12 @@ def plan_lines(mons, pl):
         m = next(x for x in mons if x['Index'] == s['Monitor'])
         r = s['Rect']
         where = 'free (where the game opens it)' if not r else 'full screen' if s['Full'] else 'at %d,%d %dx%d' % tuple(r)
+        if s.get('Own'):
+            where = 'your own place, ' + where
         lines.append('  player %d: %s, %s' % (s['Player'], label(m), where))
     lines += ['  Note: ' + n for n in pl['Notes']]
     lines += ['  Problem: ' + p for p in pl['Problems']]
+    lines += ['  Note: ' + n for n in pl.get('OwnNotes', [])]
     return lines
 
 
@@ -683,15 +691,20 @@ def log_to(path, line):
 SETTLED_POLL_TIMES = 4
 
 
-def run_placer(x, slot, builder, log, frame_file=None, wait=None, poll=None, clock=time.monotonic, nap=time.sleep):
+def asked_text(slot):
+    if slot['Full']:
+        return 'full screen on monitor %d (%dx%d at %d,%d)' % (slot['Monitor'], slot['Screen'][2], slot['Screen'][3], slot['Screen'][0], slot['Screen'][1])
+    return '%d,%d %dx%d' % tuple(slot['Rect'])
+
+
+def run_placer(x, slot, builder, log, frame_file=None, wait=None, poll=None, clock=time.monotonic, nap=time.sleep, state_file=None):
     """Seat slot['Player']'s windows to their slot while its builder runs (Longshot's own restart: a new game, a new
-    window, placed again). Returns the number of windows placed."""
+    window, placed again; at the place the old game's window-now.txt state_file has, window memory, when there is one).
+    Returns the number of windows placed."""
     p = slot['Player']
     wait = float(os.environ.get('KIT_LOCAL_WAIT', '120')) if wait is None else wait
     poll = float(os.environ.get('KIT_LOCAL_POLL', '0.5')) if poll is None else poll
-    r = slot['Rect']
-    asked = 'full screen on monitor %d (%dx%d at %d,%d)' % (slot['Monitor'], slot['Screen'][2], slot['Screen'][3], slot['Screen'][0], slot['Screen'][1]) \
-        if slot['Full'] else '%d,%d %dx%d' % tuple(r)
+    seen_frame = None
     placed = set()
     game, since, said, count = 0, clock(), False, 0
     while alive(builder):
@@ -703,13 +716,18 @@ def run_placer(x, slot, builder, log, frame_file=None, wait=None, poll=None, clo
             w = find_window(x, g)
             settled = bool(w) and w in placed
             if w and w not in placed:
-                got, fr = place_window(x, w, slot)
+                to = slot
+                if count:   # (Longshot's own restart: where the player had the old window)
+                    to = own_restart_slot(slot, state_file, seen_frame or (read_frame(frame_file) if frame_file else FRAME_DEFAULT))
+                asked = asked_text(to) + (' (its own place)' if to is not slot else '')
+                got, fr = place_window(x, w, to)
+                seen_frame = fr if fr and any(fr) else seen_frame
                 placed.add(w)
                 count += 1
                 gtxt = '%d,%d %dx%d' % got if got else 'nothing (the window closed)'
                 ftxt = ' (frame %d,%d,%d,%d)' % fr if fr else ''
                 log_to(log, 'Local co-op: player %d window%s: asked %s, got %s%s.' % (p, ' again (a new game)' if count > 1 else '', asked, gtxt, ftxt))
-                if fr and frame_file and not slot['Full'] and any(fr):
+                if fr and frame_file and not to['Full'] and any(fr):
                     try:
                         with open(frame_file, 'w') as f:
                             f.write('%d %d %d %d\n' % fr)
@@ -731,6 +749,254 @@ def read_frame(path):
     except (OSError, ValueError):
         pass
     return FRAME_DEFAULT
+
+
+# ---- window memory (design-local-coop-remember-0143 phase 4; local-coop.ps1's "Window memory", patch-v4 0065) -----------
+# A seat's game (HOS_COOP_WINDOW_STATE, local-coop.sh: seats on X) writes <profile>/squadala/window-now.txt: rect (its own
+# area in X's root coordinates, area=client), full, monitor_id (Longshot's sdl<n>:<driver>:<name>, logged only). At the
+# next plan of that seat (a start, the game's Start for a seat not running) it is folded into the seat's
+# window-places.txt under the plan slot it was started in (run-shape.txt slot=), as its outer rect (the frame the placer
+# measured) on the X monitor it is on, and removed; then the slot the plan gives the player now takes the remembered
+# place when that monitor is there and the place on it (set_own_places, the one insertion point, as Windows'
+# Set-KitLocalOwnPlaces). A window left at its slot's own place forgets the slot's entry instead. The monitor is known by
+# its X output name (DP-1: the port, which stays when monitors are renumbered; Linux's local_monitors names it so), else
+# by its rect. Longshot's own restart of a seat: its placer puts the new window at window-now.txt's place (run_placer).
+PLACE_NOW_FILE = 'window-now.txt'
+PLACES_FILE = 'window-places.txt'
+SEAT_FILE = 'run-shape.txt'   # (Linux: only the slot= lines Windows' run-shape.txt has too)
+PLACES_MAX = 8                # (entries a seat keeps, newest first: one per slot)
+PLACE_SLACK = 8               # (px: a window placed a few pixels off is at its slot's place)
+PLACE_ON_SCREEN = 100         # (px of a place, each way, on its monitor's work area to be used)
+
+
+def place_file(profile, name):
+    return os.path.join(profile, 'squadala', name)
+
+
+def rect_text(text):
+    """"x,y,w,h" -> [x, y, w, h] (w and h 64..32767, hos_coop_window_rect's rule), else None."""
+    m = re.match(r'^\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*$', str(text or ''))
+    if not m:
+        return None
+    r = [int(v) for v in m.groups()]
+    return r if 64 <= r[2] <= 32767 and 64 <= r[3] <= 32767 else None
+
+
+def window_now(text):
+    """window-now.txt's text -> {Rect, Full, MonitorId, MonitorRect, Dpi, Client}, None without a valid rect= and full=."""
+    v = {}
+    for line in str(text).splitlines():
+        m = re.match(r'^([a-z_]+)=(.*)$', line.rstrip('\r'))
+        if m:
+            v[m.group(1)] = m.group(2)
+    r = rect_text(v.get('rect'))
+    if not r or v.get('full') not in ('0', '1'):
+        return None
+    dpi = int(v['dpi']) if re.match(r'^\d+$', v.get('dpi', '')) else 0
+    return {'Rect': r, 'Full': v['full'] == '1', 'MonitorId': v.get('monitor_id', ''), 'MonitorRect': rect_text(v.get('monitor_rect')),
+            'Dpi': dpi, 'Client': v.get('area') == 'client'}
+
+
+def outer_rect(r, frame):
+    """A window's own area -> its outer rect with frame (left, top, right, bottom)."""
+    f = frame or (0, 0, 0, 0)
+    return [r[0] - f[0], r[1] - f[1], r[2] + f[0] + f[2], r[3] + f[1] + f[3]]
+
+
+def monitor_at(mons, r):
+    """The monitor the middle of rect r is on, else None."""
+    cx, cy = r[0] + r[2] // 2, r[1] + r[3] // 2
+    return next((m for m in mons if m['Rect'][0] <= cx < m['Rect'][2] and m['Rect'][1] <= cy < m['Rect'][3]), None)
+
+
+def mon_rect(m):
+    return [m['Rect'][0], m['Rect'][1], m['Rect'][2] - m['Rect'][0], m['Rect'][3] - m['Rect'][1]]
+
+
+def slot_key(players, layout_word, slot, m):
+    """Get-KitLocalSlotKey: players|layout|monitor|slot rect from the monitor's corner|full; the monitor is its X name."""
+    name = re.sub(r'[\t\r\n|]', ' ', str((m or {}).get('Name') or ''))
+    rel = ''
+    if slot.get('Rect') and m:
+        r = slot['Rect']
+        rel = '%d,%d,%d,%d' % (r[0] - m['Rect'][0], r[1] - m['Rect'][1], r[2], r[3])
+    return '%d|%s|%s|%s|%s' % (players, layout_word, name, rel, '1' if slot.get('Full') else '0')
+
+
+def place_near(a, b, slack=PLACE_SLACK):
+    return bool(a and b and len(a) == 4 and len(b) == 4 and all(abs(a[i] - b[i]) <= slack for i in range(4)))
+
+
+def _read_text(path):
+    try:
+        with open(path, encoding='utf-8') as f:
+            return f.read()
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def _write_text(path, text):
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + '.tmp', 'w', encoding='utf-8', newline='\n') as f:
+            f.write(text)
+        os.replace(path + '.tmp', path)
+    except OSError:
+        pass
+
+
+def read_places(profile):
+    """A seat's window-places.txt, newest first: key, x,y,w,h, full, monitor x,y,w,h, dpi, monitor (X name), game's
+    monitor_id, tab-separated; a line not read is left out."""
+    out = []
+    for line in (_read_text(place_file(profile, PLACES_FILE)) or '').splitlines():
+        f = line.split('\t')
+        if len(f) < 6 or not f[0]:
+            continue
+        r = rect_text(f[1])
+        if not r or f[2] not in ('0', '1'):
+            continue
+        out.append({'Key': f[0], 'Rect': r, 'Full': f[2] == '1', 'MonitorRect': rect_text(f[3]),
+                    'Dpi': int(f[4]) if f[4].isdigit() else 0, 'MonitorName': f[5], 'MonitorId': f[6] if len(f) > 6 else ''})
+    return out
+
+
+def save_places(profile, places):
+    clean = lambda s: re.sub(r'[\t\r\n]', ' ', str(s or ''))
+    lines = ['\t'.join([e['Key'], '%d,%d,%d,%d' % tuple(e['Rect']), '1' if e['Full'] else '0',
+                        '%d,%d,%d,%d' % tuple(e['MonitorRect']) if e.get('MonitorRect') else '', str(e.get('Dpi') or 0),
+                        clean(e.get('MonitorName')), clean(e.get('MonitorId'))]) for e in places[:PLACES_MAX] if e]
+    path = place_file(profile, PLACES_FILE)
+    if not lines:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        return
+    _write_text(path, '\n'.join(lines) + '\n')
+
+
+def read_seat(profile):
+    """The seat's run-shape.txt: key=value lines (slot=, slot_rect=, slot_full=)."""
+    out = {}
+    for line in (_read_text(place_file(profile, SEAT_FILE)) or '').splitlines():
+        k, eq, v = line.partition('=')
+        if eq:
+            out[k.strip()] = v.rstrip('\r')
+    return out
+
+
+def save_seat(profile, slot):
+    """The plan slot the seat's game starts in (ConvertTo-KitLocalSeatSlot): what its window-now.txt is folded under."""
+    r = slot.get('SlotRect')
+    _write_text(place_file(profile, SEAT_FILE), 'slot=%s\nslot_rect=%s\nslot_full=%s\n' % (
+        slot['Key'], '%d,%d,%d,%d' % tuple(r) if r else '', '1' if slot.get('SlotFull') else '0'))
+
+
+def merge_place(places, now, seat):
+    """Merge-KitLocalPlace: the seat's slot entry replaced by the window's state (now: outer rect, MonitorRect), or taken
+    out when the window is at the slot's own place (same full; full on the slot's monitor; a window within PLACE_SLACK)."""
+    places = [e for e in places if e]
+    key = (seat or {}).get('slot', '')
+    if not now or not key:
+        return places
+    slot_full = seat.get('slot_full') == '1'
+    slot_rect = rect_text(seat.get('slot_rect'))
+    on_slot_monitor = True
+    mr = now.get('MonitorRect')
+    if slot_full and slot_rect and mr:
+        cx, cy = slot_rect[0] + slot_rect[2] // 2, slot_rect[1] + slot_rect[3] // 2
+        on_slot_monitor = mr[0] <= cx < mr[0] + mr[2] and mr[1] <= cy < mr[1] + mr[3]
+    same = now['Full'] == slot_full and (on_slot_monitor if slot_full else place_near(now['Rect'], slot_rect))
+    rest = [e for e in places if e['Key'] != key]
+    if same:
+        return rest
+    return [{'Key': key, 'Rect': now['Rect'], 'Full': now['Full'], 'MonitorRect': now.get('MonitorRect'), 'Dpi': now.get('Dpi') or 0,
+             'MonitorName': now.get('MonitorName', ''), 'MonitorId': now.get('MonitorId', '')}] + rest
+
+
+def fold_now(now, mons, frame):
+    """window-now.txt's state as a place: its outer rect (the game wrote its own area) and the X monitor it is on."""
+    r = outer_rect(now['Rect'], frame) if now.get('Client') else list(now['Rect'])
+    m = monitor_at(mons, r)
+    return dict(now, Rect=r, MonitorRect=mon_rect(m) if m else now.get('MonitorRect'), MonitorName=m['Name'] if m else '')
+
+
+def update_places(profile, mons, frame=FRAME_DEFAULT):
+    """Update-KitLocalPlaces: the seat's window-now.txt folded into window-places.txt and removed."""
+    path = place_file(profile, PLACE_NOW_FILE)
+    text = _read_text(path)
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+    now = window_now(text) if text is not None else None
+    seat = read_seat(profile)
+    if not now or not seat.get('slot'):
+        return
+    save_places(profile, merge_place(read_places(profile), fold_now(now, mons, frame), seat))
+
+
+def resolve_own_place(entry, mons):
+    """Resolve-KitLocalOwnPlace: {Monitor, Rect} or {Why}. Its monitor: the one with its X name (one only; moved = the
+    place moves with it, another size = not used), else the one whose rect is its monitor rect."""
+    mr, r, m = entry.get('MonitorRect'), list(entry['Rect']), None
+    name = (entry.get('MonitorName') or '').lower()
+    hits = [x for x in mons if name and (x['Name'] or '').lower() == name]
+    if len(hits) == 1:
+        m = hits[0]
+        if mr:
+            if mon_rect(m)[2:] != mr[2:]:
+                return {'Why': 'its monitor changed size'}
+            r = [r[0] + m['Rect'][0] - mr[0], r[1] + m['Rect'][1] - mr[1], r[2], r[3]]
+    if not m and mr:
+        m = next((x for x in mons if mon_rect(x) == mr), None)
+    if not m:
+        return {'Why': 'its monitor is not connected (or changed size or place)'}
+    w = m['Work']
+    iw = min(r[0] + r[2], w[2]) - max(r[0], w[0])
+    ih = min(r[1] + r[3], w[3]) - max(r[1], w[1])
+    if iw < PLACE_ON_SCREEN or ih < PLACE_ON_SCREEN:
+        return {'Why': 'it is not on the screen'}
+    return {'Monitor': m, 'Rect': r}
+
+
+def set_own_places(mons, pl, shapes, profiles, frame=FRAME_DEFAULT):
+    """Set-KitLocalOwnPlaces: each slot gets its Key (SlotRect, SlotFull: the plan's own); the seat of profiles (player i
+    = profiles[i - 1]; '' none: a seat that runs now) has its window-now.txt folded, its remembered place for that key
+    replaces the slot's rect, full screen and monitor (Own) with its shape, and its run-shape.txt names the slot.
+    Lines for the plan go in pl['OwnNotes'] (a place not used, and why)."""
+    slots = pl['Slots']
+    pl['OwnNotes'] = []
+    for i, s in enumerate(slots):
+        m = next((x for x in mons if x['Index'] == s['Monitor']), None)
+        s['Key'] = slot_key(len(slots), pl['Layout'], s, m)
+        s['SlotRect'], s['SlotFull'] = s['Rect'], bool(s['Full'])
+        prof = profiles[i] if i < len(profiles) else ''
+        if not prof:
+            continue
+        update_places(prof, mons, frame)
+        save_seat(prof, s)
+        e = next((x for x in read_places(prof) if x['Key'] == s['Key']), None)
+        if not e:
+            continue
+        use = resolve_own_place(e, mons)
+        if use.get('Why'):
+            pl['OwnNotes'].append("player %d's own window place is not used: %s." % (i + 1, use['Why']))
+            continue
+        um = use['Monitor']
+        s.update(Rect=use['Rect'], Full=bool(e['Full']), Screen=mon_rect(um), Monitor=um['Index'], Name=um['Name'], Dpi=um['Dpi'], Own=True)
+        shapes[i] = slot_shape(s, pl['Fit'], frame)
+
+
+def own_restart_slot(slot, state_file, frame):
+    """Longshot's own restart of a seat (run_placer, a new window): the slot at the place window-now.txt has (the old
+    game wrote it at its close), else the slot as it is."""
+    now = window_now(_read_text(state_file) or '') if state_file else None
+    if not now:
+        return slot
+    r = outer_rect(now['Rect'], frame) if now.get('Client') else now['Rect']
+    return dict(slot, Rect=r, Full=now['Full'])
 
 
 # ---- the commands ------------------------------------------------------------------------------------------------------
@@ -763,7 +1029,9 @@ def cmd_plan(a, out=sys.stdout):
             return 3
     frame = read_frame(a['frame']) if a.get('frame') else FRAME_DEFAULT
     pl, shapes = layout(mons, players, read_choice(a.get('data', '.')), frame)
-    loud = pl['Layout'] != 'tile' or pl['Notes'] or pl['Problems']
+    if a.get('profiles') is not None:   # (window memory: the seats about to start, by player; '' a seat that runs)
+        set_own_places(mons, pl, shapes, a['profiles'].split('\n'), frame)
+    loud = pl['Layout'] != 'tile' or pl['Notes'] or pl['Problems'] or pl.get('OwnNotes') or any(s.get('Own') for s in pl['Slots'])
     for l in plan_lines(mons, pl):
         out.write('%s:%s\n' % ('say' if loud else 'log', l))
     for s, env in zip(pl['Slots'], shapes):
@@ -808,7 +1076,7 @@ def cmd_place(a):
     except NoX as e:
         log_to(a.get('log'), 'Local co-op: player %d not placed: %s.' % (p, e))
         return 0
-    run_placer(x, slot, int(a['pid']), a.get('log'), a.get('frame'))
+    run_placer(x, slot, int(a['pid']), a.get('log'), a.get('frame'), state_file=a.get('state'))
     return 0
 
 

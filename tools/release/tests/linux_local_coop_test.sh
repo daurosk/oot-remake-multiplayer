@@ -43,7 +43,7 @@ out=$FAKE_DIR/${prof##*/}
 printf '%s\n' "${args[@]}" >"$out.args"
 for k in OOT_COOP_LOCAL_HOST LICHII_COOP_PAD LICHII_COOP_KEYBOARD LICHII_COOP_COLOR HOS_FULLSCREEN HOS_FPS_MAX HOS_ASPECT \
     HOS_OUTPUT_RES HOS_WINDOW_SIZE HOS_WINDOW_TITLE LONGSHOT_SET LONGSHOT_CACHE OOT_COOP_RESTART_LOOP OOT_COOP_KIT_START \
-    SDL_VIDEODRIVER LICHII_COOP_VOICE LONGSHOT_KEEP LONGSHOT_KEEP_BASE; do
+    SDL_VIDEODRIVER LICHII_COOP_VOICE LONGSHOT_KEEP LONGSHOT_KEEP_BASE HOS_COOP_WINDOW_STATE; do
     [[ -n ${!k+x} ]] && printf '%s=%s\n' "$k" "${!k}"
 done >"$out.env"
 pwd >"$out.cwd"
@@ -220,6 +220,32 @@ start 4 KIT_LOCAL_MONITORS="$one"
 check 'quarters, 1 monitor, 4 players: four quarters of the work area (less the frame), all placed' bash -c '
     for p in profile profileB profileC profileD; do grep -qx SDL_VIDEODRIVER=x11 "$1/$p.env" && grep -qx HOS_ASPECT=944:481 "$1/$p.env" || exit 1; done
     grep -q "player 4: monitor 1 (1920x1080, eDP-1), at 960,520 960x520" "$2/out"' _ "$FAKE_DIR" "$tmp"
+# --- window memory (design-local-coop-remember-0143 phase 4: patch-v4 0065's window-now.txt, local_place.py's fold) ---
+sq=$SQUADALA_HOME
+rm -f "$sq"/profile*/squadala/window-*.txt "$sq"/profile*/squadala/run-shape.txt
+printf 'local_layout = tile\n' >"$KIT/data/coop-options.ini"
+start 2 KIT_LOCAL_MONITORS="$two"
+check 'memory: a placed seat gets HOS_COOP_WINDOW_STATE (its profile'"'"'s window-now.txt) and run-shape.txt names its slot' bash -c '
+    grep -qx "HOS_COOP_WINDOW_STATE=$3/profile/squadala/window-now.txt" "$1/profile.env" &&
+    grep -qx "HOS_COOP_WINDOW_STATE=$3/profileB/squadala/window-now.txt" "$1/profileB.env" &&
+    grep -qx "slot=2|tile|DP-1|960,0,960,1040|0" "$3/profileB/squadala/run-shape.txt" &&
+    grep -qx "slot_rect=960,0,960,1040" "$3/profileB/squadala/run-shape.txt"' _ "$FAKE_DIR" "$tmp" "$sq" || cat "$tmp/out"
+printf 'rect=2102,130,1200,700\nfull=0\nmonitor_id=sdl3:x11:Q27\nmonitor_rect=0,0,0,0\ndpi=0\narea=client\n' >"$sq/profileB/squadala/window-now.txt"
+start 2 KIT_LOCAL_MONITORS="$two"
+check 'memory: game 2 moved by hand comes back there (the plan says "your own place"), window-now.txt folded and removed' bash -c '
+    grep -q "player 2: monitor 2 (2560x1440, HDMI-1), your own place, at 2094,99 1216x739" "$2/out" &&
+    grep -qx HOS_ASPECT=1200:700 "$1/profileB.env" && [ ! -e "$3/profileB/squadala/window-now.txt" ] &&
+    grep -qP "^2\\|tile\\|DP-1\\|960,0,960,1040\\|0\\t2094,99,1216,739\\t0\\t1920,0,2560,1440\\t0\\tHDMI-1\\tsdl3:x11:Q27\$" "$3/profileB/squadala/window-places.txt" &&
+    grep -q "player 1: monitor 1 (1920x1080, DP-1), at 0,0 960x1040" "$2/out"' _ "$FAKE_DIR" "$tmp" "$sq" || cat "$tmp/out"
+dp_only='[{"name":"DP-1","x":0,"y":0,"w":1920,"h":1080,"primary":true,"work":[0,0,1920,1040]}]'
+start 2 KIT_LOCAL_MONITORS="$dp_only"
+check 'memory: its monitor unplugged: the plan'"'"'s place, the reason said, the entry kept' bash -c '
+    grep -q "player 2'"'"'s own window place is not used: its monitor is not connected" "$2/out" &&
+    grep -q "player 2: monitor 1 (1920x1080, DP-1), at 960,0 960x1040" "$2/out" && [ -s "$3/profileB/squadala/window-places.txt" ]' _ "$FAKE_DIR" "$tmp" "$sq"
+start 3
+check 'memory: without X (nothing placed) no HOS_COOP_WINDOW_STATE, nothing folded' bash -c '
+    ! grep -q HOS_COOP_WINDOW_STATE "$1"/profile*.env' _ "$FAKE_DIR"
+rm -f "$sq"/profile*/squadala/window-*.txt "$sq"/profile*/squadala/run-shape.txt
 printf 'local_layout = monitors\nlocal_monitors = DP-9, HDMI-1\nlocal_full = window\n' >"$KIT/data/coop-options.ini"
 start 2 KIT_LOCAL_MONITORS="$two"
 check 'a monitor unplugged since the setup: said as a Problem, player 1 on another; local_full window: a window filling it' bash -c '

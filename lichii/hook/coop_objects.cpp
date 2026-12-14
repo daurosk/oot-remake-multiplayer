@@ -7988,13 +7988,15 @@ private:
     // In a session: the share walk's enemies; each one bound becomes a made id of ours (Sync::ShareMade).
     void PlanRogue(Core::System& system, Reader& r, const std::string& scene, u8 self, const std::vector<Seen>& seen,
                    std::vector<CoopSpawn::Copy>& enemies) {
+        // field arena F1: our rolls' made ids are rogue ids (Sync::IsRogue) only while a run is on; set before the
+        // return below so a run's end clears it (story play's rolls stay story rolls).
+        const CoopRogueDirector::RunView run = CoopRogueDirector::Current();
+        sync_.SetRogueRun(run.on, run.arena);
         if (!RogueOn()) {
             return;
         }
         RogueWalk walk;
         walk.actors = rogue_actors_;
-        const CoopRogueDirector::RunView run = CoopRogueDirector::Current();
-        sync_.SetRogueRun(run.on, run.arena);  // field arena F1: our rolls' made ids are rogue ids (Sync::IsRogue)
         for (const Seen& s : seen) {
             if (!CoopDifficulty::IsEnemy(s.name, false)) {
                 continue;

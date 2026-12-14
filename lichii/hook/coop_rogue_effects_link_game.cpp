@@ -485,7 +485,7 @@ std::int32_t OnOther(std::uint64_t life, std::int32_t sum, std::uint64_t attacke
     if (CoopPvp::On()) {
         const auto of = CoopDifficulty::TheKinds().Of(life);
         if (of != CoopDifficulty::Kind::enemy_life && of != CoopDifficulty::Kind::folded_enemy_life &&
-            of != CoopDifficulty::Kind::boss_life) {
+            of != CoopDifficulty::Kind::boss_life && of != CoopDifficulty::Kind::rogue_enemy_life) {
             return sum;  // (PvP: a hit on another player's body is not an enemy's)
         }
     }

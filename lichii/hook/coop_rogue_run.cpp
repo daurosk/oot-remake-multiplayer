@@ -195,6 +195,13 @@ bool Run::SetWave(std::uint16_t wave) {
     return true;
 }
 
+bool Run::AddKill(std::uint32_t xp) {
+    if (!owner_ || info_.state != RunState::waves) return false;
+    ++info_.kills;
+    (void)xp;   // (the experience: design-rogue-levelup's pool entry, CoopRogueModule::AddXp, on its merge)
+    return true;
+}
+
 bool Run::Again(std::uint64_t now, std::uint32_t run_id, std::uint64_t seed) {
     if (!owner_ || info_.state != RunState::result) return false;
     const RunInfo was = info_;

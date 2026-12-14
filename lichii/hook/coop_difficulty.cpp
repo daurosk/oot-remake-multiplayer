@@ -396,7 +396,8 @@ void Kinds::Sweep() noexcept {
 void Kinds::Forget(std::uint64_t address) noexcept {
     const Kind kind = Of(address);
     if (kind == Kind::enemy || kind == Kind::enemy_life || kind == Kind::folded_enemy ||
-        kind == Kind::folded_enemy_life || kind == Kind::boss || kind == Kind::boss_life) {
+        kind == Kind::folded_enemy_life || kind == Kind::boss || kind == Kind::boss_life ||
+        kind == Kind::rogue_enemy || kind == Kind::rogue_enemy_life) {
         Mark(address, Kind::none);  // (it has a slot: never refused)
     }
 }

@@ -110,6 +110,10 @@ public:
     bool AllDown(std::uint64_t now);
     // The next wave (design-rogue-hordes' director): waves only, a higher number only.
     bool SetWave(std::uint16_t wave);
+    // A kill of the run's enemies (design-rogue-hordes P1, the director's OnKill): the party's kill count. Its
+    // experience goes to design-rogue-levelup's pool (CoopRogueModule::AddXp, build-rogue-levelup-p1), not here, so
+    // nothing is added twice. Waves only; it goes out with the next 1 s send.
+    bool AddKill(std::uint32_t xp);
     // result -> gather with a new run id and seed (each game rewrites its run file).
     bool Again(std::uint64_t now, std::uint32_t run_id, std::uint64_t seed);
     // result -> leaving.

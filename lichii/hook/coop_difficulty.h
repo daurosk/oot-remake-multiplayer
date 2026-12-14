@@ -183,7 +183,18 @@ enum class Kind : std::uint8_t {
     // on Link at boss_damage_pct.
     boss_life = 6,
     boss = 7,
+    // Trial of Courage (design-rogue-hordes P1, Kind::rogue_enemy): an enemy a run made. Its slot's fold_key carries
+    // its own percents (RoguePercents: the wave it was made in), not the session's Difficulty values (Difficulty is
+    // ignored in a run): its life at the hp percent, its hits on Link at the damage percent (then "Damage taken").
+    rogue_enemy_life = 8,
+    rogue_enemy = 9,
 };
+// The fold_key of a rogue kind's slot: hp_pct << 16 | damage_pct.
+constexpr std::uint64_t RoguePercents(std::uint16_t hp_pct, std::uint16_t damage_pct) {
+    return (std::uint64_t{hp_pct} << 16) | damage_pct;
+}
+constexpr std::uint16_t RogueHpPct(std::uint64_t fold_key) { return static_cast<std::uint16_t>(fold_key >> 16); }
+constexpr std::uint16_t RogueDamagePct(std::uint64_t fold_key) { return static_cast<std::uint16_t>(fold_key & 0xffff); }
 // An attacker whose hit on Link is the enemies' damage: an enemy or a boss
 // (Enemy_*), or an enemy's shot (`enemy_shot`: coop_enemy_shots.h).
 bool IsEnemy(std::string_view actor_name, bool enemy_shot);
@@ -246,12 +257,14 @@ public:
             return sum;
         }
         const Kind kind = static_cast<Kind>(s->kind.load(std::memory_order_acquire));
-        if (kind == Kind::enemy_life || kind == Kind::folded_enemy_life || kind == Kind::boss_life) {
+        if (kind == Kind::enemy_life || kind == Kind::folded_enemy_life || kind == Kind::boss_life ||
+            kind == Kind::rogue_enemy_life) {
             const std::uint16_t pct =
-                kind == Kind::enemy_life  ? values.hp_pct
-                : kind == Kind::boss_life ? values.boss_hp_pct
-                                          : Folded(values.hp_pct,
-                                                   FoldCount(s->fold_key.load(std::memory_order_acquire), values.count_pct));
+                kind == Kind::enemy_life        ? values.hp_pct
+                : kind == Kind::boss_life       ? values.boss_hp_pct
+                : kind == Kind::rogue_enemy_life ? RogueHpPct(s->fold_key.load(std::memory_order_acquire))
+                                                : Folded(values.hp_pct,
+                                                         FoldCount(s->fold_key.load(std::memory_order_acquire), values.count_pct));
             const std::int32_t passed = Passed(*s, sum, now_ms);
             const std::int32_t took =
                 passed == sum ? sum : passed + Scaled(*s, sum - passed, pct, &EnemyTakes, kEnemyFirstCarry, enemy_hits_);
@@ -266,12 +279,13 @@ public:
         if (kind == Kind::our_link_life) {
             const Slot* a = Find(attacker());
             const Kind by = a == nullptr ? Kind::none : static_cast<Kind>(a->kind.load(std::memory_order_acquire));
-            if (by == Kind::enemy || by == Kind::folded_enemy || by == Kind::boss) {
+            if (by == Kind::enemy || by == Kind::folded_enemy || by == Kind::boss || by == Kind::rogue_enemy) {
                 const std::uint16_t pct =
-                    by == Kind::enemy  ? values.damage_pct
-                    : by == Kind::boss ? values.boss_damage_pct
-                                       : Folded(values.damage_pct,
-                                                FoldCount(a->fold_key.load(std::memory_order_acquire), values.count_pct));
+                    by == Kind::enemy         ? values.damage_pct
+                    : by == Kind::boss        ? values.boss_damage_pct
+                    : by == Kind::rogue_enemy ? RogueDamagePct(a->fold_key.load(std::memory_order_acquire))
+                                              : Folded(values.damage_pct,
+                                                       FoldCount(a->fold_key.load(std::memory_order_acquire), values.count_pct));
                 const auto own = static_cast<std::uint16_t>(pct * damage_taken / 100);   // (our "Damage taken")
                 return Scaled(*s, sum, own, &LinkTakes, 0, link_hits_);  // (100: unchanged)
             }

@@ -284,3 +284,56 @@ TEST_CASE("rogue spawn: the made line 5 s after the last bind, the alive line 60
     s.Keep({}, {}, 63'000);
     CHECK_FALSE(s.Active());
 }
+
+TEST_CASE("rogue spawn: a run's entries (P1): asked by pulse, their bind, give-up, death and leaving told by tag") {
+    using Ev = rs::Spawner::RunEvent;
+    rs::Spawner s;
+    const auto* moblin = rw::FindKind("Moblin");
+    const auto* stal = rw::FindKind("Stalchild");
+    REQUIRE(moblin != nullptr);
+    REQUIRE(stal != nullptr);
+    s.AddRun("BarinadeStage", *moblin, 11, 0);
+    s.AddRun("BarinadeStage", *stal, 12, 0);
+    s.AddRun("BarinadeStage", *stal, 13, 0);
+    s.AddRun("BarinadeStage", *stal, 14, 0);
+    CHECK(s.Active());
+    const std::vector<Player> players{At(0, 0)};
+    const auto spots = Ring(15.0f, 16);
+    CHECK(s.Pulse(0, spots, players, {}) == 4);
+    REQUIRE(s.All().size() == 4);
+    std::map<std::uint64_t, std::uint64_t> live{{s.All()[0].key, 0xa0}, {s.All()[1].key, 0xb0}, {s.All()[2].key, 0xc0}};
+    const auto bound = s.Bind(live, 100);
+    CHECK(bound.size() == 3);
+    auto ev = s.TakeRunEvents();
+    REQUIRE(ev.size() == 3);
+    CHECK(ev[0] == Ev{Ev::Kind::bound, 11, 0xa0});
+    CHECK(ev[2] == Ev{Ev::Kind::bound, 13, 0xc0});
+    CHECK(s.TakeRunEvents().empty());
+    const auto run_bound = s.RunBound();
+    CHECK(run_bound.size() == 3);
+    // 0xa0 died (life 0 in the walk), 0xb0 left the walk, 0xc0 lives; the fourth was never bound: given up at 4 s.
+    s.Keep({0xa0, 0xc0}, {0xa0}, rs::Spawner::kBindWaitMs);
+    ev = s.TakeRunEvents();
+    REQUIRE(ev.size() == 3);
+    CHECK(ev[0] == Ev{Ev::Kind::died, 11, 0xa0});
+    CHECK(ev[1] == Ev{Ev::Kind::lost, 12, 0xb0});
+    CHECK(ev[2] == Ev{Ev::Kind::given_up, 14, 0});
+    CHECK(s.Live(rs::Spawner::kBindWaitMs) == 1);
+    // No lines of their own (the director says them), even long after.
+    rs::FrameMeter meter;
+    CHECK(s.Says(10 * rs::Spawner::kAliveCheckMs, meter).empty());
+    CHECK(s.Active());   // (0xc0 lives)
+    CHECK(s.Clear() == std::vector<std::uint64_t>{0xc0});
+    CHECK_FALSE(s.Active());
+    CHECK(s.TakeRunEvents().empty());
+}
+
+TEST_CASE("rogue spawn: the arena table (P1): only an arena's scene, never the filler row") {
+    CHECK(rs::ArenaSpots("HyruleField_Child").empty());
+    CHECK(rs::ArenaSpots("").empty());
+    for (const char* arena : {"BarinadeStage", "GanondorfStage", "StalfosWeakStage"}) {
+        for (const Marker& m : rs::ArenaSpots(arena)) {
+            CHECK(std::isfinite(m.at[0]));
+        }
+    }
+}

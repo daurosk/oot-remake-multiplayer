@@ -4,6 +4,7 @@
 #include "coop_rogue_spawn.h"
 
 #include <algorithm>
+#include <iterator>
 #include <atomic>
 #include <cctype>
 #include <cmath>
@@ -167,6 +168,19 @@ void Spots::Learn(std::string_view scene, const Point& grounded) {
     }
 }
 
+namespace {
+#include "coop_rogue_spots.inc"
+}  // namespace
+
+std::span<const Marker> ArenaSpots(std::string_view scene) {
+    for (const RogueArenaSpots& a : kRogueArenaSpots) {
+        if (a.scene == scene && a.end > a.begin && a.end <= std::size(kRogueSpots)) {
+            return std::span<const Marker>(kRogueSpots).subspan(a.begin, a.end - a.begin);
+        }
+    }
+    return {};
+}
+
 std::vector<Marker> Spots::Candidates(std::span<const Marker> table) const {
     std::vector<Marker> out(table.begin(), table.end());
     for (const Point& p : learned_) {
@@ -310,6 +324,32 @@ void Spawner::Add(std::string_view scene, const CoopRogueWaves::KindRow& row, un
     batches_.push_back(b);
 }
 
+void Spawner::AddRun(std::string_view scene, const CoopRogueWaves::KindRow& row, std::uint64_t tag,
+                     std::uint64_t now_ms) {
+    if (scene != scene_) {
+        Reset();
+        scene_ = std::string(scene);
+    }
+    Batch b;
+    b.row = &row;
+    b.count = 1;
+    b.waiting = 1;
+    b.command_ms = now_ms;
+    b.run = true;
+    b.tag = tag;
+    batches_.push_back(b);
+}
+
+std::vector<std::pair<std::uint64_t, std::uint64_t>> Spawner::RunBound() const {
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> out;
+    for (const Made& m : made_) {
+        if (!m.gone && m.address != 0 && batches_[m.batch].run) {
+            out.emplace_back(m.address, batches_[m.batch].tag);
+        }
+    }
+    return out;
+}
+
 std::size_t Spawner::Scene(std::string_view scene, std::uint64_t now_ms) {
     if (scene == scene_) {
         return 0;
@@ -376,6 +416,9 @@ std::vector<std::pair<std::uint64_t, std::string>> Spawner::Bind(const std::map<
             b.first_bind_ms = now_ms;
         }
         bound.emplace_back(m.address, m.name);
+        if (b.run) {
+            run_events_.push_back({RunEvent::Kind::bound, b.tag, m.address});
+        }
     }
     return bound;
 }
@@ -387,16 +430,24 @@ void Spawner::Keep(const std::vector<std::uint64_t>& actors, const std::set<std:
         if (m.gone) {
             continue;
         }
+        Batch& b = batches_[m.batch];
         if (m.address != 0) {
             if (!here.contains(m.address) || dead.contains(m.address)) {
                 m.gone = true;
+                m.died = dead.contains(m.address);
+                if (b.run) {
+                    run_events_.push_back(
+                        {m.died ? RunEvent::Kind::died : RunEvent::Kind::lost, b.tag, m.address});
+                }
             }
         } else if (now_ms - m.asked_ms >= kBindWaitMs) {
             m.gone = true;
             m.given_up = true;
-            Batch& b = batches_[m.batch];
             ++b.given_up;
             b.last_ms = now_ms;
+            if (b.run) {
+                run_events_.push_back({RunEvent::Kind::given_up, b.tag, 0});
+            }
         }
     }
 }
@@ -433,6 +484,9 @@ std::vector<std::string> Spawner::Says(std::uint64_t now_ms, const FrameMeter& m
     std::vector<std::string> lines;
     for (std::size_t i = 0; i < batches_.size(); ++i) {
         Batch& b = batches_[i];
+        if (b.run) {
+            continue;  // (a run's entry: the director's lines)
+        }
         const std::string kind(Short(*b.row));
         if (!b.said_made && b.waiting == 0 && b.made + b.given_up == b.count && b.last_ms != 0 &&
             now_ms - b.last_ms >= kSayMadeMs) {
@@ -456,13 +510,14 @@ std::vector<std::string> Spawner::Says(std::uint64_t now_ms, const FrameMeter& m
 bool Spawner::Active() const {
     return std::any_of(made_.begin(), made_.end(), [](const Made& m) { return !m.gone; }) ||
            std::any_of(batches_.begin(), batches_.end(), [](const Batch& b) {
-               return b.waiting > 0 || !b.said_made || (b.made > 0 && !b.said_alive);
+               return b.waiting > 0 || (!b.run && (!b.said_made || (b.made > 0 && !b.said_alive)));
            });
 }
 
 void Spawner::Reset() {
     made_.clear();
     batches_.clear();
+    run_events_.clear();
     pulse_ms_ = 0;  // (next_key_ goes on: a key the director may still hold is never asked again)
 }
 

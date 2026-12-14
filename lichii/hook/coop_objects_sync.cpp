@@ -1537,6 +1537,8 @@ void Sync::Reset() {
     objects_.clear();
     share_made_.clear();  // Trial of Courage P0: (actors of the scene before)
     rogue_ids_.clear();
+    rogue_deaths_.clear();
+    rogue_dead_.clear();
     CoopKillGate::TheTable().Forget();  // design-form-unlock-counts 2b: none of these actors is ours to judge now
     taken_.clear();  // a new scene's actors were made knowing every key
     chest_animations_.clear();
@@ -3318,6 +3320,9 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
             r.reason = o.life && *o.life <= 0 ? proto::RemoveReason::dead : proto::RemoveReason::gone;
             r.position = o.position;
             send.emplace_back(r);
+            if (r.reason == proto::RemoveReason::dead && rogue_ids_.contains(o.id) && rogue_dead_.insert(o.id).second) {
+                rogue_deaths_.push_back({o.id, o.name});   // (Trial of Courage P1: a kill of the run)
+            }
             if (IsHatchingEgg(o.name) && r.reason == proto::RemoveReason::gone &&
                 !(o.animation && IsDeathAnimation(o.animation->name))) {
                 EndMadeEgg(self, o, owner->second.epoch, now_us, send, false);  // (its remove just went)
@@ -4948,6 +4953,12 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
             }
         } else if (const auto* remove = std::get_if<proto::ObjectRemove>(&m)) {
             held_.erase(remove->id);
+            if (remove->reason == proto::RemoveReason::dead && rogue_ids_.contains(remove->id) &&
+                rogue_dead_.insert(remove->id).second) {
+                // Trial of Courage P1: one of ours died where another game owned it (a hand-over): a kill of the run.
+                const Object* dead = find(remove->id);
+                rogue_deaths_.push_back({remove->id, dead != nullptr ? dead->name : std::string()});
+            }
             for (auto& [key, d] : decided_) {
                 if (d.id == remove->id) {
                     d.removed = true;

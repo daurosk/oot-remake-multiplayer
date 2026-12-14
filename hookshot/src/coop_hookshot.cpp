@@ -75,6 +75,7 @@
 #include "coop_counters.h"
 #include "coop_world.h"
 #include "coop_difficulty.h"
+#include "coop_rogue_director.h"   // design-rogue-hordes P1: RunOn (the kill gate's rule rogue)
 #include "coop_rogue_effects_game.h"
 #include "coop_actor_events.h"
 #include "coop_boss_native.h"
@@ -4876,6 +4877,7 @@ int Wrap(std::uint32_t id, int phase, std::uint64_t* x, void* ctx) {
             const CoopKillGate::Verdict verdict = CoopKillGate::Decide(CoopKillGate::Facts{
                 .switch_on = CoopEnemyFormsGame::SwitchOn(),
                 .hall = CoopKillGate::IsHall(scene),
+                .rogue = CoopRogueDirector::RunOn(),   // (design-rogue-hordes P1: a run's kills never count)
                 .copy = entry.copy,
                 .credited = entry.credited,
                 .never_hit = CoopKillGate::NeverHit(life_read, taken),

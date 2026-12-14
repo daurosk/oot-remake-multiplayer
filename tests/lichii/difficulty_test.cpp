@@ -1440,3 +1440,36 @@ TEST_CASE("difficulty: the word the Life step reads keeps the boss values (issue
   // Her hits on our Link at the boss damage, 110%: 20 quarter hearts become 22.
   CHECK(kinds->Step(kLinkLife, 20, three, 0, attacker_of) == 22);
 }
+
+TEST_CASE("difficulty: a Trial of Courage enemy scales by its own percents, not the session's (design-rogue-hordes P1)") {
+  using CoopDifficulty::Kind;
+  static_assert(CoopDifficulty::RogueHpPct(CoopDifficulty::RoguePercents(190, 145)) == 190);
+  static_assert(CoopDifficulty::RogueDamagePct(CoopDifficulty::RoguePercents(190, 145)) == 145);
+  static_assert(CoopDifficulty::RogueHpPct(CoopDifficulty::RoguePercents(500, 400)) == 500);
+  // The rogue one at 200 / 150 against a plain one under a session's values at 200 / 150: the same steps, while
+  // the session's values in force for the rogue one say 100 / 100.
+  auto rogue = std::make_unique<CoopDifficulty::Kinds>();
+  auto plain = std::make_unique<CoopDifficulty::Kinds>();
+  constexpr std::uint64_t kLife = 0x40'0000'1000, kEnemy = 0x40'0000'2000, kLinkLife = 0x40'0000'3000;
+  CHECK(rogue->Mark(kLife, Kind::rogue_enemy_life, CoopDifficulty::RoguePercents(200, 150)));
+  CHECK(rogue->Mark(kEnemy, Kind::rogue_enemy, CoopDifficulty::RoguePercents(200, 150)));
+  CHECK(rogue->Mark(kLinkLife, Kind::our_link_life));
+  CHECK(plain->Mark(kLife, Kind::enemy_life));
+  CHECK(plain->Mark(kEnemy, Kind::enemy));
+  CHECK(plain->Mark(kLinkLife, Kind::our_link_life));
+  const Values normal = proto::auto_difficulty(1);  // alone: all 100
+  Values scaled = normal;
+  scaled.hp_pct = 200;
+  scaled.damage_pct = 150;
+  auto attacker_of = [&] { return kEnemy; };
+  for (const std::int32_t hit : {1, 2, 3, 8, 20}) {
+    CHECK(rogue->Step(kLife, hit, normal, 0, attacker_of) == plain->Step(kLife, hit, scaled, 0, attacker_of));
+    CHECK(rogue->Step(kLinkLife, hit, normal, 0, attacker_of) == plain->Step(kLinkLife, hit, scaled, 0, attacker_of));
+  }
+  // "Damage taken" still applies on top (each player's own).
+  CHECK(rogue->Step(kLinkLife, 40, normal, 0, attacker_of, 50) == 30);  // 40 x 1.5 x 0.5
+  rogue->Forget(kLife);
+  rogue->Forget(kEnemy);
+  CHECK(rogue->Of(kLife) == Kind::none);
+  CHECK(rogue->Of(kEnemy) == Kind::none);
+}

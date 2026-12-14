@@ -27,6 +27,8 @@ namespace CoopKillGate {
 enum class Why : std::uint8_t {
     off,            // 1. forms off: the game's own answer (nothing of ours)
     hall,           // 2. our scene is one of the Boss Rush hall's 27 scenes: no
+    rogue,          // 2b. a Trial of Courage run is on (design-rogue-hordes P1, after hall): no; a run's kills never move
+                    //    the story's counts (field arena 8: a placed enemy's kill in a run too)
     copy,           // 3. the actor is our copy of another game's enemy: no (its owner game decides who gets it)
     credited,       // 4. our enemy whose kill went to another player (CreditKill): no (that player's KILL_CREDIT adds it)
     never_hit,      // 5. its Life never took a hit (Life+0x1b94 read 0xffffffff): no (owner 12-04: "a death with no
@@ -69,6 +71,7 @@ constexpr bool NeverHit(bool life_read, std::uint32_t taken) {
 struct Facts {
     bool switch_on = false;   // forms on (CoopEnemyFormsGame::SwitchOn)
     bool hall = false;        // IsHall(our scene)
+    bool rogue = false;       // a Trial of Courage run is on (CoopRogueDirector::RunOn)
     bool copy = false;        // the table: a copy of another game's enemy
     bool credited = false;    // the table: its kill was credited to another player
     bool never_hit = false;   // NeverHit(the Life read, its taken id)

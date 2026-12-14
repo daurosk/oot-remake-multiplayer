@@ -40,8 +40,10 @@ inline constexpr std::uint32_t kNoHostMs = 10000;      // P1d: a guest with no h
 inline constexpr std::uint32_t kSendEveryMs = 1000;    // trial_run again every 1 s in waves
 inline constexpr std::uint32_t kSendGapMs = 250;       // MOD_DATA: one send per 250 ms (docs/protocol.md)
 
-// The arenas by id (trial_run's u8): design 2's fallback order. P1: id 0.
-inline constexpr std::array<std::string_view, 3> kArenas{"BarinadeStage", "GanondorfStage", "StalfosWeakStage"};
+// The arenas by id (trial_run's u8): design 2's fallback order, then design-rogue-field-arena F1's play circle
+// (coop_rogue_arena.h kRows: the same names in the same order).
+inline constexpr std::array<std::string_view, 4> kArenas{"BarinadeStage", "GanondorfStage", "StalfosWeakStage",
+                                                        "HyruleField"};
 std::optional<std::uint8_t> ArenaId(std::string_view scene);
 std::string_view ArenaName(std::uint8_t id);   // (an unknown id: the first arena)
 
@@ -168,6 +170,8 @@ struct StartAsk {
     std::vector<std::string> needs_update;   // players with no trial_me (an older game)
     bool file = true;             // a file played or one to continue
     bool event_fight = false;     // an event or a boss fight of ours (the title question cannot open)
+    bool field_arena = false;     // design-rogue-field-arena F1: the next run's arena is the Hyrule Field circle ...
+    bool field_reached = true;    // ... and the story file has reached Hyrule Field (CoopRogueArena::FieldReached)
 };
 std::string StartProblem(const StartAsk& a);
 

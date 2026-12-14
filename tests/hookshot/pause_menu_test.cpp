@@ -5505,3 +5505,44 @@ TEST_CASE("pause menu: Trial of Courage's result: the line, Again and Back (desi
     CHECK(Names(m) == std::vector<std::string>{"Arena", "Result", "Wave 6   4:02   21 kills", "A new record!",
                                                "The host starts the run."});
 }
+
+// design-rogue-field-arena F1: the Arena row's second value, Hyrule Field (trial_arena), solo or the host, no run on.
+TEST_CASE("pause menu: Trial of Courage's Arena: Sealed room or Hyrule Field, saved, fixed in a run and for a guest") {
+    Menu m;
+    m.Show(CoopTitleMenu::Options{});
+    Session solo;
+    solo.trial.arena = "BarinadeStage";
+    m.SetSession(solo);
+    m.Open(Page::kTrial);
+    REQUIRE(RowNamed(m.view(), "Arena") != nullptr);
+    CHECK(RowNamed(m.view(), "Arena")->value == "Sealed room");
+    CHECK_FALSE(RowNamed(m.view(), "Arena")->fixed);
+    SelectRow(m, "Arena");
+    m.Press(Input::kRight);
+    CHECK(m.options().trial_arena == "HyruleField");
+    CHECK(RowNamed(m.view(), "Arena")->value == "Hyrule Field");
+    auto r = m.TakeRequest();
+    REQUIRE(r.has_value());
+    CHECK(r->kind == Request::Kind::kSave);
+    m.Press(Input::kDecide);   // (A turns it too)
+    CHECK(m.options().trial_arena.empty());
+    CHECK(RowNamed(m.view(), "Arena")->value == "Sealed room");
+    (void)m.TakeRequest();
+    // A run on: the run's arena, fixed.
+    solo.trial.state = 3;
+    solo.trial.wave = 1;
+    solo.trial.arena = "HyruleField";
+    m.SetSession(solo);
+    CHECK(RowNamed(m.view(), "Arena")->value == "Hyrule Field");
+    CHECK(RowNamed(m.view(), "Arena")->fixed);
+    SelectRow(m, "Arena");
+    m.Press(Input::kRight);
+    CHECK(m.options().trial_arena.empty());
+    CHECK_FALSE(m.TakeRequest().has_value());
+    // A guest: fixed.
+    Menu g;
+    g.Show(CoopTitleMenu::Options{});
+    g.SetSession(Joined());
+    g.Open(Page::kTrial);
+    CHECK(RowNamed(g.view(), "Arena")->fixed);
+}

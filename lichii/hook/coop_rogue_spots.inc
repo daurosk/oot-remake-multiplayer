@@ -8,4 +8,10 @@ constexpr RogueArenaSpots kRogueArenaSpots[] = {
     {"BarinadeStage", 0, 0},
     {"GanondorfStage", 0, 0},
     {"StalfosWeakStage", 0, 0},
+    {"HyruleField_Child", 0, 0},
+    {"HyruleField_Adult", 0, 0},
+};
+// The field scenes' exit actors (x, z): the circle keeps R + 30 m from each (coop_rogue_arena.h).
+constexpr RogueFieldExit kRogueFieldExits[] = {
+    {"", 0.0f, 0.0f},  // (never empty; no exit)
 };

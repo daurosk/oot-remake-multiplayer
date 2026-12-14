@@ -750,10 +750,18 @@ void Menu::TrialLines(std::vector<Line>& out) const {
         out.push_back({Note("Not on this version."), Act::kNone, {}});
         return;
     }
-    {
-        Line arena{Choice("Arena", TrialArenaWords(t.arena)), Act::kTrialArena,
-                   "Where the run is fought: a sealed room the game itself uses for fights."};
-        arena.read = true;
+    {   // design-rogue-field-arena F1: the host (or solo) picks it while no run is on; else the run's, read only
+        const bool pick = !TrialOn() && !Guest();
+        const std::string scene = !pick                         ? t.arena
+                                  : options_.trial_arena.empty() ? std::string("BarinadeStage")
+                                                                 : options_.trial_arena;
+        Row r = Choice("Arena", TrialArenaWords(scene));
+        r.fixed = !pick;
+        r.left = r.right = pick;
+        Line arena{r, Act::kTrialArena,
+                   "Where the run is fought: a sealed room the game itself uses for fights, or a circle in Hyrule "
+                   "Field at dusk (a story file that has reached the field)."};
+        arena.read = !pick;
         out.push_back(arena);
     }
     if (TrialOn()) {
@@ -2863,7 +2871,8 @@ void Menu::Decide(Act act) {
     case Act::kTrialEnd:
         if (TrialOn() && !Guest()) request_ = Request{Request::Kind::kTrialEnd, {}};
         break;
-    case Act::kTrialArena: case Act::kTrialInfo: break;   // (read only)
+    case Act::kTrialArena: Change(act, 1); break;   // (design-rogue-field-arena F1: A turns it as Right does)
+    case Act::kTrialInfo: break;   // (read only)
     case Act::kTrialAgain:   // (design-rogue-core P1c: at the result, host/solo)
         if (session_.trial.state == 5 && !Guest()) request_ = Request{Request::Kind::kTrialAgain, {}};
         break;
@@ -3335,6 +3344,12 @@ void Menu::Change(Act act, int step) {
         options_.pickups_shared = !options_.pickups_shared;   // (two choices, as Gold Skulltulas)
         request_ = Request{Request::Kind::kSave, {}};
         break;
+    case Act::kTrialArena: {   // design-rogue-field-arena F1: Sealed room <-> Hyrule Field (trial_arena)
+        if (Guest() || TrialOn()) break;
+        options_.trial_arena = options_.trial_arena == "HyruleField" ? std::string() : std::string("HyruleField");
+        request_ = Request{Request::Kind::kSave, {}};
+        break;
+    }
     case Act::kRace: {
         const bool want = step > 0 ? true : step < 0 ? false : !options_.race;
         if (want && !options_.race && options_.hv.on) break;   // (its row says why)

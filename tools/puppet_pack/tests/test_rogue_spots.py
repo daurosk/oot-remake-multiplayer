@@ -37,7 +37,7 @@ class RogueSpotsTest(unittest.TestCase):
     def test_arenas_in_kArenas_order_and_short(self):
         ring = [actor("StartPos", 5.0 * i, 0.0, 0.0) for i in range(16)]
         found = rs.arenas({"GanondorfStage": ring, "Elsewhere": ring})
-        self.assertEqual([a for a, _ in found], list(rs.ARENAS))
+        self.assertEqual([a for a, _ in found], list(rs.ARENAS) + list(rs.FIELD_SCENES))
         self.assertEqual(len(found[1][1]), 16)
         self.assertEqual(rs.short(found), [("BarinadeStage", 0), ("StalfosWeakStage", 0)])
 
@@ -48,6 +48,33 @@ class RogueSpotsTest(unittest.TestCase):
         self.assertIn('{"BarinadeStage", 0, 1},', text)
         self.assertIn('{"GanondorfStage", 1, 1},', text)
         self.assertIn("(never empty", text)
+        self.assertIn('{"", 0.0f, 0.0f},  // (never empty; no exit)', text)
+
+    def test_field_points_inside_the_circle_only(self):
+        cx, cz = rs.FIELD_CENTRE
+        found = rs.arenas({"HyruleField_Child": [
+            actor("StartPos", cx, 150.0, cz),
+            actor("StartPos", cx + rs.FIELD_R - 1.0, 150.0, cz),   # inside
+            actor("StartPos", cx + rs.FIELD_R + 1.0, 150.0, cz),   # outside the circle: not kept
+            actor("Enemy_Stalchild", cx + 10.0, 150.0, cz),        # not a floor marker
+        ]})
+        field = dict(found)["HyruleField_Child"]
+        self.assertEqual([p for p, _ in field], [(cx, 150.0, cz), (cx + rs.FIELD_R - 1.0, 150.0, cz)])
+        self.assertEqual(dict(found)["HyruleField_Adult"], [])
+        self.assertNotIn("HyruleField_Child", [name for name, _ in rs.short(found)])   # (N5 is sealed rooms only)
+
+    def test_field_exits_rendered(self):
+        scenes = {
+            "HyruleField_Adult": [actor("FieldAndDungeonEntranceEventRequestActor", -0.5, 150.0, 30.0),
+                                  actor("StartPos", 1.0, 150.0, 1.0)],
+            "HyruleField_Child": [actor("FieldAndDungeonEntranceEventRequestActor", 200.0, 159.0, 20.0)],
+            "Market_Child": [actor("FieldAndDungeonEntranceEventRequestActor", 5.0, 0.0, 5.0)],
+        }
+        exits = rs.field_exits(scenes)
+        self.assertEqual(exits, [("HyruleField_Child", (200.0, 20.0)), ("HyruleField_Adult", (-0.5, 30.0))])
+        text = rs.render(rs.arenas(scenes), exits)
+        self.assertIn('{"HyruleField_Child", 200.000f, 20.000f},', text)
+        self.assertIn('{"HyruleField_Adult", -0.500f, 30.000f},', text)
 
 
 if __name__ == "__main__":

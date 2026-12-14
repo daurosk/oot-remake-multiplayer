@@ -15,6 +15,7 @@
 #include "coop_guard.h"
 #include "coop_kill_gate.h"
 #include "coop_pickups.h"
+#include "coop_rogue_arena.h"
 #include "coop_world.h"
 
 #include <algorithm>
@@ -3519,6 +3520,9 @@ void Sync::Tick(const std::string& scene, std::uint8_t self, std::uint64_t now_u
                 // We roll this scene's enemies: share it.
                 o.id = {proto::ObjectKind::made, self, ++made_counter_};
                 owners_[o.id] = {self, 0};
+                if (CoopRogueArena::RollIsRogue(rogue_run_on_, rogue_arena_, o.name)) {
+                    rogue_ids_.insert(o.id);  // field arena F1: a run enemy (rule 4)
+                }
                 proto::ObjectSpawn spawn;
                 spawn.id = o.id;
                 spawn.actor = o.name;
@@ -4810,6 +4814,9 @@ void Sync::Apply(std::uint8_t self, std::uint64_t now_us, std::vector<proto::Mes
                          !(IsRolled(spawn->actor) || IsHatchling(spawn->actor) || IsSplitPart(spawn->actor) ||
                            !MinionMaker(spawn->actor).empty() || IsRunTimeSpawn(spawn->actor)))) {
                 continue;
+            }
+            if (made && IsRolled(spawn->actor) && CoopRogueArena::RollIsRogue(rogue_run_on_, rogue_arena_, spawn->actor)) {
+                rogue_ids_.insert(spawn->id);  // field arena F1: another roller's roll is a run enemy too (rule 4)
             }
             if (made && IsRunTimeSpawn(spawn->actor) && find(spawn->id) == nullptr) {
                 // Row 348: two games made the same enemy at once and each shared its own (a wave both games'

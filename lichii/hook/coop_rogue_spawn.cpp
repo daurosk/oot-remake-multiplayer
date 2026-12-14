@@ -181,6 +181,14 @@ std::span<const Marker> ArenaSpots(std::string_view scene) {
     return {};
 }
 
+std::vector<RogueFieldExit> FieldExits() {
+    std::vector<RogueFieldExit> out;
+    for (const RogueFieldExit& e : kRogueFieldExits) {
+        if (!e.scene.empty()) out.push_back(e);
+    }
+    return out;
+}
+
 std::vector<Marker> Spots::Candidates(std::span<const Marker> table) const {
     std::vector<Marker> out(table.begin(), table.end());
     for (const Point& p : learned_) {

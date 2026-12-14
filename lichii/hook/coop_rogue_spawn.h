@@ -62,6 +62,14 @@ struct RogueArenaSpots {
     std::size_t end = 0;
 };
 std::span<const Marker> ArenaSpots(std::string_view scene);
+// design-rogue-field-arena F1: the field scenes' exit actors (x, z) of the same table, for the circle's exit test
+// (tests/lichii/rogue_arena_test.cpp); empty until the tool ran on a romfs.
+struct RogueFieldExit {
+    std::string_view scene;
+    float x = 0.0f;
+    float z = 0.0f;
+};
+std::vector<RogueFieldExit> FieldExits();
 
 // P0 step 2: where our Link stood on the floor in this scene (fed the game's grounded place, coop_objects.cpp), one
 // point each kLearnEveryM from the newest, the newest kLearnedMost kept; another scene forgets them.

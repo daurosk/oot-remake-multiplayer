@@ -329,7 +329,7 @@ TEST_CASE("rogue spawn: a run's entries (P1): asked by pulse, their bind, give-u
 }
 
 TEST_CASE("rogue spawn: the arena table (P1): only an arena's scene, never the filler row") {
-    CHECK(rs::ArenaSpots("HyruleField_Child").empty());
+    CHECK(rs::ArenaSpots("KokiriForest_Child").empty());
     CHECK(rs::ArenaSpots("").empty());
     for (const char* arena : {"BarinadeStage", "GanondorfStage", "StalfosWeakStage"}) {
         for (const Marker& m : rs::ArenaSpots(arena)) {

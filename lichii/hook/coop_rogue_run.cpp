@@ -363,6 +363,7 @@ std::string StartProblem(const StartAsk& a) {
     }
     if (!a.file) return "Load or save a story file first.";
     if (a.event_fight) return "Not during an event or a boss fight.";
+    if (a.field_arena && !a.field_reached) return "Hyrule Field arena: this story file has not reached Hyrule Field yet.";
     return {};
 }
 

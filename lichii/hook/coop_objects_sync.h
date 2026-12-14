@@ -1675,6 +1675,12 @@ public:
     void ShareMade(std::uint64_t address, std::string name) { share_made_[address] = std::move(name); }
     // Whether `id` is one of those (P1: the kill intake, the kill gate's rule).
     bool IsRogue(const coop::protocol::ObjectId& id) const { return rogue_ids_.contains(id); }
+    // Field arena F1 (design-rogue-field-arena rule 4): the run as the walk reads it; while a run is on in a circle
+    // arena, a roll's made id of an appendix A kind (ours as roller, or another roller's spawn) is a rogue id too.
+    void SetRogueRun(bool on, std::uint8_t arena) {
+        rogue_run_on_ = on;
+        rogue_arena_ = arena;
+    }
     // P1 (design-rogue-hordes 4.1 "Kill -> experience"): each death of one of those, ours (our OBJECT_REMOVE dead)
     // or another owner's after a hand-over (theirs received), once per id; the run's director counts them.
     struct RogueDeath {
@@ -2277,6 +2283,8 @@ private:
     std::uint64_t made_counter_ = 0;
     std::map<std::uint64_t, std::string> share_made_;      // ShareMade: actor to its name, until its first walk
     std::set<coop::protocol::ObjectId> rogue_ids_;         // IsRogue
+    bool rogue_run_on_ = false;                            // SetRogueRun
+    std::uint8_t rogue_arena_ = 0;
     std::vector<RogueDeath> rogue_deaths_;                 // TakeRogueDeaths
     std::set<coop::protocol::ObjectId> rogue_dead_;        // (each id's death once)
     std::uint64_t samples_sent_ = 0;                       // SamplesSent

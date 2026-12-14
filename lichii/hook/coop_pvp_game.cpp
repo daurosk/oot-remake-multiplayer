@@ -22,6 +22,7 @@
 #include "coop/net/client.hpp"
 #include "coop_dbno_game.h"
 #include "coop_hv_mode.h"
+#include "coop_rogue_run.h"
 #include "coop_objects.h"
 #include "coop_puppet.h"
 #include "coop_pvp.h"
@@ -75,6 +76,7 @@ std::string NameOf(const coop::net::Client& client, std::uint8_t number) {
 } // namespace
 
 bool On() {
+    if (CoopRogue::RunOn()) return false;   // (design-rogue-core 4.6: no friendly fire in a run, P1)
     return HitsOn(TheGlue().on.load(), CoopHvMode::InForce().on);
 }
 

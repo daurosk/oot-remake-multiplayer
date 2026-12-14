@@ -4,6 +4,7 @@
 #include <mutex>
 
 #include "coop_race_mode.h"
+#include "coop_rogue_run.h"
 
 namespace CoopHvMode {
 namespace {
@@ -78,7 +79,8 @@ proto::HvSettings Wanted() {
     std::lock_guard lock(g_mutex);
     if (!g_in_session) return proto::HvSettings{};
     proto::HvSettings s = g_hosting ? g_choice : g_told;
-    if (CoopRaceMode::InForce()) s.on = false;
+    if (CoopRaceMode::InForce()) s.on = false;   // (a race shares no enemy: the two are never both on)
+    if (CoopRogue::RunOn()) s.on = false;        // (design-rogue-core 4.6: one game mode at a time)
     return s;
 }
 

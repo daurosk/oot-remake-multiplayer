@@ -4,6 +4,7 @@
 #include <atomic>
 
 #include "coop/protocol/race.hpp"
+#include "coop_rogue_run.h"
 
 namespace CoopRaceMode {
 namespace {
@@ -33,7 +34,8 @@ void OnHostSettings(const std::vector<coop::protocol::ModSetting>& settings) {
     }
 }
 
-bool InForce() { return g_in_force.load(std::memory_order_relaxed); }
+// (design-rogue-core 4.6: never in force while a Trial of Courage run is on: one game mode at a time)
+bool InForce() { return g_in_force.load(std::memory_order_relaxed) && !CoopRogue::RunOn(); }
 
 coop::protocol::ModSetting AsSetting() { return coop::protocol::race_setting(InForce()); }
 

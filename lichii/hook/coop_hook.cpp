@@ -67,6 +67,7 @@
 #include "coop_frame_clock.h"
 #include "coop_show_delay.h"  // interactions-smooth P6: the show delay's floor
 #include "coop_boss_scenes.h"
+#include "coop_rogue_run.h"
 #include "coop_teleport_game.h"
 #include "coop_emote_game.h"
 #include "coop_pvp_game.h"
@@ -1492,6 +1493,9 @@ public:
         session_->set_title_up(CoopSave::TitleUp());
         // Patch 0024: every save the game loads, from its own load nodes (docs/flags.md, "A load window").
         session_->set_native_save_loads(CoopSave::NativeSaveLoads());
+        // design-rogue-core P1d: a Trial of Courage run keeps flags local, from before the trip to the title until
+        // the story save's load is over (CoopRogue::FlagsLocal).
+        session_->set_run(CoopRogue::FlagsLocal());
         if (const auto loads = CoopSave::TakeGameSaveLoads(); loads.starts != 0 || loads.loads != 0) {
             if (loads.starts != 0) {
                 session_->note_save_load_start();

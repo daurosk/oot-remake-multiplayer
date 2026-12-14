@@ -83,7 +83,7 @@ MENU_WORDS = ("customize", "close", "host", "paste", "leave", "main")
 MENU_PAGES = ("main", "host", "join", "local", "settings", "commands", "customize", "find",
               "your-game", "invite", "connection", "rules", "set-you", "set-voice", "set-controls", "set-map", "set-hosting",
               "set-game", "who-can-join", "down-but-not-out", "shared-items", "difficulty", "game-modes", "address",
-              "find-options", "custom-difficulty", "hv-setup", "hv-rules")
+              "find-options", "custom-difficulty", "hv-setup", "hv-rules", "trial")
 MODULE_ONLY = ("chat", "give", "wear", "dress", "assign", "place", "face", "aim", "kill", "hit", "stun", "drop", "verb", "hurt", "setflag", "setenum", "menu",
                "dump", "event", "autosave")
 

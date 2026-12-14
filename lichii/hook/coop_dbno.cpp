@@ -379,7 +379,9 @@ Output Machine::Frame(const Input& in) {
         last_us_ == 0 || in.now_us <= last_us_ || !in.life ? 0
                                                            : std::min(in.now_us - last_us_, kMaxStepUs);
     last_us_ = in.now_us;
-    const bool active = in.rules.on && in.connected && in.guard_live;
+    // (design-rogue-core 4.4: a run's rules stand also with no session: solo is one life, its end the run's)
+    const bool active = in.rules.on && (in.connected || in.run.on) && in.guard_live;
+    const bool run = in.run.on;
     // Up counts while in the game or loading (a door, a loading zone, a
     // teleport, however long it takes): a teammate in `team` is connected; a
     // stuck or gone one leaves the session (player_left) and the team. The
@@ -412,10 +414,17 @@ Output Machine::Frame(const Input& in) {
         Enter(State::up, in.now_us);
         out.write_life = revive_life;
     }
+    // A run's result: every Link up again with the rules' hearts (the trip home needs a Link that can be moved).
+    if (run && in.run.revive_all && state_ != State::up) {
+        Enter(State::up, in.now_us);
+        mercy_until_us_ = in.now_us + kMercyUs;
+        out.write_life = revive_life;
+        out.events.push_back(Event::got_up);
+    }
 
     switch (state_) {
     case State::up:
-        if (active && in.lethal && someone_up && !AnyNearby(in)) {
+        if (active && in.lethal && someone_up && !AnyNearby(in) && !run) {
             // Row 334: nobody nearby could revive us: no downed wait, the
             // row 318 respawn at once (our entrance, then up). Nobody up
             // anywhere is the downed path below, so the wipe check stands.
@@ -468,13 +477,14 @@ Output Machine::Frame(const Input& in) {
         }
         // Offline (a blip, or the rules not yet heard) nobody is counted:
         // the wipe waits, the bleed-out runs on.
-        alone_us_ = someone_up || !in.connected ? 0 : alone_us_ + step;
+        // (a run counts the wipe also solo: nobody else is ever up there)
+        alone_us_ = someone_up || (!in.connected && !run) ? 0 : alone_us_ + step;
         // A frame with no Link read (no life, no place: a hitch, a load) takes no time and keeps the reviver as it
         // is: judged with no position, it dropped the reviver and emptied the ring (row 389).
         if (in.life) {
             reviver_ = PickReviver(in);
         }
-        if (reviver_ == 0 && someone_up && !AnyNearby(in)) {
+        if (reviver_ == 0 && someone_up && !AnyNearby(in) && !run) {
             // Rows 318 + 334: downed only with someone nearby. The last one
             // nearby left (past kNearbyGraceUs; a door's load from beside us
             // still counts): the entrance at once, as when the one watched leaves.
@@ -493,7 +503,7 @@ Output Machine::Frame(const Input& in) {
             // beside them once no enemy is near (never the Game Over's last save).
             Enter(State::spectating, in.now_us);
             watch_ = PickWatch(in);
-            if (watch_ == 0) {
+            if (watch_ == 0 && !run) {   // (a run: the next wave brings us up beside one standing)
                 // Nobody nearby to watch (a moment's gap): beside whoever is up.
                 move_to_ = PickBeside(in);
                 if (move_to_ != 0) {
@@ -523,6 +533,11 @@ Output Machine::Frame(const Input& in) {
             mercy_until_us_ = in.now_us + kMercyUs;
             out.write_life = revive_life;
             out.events.push_back(Event::revived);
+        } else if (alone_us_ >= kWipeGraceUs && run) {
+            out.all_down = true;   // (the run ends: no Game Over; we lie shielded until the result)
+            if (in.life && *in.life != kDownedLife) {
+                out.write_life = kDownedLife;
+            }
         } else if (alone_us_ >= kWipeGraceUs) {
             out.events.push_back(Event::wiped);
             Enter(State::out, in.now_us);
@@ -531,7 +546,7 @@ Output Machine::Frame(const Input& in) {
             // Not revived in time: watch the others until the fight is over.
             Enter(State::spectating, in.now_us);
             watch_ = PickWatch(in);
-            if (watch_ == 0 && someone_up) {
+            if (watch_ == 0 && someone_up && !run) {
                 ToEntranceAlone(out, in.now_us);  // row 318: nobody nearby to watch
             } else {
                 out.by = watch_;
@@ -562,7 +577,14 @@ Output Machine::Frame(const Input& in) {
             Enter(State::up, in.now_us);
             break;
         }
-        alone_us_ = someone_up || !in.connected ? 0 : alone_us_ + step;
+        alone_us_ = someone_up || (!in.connected && !run) ? 0 : alone_us_ + step;
+        if (alone_us_ >= kWipeGraceUs && run) {
+            out.all_down = true;
+            if (in.life && *in.life != kDownedLife) {
+                out.write_life = kDownedLife;
+            }
+            break;
+        }
         if (alone_us_ >= kWipeGraceUs) {
             out.events.push_back(Event::wiped);
             Enter(State::out, in.now_us);
@@ -593,6 +615,17 @@ Output Machine::Frame(const Input& in) {
                         alone_retry_us_ = in.now_us + kQuietUs;
                     }
                 }
+            } else if (run) {
+                // design-rogue-core 4.4: back up at the next wave's start, beside a player standing (the respawn's
+                // own move, then up with the rules' hearts); never by the quiet rule in the arena.
+                if (in.run.wave_start && someone_up) {
+                    move_to_ = watch_ != 0 ? watch_ : PickBeside(in);
+                    if (move_to_ != 0) {
+                        move_ = Move::beside;
+                        move_since_us_ = in.now_us;
+                        out.move_beside = move_to_;
+                    }
+                }
             } else if (watch_ == 0 && someone_up && in.connected && in.now_us >= alone_retry_us_) {
                 // Row 318: nobody nearby to watch (the one watched left by a
                 // door or a warp, kNearbyGraceUs past): the entrance at once.
@@ -607,9 +640,10 @@ Output Machine::Frame(const Input& in) {
                 const std::uint8_t beside = move_to_;
                 Enter(State::up, in.now_us);
                 mercy_until_us_ = in.now_us + kMercyUs;
-                out.write_life = std::max<std::int32_t>(
-                    kDownedLife,
-                    in.max_life && *in.max_life > 0 ? std::min(kRespawnLife, *in.max_life) : kRespawnLife);
+                out.write_life = run ? revive_life   // (a run: the rules' hearts, design 4.4)
+                                     : std::max<std::int32_t>(kDownedLife, in.max_life && *in.max_life > 0
+                                                                               ? std::min(kRespawnLife, *in.max_life)
+                                                                               : kRespawnLife);
                 out.by = beside;
                 out.events.push_back(Event::respawned);
                 break;
@@ -645,8 +679,9 @@ Output Machine::Frame(const Input& in) {
         // A bottled fairy: the guard stays off, so the game's own death runs and
         // its fairy revives us (row 162); the dying watch above sees him back up.
         out.guard = in.now_us < mercy_until_us_                   ? Guard::shielded
-                    : active && someone_up && !in.bottled_fairy ? Guard::last_stand
-                                                                : Guard::off;
+                    // (a run: one life also alone; P1 has no fairy rule, the kit has no bottle)
+                    : active && (someone_up || run) && (!in.bottled_fairy || run) ? Guard::last_stand
+                                                                                   : Guard::off;
         break;
     case State::downed:
         out.guard = Guard::shielded;
@@ -698,6 +733,13 @@ Output Machine::Frame(const Input& in) {
         out.send = status;
     }
     return out;
+}
+
+Rules RunRules(const Rules& session, bool connected) {
+    Rules r = connected ? session : Rules{};
+    r.on = true;
+    if (!connected) r.bleed_s = 0;   // (solo: one life, design-rogue-core 4.4)
+    return r;
 }
 
 // --- The other players' states ---

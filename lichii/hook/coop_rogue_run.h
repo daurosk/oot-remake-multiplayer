@@ -36,6 +36,7 @@ inline constexpr std::uint8_t kPhases = 4;
 inline constexpr std::uint32_t kGatherMaxMs = 90000;   // the gather starts the countdown after this, one player in
 inline constexpr std::uint32_t kCountdownMs = 5000;
 inline constexpr std::uint32_t kOverMs = 3000;
+inline constexpr std::uint32_t kNoHostMs = 10000;      // P1d: a guest with no host trial_run this long: its run ends
 inline constexpr std::uint32_t kSendEveryMs = 1000;    // trial_run again every 1 s in waves
 inline constexpr std::uint32_t kSendGapMs = 250;       // MOD_DATA: one send per 250 ms (docs/protocol.md)
 
@@ -122,6 +123,13 @@ public:
 
     // ---- a mirror (guest): the host's trial_run as received at "now" (idle clears) ----
     void Mirror(const RunInfo& in, std::uint64_t now);
+    // P1d, host migration (design 4.3): the new host's mirror becomes the owner, same run id, seed, wave and clock
+    // (as run on to "now"); its trial_run goes out at once. False when idle or already the owner.
+    bool TakeOver(std::uint64_t now);
+    // P1d: a guest that heard no host value for kNoHostMs ends its run as a disconnect (the module: Drop + home).
+    bool HostLost(std::uint64_t now) const;
+    // A guest's own end (the host gone, our connection gone, a quit by hand): leaving, ours from here.
+    void Drop(std::uint64_t now);
 
     // ---- trial_run's send rule (owner): on a state/wave change (one send per 250 ms), else every 1 s in waves;
     // the idle value (cleared) once after a run. ----
@@ -140,6 +148,7 @@ private:
     bool dirty_ = false;
     bool ever_sent_ = false;
     std::uint64_t sent_at_ = 0;
+    std::uint64_t heard_at_ = 0;   // a mirror: the last host value (Mirror)
 };
 
 // Why a run cannot start now ("" = it can): design 4.4's refusals, in this order.
@@ -157,5 +166,45 @@ struct StartAsk {
     bool event_fight = false;     // an event or a boss fight of ours (the title question cannot open)
 };
 std::string StartProblem(const StartAsk& a);
+
+// ---- interplay (design 4.6, P1b): one switch every other mode reads ----
+// The module says each frame whether a run is on (Run != idle) and whether it is a session's (host or guest). Any
+// thread; lock free. Off (the default, and always without a run): every mode behaves as before.
+void SetRunOn(bool on, bool session);
+bool RunOn();
+bool RunInSession();
+// The line a refused command or row says in a run.
+inline constexpr const char* kNotInRunLine = "Not during a Trial of Courage run.";
+
+// What a mode does while a run is on (design 4.6, by table; tested in rogue_run_test).
+enum class Mode : std::uint8_t {
+    difficulty,     // enemy life/damage, extra enemies: ignored (the run's scaling is design-rogue-hordes')
+    pvp,            // off whatever the host row says
+    hv,             // Heroes vs Villains rows, /side, /round: refused (and HV never in force)
+    race,           // the Race choice: refused (and race never in force)
+    pause_world,    // forced on in a session run; solo: the game's own pause (unchanged)
+    party_wait,     // off (the run's own gather waits)
+    teleport,       // /teleport: refused
+    resync,         // Resync from host: refused
+    form_swap,      // enemy forms: refused (P1)
+};
+enum class InRun : std::uint8_t { unchanged, refused, ignored, forced_on, off };
+InRun Interplay(Mode m, bool run_on, bool session);
+
+// ---- down but not out in a run (design 4.4, P1c): the module and coop_dbno_game.cpp, lock free ----
+// A wave began (the module, at each new wave): a spectating player comes back up beside one standing. Taken once.
+void SignalWaveStart();
+bool TakeWaveStart();
+// The run's result (the module, while state = result or leaving): every Link up again.
+void SetReviveAll(bool on);
+bool ReviveAll();
+// Nobody is standing in the run (coop_dbno_game.cpp, from the DBNO machine): the owner's Run::AllDown. Taken once.
+void NoteAllDown();
+bool TakeAllDown();
+
+// design-rogue-core P1d: flags stay local (FlagWatcher::set_run, read by the hook each frame): set by the module from
+// before a run's trip to the title until the story save's load is over.
+void SetFlagsLocal(bool on);
+bool FlagsLocal();
 
 }  // namespace CoopRogue

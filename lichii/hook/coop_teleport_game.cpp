@@ -45,6 +45,7 @@
 #include "coop_flags.h"
 #include "coop_live_events.h"
 #include "coop_svc.h"
+#include "coop_rogue_run.h"
 
 namespace CoopTeleport {
 namespace {
@@ -388,6 +389,13 @@ bool OnChat(std::string_view text, coop::host::Session& session) {
     const auto command = Parse(text);
     if (!command) {
         return false;
+    }
+    if (command->kind == Command::Kind::go && CoopRogue::RunOn()) {   // (design-rogue-core 4.4/4.6)
+        LOG_INFO(Core, "coop: rogue: /teleport refused: a run is on");
+        Glue& g = TheGlue();
+        std::lock_guard lock(g.mutex);
+        g.Line(CoopRogue::kNotInRunLine);
+        return true;
     }
     if (command->kind == Command::Kind::unstuck) {
         (void)session;  // a session is there (the hook's chat): the press is ours alone, nothing is sent

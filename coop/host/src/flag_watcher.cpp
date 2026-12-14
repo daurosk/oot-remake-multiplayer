@@ -580,11 +580,53 @@ void FlagWatcher::reset() {
   check_offline_ = true;  // the title seen meanwhile (set_title) is looked at by the next frame()
 }
 
+void FlagWatcher::set_run(bool on) {
+  if (on == run_) return;
+  run_ = on;
+  if (on) return;
+  // Back from a run: the story save is in again. What was received or held for the run's time is dropped, and
+  // what the game has now is the new baseline (last_ empty: the next read takes it, sends nothing).
+  reset();
+  last_.clear();
+  unwritten_.clear();
+  unwritten_exact_.clear();
+  unadded_.clear();
+  baselined_ = false;
+  window_ = false;
+  moved_ = false;
+  back_keys_.clear();
+  seen_ = false;
+  native_loading_ = false;
+  native_loaded_ = false;
+  native_retry_ = false;
+  native_fresh_ = false;
+  native_same_play_.reset();
+  window_retry_ = false;
+  window_keep_ = false;
+  window_new_game_ = false;
+  window_same_play_.reset();
+  reset_seen_ = false;
+  check_offline_ = false;  // (the run's title is not an offline load)
+  if (!loading_) settle_left_ = 0;  // (the run's frames counted none down: no window left over from them)
+}
+
 std::vector<Outgoing> FlagWatcher::frame(FlagStore& store) {
   const MapDropBecause because("the flag watcher");  // (a write of ours in the drop log, minimap-b)
   std::vector<Outgoing> out;
   const unsigned step = ticks_.step();  // 1/60 s that passed (issue 106)
   frames_ += step;
+  if (run_) {
+    // design-rogue-core P1d (set_run): flags stay local in a run. A table asked for (a joiner) waits for its end.
+    stats_.run_frames += step;
+    stats_.run_dropped += queue_.size();
+    queue_.clear();
+    unwritten_.clear();
+    unwritten_exact_.clear();
+    unadded_.clear();
+    native_loading_ = false;
+    native_loaded_ = false;
+    return out;
+  }
 
   // Writes that failed before go first, so newer incoming values win. One
   // whose flag the game has changed by itself since is dropped instead: the

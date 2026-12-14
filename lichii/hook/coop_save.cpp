@@ -31,6 +31,7 @@
 #include "coop_every.h"
 #include "coop_gold_mode.h"
 #include "coop_own_record.h"
+#include "coop_rogue_run.h"
 
 namespace CoopSave {
 
@@ -1426,7 +1427,15 @@ void OnFrame(coop::net::Client& client, bool host_reset, bool host_kept) {
     g_race_now = client.race();
     g_guest_live = connected && !client.is_host() && g_live;
     if (std::exchange(g_resync, false)) Resync(g_guest_live, client);
-    if (std::exchange(g_title_ask, false)) TitleResync(g_guest_live);
+    if (std::exchange(g_title_ask, false)) {
+        // design-rogue-core P1d: a Trial of Courage run's trips to the title are not a guest's own load: no ask (the
+        // host's save would be written and switched to over the run file, or over the story trip home).
+        if (CoopRogue::RunOn() || CoopRogue::FlagsLocal() || g_trial) {
+            LOG_INFO(Core, "coop: save: on the title in a Trial of Courage run: no ask for the host's save");
+        } else {
+            TitleResync(g_guest_live);
+        }
+    }
     if (!connected) {
         g_outbox.clear();
         return;
@@ -1478,7 +1487,10 @@ void OnFrame(coop::net::Client& client, bool host_reset, bool host_kept) {
         if (want && g_guest.asked && !g_guest.gave_up) Say(g_lines.on_wait(now));
         return;
     }
-    if (host_reset || host_kept) {
+    if ((host_reset || host_kept) && g_trial) {
+        // design-rogue-core P1d: our folder is the trial folder (the run file): the guests never get it as our save.
+        LOG_INFO(Core, "coop: save: a save load in the trial folder: not sent to the guests (Trial of Courage run)");
+    } else if (host_reset || host_kept) {
         const auto before = g_played.slot();
         g_played.on_load_seen();
         LogPlayed(before);

@@ -63,6 +63,8 @@
 #include "coop_pause_tab.h"
 #include "coop_pause_world.h"
 #include "coop_teleport_game.h"   // design-unstuck-row-0143: UnstuckHeld
+#include "coop_rogue_module.h"   // design-rogue-core P1b: Game modes > Trial of Courage
+#include "coop_rogue_run.h"
 #include "coop_pvp_game.h"
 #include "coop_party_wait_game.h"
 #include "coop_room_list.h"
@@ -425,6 +427,15 @@ CoopPauseMenu::Session SessionNow() {
     s.public_game = s.hosting && g_hosted_public;
     s.by_launcher = launcher;
     if (s.state == State::kJoined) s.resync_held = CoopSave::ResyncHeld();   // (row 620: the save's own answer)
+    {   // design-rogue-core P1b: Game modes > Trial of Courage (also with no session: solo)
+        CoopRogueModule::SetArena(g_menu.options().trial_arena);
+        const CoopRogueModule::MenuTrial t = CoopRogueModule::MenuState();
+        s.trial = {t.offered, t.state, t.wave, t.elapsed_ms, t.arena, t.problem, t.result, t.record};
+        // (design 4.6: Resync from host is refused in a run)
+        if (s.state == State::kJoined && t.state != 0 && s.resync_held.empty()) {
+            s.resync_held = CoopRogue::kNotInRunLine;
+        }
+    }
     // design-unstuck-row-0143: the hook's last plan says whether Unstuck can be pressed now (live sessions only)
     if (s.state == State::kJoined || s.state == State::kHosting) s.unstuck_held = CoopTeleport::UnstuckHeld();
     // fix-host-migration-page-0141: the server's host now (its HOST message), so a migrated host's pages are a host's.
@@ -1739,6 +1750,18 @@ void Act(const Request& r) {
     case Request::Kind::kResync:   // (G2b) a guest's Resync from host: the host's save again (the chat says how it goes)
         // (row 620: the note only when the ask was taken; otherwise the chat says why, with no claim it was asked)
         if (CoopSave::RequestResync()) g_menu.SetNote({"Asked the host for their save again."});
+        break;
+    case Request::Kind::kTrialStart:   // design-rogue-core P1b: the module says each step in the chat
+        CoopRogueModule::MenuStart();
+        g_menu.SetNote({"Trial of Courage: saving, then the title screen."});
+        break;
+    case Request::Kind::kTrialAgain:   // design-rogue-core P1c
+        CoopRogueModule::MenuAgain();
+        g_menu.SetNote({"Trial of Courage: again."});
+        break;
+    case Request::Kind::kTrialEnd:
+        CoopRogueModule::MenuEnd();
+        g_menu.SetNote({"Trial of Courage: back to your story file."});
         break;
     case Request::Kind::kUnstuck:   // design-unstuck-row-0143: the hook's /unstuck; it moves Link once the menu is closed
         if (CoopHook::SendChat("/unstuck")) g_menu.SetNote({"Unstuck: close the menu."});
@@ -3512,6 +3535,7 @@ bool TestMenu(const std::string& page) {
             {"hv-setup", CoopPauseMenu::Page::kHvSetup},
             {"hv-rules", CoopPauseMenu::Page::kHvRules},
             {"address", CoopPauseMenu::Page::kAddress},       {"find-options", CoopPauseMenu::Page::kFindOptions},
+            {"trial", CoopPauseMenu::Page::kTrial},
             {"custom-difficulty", CoopPauseMenu::Page::kCustomDifficulty}};
         const std::string_view which = std::string_view(page).substr(5);
         for (const auto& [word, at] : kPages) {

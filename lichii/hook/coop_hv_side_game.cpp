@@ -16,6 +16,7 @@
 #include "coop_hv_mode.h"
 #include "coop_hv_side.h"
 #include "coop_link_sound.h"
+#include "coop_rogue_run.h"
 
 namespace CoopHvSideGame {
 namespace {
@@ -51,6 +52,12 @@ bool OnChat(std::string_view text, coop::host::Session& session) {
     const auto command = CoopHvSide::Parse(text);
     if (!command) return false;
     using Kind = CoopHvSide::Command::Kind;
+    if (CoopRogue::RunOn()) {   // (design-rogue-core 4.6: /side and /round refused in a run)
+        Glue& g = TheGlue();
+        std::lock_guard lock(g.mutex);
+        g.Line(CoopRogue::kNotInRunLine);
+        return true;
+    }
     const proto::HvSettings hv = CoopHvMode::InForce();
     Glue& g = TheGlue();
     std::string line;

@@ -419,6 +419,7 @@ Options Options::Read(std::string_view coop_ini, std::string_view options_ini, b
     o.floor_switches = IniGet(options_ini, "floor_switches").value_or("") != "off";
     o.pickups_shared = IniGet(options_ini, "pickups").value_or("") == "shared";
     o.pause_world = !Off(IniGet(options_ini, "pause_world"));   // (on unless turned off: owner 2026-11-29)
+    o.trial_arena = IniGet(options_ini, "trial_arena").value_or("");   // (design-rogue-core 3; "": BarinadeStage)
     {   // Heroes vs Villains: the same keys and values as the host's MOD_SETTINGS (coop/protocol/heroes_villains.hpp)
         std::vector<coop::protocol::ModSetting> hv;
         for (const auto& e : coop::protocol::hv_setting_entries(coop::protocol::HvSettings{.hero_respawns = 0})) {

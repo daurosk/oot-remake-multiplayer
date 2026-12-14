@@ -446,7 +446,7 @@ bool SetEnumHash(Core::System& system, std::string_view name, std::uint32_t valu
 inline constexpr std::array<std::string_view, 6> kMenuWords{"customize", "close", "host", "paste", "leave", "main"};
 // `menu open PAGE` (B #138, port-g7): any page of the Multiplayer tab opened, nothing pressed, as the title's rows open
 // them (CoopPause::Open). The words are CoopPauseMenu::PageWord's, the same the bridge state's menu.coop.page shows.
-inline constexpr std::array<std::string_view, 28> kMenuPages{
+inline constexpr std::array<std::string_view, 29> kMenuPages{
     "main", "host", "join", "local", "settings", "commands", "customize", "find",
     // design-menu-ux 3.1 (G2b): the tree's new pages (CoopPauseMenu::Menu::Open walks each from the page above it).
     // Not the question page: only a row asks one (Menu::Open has no way to it on its own).
@@ -454,7 +454,9 @@ inline constexpr std::array<std::string_view, 28> kMenuPages{
     "set-game", "who-can-join", "down-but-not-out", "shared-items", "difficulty", "game-modes",
     // design-native-tabs-redesign P2: Join a game > Type an address, a found-games list's List options. Checked against
     // CoopPauseMenu::PageWord by tests/hookshot/pause_menu_test.cpp (ctest) as well as the python test above.
-    "address", "find-options", "custom-difficulty", "hv-setup", "hv-rules"};
+    "address", "find-options", "custom-difficulty", "hv-setup", "hv-rules",
+    // design-rogue-core P1b: Game modes > Trial of Courage
+    "trial"};
 // The menu step's doer: the Hookshot module sets it (coop_pause.cpp TestMenu): a kMenuWords word, or "open PAGE".
 // True when asked. Unset (the emulator): the step logs that it is not here.
 using MenuOpener = std::function<bool(const std::string& page)>;

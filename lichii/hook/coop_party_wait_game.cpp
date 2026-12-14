@@ -15,6 +15,7 @@
 #include "coop_boss_scenes.h"
 #include "coop_fairy.h"
 #include "coop_party_wait.h"
+#include "coop_rogue_run.h"
 #include "coop/presence/presence.hpp"
 #include "coop_teleport.h"
 
@@ -75,6 +76,7 @@ std::optional<Moment> BossDoor(const std::string& scene, const proto::Vec3& at) 
 }  // namespace
 
 bool On() {
+    if (CoopRogue::RunOn()) return false;   // (design-rogue-core 4.6: the run's own gather waits)
     return TheGlue().on.load();
 }
 

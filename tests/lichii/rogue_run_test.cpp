@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "coop_rogue_records.h"
 #include "coop_rogue_run.h"
 
 namespace {
@@ -338,4 +339,178 @@ TEST_CASE("rogue run: arenas by id") {
     CHECK_FALSE(ArenaId("KokiriForest"));
     CHECK(ArenaName(0) == "BarinadeStage");
     CHECK(ArenaName(200) == "BarinadeStage");
+}
+
+TEST_CASE("rogue run: interplay table (design 4.6)") {
+    using CoopRogue::InRun;
+    using CoopRogue::Mode;
+    for (const Mode m : {Mode::difficulty, Mode::pvp, Mode::hv, Mode::race, Mode::pause_world, Mode::party_wait,
+                         Mode::teleport, Mode::resync, Mode::form_swap}) {
+        CHECK(CoopRogue::Interplay(m, false, false) == InRun::unchanged);   // no run: every mode as before
+        CHECK(CoopRogue::Interplay(m, false, true) == InRun::unchanged);
+    }
+    CHECK(CoopRogue::Interplay(Mode::difficulty, true, true) == InRun::ignored);
+    CHECK(CoopRogue::Interplay(Mode::pvp, true, true) == InRun::off);
+    CHECK(CoopRogue::Interplay(Mode::hv, true, false) == InRun::refused);
+    CHECK(CoopRogue::Interplay(Mode::race, true, true) == InRun::refused);
+    CHECK(CoopRogue::Interplay(Mode::teleport, true, true) == InRun::refused);
+    CHECK(CoopRogue::Interplay(Mode::resync, true, true) == InRun::refused);
+    CHECK(CoopRogue::Interplay(Mode::form_swap, true, false) == InRun::refused);
+    CHECK(CoopRogue::Interplay(Mode::party_wait, true, true) == InRun::off);
+    CHECK(CoopRogue::Interplay(Mode::pause_world, true, true) == InRun::forced_on);
+    CHECK(CoopRogue::Interplay(Mode::pause_world, true, false) == InRun::unchanged);   // solo: the game's own pause
+}
+
+TEST_CASE("rogue run: the run-on switch") {
+    CoopRogue::SetRunOn(false, false);
+    CHECK_FALSE(CoopRogue::RunOn());
+    CHECK_FALSE(CoopRogue::RunInSession());
+    CoopRogue::SetRunOn(true, false);
+    CHECK(CoopRogue::RunOn());
+    CHECK_FALSE(CoopRogue::RunInSession());
+    CoopRogue::SetRunOn(true, true);
+    CHECK(CoopRogue::RunInSession());
+    CoopRogue::SetRunOn(false, true);   // (no run: never a session's run)
+    CHECK_FALSE(CoopRogue::RunOn());
+    CHECK_FALSE(CoopRogue::RunInSession());
+}
+
+// ---- P1c: the records file (design 4.5) ----
+
+TEST_CASE("rogue records: a line round trip, bad lines not read") {
+    CoopRogue::Record r{"BarinadeStage", 2, 7, 245000, 31, 4, "2026-12-14"};
+    CHECK(CoopRogue::FormatRecord(r) == "v1 BarinadeStage 2 7 245000 31 4 2026-12-14");
+    CHECK(CoopRogue::ParseRecord(CoopRogue::FormatRecord(r)) == r);
+    CHECK(CoopRogue::ParseRecord("v1 BarinadeStage 2 7 245000 31 4 2026-12-14\r") == r);
+    CHECK_FALSE(CoopRogue::ParseRecord("v2 BarinadeStage 2 7 245000 31 4 2026-12-14"));
+    CHECK_FALSE(CoopRogue::ParseRecord("v1 BarinadeStage 0 7 245000 31 4 2026-12-14"));   // (no players)
+    CHECK_FALSE(CoopRogue::ParseRecord("v1 BarinadeStage 2 x 245000 31 4 2026-12-14"));
+    CHECK_FALSE(CoopRogue::ParseRecord("v1 BarinadeStage 2 7 245000 31 4"));
+    CHECK_FALSE(CoopRogue::ParseRecord("# my best runs"));
+    CHECK(CoopRogue::PlayersBucket(1) == 1);
+    CHECK(CoopRogue::PlayersBucket(4) == 4);
+    CHECK(CoopRogue::PlayersBucket(9) == 4);
+}
+
+TEST_CASE("rogue records: best 10 per arena and players by wave then time, unknown lines kept, new record") {
+    using CoopRogue::Record;
+    std::string text = "# my runs\nv9 future line\n";
+    // The first run of its kind is a record.
+    auto a = CoopRogue::AddRecord(text, Record{"BarinadeStage", 1, 3, 90000, 5, 1, "2026-12-14"});
+    CHECK(a.new_record);
+    CHECK(a.kept);
+    CHECK(a.text.starts_with("# my runs\nv9 future line\n"));
+    // A worse one: kept, no record. A better one: a record, first in its group.
+    a = CoopRogue::AddRecord(a.text, Record{"BarinadeStage", 1, 2, 30000, 2, 1, "2026-12-14"});
+    CHECK_FALSE(a.new_record);
+    a = CoopRogue::AddRecord(a.text, Record{"BarinadeStage", 1, 3, 80000, 6, 1, "2026-12-14"});   // (same wave, faster)
+    CHECK(a.new_record);
+    CHECK(a.text.find("v1 BarinadeStage 1 3 80000") < a.text.find("v1 BarinadeStage 1 3 90000"));
+    // Another players count is its own group (5 players count as 4+).
+    a = CoopRogue::AddRecord(a.text, Record{"BarinadeStage", 5, 1, 10000, 0, 1, "2026-12-14"});
+    CHECK(a.new_record);
+    a = CoopRogue::AddRecord(a.text, Record{"BarinadeStage", 4, 1, 20000, 0, 1, "2026-12-14"});
+    CHECK_FALSE(a.new_record);   // (4 and 5 share a group: 5's was faster)
+    // Ten kept: the worst of eleven goes.
+    std::string many;
+    for (int i = 0; i < 10; ++i) {
+        many = CoopRogue::AddRecord(many, Record{"GanondorfStage", 2, static_cast<std::uint32_t>(10 + i), 1000, 0, 1,
+                                                "2026-12-14"}).text;
+    }
+    const auto last = CoopRogue::AddRecord(many, Record{"GanondorfStage", 2, 1, 1000, 0, 1, "2026-12-14"});
+    CHECK_FALSE(last.kept);
+    CHECK_FALSE(last.new_record);
+    CHECK(last.text == many);   // (the eleventh, the worst, is not kept; the ten stay as they were)
+    std::size_t lines = 0;
+    for (const char c : last.text) lines += c == '\n';
+    CHECK(lines == 10);
+}
+
+// ---- P1d: session runs (design 4.3) ----
+
+TEST_CASE("rogue run: a joiner's first frame per state is the host's value") {
+    using CoopRogue::RunState;
+    for (const RunState st : {RunState::gather, RunState::countdown, RunState::waves, RunState::over,
+                              RunState::result, RunState::leaving}) {
+        CoopRogue::RunInfo host;
+        host.state = st;
+        host.arena = 1;
+        host.run_id = 77;
+        host.seed = 0x1234;
+        host.wave = st == RunState::waves ? 4 : 0;
+        host.elapsed_ms = st == RunState::waves ? 60000 : 0;
+        host.party_level = 3;
+        host.state_left_ms = st == RunState::countdown ? 2000 : 0;
+        CoopRogue::Run joiner;
+        joiner.Mirror(host, 1000);
+        const auto r = joiner.Now(1000);
+        CHECK(r.state == st);
+        CHECK(r.run_id == 77);
+        CHECK(r.seed == 0x1234);
+        CHECK(r.wave == host.wave);
+        CHECK(r.elapsed_ms == host.elapsed_ms);
+        CHECK(r.party_level == 3);
+        CHECK_FALSE(joiner.Owner());
+        CHECK_FALSE(joiner.SendDue(1000));   // (a mirror sends no trial_run)
+    }
+}
+
+TEST_CASE("rogue run: host migration keeps run id, seed, wave and the clock, the new owner sends at once") {
+    CoopRogue::RunInfo host;
+    host.state = CoopRogue::RunState::waves;
+    host.run_id = 9;
+    host.seed = 42;
+    host.wave = 6;
+    host.elapsed_ms = 100000;
+    CoopRogue::Run g;
+    g.Mirror(host, 5000);
+    CHECK(g.TakeOver(5500));
+    CHECK(g.Owner());
+    CHECK_FALSE(g.TakeOver(5600));   // (once)
+    const auto r = g.Now(5500);
+    CHECK(r.run_id == 9);
+    CHECK(r.seed == 42);
+    CHECK(r.wave == 6);
+    CHECK(r.elapsed_ms == 100500);
+    CHECK(g.Now(6500).elapsed_ms == 101500);   // (the clock runs on)
+    CHECK(g.SendDue(5500));
+    CHECK(g.AllDown(7000));                    // (the owner's calls work now)
+    // A countdown taken over keeps its time left: 3 s left -> waves 3 s later, not 5.
+    CoopRogue::RunInfo cd;
+    cd.state = CoopRogue::RunState::countdown;
+    cd.run_id = 3;
+    cd.state_left_ms = 3000;
+    CoopRogue::Run h;
+    h.Mirror(cd, 10000);
+    CHECK(h.TakeOver(10000));
+    CHECK_FALSE(h.Tick(12900, CoopRogue::Party{2, 2}));
+    CHECK(h.Tick(13000, CoopRogue::Party{2, 2}));
+    CHECK(h.State() == CoopRogue::RunState::waves);
+    // Nothing to take over when idle.
+    CoopRogue::Run idle;
+    CHECK_FALSE(idle.TakeOver(1));
+}
+
+TEST_CASE("rogue run: a guest with no host value for 10 s has lost it, Drop is its own trip home") {
+    CoopRogue::RunInfo host;
+    host.state = CoopRogue::RunState::waves;
+    host.run_id = 5;
+    host.wave = 2;
+    CoopRogue::Run g;
+    g.Mirror(host, 1000);
+    CHECK_FALSE(g.HostLost(1000 + CoopRogue::kNoHostMs - 1));
+    g.Mirror(host, 5000);   // (heard again)
+    CHECK_FALSE(g.HostLost(1000 + CoopRogue::kNoHostMs));
+    CHECK(g.HostLost(5000 + CoopRogue::kNoHostMs));
+    g.Drop(16000);
+    CHECK(g.State() == CoopRogue::RunState::leaving);
+    CHECK(g.Owner());
+    CHECK_FALSE(g.HostLost(40000));
+    CHECK_FALSE(g.SendDue(16000));   // (nothing on the wire for a guest's own end)
+    CHECK(g.Home());
+    CHECK(g.Idle());
+    // An owner never loses its host.
+    CoopRogue::Run o;
+    o.Start(0, 1, 1, 0, 0);
+    CHECK_FALSE(o.HostLost(60000));
 }

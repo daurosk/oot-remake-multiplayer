@@ -119,6 +119,9 @@ struct Options {
     bool floor_switches = true;    // floor_switches = off (the host's: coop_switch_stand_mode.h; no line: on)
     bool pickups_shared = false;   // pickups = shared (the host's item pickup rule: coop_pickup_share.h; no line: not)
     bool pause_world = true;       // pause_world = off (the host's: coop_pause_world_mode.h; no line: on)
+    // trial_arena = <scene> (design-rogue-core 3: Trial of Courage's arena; no line: BarinadeStage). Read only in P1:
+    // the Arena row shows it, nothing writes it.
+    std::string trial_arena;
     coop::protocol::HvSettings hv;   // heroes_villains, hv_* (the host's Heroes vs Villains: coop_hv_mode.h; no line:
                                      // the default)
     bool same_network_open = true;    // the host's: on, the default, players from a private address join without

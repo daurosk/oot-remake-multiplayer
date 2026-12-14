@@ -125,6 +125,7 @@ target_sources(core PRIVATE
     "${_coop_hook}/coop_rogue_kit.cpp"
     "${_coop_hook}/coop_rogue_run.cpp"
     "${_coop_hook}/coop_rogue_level.cpp"
+    "${_coop_hook}/coop_rogue_records.cpp"
     "${_coop_hook}/coop_enemy_shots.cpp"
     "${_coop_hook}/coop_shot_reflect.cpp"
     "${_coop_hook}/coop_projectiles.cpp"

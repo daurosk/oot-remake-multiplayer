@@ -22,6 +22,7 @@
 #include "coop_every.h"
 #include "coop_hv_side_game.h"
 #include "coop_ngplus.h"
+#include "coop_rogue_run.h"
 #include "coop/host/session.hpp"
 #include "coop/net/client.hpp"
 
@@ -119,6 +120,9 @@ State Get() {
 }
 
 Values Now() {
+    // design-rogue-core 4.6: in a Trial of Courage run the enemies are the run's (design-rogue-hordes scales them):
+    // "Normal, no extras", whatever the session's level or New Game+ says.
+    if (CoopRogue::RunOn()) return Values{};
     Glue& g = TheGlue();
     Values v = UnpackValues(g.now.load());
     if (const std::uint32_t boss = g.boss.load(); boss != 0) {  // in a boss room whose fight is on

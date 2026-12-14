@@ -118,6 +118,8 @@ struct FlagStats {
   std::uint64_t table_waits = 0;       // host: a table asked for inside a load window (the title): sent when it ends
   std::uint64_t table_resets = 0;      // host: of those, sent as the whole table in FLAG_RESET after its save load
   std::uint64_t own_save_kept = 0;     // player: a save load with no group values known yet: our save's values kept
+  std::uint64_t run_frames = 0;        // 1/60 s in a Trial of Courage run (set_run): nothing sent or written
+  std::uint64_t run_dropped = 0;       // flag messages received in a run: dropped
 };
 
 class FlagWatcher {
@@ -611,6 +613,14 @@ class FlagWatcher {
 
   // A FLAG_SNAPSHOT has started and its last part has not come yet.
   bool holding() const { return holding_; }
+
+  // design-rogue-core P1d: a Trial of Courage run, each game on its own run file. While on, frame() sends nothing
+  // and writes nothing received (a load window without its one-minute line): the host's FLAG_RESET after its run
+  // file's load included. Off again (after the story save's load window): a re-base, the next read is the
+  // baseline, nothing sent for what the run file and the story save differ in. Every game sets it before its trip
+  // to the title (the hook: CoopRogue::FlagsLocal).
+  void set_run(bool on);
+  bool run() const { return run_; }
   // How long (1/60 s) the snapshot has been held, and the load window open; 0 when not.
   std::uint64_t holding_for() const { return holding_ ? frames_ - holding_since_ : 0; }
   std::uint64_t window_for() const { return window_ ? frames_ - window_since_ : 0; }
@@ -892,6 +902,7 @@ class FlagWatcher {
   int seen_flags_ = 0;           // take_save_load: the sign was taken with these
   int seen_frames_ = 0;
   int no_scene_frames_ = 0;  // frames in this window with no scene loaded
+  bool run_ = false;            // set_run
   bool native_loads_ = false;    // set_native_loads
   bool native_loading_ = false;  // note_save_load_start, until the save is in (or kNativeLoadMaxFrames)
   std::uint64_t native_since_ = 0;

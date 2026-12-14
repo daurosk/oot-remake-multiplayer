@@ -332,7 +332,20 @@ struct Input {
     bool villain = false;
     // design-dbno-boss-revive-grow-0142: our boss fight runs (CoopBoss::Fighting: its intro, fight or outro).
     bool boss_fight = false;
+    // design-rogue-core 4.4 (P1c): a Trial of Courage run is on. Its rules are the run's (RunRules), also solo with
+    // no session: a lethal hit downs us whoever is near (no entrance trip in the arena), the bleed-out ends in
+    // spectating, and nobody standing is the run's end (Output::all_down) instead of the game's death and Game Over.
+    struct Run {
+        bool on = false;
+        bool wave_start = false;   // a wave began this frame: a spectating player comes back beside one standing
+        bool revive_all = false;   // the result: every Link up again, so the trip home can run
+        bool operator==(const Run&) const = default;
+    } run;
 };
+
+// The rules in a run (design-rogue-core 4.4): on; bleed-out and revive hold the session's (the host's DBNO values);
+// solo (not connected): no bleed-out (one life in P1: the kit has no bottle).
+Rules RunRules(const Rules& session, bool connected);
 
 // Our downs in a boss fight are forgotten once no fight has run for this long (a scene left, the fight over).
 inline constexpr std::uint64_t kBossDownsKeepUs = 10'000'000;
@@ -377,6 +390,9 @@ struct Output {
     // hold is (0 to 1).
     bool can_give_up = false;
     float give_up = 0.0f;
+    // design-rogue-core 4.4: in a run, nobody standing (all down or spectating, kWipeGraceUs): the run is over
+    // (Run::AllDown). We stay shielded where we lie; the run's result brings us up (Input::run.revive_all).
+    bool all_down = false;
 };
 
 class Machine {

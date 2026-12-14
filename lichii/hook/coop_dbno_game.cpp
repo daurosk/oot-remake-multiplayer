@@ -42,6 +42,7 @@
 #include "coop_teleport.h"
 #include "coop_teleport_game.h"
 #include "coop_pad_claims.h"  // design-form-buttons-0143 R3-R5a
+#include "coop_rogue_run.h"   // design-rogue-core P1c: the run's rules
 
 namespace CoopDbno {
 namespace {
@@ -73,6 +74,7 @@ struct Glue {
     std::mutex mutex;  // everything below that is not atomic
     Rules rules;       // the server's DBNO_MODE; off until it says
     bool heard = false;  // this connection has had its DBNO_MODE
+    bool run_said = false;  // design-rogue-core P1c: the run's rules were logged (once a run)
     Roster roster;     // the others' DBNO_STATE
     struct HoldIn {
         std::uint8_t from;
@@ -396,6 +398,22 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
     Input in;
     in.now_us = now_us;
     in.rules = rules;
+    // design-rogue-core 4.4 (P1c): in a Trial of Courage run the rules are the run's, also with no session.
+    if (CoopRogue::RunOn()) {
+        in.rules = RunRules(rules, connected && heard);
+        in.run.on = true;
+        in.run.wave_start = CoopRogue::TakeWaveStart();
+        in.run.revive_all = CoopRogue::ReviveAll();
+        if (!g.run_said) {
+            g.run_said = true;
+            // (Not proven 3, the probable answer from the code: this frame runs solo too and the guard is live)
+            LOG_INFO(Core, "coop: dbno: run rules on (bleed {} s, {} quarter hearts; session {}, guard {})",
+                     in.rules.bleed_s, in.rules.revive_life, connected ? "yes" : "no",
+                     GuardLive() ? "live" : "NOT live: the game's Game Over ends the run");
+        }
+    } else {
+        g.run_said = false;
+    }
     // Not until this connection has its DBNO_MODE: before it, a downed
     // Link neither gets up (mode looks off) nor counts as alone.
     in.connected = connected && heard;
@@ -428,6 +446,7 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
     // design-dbno-boss-revive-grow-0142: our boss fight runs (present thread, as CoopBoss::Frame before us).
     in.boss_fight = CoopBoss::Fighting();
     const Output out = g.machine.Frame(in);
+    if (out.all_down) CoopRogue::NoteAllDown();   // (design-rogue-core 4.4: nobody standing = the run's over)
     g.own_number.store(self, std::memory_order_relaxed);
     g.own_state.store(static_cast<std::uint8_t>(g.machine.Now()), std::memory_order_relaxed);
     g.guard.Set(out.guard);

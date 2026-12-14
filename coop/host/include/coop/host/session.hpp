@@ -150,6 +150,11 @@ class Session {
   void note_save_load_start() {
     if (watcher_) watcher_->note_save_load_start();
   }
+  // Emulator thread, before frame(): a Trial of Courage run (FlagWatcher::set_run: flags stay local). Passed on also
+  // while not connected.
+  void set_run(bool on) {
+    if (watcher_) watcher_->set_run(on);
+  }
   void note_save_loaded(bool retry = false, std::optional<bool> same_play = std::nullopt) {
     if (watcher_) watcher_->note_save_loaded(retry, same_play);
   }

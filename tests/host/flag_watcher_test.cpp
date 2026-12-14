@@ -5130,3 +5130,72 @@ TEST_CASE("flag watcher: a refused FLAG_RESET is dropped when we stop hosting") 
   CHECK(std::holds_alternative<proto::FlagSnapshot>(sent[0]));
   CHECK(w.stats().table_resets == 0);
 }
+
+// ---- design-rogue-core P1d: a Trial of Courage run keeps flags local (set_run) ----
+
+TEST_CASE("flag watcher: in a run nothing is sent and nothing received is written, after it a re-base sends nothing") {
+  FakeStore store = game();
+  FlagWatcher w(shared(), FlagRole::player);
+  w.frame(store);
+  w.set_run(true);
+  CHECK(w.run());
+  // The run file's values (the kit, picks) are the game's own: not sent.
+  store.set(kChest, 1);
+  store.set(kKey0, 1);
+  CHECK(w.frame(store).empty());
+  // A group value that comes meanwhile is not written into the run file.
+  CHECK(w.receive(state({entry(kDoor, 1)})));
+  CHECK(w.frame(store).empty());
+  CHECK(store.get(kDoor) == 0);
+  CHECK(w.stats().run_dropped == 1);
+  // Back in the story save (its values differ from the run file's): the re-base, nothing sent.
+  store.set(kChest, 0);
+  store.set(kKey0, 0);
+  store.set(kKey1, 1);
+  w.set_run(false);
+  CHECK_FALSE(w.run());
+  CHECK(w.frame(store).empty());
+  CHECK(w.frame(store).empty());
+  // A change after it goes out as ever.
+  store.set(kDoor, 1);
+  CHECK(only<proto::FlagSet>(w.frame(store)) == std::vector{entry(kDoor, 1)});
+}
+
+TEST_CASE("flag watcher, host: the run file's load and the story save's load send no FLAG_RESET") {
+  FakeStore store = game();
+  FlagWatcher w(shared(), FlagRole::host);
+  w.frame(store);
+  store.set(kDoor, 1);
+  w.frame(store);
+  w.set_run(true);   // (before the trip to the title)
+  // The title, the run file loads (the door shut in it, a key given by the kit).
+  w.set_loading(true);
+  w.set_scene(false);
+  w.set_title(true);
+  w.note_save_load_start();
+  for (int i = 0; i < FlagWatcher::kTitleFrames + 2; ++i) CHECK(w.frame(store).empty());
+  store.set(kDoor, 0);
+  store.set(kKey0, 1);
+  w.note_save_loaded();
+  w.set_title(false);
+  w.set_scene(true);
+  w.set_loading(false);
+  for (int i = 0; i <= FlagWatcher::kSettleFrames + 2; ++i) CHECK(w.frame(store).empty());
+  // The arena; then home: the title, the story save (door open, no key).
+  w.set_loading(true);
+  w.set_scene(false);
+  w.set_title(true);
+  w.note_save_load_start();
+  for (int i = 0; i < FlagWatcher::kTitleFrames + 2; ++i) CHECK(w.frame(store).empty());
+  store.set(kDoor, 1);
+  store.set(kKey0, 0);
+  w.note_save_loaded();
+  w.set_title(false);
+  w.set_scene(true);
+  w.set_loading(false);
+  for (int i = 0; i <= FlagWatcher::kSettleFrames + 2; ++i) CHECK(w.frame(store).empty());
+  w.set_run(false);   // (after the story save's load window)
+  for (int i = 0; i < 3; ++i) CHECK(w.frame(store).empty());
+  CHECK(w.stats().host_resets == 0);
+  CHECK_FALSE(w.take_reset());
+}

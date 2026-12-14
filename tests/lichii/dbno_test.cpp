@@ -76,6 +76,7 @@ struct Game {
     bool game_over = false;       // row 350: the game's Game Over saved (one frame: Step clears it)
     bool villain = false;         // Heroes vs Villains
     bool boss_fight = false;      // design-dbno-boss-revive-grow-0142: CoopBoss::Fighting
+    Input::Run run{};             // design-rogue-core P1c: a Trial of Courage run (wave_start: one frame)
     // Teammate::here as the glue's ShownHere gives it outside a dungeon (in
     // the game, our place, a position); false: the test sets it itself.
     bool auto_here = true;
@@ -107,6 +108,8 @@ struct Game {
         in.game_over = std::exchange(game_over, false);
         in.villain = villain;
         in.boss_fight = boss_fight;
+        in.run = run;
+        run.wave_start = false;
         Output out = machine.Frame(in);
         if (out.move_beside != 0) {
             ++beside_asks;
@@ -2213,4 +2216,100 @@ TEST_CASE("dbno boss grow: the ring's pace before any state of this down (no ent
     CHECK(CoopDbno::Roster::HoldUs(e, rules) == rules.ReviveUs());
     e.status.hold_tenths = 88;
     CHECK(CoopDbno::Roster::HoldUs(e, rules) == 8'800'000);
+}
+
+// ---- design-rogue-core P1c: down but not out in a Trial of Courage run ----
+
+TEST_CASE("dbno run: the run's rules (solo: on, no bleed-out, a session: the host's values, on)") {
+    Rules host;
+    host.on = false;
+    host.bleed_s = 30;
+    host.revive_tenths = 40;
+    host.revive_life = 8;
+    const Rules solo = CoopDbno::RunRules(host, false);
+    CHECK(solo.on);
+    CHECK(solo.bleed_s == 0);
+    CHECK(solo.revive_life == Rules{}.revive_life);
+    const Rules session = CoopDbno::RunRules(host, true);
+    CHECK(session.on);
+    CHECK(session.bleed_s == 30);
+    CHECK(session.revive_tenths == 40);
+    CHECK(session.revive_life == 8);
+}
+
+TEST_CASE("dbno run: solo, one life: down, then nobody standing is the run's end, never the game's death") {
+    Game g;
+    g.connected = false;   // (no session)
+    g.team.clear();
+    g.rules = CoopDbno::RunRules(Rules{}, false);
+    g.run.on = true;
+    CHECK(g.Step().guard == Guard::last_stand);   // (one life also alone)
+    Output out = g.Down();
+    CHECK(out.state == State::downed);
+    CHECK(g.Saw(Event::went_down));
+    out = g.Step();   // (no bleed-out: watching nobody)
+    CHECK(out.state == State::spectating);
+    CHECK(out.guard == Guard::shielded);
+    CHECK_FALSE(out.all_down);
+    out = g.Run(CoopDbno::kWipeGraceUs + kFrame);
+    CHECK(out.all_down);
+    CHECK(out.state == State::spectating);   // (not out: no Game Over)
+    CHECK(out.guard == Guard::shielded);
+    CHECK_FALSE(g.Saw(Event::wiped));
+    CHECK(*g.life == CoopDbno::kDownedLife);
+    CHECK(g.entrance_asks == 0);
+    // The result: up again with the rules' hearts.
+    g.run.revive_all = true;
+    out = g.Step();
+    CHECK(out.state == State::up);
+    CHECK(*g.life == g.rules.revive_life);
+    CHECK_FALSE(out.all_down);
+}
+
+TEST_CASE("dbno run: no run, no session: the game's own death as before") {
+    Game g;
+    g.connected = false;
+    g.team.clear();
+    CHECK(g.Step().guard == Guard::off);
+    g.Down();
+    CHECK(g.Step().state == State::up);
+}
+
+TEST_CASE("dbno run: a session's downed player with nobody near stays down (no entrance), the next wave brings a spectator up") {
+    Game g;
+    g.team = {Mate(1, {40, 0, 0})};   // (up, far: not in reach)
+    g.auto_here = false;
+    g.team[0].here = false;            // (not nearby: outside a run, row 334's entrance trip)
+    g.rules = CoopDbno::RunRules(On(), true);
+    g.run.on = true;
+    Output out = g.Down();
+    CHECK(out.state == State::downed);
+    CHECK(g.entrance_asks == 0);
+    out = g.Run(g.rules.BleedUs() + kS);   // (bled out: spectating, waiting for the next wave)
+    CHECK(out.state == State::spectating);
+    CHECK(g.entrance_asks == 0);
+    CHECK(g.beside_asks == 0);
+    out = g.Run(10 * kS);   // (quiet: still spectating, a run comes back only at a wave's start)
+    CHECK(out.state == State::spectating);
+    CHECK(g.beside_asks == 0);
+    g.run.wave_start = true;
+    out = g.Step();
+    CHECK(g.beside_asks == 1);
+    out = g.Step();   // (the move done: up beside them, the rules' hearts)
+    CHECK(out.state == State::up);
+    CHECK(g.Saw(Event::respawned));
+    CHECK(*g.life == std::min<std::int32_t>(g.rules.revive_life, 40));
+}
+
+TEST_CASE("dbno run: every player down in a session: all down, nobody out") {
+    Game g;
+    g.team = {Mate(1, {1, 0, 0}, State::downed)};
+    g.rules = CoopDbno::RunRules(On(), true);
+    g.run.on = true;
+    g.Down();
+    const Output out = g.Run(CoopDbno::kWipeGraceUs + kFrame);
+    CHECK(out.all_down);
+    CHECK(out.state == State::downed);
+    CHECK_FALSE(g.Saw(Event::wiped));
+    CHECK(*g.life == CoopDbno::kDownedLife);
 }

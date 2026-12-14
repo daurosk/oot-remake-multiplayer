@@ -479,6 +479,14 @@ TEST_CASE("dbno body: the verbs by age (Crawl down for both, up: Wait, or LDamag
     CHECK_FALSE(Riding("Wait"));
     CHECK_FALSE(Riding("Crouch"));
     CHECK_FALSE(Riding(std::string(kLyingPose)));
+    // fix-dbno-adult-pose-0144: the held pose is the one-clip start pose, the stand-up the game's own selector tree.
+    CHECK(kLyingPose == "DamageLStandStartPose");
+    CHECK(kStandUpPose == "DamageLStand");
+    CHECK(AdultLyingCommand("DamageLStandStartPose"));
+    CHECK(AdultLyingCommand("DamageLStand"));
+    CHECK_FALSE(AdultLyingCommand("DamageL"));
+    CHECK_FALSE(AdultLyingCommand("Crouch"));
+    CHECK_FALSE(Riding(std::string(kStandUpPose)));
 }
 
 TEST_CASE("dbno body: slot 0 is read as the puppets read it") {
@@ -490,12 +498,12 @@ TEST_CASE("dbno body: slot 0 is read as the puppets read it") {
     REQUIRE(s);
     CHECK(s->name == "Crouch");
     CHECK(s->rate == 1.0f);
-    SetAs(g, "DamageLStand", 0.0f);
-    CHECK(ReadSlot0(g, kActor)->name == "DamageLStand");
+    SetAs(g, "DamageLStandStartPose", 0.0f);
+    CHECK(ReadSlot0(g, kActor)->name == "DamageLStandStartPose");
     CHECK(ReadSlot0(g, kActor)->rate == 0.0f);
 }
 
-TEST_CASE("dbno body: a downed adult in Crawl lies in the game's DamageLStand held at frame 0, and gets up with it") {
+TEST_CASE("dbno body: a downed adult in Crawl lies in the game's DamageLStandStartPose held at frame 0, gets up with DamageLStand") {
     Guest g;
     MakeAs(g, "Wait", 1.0f);
     Crawl c;
@@ -512,12 +520,12 @@ TEST_CASE("dbno body: a downed adult in Crawl lies in the game's DamageLStand he
     SetAs(g, "Crouch", 1.0f);  // the crawl's own command (no clips on an adult: he stood upright)
     f = RunFrame(c, g, 1100);
     REQUIRE(Plays(f).size() == 1);
-    CHECK(Plays(f)[0].as == "DamageLStand");
+    CHECK(Plays(f)[0].as == "DamageLStandStartPose");
     CHECK(Plays(f)[0].rate == 0.0f);  // held: frame 0 is him lying
     // crawl-adult-pose (rc17j: he knelt, knees bent, arms out): with the game's default fade-in from the standing
     // pose, a rate-0 hold never finishes the fade; asked with ForceFadeInFrame 0 he lies in frame 0 at once.
     CHECK(Plays(f)[0].fade_in == 0.0f);
-    CHECK(ReadSlot0(g, kActor)->name == "DamageLStand");
+    CHECK(ReadSlot0(g, kActor)->name == "DamageLStandStartPose");
     CHECK(RunFrame(c, g, 1200).empty());  // held: nothing more
     CHECK(RunFrame(c, g, 1300).empty());
     // The game plays its own on slot 0 (the crawl's move): played again, held.
@@ -537,6 +545,7 @@ TEST_CASE("dbno body: a downed adult in Crawl lies in the game's DamageLStand he
     CHECK_FALSE(c.Skip(kBsa, Req(134, 1), false));  // another slot's: the game's
     f = RunFrame(c, g, 2000);
     REQUIRE(Plays(f).size() == 1);
+    CHECK(Plays(f)[0].as == "DamageLStand");  // the game's own stand-up (the command its LDamageStandUp plays)
     CHECK(Plays(f)[0].rate == 1.0f);
     CHECK(Plays(f)[0].fade_in == -1.0f);  // the stand-up plays on from the held frame with the game's own fade
     CHECK(Verbs(f) == std::vector<std::int32_t>{verb::kLDamageStandUp});
@@ -1498,7 +1507,7 @@ TEST_CASE("dbno body: issue 337, the game's own crawl commands") {
     CHECK_FALSE(CrawlCommand("CrouchMove"));
     CHECK_FALSE(CrawlCommand("Wait"));
     CHECK_FALSE(CrawlCommand("Walk"));
-    CHECK_FALSE(CrawlCommand("DamageLStand"));
+    CHECK_FALSE(CrawlCommand("DamageLStandStartPose"));
     CHECK_FALSE(CrawlCommand(""));
 }
 
@@ -1858,7 +1867,7 @@ TEST_CASE("dbno body (0.13.0 downed-move): a downed adult held lying moves with 
     SetAs(g, "Walk", 1.0f);
     const auto f = RunFrame(c, g, 1200);
     REQUIRE(Plays(f).size() == 1);
-    CHECK(Plays(f)[0].as == "DamageLStand");
+    CHECK(Plays(f)[0].as == "DamageLStandStartPose");
     CHECK(Plays(f)[0].rate == 0.0f);
     CHECK(Verbs(f).empty());  // no Crawl asked again
     CHECK_FALSE(c.NoRoom(kActor));  // the adult has no game crawl to keep
@@ -1889,19 +1898,22 @@ TEST_CASE("dbno body (0.13.0 downed-move root fix): a Link held in a lying pose:
     for (const char* command : {"Wait", "Walk", "Run", "Crouch"}) {
         CHECK(c.SkipPlay(kActor, 0, command));
     }
-    CHECK_FALSE(c.SkipPlay(kActor, 0, "DamageLStand"));  // the pose itself (our own play)
+    CHECK_FALSE(c.SkipPlay(kActor, 0, "DamageLStandStartPose"));  // the pose itself (our own play)
+    // fix-dbno-adult-pose-0144: the game's own DamageLStand (its stand-up, the clip picked by the hit's direction, the
+    // slope and the item) while held: skipped too, so the one held clip stays.
+    CHECK(c.SkipPlay(kActor, 0, "DamageLStand"));
     CHECK_FALSE(c.SkipPlay(kActor, 0, "HorseRideOn"));   // a horse's: StepPose reads riding from slot 0
     CHECK_FALSE(c.SkipPlay(kActor, 1, "Wait"));          // another slot
     CHECK_FALSE(c.SkipPlay(kActor2, 0, "Wait"));         // another Link (a puppet)
     CHECK_FALSE(c.SkipPlay(0, 0, "Wait"));
-    CHECK(c.Totals().plays_skipped == 4);
+    CHECK(c.Totals().plays_skipped == 5);
     int lines = 0;
     for (const auto& n : c.TakeNotes()) {
         lines += n.find("' on slot 0 skipped (the lying pose is held") != std::string::npos ? 1 : 0;
     }
     CHECK(lines == 1);  // the probe line, once a hold
     // The pose stays in slot 0: no play again (v0.13.0 before the fix: one every frame the game played its Wait).
-    SetAs(g, "DamageLStand", 0.0f);
+    SetAs(g, "DamageLStandStartPose", 0.0f);
     CHECK(Plays(RunFrame(c, g, 1200)).empty());
     CHECK(c.HeldActor() == kActor);
     // In an event: the event's plays run at once (no StepPose needed first).
@@ -1965,7 +1977,7 @@ TEST_CASE("dbno body (row 44, patch 0059): the game's slot play on our held Link
         CHECK(c.HeldController() == controller);
         CHECK(c.SkipSlotPlay(controller, 0, "DamageS"));  // rc17f's crouched adult
         CHECK(c.SkipSlotPlay(controller, 0, "Move"));
-        CHECK_FALSE(c.SkipSlotPlay(controller, 0, "DamageLStand"));  // the pose itself
+        CHECK_FALSE(c.SkipSlotPlay(controller, 0, "DamageLStandStartPose"));  // the pose itself
         CHECK_FALSE(c.SkipSlotPlay(controller, 0, "HorseRideOn"));   // a horse's
         c.Want(Want(true, true, true, kActor));  // an event: its plays run at once
         CHECK(c.HeldController() == 0);
@@ -2118,14 +2130,15 @@ TEST_CASE("dbno body: issue 337 part 2, an adult is never played the child's lyi
     c.Skip(kBsa, Req(verb::kWait, 2), false);
     CHECK(Verbs(RunFrame(c, g, 1000)) == std::vector<std::int32_t>{verb::kCrawl});
     std::uint64_t t = 1000;
-    for (const char* name : {"CrouchLockOnMove", "CrouchLockOnMoveEnd", "Wait", "Crouch"}) {
+    // (fix-dbno-adult-pose-0144: also the game's own DamageLStand, whose clip the hit's direction picks)
+    for (const char* name : {"CrouchLockOnMove", "CrouchLockOnMoveEnd", "Wait", "Crouch", "DamageLStand"}) {
         SetAs(g, name, 1.0f);
         for (int i = 0; i < 5; ++i) {
             for (const Made& m : Plays(RunFrame(c, g, t += 16))) {
-                CHECK(m.as == "DamageLStand");
+                CHECK(m.as == "DamageLStandStartPose");
             }
         }
-        CHECK(ReadSlot0(g, kActor)->name == "DamageLStand");
+        CHECK(ReadSlot0(g, kActor)->name == "DamageLStandStartPose");
     }
     CHECK_FALSE(c.LaidDown());
     CHECK(c.Totals().child_poses == 0);
@@ -3041,7 +3054,7 @@ TEST_CASE("dbno body (downed-fp-adult): a downed adult held lying gets the game'
     // cam-shake-0131: held on, the game rebuilds the word every frame (SwitcherFrame) and the switcher's wrap sets the
     // bit again right before its read in EVERY frame (owner-final3: set from the present thread it was seen in some
     // frames only, and the camera shook). The present thread writes nothing.
-    SetAs(g, "DamageLStand", 0.0f);
+    SetAs(g, "DamageLStandStartPose", 0.0f);
     RunFrame(c, g, 1116);
     const std::uint64_t sets = c.Totals().crawl_camera_set;
     for (std::uint64_t f = 0; f < 3; ++f) {
@@ -3086,7 +3099,7 @@ TEST_CASE("dbno body (crawl-44-6): a Crawl camera bit that cannot be set is name
         PlaceCamera(g, kCamera, "PlayerCameraX");  // a name that only starts like it is not it
         MakeAs(g, "Wait", 1.0f);
         AdultHeld(c, g);
-        SetAs(g, "DamageLStand", 0.0f);
+        SetAs(g, "DamageLStandStartPose", 0.0f);
         std::uint64_t t = 1116;
         for (int i = 0; i < 2 * addr::kCameraFindFrames + 2; ++i) {
             RunFrame(c, g, t += 16);
@@ -3109,7 +3122,7 @@ TEST_CASE("dbno body (crawl-44-6): a Crawl camera bit that cannot be set is name
         PlaceCamera(g);
         MakeAs(g, "Wait", 1.0f);
         AdultHeld(c, g);
-        SetAs(g, "DamageLStand", 0.0f);
+        SetAs(g, "DamageLStandStartPose", 0.0f);
         RunFrame(c, g, 1116);
         RunFrame(c, g, 1132);
         CHECK(Lines(c, "the Crawl camera bit NOT set (no component table") == 1);

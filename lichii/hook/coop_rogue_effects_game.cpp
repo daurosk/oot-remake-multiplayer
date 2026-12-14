@@ -126,7 +126,7 @@ struct Calc {
     std::set<std::string> named;
 };
 
-// Constructed at the first /rogue with the dev switch on (never with the mode off).
+// Constructed at the first /rogue with the dev switch on, or a run's first pick (P1; never with the mode off).
 Calc& TheCalc() {
     static Calc c;
     return c;
@@ -445,6 +445,48 @@ void UseCaller() {
     (void)registered;
 }
 
+// Arms `id` at `level` (c.mutex held): a Link-side row joins what our Link owns, a make row is the Runner's. The line.
+std::string ArmRow(Calc& c, const std::string& id, int level) {
+    if (const re::Row* row = CoopRogueArsenal::Find(id);
+        row != nullptr && row->block != CoopRogueArsenal::Block::make) {
+        // P1a: a Link-side row joins what our Link owns (the make row stays armed beside it).
+        switch (CoopRogueEffectsLinkGame::Arm(id, level)) {
+        case CoopRogueEffectsLinkGame::Armed::ok:
+            break;
+        case CoopRogueEffectsLinkGame::Armed::not_live:
+            return "rogue: " + id + " is not proven yet";
+        default:
+            return re::Usage();
+        }
+        UseCaller();
+        g_active.store(true, std::memory_order_release);
+        const std::string line = "rogue: " + id + " owned, level " +
+                                 std::to_string(CoopRogueArsenal::ClampLevel(*row, level)) + " (owned: " +
+                                 CoopRogueEffectsLinkGame::Show() + ")";
+        LOG_INFO(Core, "coop: {}", line);
+        return line;
+    }
+    switch (c.runner.Arm(id, level)) {
+    case re::Runner::Armed::unknown:
+        return "rogue: no effect '" + id + "'; " + re::Usage();
+    case re::Runner::Armed::not_live:
+        return "rogue: " + id + " is not in v1 (its proof failed) or not a make row yet";
+    case re::Runner::Armed::ok:
+        break;
+    }
+    const re::Row& row = *c.runner.row();
+    const int armed = c.runner.level();
+    UseCaller();
+    g_active.store(true, std::memory_order_release);
+    const std::string line = "rogue: effect " + std::string(row.id) + " armed, level " + std::to_string(armed) +
+                             " (every " + std::to_string(CoopRogueArsenal::At(row, row.cooldown_ms, armed)) +
+                             " ms, " + std::to_string(CoopRogueArsenal::At(row, row.count, armed)) + " " +
+                             std::string(row.thing) + ", hit " + std::to_string(CoopRogueArsenal::At(row, row.pct, armed)) +
+                             "%)";
+    LOG_INFO(Core, "coop: {}", line);
+    return line;
+}
+
 }  // namespace
 
 bool DevOn() {
@@ -489,44 +531,21 @@ std::optional<std::string> OnChat(std::string_view text) {
     case re::Command::Kind::effect:
         break;
     }
-    if (const re::Row* row = CoopRogueArsenal::Find(command->id);
-        row != nullptr && row->block != CoopRogueArsenal::Block::make) {
-        // P1a: a Link-side row joins what our Link owns (the make row stays armed beside it).
-        switch (CoopRogueEffectsLinkGame::Arm(command->id, command->level)) {
-        case CoopRogueEffectsLinkGame::Armed::ok:
-            break;
-        case CoopRogueEffectsLinkGame::Armed::not_live:
-            return "rogue: " + command->id + " is not proven yet";
-        default:
-            return re::Usage();
-        }
-        UseCaller();
-        g_active.store(true, std::memory_order_release);
-        const std::string line = "rogue: " + command->id + " owned, level " +
-                                 std::to_string(CoopRogueArsenal::ClampLevel(*row, command->level)) + " (owned: " +
-                                 CoopRogueEffectsLinkGame::Show() + ")";
-        LOG_INFO(Core, "coop: {}", line);
-        return line;
-    }
-    switch (c.runner.Arm(command->id, command->level)) {
-    case re::Runner::Armed::unknown:
-        return "rogue: no effect '" + command->id + "'; " + re::Usage();
-    case re::Runner::Armed::not_live:
-        return "rogue: " + command->id + " is not in v1 (its proof failed) or not a make row yet";
-    case re::Runner::Armed::ok:
-        break;
-    }
-    const re::Row& row = *c.runner.row();
-    const int level = c.runner.level();
-    UseCaller();
-    g_active.store(true, std::memory_order_release);
-    const std::string line = "rogue: effect " + std::string(row.id) + " armed, level " + std::to_string(level) +
-                             " (every " + std::to_string(CoopRogueArsenal::At(row, row.cooldown_ms, level)) +
-                             " ms, " + std::to_string(CoopRogueArsenal::At(row, row.count, level)) + " " +
-                             std::string(row.thing) + ", hit " + std::to_string(CoopRogueArsenal::At(row, row.pct, level)) +
-                             "%)";
-    LOG_INFO(Core, "coop: {}", line);
-    return line;
+    return ArmRow(c, command->id, command->level);
+}
+
+std::string ArmPicked(std::string_view id, int level) {
+    Calc& c = TheCalc();
+    std::lock_guard lock(c.mutex);
+    return ArmRow(c, std::string(id), level);
+}
+
+void DisarmPicked() {
+    Calc& c = TheCalc();
+    std::lock_guard lock(c.mutex);
+    c.runner.Disarm();
+    CoopRogueEffectsLinkGame::Disarm();   // (a ward up ends, a Heart Vessel's hearts go back, at the next step)
+    LOG_INFO(Core, "coop: rogue: effect off (run end)");
 }
 
 bool Active() {

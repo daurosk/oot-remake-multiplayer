@@ -1578,7 +1578,7 @@ bool WriteKitOptions(const std::string& text, std::string* failed) {
     }
     std::string kit_text = kit ? ReadText(*kit) : std::string();
     const std::string before = kit_text;
-    std::string own;
+    std::string own = ReadText(*player);   // (its view keys stay its own: SplitPlayerOptions)
     CoopTitleMenu::SplitPlayerOptions(text, kit_text, own);
     bool ok = WriteNamed(*player, own, failed);
     if (kit && kit_text != before) {

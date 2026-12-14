@@ -1632,6 +1632,66 @@ TEST_CASE("title menu: a player's own settings over the shared kit's, and back i
     CHECK(IniGet(again, "color") == "blue");
 }
 
+TEST_CASE("title menu: design-local-coop-remember-0143 P3: view options are a game's own, else the kit's") {
+    // (a player: "have the games remember their individual squadala ... settings": games 2-4 keep their own HUD, map
+    // and chat-key choices in coop-player.ini; one that never changed one follows the kit's; game 1 has no such file)
+    for (const char* k : {"LICHII_COOP_HUD", "LICHII_COOP_CHAT_KEY", "LICHII_COOP_SHOW_PLAYERS", "LICHII_COOP_MAP",
+                          "LICHII_COOP_MAP_NAMES"}) {
+        CHECK(ViewKey(k));
+        CHECK_FALSE(PlayerKey(k));
+    }
+    CHECK_FALSE(ViewKey("LICHII_COOP_TUNICS"));   // (the kit's scripts read it too: shared)
+    CHECK_FALSE(ViewKey("LICHII_COOP_PAD"));
+    CHECK_FALSE(ViewKey("pvp"));
+
+    const std::string kit = "pvp = on\r\nLICHII_COOP_HUD=0\r\nLICHII_COOP_MAP=0\r\n";
+    // Merge: no line of the game's own = the kit's lines as they are.
+    CHECK(WithPlayerOptions(kit, "").find("LICHII_COOP_HUD=0\r\nLICHII_COOP_MAP=0\r\n") != std::string::npos);
+    // Merge: the game's own line wins.
+    const std::string own_before = "LICHII_COOP_PAD=2\r\nLICHII_COOP_HUD=1\r\n";
+    std::string merged = WithPlayerOptions(kit, own_before);
+    CHECK(IniGet(merged, "LICHII_COOP_HUD") == "1");
+    CHECK(IniGet(merged, "LICHII_COOP_MAP") == "0");
+    CHECK(IniGet(merged, "LICHII_COOP_PAD") == "2");
+
+    // Split: game 2 turns the map's players on (WriteChanges unsets the line: the default) and chat to F2.
+    merged = IniUnset(merged, "LICHII_COOP_MAP");
+    merged = IniSet(merged, "LICHII_COOP_CHAT_KEY", "F2", false);
+    std::string kit_out = kit, player_out = own_before;
+    SplitPlayerOptions(merged, kit_out, player_out);
+    CHECK(kit_out == kit);   // the other games are unchanged
+    CHECK(IniGet(player_out, "LICHII_COOP_MAP") == "1");        // (now another value than the kit's: its own, written as on)
+    CHECK(IniGet(player_out, "LICHII_COOP_CHAT_KEY") == "F2");
+    CHECK(IniGet(player_out, "LICHII_COOP_HUD") == "1");        // (it had it: stays its own)
+    CHECK(IniGet(player_out, "LICHII_COOP_PAD") == "2");
+    CHECK_FALSE(IniGet(player_out, "LICHII_COOP_MAP_NAMES").has_value());   // (never changed: follows the kit)
+    CHECK_FALSE(IniGet(player_out, "LICHII_COOP_SHOW_PLAYERS").has_value());
+    CHECK(player_out.find("LICHII_COOP_CHAT_KEY=F2\r\n") != std::string::npos);   // (the kit's KEY=value form)
+    // Read again: the same settings; a later kit change reaches only what the game never made its own.
+    const std::string kit_later = IniSet(IniSet(kit_out, "LICHII_COOP_MAP_NAMES", "0", false), "LICHII_COOP_HUD", "0", false);
+    const std::string again = WithPlayerOptions(kit_later, player_out);
+    CHECK(IniGet(again, "LICHII_COOP_MAP") == "1");
+    CHECK(IniGet(again, "LICHII_COOP_CHAT_KEY") == "F2");
+    CHECK(IniGet(again, "LICHII_COOP_HUD") == "1");
+    CHECK(IniGet(again, "LICHII_COOP_MAP_NAMES") == "0");
+
+    // Split with nothing changed and no own view lines: the kit's text byte for byte, no view line in coop-player.ini.
+    const std::string kit_crlf = "# kit\r\nLICHII_COOP_HUD=0\r\n# LICHII_COOP_MAP=0\r\nrace = on\r\n";
+    std::string k2 = kit_crlf, p2;
+    SplitPlayerOptions(WithPlayerOptions(kit_crlf, ""), k2, p2);
+    CHECK(k2 == kit_crlf);
+    for (const char* k : {"LICHII_COOP_HUD", "LICHII_COOP_CHAT_KEY", "LICHII_COOP_SHOW_PLAYERS", "LICHII_COOP_MAP",
+                          "LICHII_COOP_MAP_NAMES"}) {
+        CHECK_FALSE(IniGet(p2, k).has_value());
+    }
+    // Game 2 changes a shared rule: it reaches the kit; its view keys stay as they were.
+    std::string k3 = kit, p3 = "LICHII_COOP_HUD=1\r\n";
+    SplitPlayerOptions(IniSet(WithPlayerOptions(kit, p3), "pvp", "off", true), k3, p3);
+    CHECK(IniGet(k3, "pvp") == "off");
+    CHECK(IniGet(k3, "LICHII_COOP_HUD") == "0");
+    CHECK(IniGet(p3, "LICHII_COOP_HUD") == "1");
+}
+
 TEST_CASE("title menu: fix-local-controller-fov: a Longshot 4 game's coop-player.ini is its profile's, not the module home's") {
     // (owner 0.14.0 rc1, 2026-12-08: "my controller is controlling both instances". Game 2's log: "coop: controller
     // auto, keyboard focus" while profileB\squadala\coop-player.ini said LICHII_COOP_PAD=2, LICHII_COOP_KEYBOARD=off:

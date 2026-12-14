@@ -36,8 +36,9 @@ def hv_kinds():
 
 def wanted():
     """The rule: every forms kind with a Foe (not FOE_REFUSED) whose Foe swings (not FOE_ATTACK_OFF), no mini-boss,
-    no Iron Knuckle; in KINDS' order."""
-    attack_off = {enemy for enemy, _ in enemy_forms.FOE_ATTACK_OFF}
+    no Iron Knuckle; in KINDS' order. A FOE_ATTACK_OWN kind (design-form-grab phase 3: the Like Like swings again
+    with its own AttackParam, untested in game) stays out, as owner Q2 has it."""
+    attack_off = {enemy for enemy, _ in enemy_forms.FOE_ATTACK_OFF} | {enemy for enemy, _ in enemy_forms.FOE_ATTACK_OWN}
     return [enemy for enemy, _, _ in enemy_forms.KINDS
             if enemy not in enemy_forms.FOE_REFUSED and enemy not in attack_off
             and not enemy.startswith(MINI_BOSS_PREFIX) and not enemy.startswith(LATER_PREFIX)]

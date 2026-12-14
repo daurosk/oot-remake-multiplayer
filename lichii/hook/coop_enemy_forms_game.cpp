@@ -2179,6 +2179,12 @@ private:
             look = s.look_stick;
             strip_open = s.strip_open;
         }
+        // design-form-grab phase 2 step 3: while our form holds another player (their game's own hold, GRAB_STATE)
+        // the pad asks nothing new and its presses are dropped: a real catch is never cancelled by the pad, as an
+        // AI's ReDead's is not. Its own module bites, lets go and goes on by itself.
+        if (CoopFormCopiesGame::GrabLocked()) {
+            return std::nullopt;
+        }
         // Row 4: with no lock-on, the moves aim at the nearest other player in reach (ef::NearestFoe), found again on a
         // press and every kFoeEveryFrames (a press the Driver keeps for a move's end is asked on a later frame).
         if (lock_at_ || form_ == 0) {

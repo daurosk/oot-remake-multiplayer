@@ -6,7 +6,7 @@
 # downed by the game's own hits (hurt 4 x3), lies, pushes the stick, bleeds out, spectates A, then respawns beside A
 # once no enemy is near and stands up. See hs-dbno-adult.B.txt for B's checks.
 # Checks (log): B "coop: dbno: our Link: event 0", "our downed Link: Crawl (234) asked and taken" once, "our downed
-# adult Link: the game's AS 'DamageLStand' held at frame 0", no "refused", at most one "waits: the slot took a
+# adult Link: the game's AS 'DamageLStandStartPose' held at frame 0", no "refused", at most one "waits: the slot took a
 # request", B still in HyruleField_Adult at every mark (no reload), "event 2" (spectating), "event 7" (respawned),
 # then "our Link up: the game's AS 'DamageLStand' played on" and "our Link up: LDamageStandUp (85) asked and taken"
 # (or "... refused ...: the game's own Wait stands our Link up": a FAIL of the stand-up only, say so).

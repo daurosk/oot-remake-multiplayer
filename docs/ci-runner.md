@@ -73,7 +73,10 @@ is not changed. How `squadala-ci` is locked down:
   (full history, `origin/*` branches, tags: what `fetch-depth: 0` gave). Before, each job fetched from GitHub at
   ~100 KB/s: 7-12 min, and asan of Build full 49166510734 died after 10 min (curl 92). When the script fails
   (no mirror: exit 3; GitHub down and the commit not in the mirror) the job's next step is `actions/checkout` from
-  GitHub as before. Undo: `gh api -X POST repos/daurosk/oot-remake-multiplayer/actions/variables -f
+  GitHub as before. A runner with no `squadala-checkout`, or one that differs from the commit's
+  `squadala-checkout.sh`, gets a job warning naming `mirror-seed.ps1` (12-14: bs-10 reached dev before anyone ran
+  it, so every linux job printed exit 127 and fetched from GitHub). Run `mirror-seed.ps1` whenever a merge changes
+  `squadala-checkout.sh` or `git-mirror.sh`: the runners only get them from it (or `install-wsl.ps1`). Undo: `gh api -X POST repos/daurosk/oot-remake-multiplayer/actions/variables -f
   name=COOP_GIT_MIRROR -f value=off` (no script runs; delete it or set `on` to undo the undo). The mirror is
   never garbage-collected (workspaces borrow its objects). Fill or refresh it, safe while jobs run (no distro
   restart): `powershell -NoProfile -ExecutionPolicy Bypass -File tools\ci-runner\wsl\mirror-seed.ps1`: it

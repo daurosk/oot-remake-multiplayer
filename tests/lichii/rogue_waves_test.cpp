@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <set>
+#include <string>
 #include <vector>
 
 #include "coop_rogue_waves.h"
@@ -30,11 +31,11 @@ TEST_CASE("rogue waves: Plan is the same for the same seed, another for another"
             CHECK(a[i].kind == b[i].kind);
         }
     }
-    std::set<std::vector<std::uint8_t>> lists;
+    std::set<std::string> lists;   // (a std::string per plan: g++ 13 -O2 read set<vector<uint8_t>>'s memcmp as stringop-overread)
     for (std::uint64_t seed = 1; seed <= 8; ++seed) {
-        std::vector<std::uint8_t> kinds;
+        std::string kinds;
         for (const auto& m : rw::Plan(seed, 10, 2)) {
-            kinds.push_back(m.kind);
+            kinds.push_back(static_cast<char>(m.kind));
         }
         lists.insert(kinds);
     }

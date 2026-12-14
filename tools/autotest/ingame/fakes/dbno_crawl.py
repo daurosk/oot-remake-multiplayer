@@ -70,8 +70,8 @@ def up(game, ev, by):
         game.say("coop: dbno: respawn: moving beside P%d" % by)
         game.pos = [game.other.pos[0] + 1.0, game.other.pos[1], game.other.pos[2]]
     if adult(game):
-        game.say("coop: dbno: our Link up: the game's AS 'DamageLStand' played on from the held pose (the game's "
-                 "stand-up from lying)")
+        game.say("coop: dbno: our Link up: the game's AS 'DamageLStand' played on from the held 'DamageLStandStartPose' "
+                 "(the game's stand-up from lying)")
         game.say("coop: dbno: our Link up: LDamageStandUp (85) asked and taken")
     else:
         game.say("coop: dbno: our Link up: the game's own request stands it up (no LDamageStandUp (85) of ours needed)")
@@ -88,7 +88,7 @@ def go_down(game):
         game.say("coop: dbno: our downed Link: the game offers Crawl (its do action is 14): Crawl asked")
         game.say("coop: dbno: our downed Link: Crawl (234) asked and taken")
         if adult(game):
-            game.say("coop: dbno: our downed adult Link: the game's AS 'DamageLStand' held at frame 0, "
+            game.say("coop: dbno: our downed adult Link: the game's AS 'DamageLStandStartPose' held at frame 0, "
                      "no fade-in (lying; the crawl's own clips are the child's)")
         elif bug("stand"):
             game.say("coop: dbno: our downed Link: Crawl taken but not crawling ('CrouchLockOnMove')")

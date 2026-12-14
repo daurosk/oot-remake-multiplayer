@@ -361,13 +361,26 @@ void EchoCanceller::track(std::span<const std::int16_t> mic, const float* left, 
   const std::int64_t at = play_count_;
   play_count_ += kFrame;
   if (!heard || at < hi) return;
-  // The microphone against the reference the filter got, tau samples back.
+  // The microphone against the reference the filter got, tau samples back. The history the lags need is
+  // copied out of the ring once (h[j] = sample at - hi + j), so each lag is one contiguous dot product in
+  // kLanes independent float sums (vectorized; the old modulo-indexed double loop was most of a frame's cost).
+  constexpr int kLanes = 8;
+  static_assert(kFrame % kLanes == 0);
+  const int lags = hi - lo + 1;
+  std::array<float, kFrame> m{};
+  for (int i = 0; i < kFrame; ++i) m[static_cast<std::size_t>(i)] = static_cast<float>(mic[static_cast<std::size_t>(i)]);
+  std::array<float, kFrame + 2 * kTrackSpan> h{};
+  for (int j = 0; j < kFrame + lags - 1; ++j) {
+    h[static_cast<std::size_t>(j)] = play_hist_[static_cast<std::size_t>((at - hi + j) & (kPlayHistory - 1))];
+  }
   for (int tau = lo; tau <= hi; ++tau) {
-    double sum = 0;
-    for (int i = 0; i < kFrame; ++i) {
-      sum += static_cast<double>(mic[static_cast<std::size_t>(i)]) *
-             play_hist_[static_cast<std::size_t>((at + i - tau) & (kPlayHistory - 1))];
+    const float* y = h.data() + (hi - tau);
+    std::array<float, kLanes> s{};
+    for (int i = 0; i < kFrame; i += kLanes) {
+      for (int k = 0; k < kLanes; ++k) s[static_cast<std::size_t>(k)] += m[static_cast<std::size_t>(i + k)] * y[i + k];
     }
+    double sum = 0;
+    for (float v : s) sum += v;
     acc_[static_cast<std::size_t>(tau - lo)] += sum;
   }
   track_at_sum_ += static_cast<double>(at);

@@ -1422,9 +1422,59 @@ class FoeTest(unittest.TestCase):
         with self.assertRaisesRegex(enemy_forms.FormError, "would count a kill"):
             form(m2)
 
+    def test_form_grab_p3_the_like_like_foe_swallows_with_no_theft_attribute(self):
+        from unittest import mock
+        self.assertEqual(dict(enemy_forms.FOE_ATTACK_OWN)["Enemy_LikeLike"], (3962767906, 3040948153))
+        atk = "GameBalance/AttackParam/Enemy_Stalchild.game__gamebalance__AttackParam.bgyml"
+        own = "GameBalance/AttackParam/CoopFormFoe_Stalchild.game__gamebalance__AttackParam.bgyml"
+        nums = lambda xs: [enemy_forms._num(x) for x in xs]  # noqa: E731
+
+        def members(attack_doc):
+            m = enemy_members()
+            base = byml.loads(m[BASE])
+            base["Components"]["AttackRef"] = "?" + atk
+            m[BASE] = byml.dumps(base)
+            m[atk] = byml.dumps(attack_doc)
+            return m
+
+        drop = (("Enemy_Stalchild", (3962767906, 3040948153)),)
+        with mock.patch.object(enemy_forms, "FOE_ATTACK_OWN", drop):
+            m = members({"Attacks": [{"Power": 4, "Attributes": [byml.UInt(3962767906), 7], "3040948153": True},
+                                     {"Power": 2, "Attributes": [byml.UInt(3962767906)]}]})
+            enemy_file = m[atk]
+            self.assertIsNone(enemy_forms.foe_attack_off("Enemy_Stalchild", m, build.flatten_actor_param,
+                                                         build.ref_to_member))
+            _, _, name, foe = self.foe(m)
+            self.assertEqual(byml.loads(foe[self.FOE_AP])["Components"]["AttackRef"], "?" + own)
+            doc = byml.loads(foe[own])
+            self.assertEqual(nums(doc["Attacks"][0]["Attributes"]), [7])  # entry 0: both attributes taken out
+            self.assertNotIn("3040948153", doc["Attacks"][0])
+            self.assertEqual(enemy_forms._num(doc["Attacks"][0]["Power"]), 4)
+            self.assertEqual(nums(doc["Attacks"][1]["Attributes"]), [3962767906])  # only entry 0
+            self.assertEqual(m[atk], enemy_file)  # the enemy's own file, byte-identical
+            self.assertNotIn(self.FOE_ATK_0, foe)  # no NoHit sensor copy: it swings again
+            self.assertIn(own, enemy_forms.foe_sources(m, "Enemy_Stalchild", "CoopForm_Stalchild",
+                                                       build.flatten_actor_param, build.ref_to_member,
+                                                       shared_members()))
+            # entry 0 shows neither attribute (its shape not as read): the old rule, no attack, no own AttackParam
+            m2 = members({"Attacks": [{"Power": 4}]})
+            self.assertIn("NC4", enemy_forms.foe_attack_off("Enemy_Stalchild", m2, build.flatten_actor_param,
+                                                            build.ref_to_member))
+            _, _, _, foe2 = self.foe(m2)
+            self.assertEqual(byml.loads(foe2[self.FOE_ATK_0])["LayerSensor"], "NoHit")
+            self.assertNotIn(own, foe2)
+        # the strip itself: a key, a value, a list item, a table in a list; the input untouched
+        src = [{"A": 3962767906, "B": ["0xec330a22", 5, {"Hash": 3040948153}], "3962767906": 1, "C": 2}, {"A": 3962767906}]
+        out, taken = enemy_forms.strip_attack_attributes(src, (3962767906, 3040948153))
+        self.assertEqual(taken, 4)
+        self.assertEqual(out[0], {"B": [5], "C": 2})
+        self.assertEqual(out[1], {"A": 3962767906})
+        self.assertEqual(src[0]["A"], 3962767906)
+
     def test_d2_like_like_has_a_foe_that_swings_no_attack(self):
         from unittest import mock
-        self.assertIn("NC4", enemy_forms.foe_attack_off("Enemy_LikeLike"))
+        # (design-form-grab phase 3: the Like Like's Foe swallows again; its theft-free AttackParam is the test below)
+        self.assertIsNone(enemy_forms.foe_attack_off("Enemy_LikeLike"))
         self.assertIsNone(enemy_forms.foe_attack_off("Enemy_Stalfos"))
         self.assertIn("Enemy_LikeLike", [k for k, *_ in enemy_forms.KINDS])
         with mock.patch.object(enemy_forms, "FOE_ATTACK_OFF", (("Enemy_Stalchild", "test"),)):

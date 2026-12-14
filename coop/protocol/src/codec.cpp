@@ -4200,6 +4200,37 @@ Error decode_body(Reader& r, KillCredit& m) {
   return check_kill_credit(m);
 }
 
+// GRAB_STATE: u8 player, u8 holder (1 to kMaxPlayers, not the player when both are known), u32 epoch (not 0), u16 seq,
+// u8 flags (bit 0 on, bits 1-3 the end, 0 while on; bits 4-7 0).
+Error check_grab_state(const GrabState& m) {
+  if (!valid_player_or_self(m.player_number) || !valid_player(m.holder) || m.holder == m.player_number ||
+      m.epoch == 0 || (m.flags & 0xF0) != 0 || (m.On() && m.End() != GrabEnd::none) ||
+      static_cast<std::uint8_t>(m.End()) > static_cast<std::uint8_t>(GrabEnd::ended_here)) {
+    return Error::bad_value;
+  }
+  return Error::none;
+}
+
+Error encode_body(const GrabState& m, Writer& w) {
+  COOP_TRY(check_grab_state(m));
+  w.u8(m.player_number);
+  w.u8(m.holder);
+  w.u32(m.epoch);
+  w.u16(m.seq);
+  w.u8(m.flags);
+  return Error::none;
+}
+
+Error decode_body(Reader& r, GrabState& m) {
+  m = GrabState{};
+  COOP_READ(r.u8(m.player_number));
+  COOP_READ(r.u8(m.holder));
+  COOP_READ(r.u32(m.epoch));
+  COOP_READ(r.u16(m.seq));
+  COOP_READ(r.u8(m.flags));
+  return check_grab_state(m);
+}
+
 // ---------------------------------------------------------------- Heroes vs Villains (580 to 584)
 
 // SIDE_PICK: u8 side (0, 1 or kHvSideOther).
@@ -5003,6 +5034,7 @@ MessageType type_of(const Message& message) {
       MessageType::flag_digest, MessageType::flag_digest_ask,
       MessageType::pickup_share, MessageType::flag_load,
       MessageType::hv_ready, MessageType::hv_preflight, MessageType::hv_setup,
+      MessageType::grab_state,
   };
   static_assert(std::size(kTypes) == std::variant_size_v<Message>);
   return kTypes[message.index()];
@@ -5116,6 +5148,7 @@ std::string type_name(std::uint16_t type) {
     case MessageType::player_form: return "PLAYER_FORM";
     case MessageType::form_moves: return "FORM_MOVES";
     case MessageType::kill_credit: return "KILL_CREDIT";
+    case MessageType::grab_state: return "GRAB_STATE";
     case MessageType::horse_hit: return "HORSE_HIT";
     case MessageType::side_pick: return "SIDE_PICK";
     case MessageType::side_state: return "SIDE_STATE";
@@ -5260,6 +5293,7 @@ bool allowed_on_channel(MessageType type, std::uint8_t channel) {
     case MessageType::emote:
     case MessageType::player_form:
     case MessageType::kill_credit:
+    case MessageType::grab_state:
     case MessageType::boss_scene:
     case MessageType::boss_heart:
     case MessageType::join_knock:
@@ -5457,6 +5491,7 @@ bool may_send(Sender from, MessageType type) {
     case MessageType::player_form:
     case MessageType::form_moves:
     case MessageType::kill_credit:
+    case MessageType::grab_state:
     case MessageType::horse_hit:
     case MessageType::possess_state:
     case MessageType::round_state:
@@ -5511,7 +5546,7 @@ auto* player_field(M& message) {
                       std::is_same_v<T, LiftAnswer> || std::is_same_v<T, LiftPlace> ||
                       std::is_same_v<T, PvpStrike> || std::is_same_v<T, PvpResult> ||
                       std::is_same_v<T, PvpNative> || std::is_same_v<T, PlayerForm> ||
-                      std::is_same_v<T, FormMoves> || std::is_same_v<T, KillCredit> ||
+                      std::is_same_v<T, FormMoves> || std::is_same_v<T, KillCredit> || std::is_same_v<T, GrabState> ||
                       std::is_same_v<T, HorseHit> || std::is_same_v<T, PossessAsk> ||
                       std::is_same_v<T, PossessState> || std::is_same_v<T, PlayerName> ||
                       std::is_same_v<T, Whisper> ||
@@ -5706,6 +5741,7 @@ Error decode(std::span<const std::uint8_t> bytes, Message& out) {
     case MessageType::player_form: return decode_as<PlayerForm>(body, out);
     case MessageType::form_moves: return decode_as<FormMoves>(body, out);
     case MessageType::kill_credit: return decode_as<KillCredit>(body, out);
+    case MessageType::grab_state: return decode_as<GrabState>(body, out);
     case MessageType::horse_hit: return decode_as<HorseHit>(body, out);
     case MessageType::side_pick: return decode_as<SidePick>(body, out);
     case MessageType::side_state: return decode_as<SideState>(body, out);

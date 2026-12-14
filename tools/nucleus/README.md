@@ -4,6 +4,8 @@
 
 How to play with it: [docs/play-lan.md, "Split screen (experimental)"](../../docs/play-lan.md#split-screen-experimental).
 
+**Squadala 0.13 kits only.** On 0.14 and later (Longshot 4), `Longshot.exe` is the game's builder: it starts the game (`builds\<name>\longshot-game.exe`) itself, and each player on one PC needs a Longshot profile of their own. Nucleus can do neither: it follows the exe it started, and would give every player the same profile. So the handler refuses a 0.14 game folder (one with `builds`, `squadala\coop-kit.txt` or `longshot-game.exe`): it says so (a message box, and Nucleus's log) and starts nothing. Use the kit's own **Start Squadala Local Co-op.bat** instead (the handler's message gives its path from `squadala\coop-kit.txt`): 2 to 4 games, a controller each, the windows placed.
+
 The handler is not on the Nucleus handler hub. Install it by hand, as described below. Each kit has a copy in its `nucleus` folder (0.14.0: `Squadala files\nucleus`) (with a short `README.txt`).
 
 ## Install
@@ -14,7 +16,7 @@ The handler is not on the Nucleus handler hub. Install it by hand, as described 
 
 ## What it does at each start
 
-For each player, Nucleus makes an instance folder (`C:\Nucleus\content\OoTCoopLongshot\Instance0..3`) with links to the game's files. To make those links, Nucleus runs its StartGame helper as administrator, so Windows asks for admin rights once. The instance folders are kept afterwards (`Game.KeepSymLinkOnExit`), so later starts make no links and do not ask. Then `Game.Play` writes these files into each instance folder:
+For each player, Nucleus makes an instance folder (`C:\Nucleus\content\OoTCoopLongshot\Instance0..3`) with links to the game's files. To make those links, Nucleus runs its StartGame helper as administrator, so Windows asks for admin rights once. The instance folders are kept afterwards (`Game.KeepSymLinkOnExit`), so later starts make no links and do not ask. Nucleus does not make those links again for a new kit or another game folder: they would still show the old game (an old `longshot.exe` that cannot join this kit's games, or files that are gone). So at each start the handler checks each of Nucleus's links in the instance folder: a file link must open and have the game's size, a folder link must open and hold as many files as the game's folder. If one does not, it starts nothing and says which link, and what to do: end the session, delete `content\OoTCoopLongshot` in the Nucleus folder (only links and copies; the saves are in the game folder and its `nucleus-players`), and press Play again. Then `Game.Play` writes these files into each instance folder:
 
 | File | What it holds |
 |---|---|

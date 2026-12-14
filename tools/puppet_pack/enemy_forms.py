@@ -25,6 +25,7 @@ brain root is the game's own file. Made with `build.py --enemy-forms`, which the
 the hook's LICHII_COOP_ENEMY_FORMS=0 turns them off); a pack made without the flag has no form. One form per KINDS row
 (forms-kinds-342), each checked by check_form. Nothing from the game is in this file.
 """
+import copy
 import os
 import struct
 
@@ -1279,14 +1280,23 @@ MALS_SUFFIX = ".sarc.zs"
 # (D2 step 3, Split (3)) A kind whose Foe must not attack (Like Like, NC4: where its swallow keeps the shield / tunic is not
 # read; a Foe never dies on the victim's game, so taken gear would never drop back) still has a Foe, so every kind has one
 # hit body: each of its attack sensors is its own copy with `LayerSensor: NoHit`, its hurt sensors as (c).
-FOE_ATTACK_OFF = (
-    ("Enemy_LikeLike", "NC4: where its swallow keeps the shield / tunic is not read; a Foe never dies on the victim's game, "
-                       "so taken gear would never drop back"),
+FOE_ATTACK_OFF = ()  # (design-form-grab phase 3: the Like Like's Foe swallows again, FOE_ATTACK_OWN below)
+# design-form-grab phase 3 (NG4, G10 / G12): a Like Like Foe swallows and spits a player (its own BasicAttack's grab: the
+# game's ride, bites and mash, G1-G5) and takes nothing for good: its AttackRef is its own copy of the enemy's
+# AttackParam whose entry 0 lacks the two attributes no ReDead entry has (the theft's only candidate switch, unproven:
+# the game's way back is the Like Like's own death drop, which a Foe never has). An AttackParam whose entry 0 shows
+# neither attribute (its shape not as read) keeps the old rule: the Foe swings no attack (FOE_ATTACK_OFF_LAYER), said
+# by the build's log line. The enemy's own file is never changed.
+FOE_ATTACK_OWN = (
+    ("Enemy_LikeLike", (3962767906, 3040948153)),
 )
+FOE_ATTACK_OWN_REASON = ("NC4: its AttackParam entry 0 shows no theft attribute to take out, so its swallow could keep "
+                         "the shield / tunic; a Foe never dies on the victim's game, so taken gear would never drop back")
 FOE_ATTACK_MASK = "HitToPlayer"
 FOE_ATTACK_OFF_LAYER = "NoHit"
 FOE_MAX_LIFE = 1000
 LIFE_PARAM_DIR, LIFE_PARAM_SUFFIX = "Component/LifeParam/", ".game__component__LifeParam.bgyml"
+ATTACK_PARAM_DIR, ATTACK_PARAM_SUFFIX = "GameBalance/AttackParam/", ".game__gamebalance__AttackParam.bgyml"
 LIFE_PARAMETERS_DIR, LIFE_PARAMETERS_SUFFIX = "Life/LifeParameters/", ".game__life__LifeParameters.bgyml"
 FOE_KEEP_COMPONENTS = ("SensorHitRef", "AffiliationRef", "AttentionSenderRef")  # the enemy's own
 # K2b (fable-gate-0140c-2): a Foe is never liftable either (as COPY_DROP_COMPONENTS' LiftableRef: no kind has one today).
@@ -1356,9 +1366,68 @@ def check_villain(files, name, members, source, flatten, actor_param_path, ref_t
     check_form_life(files, name, actor_param_path, ref_to_member)  # (Phase 2 (a): never deleted either)
 
 
-def foe_attack_off(source):
-    """The reason the Foe of enemy `source` swings no attack (FOE_ATTACK_OFF), else None."""
-    return dict(FOE_ATTACK_OFF).get(source)
+def foe_attack_off(source, members=None, flatten=None, ref_to_member=None):
+    """The reason the Foe of enemy `source` swings no attack (FOE_ATTACK_OFF; a FOE_ATTACK_OWN kind whose AttackParam
+    entry 0 shows no attribute to take out, when its pack `members` are given), else None."""
+    reason = dict(FOE_ATTACK_OFF).get(source)
+    if reason is None and source in dict(FOE_ATTACK_OWN) and members is not None:
+        if foe_attack_param(members, source, flatten, ref_to_member) is None:
+            reason = FOE_ATTACK_OWN_REASON
+    return reason
+
+
+def _is_hash(value, h):
+    """`value` names attribute hash `h` (a number, or its decimal / hex text)."""
+    value = _num(value)
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return value == h
+    if isinstance(value, str):
+        text = value.strip().lower()
+        return text in (str(h), f"{h:#x}", f"{h:08x}")
+    return False
+
+
+def strip_attack_attributes(doc, drop):
+    """(a copy of AttackParam `doc` whose entry 0 has none of the attribute hashes `drop`, how many were taken out).
+    Entry 0: the first item of the first list of tables in `doc` (`doc` itself when it holds none). An attribute is a
+    key named by the hash, a value that is the hash, or a list item that is the hash or a table holding it."""
+    out = copy.deepcopy(doc)
+    entries = None
+    if isinstance(out, list):
+        entries = out
+    elif isinstance(out, dict):
+        entries = next((v for k, v in out.items() if k != "$parent" and isinstance(v, list) and v
+                        and isinstance(v[0], dict)), None)
+    entry = entries[0] if entries else out
+    if not isinstance(entry, dict):
+        return out, 0
+    hit = lambda v: any(_is_hash(v, h) for h in drop)
+    taken = 0
+    for key in list(entry):
+        value = entry[key]
+        if hit(key) or hit(value):
+            del entry[key]
+            taken += 1
+        elif isinstance(value, list):
+            kept = [x for x in value if not (hit(x) or (isinstance(x, dict) and any(hit(v) for v in x.values())))]
+            taken += len(value) - len(kept)
+            entry[key] = kept
+    return out, taken
+
+
+def foe_attack_param(members, source, flatten, ref_to_member):
+    """(the enemy's AttackParam member, the Foe's own copy's merged document, attributes taken out) for a FOE_ATTACK_OWN
+    kind; None when the enemy names no AttackParam in its pack or its entry 0 shows none of the attributes."""
+    drop = dict(FOE_ATTACK_OWN).get(source)
+    if not drop:
+        return None
+    src = ref_to_member(dict(flatten(members, source)).get("AttackRef"))
+    if not src or src not in members:
+        return None
+    doc, taken = strip_attack_attributes(_merged(src, ref_to_member, members), drop)
+    return (src, doc, taken) if taken else None
 
 
 def foe_plan(members, source, form_name, flatten, ref_to_member, shared=None):
@@ -1382,14 +1451,17 @@ def foe_plan(members, source, form_name, flatten, ref_to_member, shared=None):
         if e.get("Name") in plan["collections"] and src not in collections:
             stem = src.split("/")[-1].split(".")[0]
             collections[src] = f"Phive/ContactCollectionSensorParam/{name}_{stem}.phive__ContactCollectionSensorParam.bgyml"
-    off = foe_attack_off(source) is not None
+    off = foe_attack_off(source, members, flatten, ref_to_member) is not None
+    own_attack = None if off else foe_attack_param(members, source, flatten, ref_to_member)
     masks = {src: own for src, own in plan["sensors"].items()
              if off or _merged(src, ref_to_member, members).get(FORM_SENSOR_OWN_MASK) not in (None, FOE_ATTACK_MASK)}
     return {"name": name, "physics": plan["physics"], "controller": plan["controller"],
             "targets": {src: src for src in plan["targets"]},
             "life": (life_src, f"{LIFE_PARAM_DIR}{name}{LIFE_PARAM_SUFFIX}"),
             "life_parameters": (lp_src, f"{LIFE_PARAMETERS_DIR}{name}{LIFE_PARAMETERS_SUFFIX}"),
-            "collections": collections, "attack_names": plan["collections"], "masks": masks, "attack_off": off}
+            "collections": collections, "attack_names": plan["collections"], "masks": masks, "attack_off": off,
+            "attack_param": (own_attack[0], f"{ATTACK_PARAM_DIR}{name}{ATTACK_PARAM_SUFFIX}", own_attack[1])
+                            if own_attack else None}
 
 
 def make_foe_variant(files, form_name, members, source, flatten, ref_to_member, actor_param_path, shared=None):
@@ -1438,6 +1510,10 @@ def make_foe_variant(files, form_name, members, source, flatten, ref_to_member, 
     lp["MaxLife"] = FOE_MAX_LIFE
     out[lp_own] = byml.dumps(lp)
     comps["LifeRef"] = "?" + life_own
+    if plan["attack_param"]:  # design-form-grab phase 3: its own AttackParam, entry 0 with no theft attribute
+        _, attack_own, attack_doc = plan["attack_param"]
+        out[attack_own] = byml.dumps(attack_doc)
+        comps["AttackRef"] = "?" + attack_own
     # (the enemy's own attack sensor files are in the form's pack already: it keeps every enemy file but its AI)
     cs_src, _ = plan["controller"]
     cs_own = f"{CONTROLLER_SET_DIR}{name}{CONTROLLER_SET_SUFFIX}"
@@ -1525,6 +1601,8 @@ def foe_sources(members, source, form_name, flatten, ref_to_member, shared=None)
         out[own] = chain(src)
     out[plan["life"][1]] = [plan["life"][0]]  # (the enemy's own file, its $parent kept, not merged)
     out[plan["life_parameters"][1]] = chain(plan["life_parameters"][0])
+    if plan["attack_param"]:  # design-form-grab phase 3
+        out[plan["attack_param"][1]] = chain(plan["attack_param"][0])
     return out
 
 

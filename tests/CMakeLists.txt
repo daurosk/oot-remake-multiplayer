@@ -224,6 +224,7 @@ add_executable(coop_tests
   lichii/rogue_kit_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_rogue_kit.cpp
   lichii/rogue_run_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_rogue_run.cpp
   lichii/rogue_level_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_rogue_level.cpp
+  lichii/rogue_grants_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_rogue_grants.cpp
   lichii/rogue_pick_test.cpp
   lichii/rogue_waves_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_rogue_waves.cpp
   lichii/rogue_spawn_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../lichii/hook/coop_rogue_spawn.cpp
@@ -346,6 +347,8 @@ target_sources(coop_tests PRIVATE hookshot/module_test.cpp hookshot/draw_test.cp
     ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_native_icon.cpp
   hookshot/rogue_pick_ui_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_rogue_pick_ui.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_rogue_screens.cpp
+  hookshot/rogue_hud_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_rogue_hud.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_rogue_result.cpp
   hookshot/host_sym_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_host_sym.cpp
   hookshot/party_hud_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_party_hud.cpp
   hookshot/enemy_hp_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src/coop_enemy_hp.cpp
@@ -437,6 +440,8 @@ if(WIN32)   # the Squadala window's pipe DACL (coop_ui_ipc_os.cpp)
   target_link_libraries(coop_tests PRIVATE advapi32)
 endif()
 target_link_libraries(coop_tests PRIVATE coop coop_presence coop_host coop_overlay coop_voice monocypher doctest::doctest coop_warnings)
+# echo_test.cpp times the bare Speex filter as the cost test's yardstick.
+target_link_libraries(coop_tests PRIVATE speexdsp_aec)
 # The session tests run the real server in process.
 target_link_libraries(coop_tests PRIVATE coop_server_lib)
 coop_add_doctests(coop_tests)
@@ -482,3 +487,119 @@ add_library(coop_label_mod MODULE ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/sample
 target_include_directories(coop_label_mod PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../hookshot/src)
 set_target_properties(coop_label_mod PROPERTIES PREFIX "" OUTPUT_NAME label_mod C_VISIBILITY_PRESET hidden)
 add_dependencies(coop_tests coop_label_mod)
+
+# ---- The hook code compiled once; test programs per area (design-build-seconds-0144 bs-4) ----
+# Everything above lists coop_tests' files as one program. Here they are sorted:
+# - code (every listed file that is not a *_test file or main.cpp) goes into one library, coop_tests_code, that
+#   every test program links (each takes only the objects it uses), so no code file compiles twice for the tests;
+# - with the module built (Windows), the code files the module also compiles, and that come out of the preprocessor
+#   the same with the module's flags as with the tests' (measured with cl /EP, 157 of 180 on 12-14), are compiled ONCE:
+#   coop_tests_code archives the module's own objects of them. hookshot_coop itself is not touched (same objects, link).
+#   The files below differ between the two builds and keep a compile of their own in each: COOP_DEBUG_PANELS (the
+#   tests draw the debug panels), COOP_ENEMY_FORMS_BUILT (the module 1, the tests 0) and LICHII_COOP game parts.
+#   A new code file that both list joins the shared set; if it differs too (any of those three switches, directly or
+#   in a header it includes), add it here (tools/dev/hook_shared_check.py compares the two preprocessor outputs);
+# - the *_test files go into one program per area: coop_protocol_tests (protocol, net, presence, voice, overlay and
+#   the top-level tests), coop_host_tests (host/), coop_hook_tests (lichii/) and coop_tests (hookshot/ and anything
+#   else), so a host or hook edit relinks one program, not all tests. Test names stay as they were.
+set(coop_tests_per_build_files
+  hookshot/src/coop_draw.cpp hookshot/src/coop_forms_switch.cpp
+  lichii/hook/coop_enemy_forms.cpp lichii/hook/coop_form_copies.cpp lichii/hook/coop_form_anchor.cpp
+  lichii/hook/coop_form_swap_effect.cpp lichii/hook/coop_hv_spirit.cpp lichii/hook/coop_fairy.cpp
+  lichii/hook/coop_objects_sync.cpp lichii/hook/coop_ride.cpp lichii/hook/coop_spawn.cpp lichii/hook/coop_world.cpp
+  lichii/hook/coop_drops.cpp lichii/hook/coop_chests.cpp lichii/hook/coop_dungeon.cpp lichii/hook/coop_story.cpp
+  lichii/hook/coop_quests.cpp lichii/hook/coop_puppet_config.cpp lichii/hook/coop_ocarina_sound.cpp
+  lichii/hook/coop_look_share.cpp lichii/hook/coop_voice.cpp lichii/hook/coop_link_sound.cpp
+  lichii/hook/coop_testinput.cpp)
+set(coop_tests_repo "${CMAKE_CURRENT_SOURCE_DIR}/..")
+cmake_path(NORMAL_PATH coop_tests_repo)
+list(TRANSFORM coop_tests_per_build_files PREPEND "${coop_tests_repo}")
+
+get_target_property(coop_tests_all coop_tests SOURCES)
+set(coop_tests_code_norm)
+foreach(area IN ITEMS protocol host hook hookshot)
+  set(coop_tests_${area}_files)
+endforeach()
+foreach(src IN LISTS coop_tests_all)
+  cmake_path(ABSOLUTE_PATH src BASE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" NORMALIZE OUTPUT_VARIABLE abs)
+  cmake_path(GET abs FILENAME name)
+  if(name STREQUAL "main.cpp")
+    continue()
+  endif()
+  if(NOT name MATCHES "_test\\.(cpp|c)$")
+    if(NOT abs IN_LIST coop_tests_code_norm)
+      list(APPEND coop_tests_code_norm "${abs}")
+    endif()
+    continue()
+  endif()
+  cmake_path(RELATIVE_PATH abs BASE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" OUTPUT_VARIABLE rel)
+  string(REGEX MATCH "^[^/]+/" top "${rel}")
+  if(top STREQUAL "" OR top MATCHES "^(protocol|net|presence|voice|overlay)/$")
+    list(APPEND coop_tests_protocol_files "${abs}")
+  elseif(top STREQUAL "host/")
+    list(APPEND coop_tests_host_files "${abs}")
+  elseif(top STREQUAL "lichii/")
+    list(APPEND coop_tests_hook_files "${abs}")
+  else()
+    list(APPEND coop_tests_hookshot_files "${abs}")
+  endif()
+endforeach()
+
+set(coop_tests_shared_names)
+if(TARGET hookshot_coop)
+  get_target_property(coop_module_dir hookshot_coop SOURCE_DIR)
+  get_target_property(coop_module_all hookshot_coop SOURCES)
+  set(coop_module_names)
+  foreach(src IN LISTS coop_module_all)
+    cmake_path(ABSOLUTE_PATH src BASE_DIRECTORY "${coop_module_dir}" NORMALIZE OUTPUT_VARIABLE abs)
+    cmake_path(GET abs FILENAME name)
+    if(name IN_LIST coop_module_names)
+      message(FATAL_ERROR "hookshot_coop has two files named ${name}: the tests pick the module's objects by file name")
+    endif()
+    list(APPEND coop_module_names "${name}")
+    if(abs IN_LIST coop_tests_code_norm AND NOT abs IN_LIST coop_tests_per_build_files)
+      list(APPEND coop_tests_shared_names "${name}")
+      list(REMOVE_ITEM coop_tests_code_norm "${abs}")
+    endif()
+  endforeach()
+endif()
+
+# The tests' own settings, from coop_tests (everything above set them there).
+set(coop_tests_props INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK_LIBRARIES LINK_OPTIONS)
+macro(coop_tests_copy_props target)
+  foreach(prop IN LISTS coop_tests_props)
+    get_target_property(value coop_tests ${prop})
+    if(value)
+      set_property(TARGET ${target} PROPERTY ${prop} "${value}")
+    endif()
+  endforeach()
+endmacro()
+add_library(coop_tests_code STATIC ${coop_tests_code_norm})
+if(coop_tests_shared_names)
+  # The module's own objects of those files (its build is not touched: same flags, same objects, same link).
+  string(REPLACE "." "\\." coop_tests_shared_re "${coop_tests_shared_names}")
+  string(REPLACE ";" "|" coop_tests_shared_re "${coop_tests_shared_re}")
+  target_sources(coop_tests_code PRIVATE
+    "$<FILTER:$<TARGET_OBJECTS:hookshot_coop>,INCLUDE,[/\\](${coop_tests_shared_re})\\.(obj|o)$>")
+  add_dependencies(coop_tests_code hookshot_coop)
+endif()
+coop_tests_copy_props(coop_tests_code)
+# A static library's LINK_LIBRARIES set by hand do not reach the programs that link it: give them as its interface
+# (link only), so GNU ld sees coop_host, coop_server_lib, coop_voice ... AFTER the archive that needs them.
+get_target_property(coop_tests_link_libs coop_tests LINK_LIBRARIES)
+if(coop_tests_link_libs)
+  foreach(lib IN LISTS coop_tests_link_libs)
+    set_property(TARGET coop_tests_code APPEND PROPERTY INTERFACE_LINK_LIBRARIES "$<LINK_ONLY:${lib}>")
+  endforeach()
+endif()
+
+set(coop_tests_main "${CMAKE_CURRENT_SOURCE_DIR}/main.cpp")
+foreach(area IN ITEMS protocol host hook)
+  add_executable(coop_${area}_tests "${coop_tests_main}" ${coop_tests_${area}_files})
+  coop_tests_copy_props(coop_${area}_tests)
+  target_link_libraries(coop_${area}_tests PRIVATE coop_tests_code)
+  add_dependencies(coop_${area}_tests coop_sample_mod coop_label_mod)
+  coop_add_doctests(coop_${area}_tests)
+endforeach()
+set_property(TARGET coop_tests PROPERTY SOURCES "${coop_tests_main}" ${coop_tests_hookshot_files})
+target_link_libraries(coop_tests PRIVATE coop_tests_code)

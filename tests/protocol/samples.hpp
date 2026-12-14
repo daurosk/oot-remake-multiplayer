@@ -229,6 +229,8 @@ inline std::vector<Message> every_message() {
     all.push_back(FormMoves{2, 1, 0, {}});
     all.push_back(KillCredit{0, 2, "Enemy_Stalchild"});
     all.push_back(KillCredit{3, 1, "Enemy_Moblin"});
+    all.push_back(GrabState{0, 2, 5, 1, kGrabOn});
+    all.push_back(GrabState{3, 1, 9, 4, static_cast<std::uint8_t>(static_cast<std::uint8_t>(GrabEnd::holder_gone) << 1)});
     all.push_back(SidePick{kHvSideOther});
     all.push_back(SideSet{3, 1});
     all.push_back(HvScore{{{1, 2, 0}, {3, 0, 4}}});

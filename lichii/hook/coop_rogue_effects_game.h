@@ -37,6 +37,13 @@ std::optional<std::string> OnChat(std::string_view text);
 // `magic_most`: the game data's PlayerStatus.MPMax (P1a's magic rows; read only while Active).
 void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, bool event, bool menu, std::size_t players,
            std::uint64_t now_ms, std::optional<std::int32_t> magic_most = std::nullopt);
+// P1 (design-rogue-levelup): a run's pick owns `id` at `level` (no dev switch needed: only a run's pick calls it, and
+// a run needs core's own switch). A make row is the Runner's, any other row our Link's (as /rogue effect). The line
+// for the log ("rogue: effect bomb_bloom armed, level 2 ...", or why not).
+std::string ArmPicked(std::string_view id, int level);
+// The run's end: everything a pick owned goes.
+void DisarmPicked();
+
 // Armed, or something of ours still out (any thread; one load).
 bool Active();
 

@@ -751,6 +751,15 @@ inline std::uint64_t KindKey(const proto::PvpKind& kind) {
 }
 
 // The victim's own copy of the game's tables, read from its romfs.
+// build-pvp-guard-reaction-p3: a Life's guard-type words (offsets beside the Life step's, CopyLifeStep's kCopyLifeHurt)
+// and the two values Tables::GuardWords names (the game's guard-type enum, notes below at OurGuardWord).
+inline constexpr std::uint64_t kLifeDefenderGuardType = 0xf4;  // Life+0xf4 (u32), read at main+0x49f950
+inline constexpr std::uint64_t kLifeGuardWordFlags = 0xdf;     // Life+0xdf: bit 2 = the defender word is set
+inline constexpr std::uint8_t kDefenderWordBit = 1u << 2;
+inline constexpr std::uint32_t kGuardTypeNotSet = 9;
+inline constexpr std::uint32_t kGuardSuccess = 3;
+inline constexpr std::uint32_t kGuardSuccessRepelAttacker = 4;
+
 struct Tables {
     // WeaponParam BaseAttack by the weapon's id as PLAYER_EQUIP names it.
     std::map<std::uint32_t, std::int32_t> base_attack;
@@ -765,6 +774,11 @@ struct Tables {
     // BadCondition bits (bit set = the shield guards a strike that carries that condition). A shield not named here
     // guards every strike (today's rule).
     std::map<std::uint32_t, std::uint16_t> shield_guards;
+    // build-pvp-guard-reaction-p3: the guard-type words we write (GuardWords below, cited in FirstTables).
+    struct GuardWords {
+        std::uint32_t defender = kGuardSuccess;  // our Link, the victim of a guarded strike
+        std::uint32_t copy = kGuardSuccessRepelAttacker;  // a copy guarding toward us, for our Link's strike
+    } guard_words;
 };
 
 // The amount our game counts for a strike's kind with the attacker's weapon,
@@ -1455,6 +1469,14 @@ inline Tables FirstTables() {
                                     ConditionBit(BadCondition::hammer);
     constexpr std::uint16_t metal = every | ConditionBit(BadCondition::burning) | ConditionBit(BadCondition::frozen);
     t.shield_guards = {{kShieldDeku, every}, {kShieldHylian, metal}, {kShieldMirror, metal}};
+    // build-pvp-guard-reaction-p3 (design-native-puppets-next Changes 2026-12-14, the p3-q DECISION): each Life plays
+    // its own GuardReactionTable row for the word (romfs System/CombinationDataTableData/
+    // game__life__GuardReactionTable_Default: GuardSuccess {Def InterruptGuard, Att None}, GuardSuccessRepelAttacker
+    // {Def InterruptGuard, Att InterruptRepelled}). Link's own guard is GuardSuccess (RepelledEnemyDefault, Peahat,
+    // Tektite, Bari override its Att to bounce off Link's shield); a Stalfos' shield is GuardSuccessRepelAttacker
+    // (Link's sword bounces off it).
+    t.guard_words.defender = kGuardSuccess;
+    t.guard_words.copy = kGuardSuccessRepelAttacker;
     return t;
 }
 
@@ -2251,6 +2273,13 @@ inline bool WithholdsFlinch(const CopyGuards& guards, std::uint8_t number, std::
 class CopyGuardFlags {
 public:
     void Set(std::uint32_t bits) { bits_.store(bits, std::memory_order_relaxed); }
+    // build-pvp-guard-reaction-p3: the copies whose guard word our Life step writes (CopyWordBits).
+    void SetWords(std::uint32_t bits) { words_.store(bits, std::memory_order_relaxed); }
+    bool Word(std::uint8_t number) const {
+        return number >= 1 && number <= proto::kMaxPlayers &&
+               (words_.load(std::memory_order_relaxed) & (1u << number)) != 0;
+    }
+    bool AnyWord() const { return words_.load(std::memory_order_relaxed) != 0; }
     bool Guards(std::uint8_t number) const {
         return number >= 1 && number <= proto::kMaxPlayers &&
                (bits_.load(std::memory_order_relaxed) & (1u << number)) != 0;
@@ -2258,6 +2287,7 @@ public:
 
 private:
     std::atomic<std::uint32_t> bits_{0};
+    std::atomic<std::uint32_t> words_{0};
 };
 inline CopyGuardFlags& TheCopyGuardFlags() {
     static CopyGuardFlags flags;
@@ -2434,6 +2464,151 @@ inline bool ReplayFormHurt(const proto::PvpHurt& h, std::uint8_t self, bool form
 inline bool GuardedOurForm(const proto::PvpHurt& h, std::uint8_t self) {
     return self != 0 && h.attacker == self && h.player_number != self && h.player_number != 0 &&
            (h.flags & proto::pvp_hurt::guarded) != 0;
+}
+
+// --- build-pvp-guard-reaction-p3 (reports/design-native-puppets-next.md Changes 2026-12-14: PHASE 3 DESIGN and the
+// design-native-puppets-next-p3-q DECISION): the game's own guard reaction on both Links ---
+//
+// For a strike that crossed the wire our module writes the game's own guard-type word on the Life the game would have
+// written it on, and the game's own selectors play the rest. The guard type is the game's enum (name table
+// main+0x3eeda90): 0 None, 1 GuardSuccessNoReaction, 2 GuardSuccessDodge, 3 GuardSuccess, 4 GuardSuccessRepelAttacker,
+// 5 GuardBreak, 6 GuardJustSuccess, 7 GuardSuccessRestraintDodge, 8 GuardSuccessAttackCollide; 9 = not set (the Life
+// step skips it: main+0x49d9a8). An attacker's Life step reads the DEFENDER's Life+0xf4 (main+0x49f950) and plays its
+// own table's attacker verb for it; the defender plays its own table's defender verb.
+// - Victim (our Link, the take-0 replay of a guarded strike): GuardSuccess (3) for one Life step. Default's row 3 =
+//   Def InterruptGuard (the push and the clang), Att None (nothing for a Life reading our word as attacker).
+// - Attacker (the copy that guards toward us): GuardSuccessRepelAttacker (4) while its shown guard faces us. Our
+//   Link (no table of its own: Default) reads it in its own step: Att InterruptRepelled = the bounce off a Stalfos'
+//   shield (romfs System/CombinationDataTableData/game__life__GuardReactionTable_Default).
+// The game's writer of these words is not read: we restore what we found.
+// (kLifeDefenderGuardType .. kGuardSuccessRepelAttacker: beside struct Tables, which names the two values.)
+
+// A Life's defender word and its flag byte.
+struct GuardWord {
+    std::uint32_t type = kGuardTypeNotSet;
+    std::uint8_t flags = 0;
+    bool operator==(const GuardWord& o) const { return type == o.type && flags == o.flags; }
+    bool operator!=(const GuardWord& o) const { return !(*this == o); }
+};
+
+// The words we write over what we found: the type, and the found flags with the defender bit set.
+inline GuardWord ArmGuardWord(const GuardWord& found, std::uint32_t type) {
+    return {type, static_cast<std::uint8_t>(found.flags | kDefenderWordBit)};
+}
+
+// One Life's words while we hold them: what we found (put back on release) and the Life they belong to. Only the type
+// and the defender bit are ours: the flag byte's other bits stay the game's (read each step, never pinned or put back).
+class HeldWord {
+public:
+    bool Held() const { return life_ != 0; }
+    std::uint64_t Life() const { return life_; }
+    const GuardWord& Saved() const { return saved_; }
+    // Hold `life`'s words (what was found is saved the first time only); the words to write over `found`.
+    GuardWord Hold(std::uint64_t life, const GuardWord& found, std::uint32_t type) {
+        if (life_ != life) {
+            life_ = life;
+            saved_ = found;
+        }
+        return ArmGuardWord(found, type);
+    }
+    // Let go: the saved type and defender bit to put back over `found`, once; nothing when not held.
+    std::optional<GuardWord> Release(const GuardWord& found) {
+        if (life_ == 0) return std::nullopt;
+        life_ = 0;
+        return GuardWord{saved_.type, static_cast<std::uint8_t>((found.flags & ~kDefenderWordBit) |
+                                                                (saved_.flags & kDefenderWordBit))};
+    }
+    // The Life is gone (a remade body, a new scene): nothing to put back.
+    void Drop() { life_ = 0; }
+
+private:
+    std::uint64_t life_ = 0;
+    GuardWord saved_{};
+};
+
+// What one Life step does with the words: `write` (first write of a hold), `keep` (held: write again only when the game
+// changed them, `words` = ours), `restore` (put `words` back), `none`.
+enum class WordStep : std::uint8_t { none, write, keep, restore };
+struct WordAction {
+    WordStep step = WordStep::none;
+    GuardWord words{};
+    std::uint32_t seq = 0;  // the victim's: the guarded strike's seq
+};
+
+// The victim's word on our Link: the present thread arms it per guarded strike (Arm), our Link's Life step writes it
+// on its next step and puts back what it found on the step after (Step, the game's thread only). Disarm: PvP off,
+// a scene change, a player gone: an armed word not yet written is dropped (a held one is still put back next step).
+class OurGuardWord {
+public:
+    void Arm(std::uint32_t seq) { armed_.store(kArmed | seq, std::memory_order_relaxed); }
+    void Disarm() { armed_.store(0, std::memory_order_relaxed); }
+    bool Busy() const { return held_.Held() || armed_.load(std::memory_order_relaxed) != 0; }
+    WordAction Step(std::uint64_t life, const GuardWord& found, std::uint32_t type) {
+        if (life == 0) return {};
+        if (held_.Held() && held_.Life() != life) held_.Drop();  // our Link's Life was remade: nothing to put back
+        if (held_.Held()) {
+            if (const auto saved = held_.Release(found)) return {WordStep::restore, *saved, seq_};
+        }
+        const std::uint64_t armed = armed_.exchange(0, std::memory_order_relaxed);
+        if (armed == 0) return {};
+        seq_ = static_cast<std::uint32_t>(armed);
+        return {WordStep::write, held_.Hold(life, found, type), seq_};
+    }
+
+private:
+    static constexpr std::uint64_t kArmed = std::uint64_t{1} << 32;
+    std::atomic<std::uint64_t> armed_{0};
+    HeldWord held_;
+    std::uint32_t seq_ = 0;
+};
+inline OurGuardWord& TheOurGuardWord() {
+    static OurGuardWord word;
+    return word;
+}
+
+// The attacker's word on each copy, by player number: held while the copy's shown guard faces us (`toward`, the
+// CopyGuardFlags word bit the present thread sets each frame), put back on the first step it does not (PvP off,
+// a forget and a scene change clear the bit). A remade body drops the old hold. The game's thread only.
+class CopyGuardWords {
+public:
+    WordAction Step(std::uint8_t number, std::uint64_t life, const GuardWord& found, bool toward, std::uint32_t type) {
+        if (number == 0 || number > proto::kMaxPlayers || life == 0) return {};
+        HeldWord& h = held_[number];
+        if (h.Held() && h.Life() != life) h.Drop();
+        if (toward) {
+            const bool fresh = !h.Held();
+            const GuardWord words = h.Hold(life, found, type);
+            if (fresh) return {WordStep::write, words, 0};
+            return found != words ? WordAction{WordStep::keep, words, 0} : WordAction{};
+        }
+        if (const auto saved = h.Release(found)) return {WordStep::restore, *saved, 0};
+        return {};
+    }
+    bool AnyHeld() const {
+        for (const HeldWord& h : held_) {
+            if (h.Held()) return true;
+        }
+        return false;
+    }
+    const HeldWord& Of(std::uint8_t number) const { return held_[number <= proto::kMaxPlayers ? number : 0]; }
+
+private:
+    std::array<HeldWord, proto::kMaxPlayers + 1> held_{};
+};
+inline CopyGuardWords& TheCopyGuardWords() {
+    static CopyGuardWords words;
+    return words;
+}
+
+// The copies whose word we write this frame: those guarding toward us, never a formed player's Foe copy (`foe_copies`,
+// bit n) and none while we are formed ourselves (forms keep their own path, design section 4.4).
+inline std::uint32_t CopyWordBits(std::uint32_t guards, std::uint32_t foe_copies, bool we_formed) {
+    return we_formed ? 0u : guards & ~foe_copies;
+}
+
+// The victim's word is armed for a guarded strike on our Link, never while we are formed.
+inline bool ArmsVictimWord(proto::PvpOutcome outcome, bool we_formed) {
+    return outcome == proto::PvpOutcome::guarded && !we_formed;
 }
 
 }  // namespace CoopPvpNative

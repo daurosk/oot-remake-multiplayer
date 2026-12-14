@@ -260,9 +260,10 @@ enum class MessageType : std::uint16_t {
   navi_state = 546,
   player_input = 550,  // 550 to 554: a real second Player's input (docs/protocol.md, "Native player input")
   party_wait_mode = 560,  // 560 to 564: wait for the party (docs/party-wait.md, protocol 19)
-  player_form = 570,  // 570 to 574: enemy forms in co-op (docs/enemy-forms.md, row 342 P3; 573 and 574 kept)
+  player_form = 570,  // 570 to 574: enemy forms in co-op (docs/enemy-forms.md, row 342 P3; 574 kept)
   form_moves = 571,
   kill_credit = 572,
+  grab_state = 573,  // design-form-grab phase 2 (574 kept)
   horse_hit = 575,  // 575 to 579: hits on another player's Epona (docs/protocol.md, "Horse hits")
   side_pick = 580,  // 580 to 589: Heroes vs Villains (docs/heroes-villains.md, protocol 24; 586, 587, 589 protocol 27)
   side_state = 581,
@@ -2971,6 +2972,32 @@ struct KillCredit {
   bool operator==(const KillCredit&) const = default;
 };
 
+// GRAB_STATE (573, design-form-grab phase 2): the sender's Link is held by `holder`'s enemy form (their game's ReDead /
+// Gibdo / Like Like, our game's Foe copy of it: the game's own grab, the sender's game owns the hold) or that hold ended.
+// `epoch` is the holder's PLAYER_FORM epoch the hold belongs to (not 0); `seq` counts the sender's holds' changes (a
+// later seq wins; the same seq again is a repeat). `flags` bit 0: on; bits 1 to 3: why it ended (GrabEnd, 0 while on);
+// bits 4 to 7: 0. Sent at each change, every kGrabRepeatMs while on and once at off (channel 0); relayed to everyone
+// else. A receiver that hears no repeat for kGrabLostMs takes the hold as over. An older reader skips the type.
+inline constexpr std::uint64_t kGrabRepeatMs = 500;
+inline constexpr std::uint64_t kGrabLostMs = 1500;
+inline constexpr std::uint8_t kGrabOn = 0x01;
+enum class GrabEnd : std::uint8_t {
+  none = 0,         // (on)
+  released = 1,     // the game's own end: the mash, its time, the throw
+  holder_gone = 2,  // the holder's form or Foe copy went (swap, death, left, PvP off)
+  ended_here = 3,   // our side ended it (event, downed, scene, no session)
+};
+struct GrabState {
+  std::uint8_t player_number = kPlayerSelf;  // the held player (the sender)
+  std::uint8_t holder = 0;                   // 1 to kMaxPlayers, not the held player
+  std::uint32_t epoch = 0;
+  std::uint16_t seq = 0;
+  std::uint8_t flags = 0;
+  bool On() const { return (flags & kGrabOn) != 0; }
+  GrabEnd End() const { return static_cast<GrabEnd>((flags >> 1) & 0x7); }
+  bool operator==(const GrabState&) const = default;
+};
+
 // Heroes vs Villains (docs/heroes-villains.md). Sides: 0 Hero, 1 Villain.
 enum class HvSide : std::uint8_t { hero = 0, villain = 1 };
 inline constexpr std::uint8_t kHvSideOther = 2;  // SIDE_PICK only: the side the player is not on
@@ -3207,7 +3234,7 @@ using Message = std::variant<Hello, Welcome, Refused, PlayerJoined, PlayerLeft,
                              PlayerInput, PlayerForm, FormMoves, KillCredit, HorseHit, PlayerName,
                              OcarinaSound, SidePick, SideState, PossessAsk, PossessState, RoundState, SideSet, HvScore,
                              OcarinaBend, StoryEnd, Whisper, FlagDigest, FlagDigestAsk, PickupShare, FlagLoad,
-                             HvReady, HvPreflight, HvSetup>;
+                             HvReady, HvPreflight, HvSetup, GrabState>;
 
 MessageType type_of(const Message& message);
 // A message type's name as docs/protocol.md writes it (PLAYER_POSE); "type N" for a number this build does not name.

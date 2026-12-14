@@ -7,6 +7,7 @@
 #include <cstdlib>
 
 #include "coop_form_swap_screen.h"   // (the game's pane calls, as the form swap screen makes them)
+#include "coop_i18n.h"
 
 namespace CoopRoguePickUi {
 
@@ -54,11 +55,22 @@ constexpr std::array<lv::Row, 9> kDevTable{{
     {9, lv::Kind::grant, 1, lv::kAgesBoth, 0, 0, 0, true, "Ammo Refill"},
 }};
 
+// (P4: the dev rows' pictures, the game's icons)
+constexpr std::array<const char*, kDevTable.size()> kDevPictures{
+    "Item_Bomb", "Item_DinFire", "Item_DekuNut", "Item_Bombchu", "", "Item_FairyBless_MP", "", "", ""};
+
 std::string NameOf(std::uint8_t id) {
     for (const lv::Row& r : kDevTable) {
         if (r.id == id) return std::string(r.name);
     }
     return "?";
+}
+
+std::string DevPictureOf(std::uint8_t id) {
+    for (std::size_t i = 0; i < kDevTable.size(); ++i) {
+        if (kDevTable[i].id == id) return kDevPictures[i];
+    }
+    return {};
 }
 
 }  // namespace
@@ -75,13 +87,53 @@ std::string LineText(int line, int box) {
     return b;
 }
 
+// Only names of the game's own UI/Tex/Icon (1.1.1: 128 icons and NoImage; read from the .nup's file list 12-14). No
+// icon of a heart container, a refill or a stat: those rows show the frame and the name only.
+std::string_view PictureOf(std::uint8_t id, int level) {
+    const int l = std::max(level, 1);
+    switch (id) {
+    case lv::kGrantMagic: return l >= 2 ? "Item_FairyBless_MPDouble" : "Item_FairyBless_MP";
+    case lv::kGrantDefence: return "Item_FairyBless_DefenseDouble";
+    case lv::kGrantBow: return l >= 3 ? "Item_Quiver_Large" : l == 2 ? "Item_Quiver_Medium" : "Weapon_Range_Bow";
+    case lv::kGrantSlingshot:
+        return l >= 3 ? "Item_BulletBag_Large" : l == 2 ? "Item_BulletBag_Medium" : "Weapon_Range_SlingShot";
+    case lv::kGrantBombs: return l >= 3 ? "Item_BombBag_Large" : l == 2 ? "Item_BombBag_Medium" : "Item_BombBag_Small";
+    case lv::kGrantDekuShield: return "Weapon_Shield_Deku";
+    case lv::kGrantHylianShield: return "Weapon_Shield_Hylian";
+    case lv::kGrantMirrorShield: return "Weapon_Shield_Mirror";
+    default: break;
+    }
+    static constexpr std::array<std::pair<std::string_view, std::string_view>, 9> kArsenal{{
+        {"bomb_bloom", "Item_Bomb"},
+        {"megaton_tremor", "Item_Hammer"},
+        {"dins_ember", "Item_DinFire"},
+        {"nut_burst", "Item_DekuNut"},
+        {"chu_pack", "Item_Bombchu"},
+        {"nayrus_ward", "Item_NayruLove"},
+        {"might", "Armor_Child_Gauntlet_Goron"},
+        {"bloom", "Weapon_Sword_Kokiri"},
+        {"haste", "Item_Scale_Silver"},
+    }};
+    const std::string_view a = lv::ArsenalId(id);
+    for (const auto& [row, icon] : kArsenal) {
+        if (!a.empty() && a == row) return icon;
+    }
+    return {};
+}
+
 Shown ShownFor(const pk::View& v) {
     Shown s;
-    for (int k = 0; k < pk::kSlots; ++k) s.slots[static_cast<std::size_t>(k)] = v.slots[static_cast<std::size_t>(k)] != pk::kNone;
+    for (int k = 0; k < pk::kSlots; ++k) {
+        const auto i = static_cast<std::size_t>(k);
+        s.slots[i] = v.slots[i] != pk::kNone;
+        if (s.slots[i]) s.pictures[i] = v.pictures[i];
+    }
     s.arrows = v.arrows;
     s.name = v.caption;
-    s.lines[0] = "Level " + std::to_string(v.level) + ": choose one";
-    s.lines[1] = std::to_string(v.seconds_left) + " s";
+    s.lines[0] = CoopI18n::Tr("Choose one");   // ("Level" is not Tr'd: its table line is the difficulty's)
+    s.lines[1] = "Level " + std::to_string(v.level) + "   " + std::to_string(v.seconds_left) + " s";
+    if (v.rerolls_left > 0) s.reroll = CoopI18n::Tr("Reroll") + " (" + std::to_string(v.rerolls_left) + ")";
+    s.skip = CoopI18n::Tr("Skip");
     return s;
 }
 
@@ -94,14 +146,23 @@ void Screen::Say(const std::string& line) {
 }
 
 std::uint64_t Screen::Path(nui::Game& game, std::uint64_t layout, const std::string& path) {
+    std::uint64_t part = 0;
+    return PathOut(game, layout, path, part);
+}
+
+// The pane at `path`, and in `part` the layout holding it (kPathFind's out word).
+std::uint64_t Screen::PathOut(nui::Game& game, std::uint64_t layout, const std::string& path, std::uint64_t& part) {
+    part = 0;
     const std::uint64_t none = 0, out = block_ + kOutAt;
     if (path.size() + 1 > kPathBytes || !game.Write(block_, path.c_str(), path.size() + 1) ||
         !game.Write(out, &none, sizeof none)) {
         return 0;
     }
     const auto name = game.Call(game.At(fsa::kPathFind), {block_, layout, out, 0, 0});
-    std::uint64_t part = 0;
-    if (!name || *name == 0 || !ReadValue(game, out, part) || part == 0) return 0;
+    if (!name || *name == 0 || !ReadValue(game, out, part) || part == 0) {
+        part = 0;
+        return 0;
+    }
     const auto table = game.Call(game.At(fsa::kPaneTable), {part + 0x40, 0, 0, 0, 0});
     if (!table || *table == 0) return 0;
     const auto pane = game.Call(game.At(fsa::kTablePane), {*table, *name, 0, 0, 0});
@@ -115,8 +176,7 @@ bool Screen::SetText(nui::Game& game, std::uint64_t pane, const std::string& tex
         return false;
     }
     const std::string clean = nui::Clean(text, kTextBytes - 1);
-    const std::uint64_t ref = block_ + kTextsAt + next_text_ * (sizeof(nui::Ref) + kTextBytes);
-    next_text_ = (next_text_ + 1) % kTexts;
+    const std::uint64_t ref = NextText();
     nui::Ref r;
     r.text = ref + sizeof r;
     r.bytes = static_cast<std::uint32_t>(clean.size());
@@ -125,6 +185,75 @@ bool Screen::SetText(nui::Game& game, std::uint64_t pane, const std::string& tex
     r.end = static_cast<std::int64_t>(attrs);
     return game.Write(r.text, clean.c_str(), clean.size() + 1) && game.Write(ref, &r, sizeof r) &&
            game.Call(game.At(fsa::kPaneSetMsg), {pane, ref, 0, 0, 0}).has_value();
+}
+
+std::uint64_t Screen::NextText() {
+    const std::uint64_t ref = block_ + kTextsAt + next_text_ * (sizeof(nui::Ref) + kTextBytes);
+    next_text_ = (next_text_ + 1) % kTexts;
+    return ref;
+}
+
+void Screen::DropPictures() {
+    icon_part_ = {};
+    icon_name_ = {};
+    layout_ = 0;      // (the panes found again too)
+    refill_ = true;
+}
+
+// Once per layout: each slot's icon part, as the item choice makes it (reports/read-rogue-icon-set.md section 1).
+void Screen::MakePictures(nui::Game& game, std::uint64_t layout) {
+    icon_part_ = {};
+    icon_name_ = {};
+    if (icons_ok_ < 0) {
+        icons_ok_ = 1;
+        for (const auto& [off, word] : addr::kIconWords) {
+            std::uint32_t w = 0;
+            if (!ReadValue(game, game.At(off), w) || w != word) icons_ok_ = 0;
+        }
+        if (icons_ok_ == 0) Say("pictures off: the game's icon calls are not the checked words");
+    }
+    if (icons_ok_ != 1) return;
+    for (std::size_t i = 0; i < icon_part_.size(); ++i) {
+        const std::string path = SlotPath(static_cast<int>(i)) + "/" + kSlotIconPath;
+        std::uint64_t holder = 0;
+        if (PathOut(game, layout, path, holder) == 0 || holder == 0) {
+            Say("no " + path + ": that slot shows no picture");
+            continue;
+        }
+        const auto part = game.Call(game.At(nui::addr::kMalloc), {addr::kIconPart, 0, 0, 0, 0});
+        if (!part || *part == 0) {
+            Say("the game gave no memory for a picture");
+            return;
+        }
+        const std::array<std::uint8_t, addr::kIconPart> zero{};
+        if (!game.Write(*part, zero.data(), zero.size()) ||
+            !game.Write(*part + addr::kIconLayoutAt, &holder, sizeof holder) ||
+            !game.Call(game.At(addr::kIconPartMake), {*part, 0, 0, 0, 0})) {
+            Say("a picture was not made");
+            continue;
+        }
+        std::uint64_t icon = 0, shadow = 0;
+        if (!ReadValue(game, *part + addr::kIconAt, icon) || icon == 0 ||
+            !ReadValue(game, *part + addr::kIconShadowAt, shadow) || shadow == 0) {
+            Say("a picture was not made (no icon object)");
+            continue;
+        }
+        icon_part_[i] = *part;
+    }
+}
+
+// The slot's picture: "<name>" and "<name>_Sh" through the game's own set (hidden until its texture is in).
+bool Screen::SetPicture(nui::Game& game, std::size_t slot, const std::string& name) {
+    if (icon_part_[slot] == 0 || name.empty() || name.size() + 1 > kTextBytes) return false;
+    if (icon_name_[slot] == name) return true;
+    const std::uint64_t at = NextText(), text = at + sizeof(nui::Ref);
+    if (!game.Write(text, name.c_str(), name.size() + 1) || !game.Write(at, &text, sizeof text) ||
+        !game.Call(game.At(addr::kIconPartSet), {icon_part_[slot], at, 1, 0, 0})) {
+        Say("picture " + name + " not set");
+        return false;
+    }
+    icon_name_[slot] = name;
+    return true;
 }
 
 bool Screen::Fill(nui::Game& game, std::uint64_t screen, const Shown& s, bool all) {
@@ -151,6 +280,19 @@ bool Screen::Fill(nui::Game& game, std::uint64_t screen, const Shown& s, bool al
         name_ = Path(game, layout, kNamePath);
         left_ = Path(game, layout, kArrowLeftPath);
         right_ = Path(game, layout, kArrowRightPath);
+        const auto find = [&](const std::string& name) -> std::uint64_t {
+            if (!game.Write(block_, name.c_str(), name.size() + 1)) return 0;
+            const auto pane = game.Call(game.At(fsa::kFindPane), {layout, block_, 0, 0, 0});
+            return pane ? *pane : 0;
+        };
+        heading_ = find("Pa_RogueLine_0");
+        reroll_guide_ = find(kRerollGuide);
+        reroll_text_ = Path(game, layout, kRerollText);
+        reroll_letter_ = Path(game, layout, kRerollLetter);
+        skip_text_ = Path(game, layout, kSkipText);
+        if (reroll_guide_ == 0 || reroll_text_ == 0) Say("no reroll guide (" + std::string(kRerollGuide) + ")");
+        if (skip_text_ == 0) Say("no skip guide (" + std::string(kSkipText) + ")");
+        MakePictures(game, layout);
         all = true;
     }
     const auto show = [&](std::uint64_t pane, bool on) {
@@ -158,9 +300,9 @@ bool Screen::Fill(nui::Game& game, std::uint64_t screen, const Shown& s, bool al
     };
     for (std::size_t i = 0; i < slot_.size(); ++i) {
         if (all || shown_->slots[i] != s.slots[i]) show(slot_[i], s.slots[i]);
-        if (all) {
-            show(picture_[i], false);   // (phase 4 shows the offer's picture here)
-            show(count_[i], false);
+        if (all) show(count_[i], false);
+        if (all || shown_->pictures[i] != s.pictures[i]) {
+            show(picture_[i], !s.pictures[i].empty() && SetPicture(game, i, s.pictures[i]));
         }
     }
     if (all || shown_->arrows != s.arrows) {
@@ -168,6 +310,19 @@ bool Screen::Fill(nui::Game& game, std::uint64_t screen, const Shown& s, bool al
         show(right_, s.arrows);
     }
     if ((all || shown_->name != s.name) && !SetText(game, name_, s.name)) Say("name not set");
+    // (the X guide sits where the heading is: one of the two shows)
+    const bool reroll = !s.reroll.empty() && reroll_guide_ != 0 && reroll_text_ != 0;
+    if (all || shown_->reroll != s.reroll) {
+        if (reroll) {
+            if (!SetText(game, reroll_text_, s.reroll)) Say("reroll guide not set");
+            if (all && reroll_letter_ != 0 && !SetText(game, reroll_letter_, kLetterX)) Say("reroll letter not set");
+        }
+        show(reroll_guide_, reroll);
+        show(heading_, !reroll);
+    }
+    if ((all || shown_->skip != s.skip) && skip_text_ != 0 && !SetText(game, skip_text_, s.skip)) {
+        Say("skip guide not set");
+    }
     for (std::size_t l = 0; l < line_.size(); ++l) {
         if (!all && shown_->lines[l] == s.lines[l]) continue;
         for (const std::uint64_t box : line_[l]) {   // (both text panes of the game's line, as the party HUD sets them)
@@ -202,8 +357,9 @@ void Screen::Step(nui::Game& game, std::uint64_t screen, const std::optional<Sho
     }
     const bool opening = !open_ || screen != open_screen_;
     if (screen != open_screen_) layout_ = 0;
-    if (opening || !shown_ || *shown_ != *shown) {
-        if (!Fill(game, screen, *shown, opening || !shown_)) {
+    const bool refill = std::exchange(refill_, false);
+    if (opening || refill || !shown_ || *shown_ != *shown) {
+        if (!Fill(game, screen, *shown, opening || refill || !shown_)) {
             Say("its layout is not readable");
             return;
         }
@@ -226,19 +382,28 @@ void Dev::Request() {
     ++requests_;
     ++level_;
     seed_ = seed_ * 6364136223846793005ull + 1442695040888963407ull;
-    lv::Me me;
-    const auto offers = lv::Roll(seed_, 1, level_, 0, me, kDevTable);
-    pk::Pick p{level_, offers, {}};
     std::string ids;
-    for (const auto& o : offers) {
-        p.names.push_back(NameOf(o.id));
-        ids += " " + std::to_string(o.id);
-    }
-    picker_.Queue(std::move(p));
+    picker_.Queue(DevPick(level_, 0, ids));
     lines_.push_back("rogue: pick asked: level " + std::to_string(level_) + ", offers" + ids);
 }
 
+pk::Pick Dev::DevPick(int level, std::uint32_t reroll, std::string& ids) {
+    lv::Me me;
+    const auto offers = lv::Roll(seed_, 1, level, reroll, me, kDevTable);
+    pk::Pick p{level, offers, {}, {}};
+    for (const auto& o : offers) {
+        p.names.push_back(NameOf(o.id));
+        p.pictures.push_back(DevPictureOf(o.id));
+        ids += " " + std::to_string(o.id);
+    }
+    return p;
+}
+
 void Dev::Chosen(const pk::Chosen& c) {
+    if (c.skipped) {
+        lines_.push_back("rogue: pick skipped (level " + std::to_string(c.level) + ")");
+        return;
+    }
     lines_.push_back("rogue: pick " + std::to_string(c.index) + " (" + std::to_string(c.id) + " " + NameOf(c.id) +
                      ", level " + std::to_string(c.level) + (c.automatic ? ", auto" : "") + ")");
 }
@@ -269,6 +434,13 @@ void Dev::Step(nui::Game& game, std::uint64_t now_ms, std::string_view build, bo
     const bool made = life_.Now() == CoopRogueScreens::State::made;
     if (made) {
         if (const auto c = picker_.Step(now_ms, solo)) Chosen(*c);
+    }
+    if (const auto r = picker_.TakeReroll()) {   // (P4: X)
+        std::string ids;
+        const int level = picker_.OpenLevel();
+        picker_.Reroll(DevPick(level, *r, ids));
+        lines_.push_back("rogue: reroll " + std::to_string(*r) + " level " + std::to_string(level) + ", offers" + ids +
+                         ", " + std::to_string(picker_.RerollsLeft()) + " left");
     }
     const auto view = made ? picker_.ViewNow(now_ms) : std::nullopt;
     screen_.Step(game, life_.Screen(), view ? std::optional<Shown>(ShownFor(*view)) : std::nullopt);

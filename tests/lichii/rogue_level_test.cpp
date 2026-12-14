@@ -7,6 +7,7 @@
 #include <set>
 #include <vector>
 
+#include "coop_rogue_arsenal.h"
 #include "coop_rogue_level.h"
 
 namespace {
@@ -145,4 +146,126 @@ TEST_CASE("rogue level: fillers fill a short roll in table order, auto-pick take
     CHECK(lv::AutoPick(ties) == 1);
     CHECK(lv::AutoPick(std::vector<lv::Offer>{}) == -1);
     CHECK(lv::AutoPick(std::vector<lv::Offer>{{7, 0}, {8, 0}}) == 0);
+}
+
+// ---- P1 (build-rogue-levelup-p1) ----
+
+TEST_CASE("rogue level P1: the one table is the arsenal's live rows by index + 1, P3's grant rows, the three fillers") {
+    const auto table = lv::Table();
+    std::size_t live = 0;
+    for (const auto& a : CoopRogueArsenal::kRows) live += a.live && !a.trial ? 1 : 0;
+    REQUIRE(table.size() == live + 9 + 3);   // (P3: nine grant rows)
+    std::set<std::uint8_t> ids;
+    for (const auto& r : table) {
+        CHECK(ids.insert(r.id).second);   // (unique)
+        CHECK_FALSE(r.name.empty());
+        if (r.filler || r.kind == lv::Kind::grant) continue;
+        const auto& a = CoopRogueArsenal::kRows[r.id - 1u];
+        CHECK(a.live);
+        CHECK_FALSE(a.trial);
+        CHECK(lv::ArsenalId(r.id) == a.id);
+        CHECK(r.name == a.name);
+        CHECK(r.max_level == a.max_level);
+    }
+    CHECK(lv::Find(1) != nullptr);                 // bomb_bloom: the first row, live
+    CHECK(lv::ArsenalId(1) == "bomb_bloom");
+    CHECK(lv::Find(2) == nullptr);                 // megaton_tremor: a trial row, never offered
+    CHECK(table[table.size() - 3].id == lv::kFillerHeart);
+    CHECK(table[table.size() - 2].id == lv::kFillerMagic);
+    CHECK(table[table.size() - 1].id == lv::kFillerAmmo);
+    CHECK(lv::Find(lv::kFillerHeart)->filler);
+    CHECK(lv::ArsenalId(lv::kFillerHeart).empty());
+    CHECK(lv::Find(0) == nullptr);
+    CHECK(lv::Find(200) == nullptr);
+    // A roll from the real table: three distinct rows, none of them a trial row.
+    lv::Me me;
+    const auto offers = lv::Roll(42, 1, 2, 0, me, table);
+    REQUIRE(offers.size() == 3);
+    CHECK(std::set<std::uint8_t>{offers[0].id, offers[1].id, offers[2].id}.size() == 3);
+    for (const auto& o : offers) CHECK(lv::Find(o.id) != nullptr);
+}
+
+TEST_CASE("rogue level P1: the picks value round trip at 30 rows, and bad bytes") {
+    lv::Picks p;
+    p.choosing = true;
+    p.answered = 31;
+    for (int i = 0; i < 30; ++i) p.rows.emplace_back(static_cast<std::uint8_t>(i + 1), static_cast<std::uint8_t>(i % 5 + 1));
+    const auto b = lv::PackPicks(p);
+    CHECK(b.size() == 63);   // (design 3: at most 63 bytes)
+    CHECK(b[0] == lv::kPicksVersion);
+    CHECK(b[1] == lv::kPicksChoosing);
+    CHECK(b[2] == 31);
+    const auto back = lv::UnpackPicks(b);
+    REQUIRE(back.has_value());
+    CHECK(*back == p);
+    lv::Picks more = p;
+    more.rows.emplace_back(77, 1);   // a 31st row is left out
+    CHECK(lv::PackPicks(more).size() == 63);
+    lv::Picks none;
+    const auto e = lv::PackPicks(none);
+    CHECK(e == std::vector<std::uint8_t>{1, 0, 1});
+    CHECK(*lv::UnpackPicks(e) == none);
+    CHECK_FALSE(lv::UnpackPicks({}).has_value());                                     // cleared
+    CHECK_FALSE(lv::UnpackPicks(std::vector<std::uint8_t>{1, 0}).has_value());        // short
+    CHECK_FALSE(lv::UnpackPicks(std::vector<std::uint8_t>{1, 0, 2, 5}).has_value());  // odd
+    CHECK_FALSE(lv::UnpackPicks(std::vector<std::uint8_t>{0, 0, 2}).has_value());     // version 0
+    std::vector<std::uint8_t> big(3 + 2 * 31, 1);
+    CHECK_FALSE(lv::UnpackPicks(big).has_value());                                    // past 30 rows
+    CHECK(lv::UnpackPicks(std::vector<std::uint8_t>{1, 0, 0})->answered == 1);
+}
+
+TEST_CASE("rogue level P1: a pick takes its row one level up, a filler is not kept, the watchers' gains") {
+    lv::Picks p;
+    CHECK(lv::Take(p, 1) == 1);
+    CHECK(lv::Take(p, 1) == 2);
+    CHECK(lv::Take(p, lv::kFillerHeart) == 1);
+    CHECK(p.rows.size() == 1);
+    CHECK(p.Level(1) == 2);
+    const lv::Row* bomb = lv::Find(1);
+    REQUIRE(bomb != nullptr);
+    for (int i = 0; i < 10; ++i) lv::Take(p, 1);
+    CHECK(p.Level(1) == bomb->max_level);   // (never past the row's max)
+    CHECK(lv::Take(p, 200) == 1);           // (an unknown id: nothing kept)
+    CHECK(p.rows.size() == 1);
+    lv::Picks was;
+    was.rows = {{1, 2}, {6, 1}};
+    lv::Picks now;
+    now.rows = {{1, 3}, {6, 1}, {9, 1}};
+    const auto g = lv::Gained(was, now);
+    REQUIRE(g.size() == 2);
+    CHECK(g[0] == std::pair<std::uint8_t, std::uint8_t>{1, 3});
+    CHECK(g[1] == std::pair<std::uint8_t, std::uint8_t>{9, 1});
+    CHECK(lv::Gained(now, now).empty());
+    const lv::Me me = lv::MeOf(now, lv::kAgeAdult, true);
+    CHECK(me.age == lv::kAgeAdult);
+    CHECK(me.hearts_low);
+    CHECK(me.Owned(1) == 3);
+    CHECK(me.Owned(9) == 1);
+}
+
+TEST_CASE("rogue level P1: what a player owes: a joiner at most 5 picks, the older dropped") {
+    lv::Ledger host;
+    CHECK(host.Due(1).empty());
+    CHECK(host.Due(2) == std::vector<int>{2});
+    CHECK(host.Due(2).empty());
+    CHECK(host.Due(5) == std::vector<int>{3, 4, 5});   // (several at once: one pick each)
+    CHECK(host.Dropped() == 0);
+    lv::Ledger late;
+    CHECK(late.Due(4) == std::vector<int>{2, 3, 4});   // joined at level 4: 3 owed
+    CHECK(late.Dropped() == 0);
+    lv::Ledger later;
+    CHECK(later.Due(9) == std::vector<int>{5, 6, 7, 8, 9});   // level 9: 8 owed, capped at 5 (the newest)
+    CHECK(later.Dropped() == 3);
+    CHECK(later.Due(10) == std::vector<int>{10});
+    lv::Ledger edge;
+    CHECK(edge.Due(6) == std::vector<int>{2, 3, 4, 5, 6});
+    CHECK(edge.Dropped() == 0);
+}
+
+TEST_CASE("rogue level P1: the shield takes an enemy's hit on my Link while my pick is open, nothing else") {
+    CHECK(lv::ShieldTakes(8, true, true, true) == 0);
+    CHECK(lv::ShieldTakes(8, false, true, true) == 8);    // pick closed
+    CHECK(lv::ShieldTakes(8, true, false, true) == 8);    // not my Link
+    CHECK(lv::ShieldTakes(8, true, true, false) == 8);    // a player's hit (PvP)
+    CHECK(lv::ShieldTakes(-4, true, true, true) == -4);   // a heal
 }

@@ -13,6 +13,7 @@ before. The files in the pack are the same bytes either way.
 Phase 1 has two parts: "maps" (coop_rooms.txt, coop_maps.txt, talk marks) and "hud" (coop_hud/).
 """
 import ast
+import base64
 import hashlib
 import json
 import os
@@ -34,14 +35,47 @@ PACK = "<pack>"     # the pack's folder in a kept log line
 
 class Part:
     """entries: the (module, name) the part's make starts from. copy: its files are copied into the pack, not
-    hard-linked (a file something writes onto in place later must never be the store's own bytes)."""
+    hard-linked (a file something writes onto in place later must never be the store's own bytes): True for all of
+    them, or a function of the part's piece of coop_puppet.json giving the pack paths copied (the others linked)."""
 
     def __init__(self, name, entries, copy=False):
         self.name, self.entries, self.copy = name, tuple(entries), copy
 
+    def copied(self, piece):
+        """True (every file copied) or the set of pack paths copied."""
+        return self.copy(piece or {}) if callable(self.copy) else bool(self.copy)
 
-# The make's order. Phases 2-3 add tunics, look, characters, puppets, native, actors-small, ui before these.
+
+def put_in_place(piece):
+    """The pack paths the kit's start copies a file onto IN PLACE (Copy-Item -Force / shutil.copyfile write into the
+    file there): your own tunic (kit-paths.ps1 Set-KitSelfTunic, self_tunic.put: self_tunic.FIXED and every colour's
+    self_files) and a worn skin's own files (the skin entries' self_files). A part file at one of them is a copy."""
+    from . import self_tunic
+    rels = set(self_tunic.FIXED)
+    for per in (piece.get("self_files") or {}).values():
+        if isinstance(per, dict):
+            rels.update(per)
+    for entry in piece.get("skins") or ():
+        if isinstance(entry, dict) and isinstance(entry.get("self_files"), dict):
+            rels.update(entry["self_files"])
+    return {"romfs/" + r for r in rels if isinstance(r, str)}
+
+
+# Where the start rewrites pack files in place otherwise (merge_tables.py: the size tables, the actor tables, the
+# GameData lists and the UI archives it merged into): written by the make's last steps (ui, assemble), never by a part.
+MERGED_IN_PLACE = ("romfs/System/Resource/", "romfs/RSDB/", "romfs/GameData/", "romfs/UI/", "romfs/Mals/")
+
+# The make's order. Phase 3 adds ui (after actors-small) and assemble.
+# The actor parts start from their make_* function in build.py; puppets, native and actors-small also from
+# _setup_pieces (the game's pieces they share, read on every make).
+_SHARED = ("build", "_setup_pieces")
 PARTS = (
+    Part("tunics", (("build", "make_tunics"),), copy=put_in_place),
+    Part("look", (("build", "make_look"),)),
+    Part("characters", (("build", "make_characters"),)),
+    Part("puppets", (("build", "make_puppets"), _SHARED), copy=put_in_place),
+    Part("native", (("build", "make_native"), _SHARED)),
+    Part("actors-small", (("build", "make_actors_small"), _SHARED)),
     # build.write_maps reads the scene and map files extract_nup takes out of a .nup (nup_scene_files) and the fonts
     # talk_marks reads: what is taken out is part of what it reads.
     Part("maps", (("build", "write_maps"), ("build", "extract_nup")), copy=True),
@@ -298,6 +332,7 @@ class Store:
 
     def __init__(self, root, log=print):
         self.root, self.log = root, log
+        self.keys = {}      # part -> its key in this make (a later part's reads)
 
     def _dir(self, part, key):
         return os.path.join(self.root, part, key[:NAME_LEN])
@@ -321,14 +356,14 @@ class Store:
         os.makedirs(d)
         return d
 
-    def put(self, part, key, staging, piece, logged, seconds):
+    def put(self, part, key, staging, piece, logged, seconds, state=None):
         files = {}
         for root, _dirs, names in os.walk(staging):
             for n in names:
                 p = os.path.join(root, n)
                 files[os.path.relpath(p, staging).replace(os.sep, "/")] = os.path.getsize(p)
         rec = {"format": FORMAT, "part": part, "key": key, "files": dict(sorted(files.items())),
-               "manifest": piece, "log": logged, "seconds": round(seconds, 1)}
+               "manifest": piece, "log": logged, "seconds": round(seconds, 1), **({"state": state} if state else {})}
         entry = staging + ".entry"
         os.makedirs(entry)
         os.replace(staging, os.path.join(entry, FILES))
@@ -357,14 +392,15 @@ class Store:
             shutil.rmtree(os.path.join(base, n), ignore_errors=True)
 
     def place(self, part, key, rec, mod_dir, copy=False):
-        """Every file of the entry into mod_dir: a hard link (a copy when the drive has none, or for a copy part)."""
+        """Every file of the entry into mod_dir: a hard link (a copy when the drive has none, or for a copy part, or a
+        path in copy when it is a set)."""
         src = os.path.join(self._dir(part, key), FILES)
         for r in rec["files"]:
             a, b = os.path.join(src, r), os.path.join(mod_dir, r)
             os.makedirs(os.path.dirname(b), exist_ok=True)
             if os.path.lexists(b):
                 os.remove(b)
-            if not copy:
+            if not (copy is True or (copy and r in copy) or r.startswith(MERGED_IN_PLACE)):
                 try:
                     os.link(a, b)
                     continue
@@ -382,22 +418,116 @@ def _copy_tree(src, dst):
             shutil.copyfile(a, b)
 
 
-def run(part, make, mod_dir, store=None, game=None, flags=None, reads=(), log=print):
+class _TableView:
+    """The size table as a part sees it: every path it reads or writes is noted in its Recorder first."""
+
+    def __init__(self, table, rec):
+        self._table, self._rec = table, rec
+
+    def get(self, path):
+        self._rec.note(path)
+        return self._table.get(path)
+
+    def set(self, path, size):
+        self._rec.note(path)
+        self._table.set(path, size)
+
+    def add_new(self, path, size):
+        self._rec.note(path)
+        self._table.add_new(path, size)
+
+    def __getattr__(self, name):   # (a part reaches the table only through get / set / add_new: else it is not replayable)
+        raise AttributeError(f"a part uses the size table's {name}: parts.Recorder records get, set and add_new only")
+
+
+class Recorder:
+    """What a part does beside its files, so a kept copy does it again: the size-table entries it read or changed
+    (rstb.Rstb: a path's name row and crc row, before and after the part) and the ActorInfo / GameActorInfo rows it
+    added (ai, gai). replay() takes the kept copy only when every entry it read is what it was then: an entry another
+    part sizes differently now means the part is made again, never a pack with a stale size."""
+
+    def __init__(self, table):
+        self._table = table
+        self.table = _TableView(table, self) if table is not None else None
+        self.ai, self.gai = [], []
+        self._before = {}   # path -> [name row, crc row] before the part first touched it
+
+    def _state(self, path):
+        from . import rstb
+        return [self._table.by_name.get(path), self._table.by_crc.get(rstb.Rstb.crc(path))]
+
+    def note(self, path):
+        if path not in self._before:
+            self._before[path] = self._state(path)
+
+    def dump(self):
+        from . import byml
+        rows = None
+        if self.ai or self.gai:
+            rows = base64.b64encode(byml.dumps({"ai": list(self.ai), "gai": list(self.gai)})).decode("ascii")
+        return {"table": [[p, *b, *self._state(p)] for p, b in sorted(self._before.items())], "rows": rows}
+
+    def replay(self, state):
+        """Applies a kept part's state to the table and its rows to ai / gai; False (nothing changed) when an entry it
+        read differs now."""
+        from . import byml, rstb
+        entries = (state or {}).get("table", [])
+        if any(self._state(p) != [n, c] for p, n, c, _n, _c in entries):
+            return False
+        for p, _n, _c, n, c in entries:
+            if n is None:
+                self._table.by_name.pop(p, None)
+            else:
+                self._table.by_name[p] = n
+            if c is None:
+                self._table.by_crc.pop(rstb.Rstb.crc(p), None)
+            else:
+                self._table.by_crc[rstb.Rstb.crc(p)] = c
+        if (state or {}).get("rows"):
+            doc = byml.loads(base64.b64decode(state["rows"]))
+            self.ai, self.gai = list(doc.get("ai") or []), list(doc.get("gai") or [])
+        return True
+
+    def rows_into(self, rows):
+        if rows is not None:
+            rows[0].extend(self.ai)
+            rows[1].extend(self.gai)
+
+
+def _json(piece):
+    """The piece as JSON gives it back (tuples as lists, keys as text): a made part and a kept one return the same."""
+    return None if piece is None else json.loads(json.dumps(piece))
+
+
+def run(part, make, mod_dir, store=None, game=None, flags=None, reads=(), log=print, table=None, rows=None):
     """One part of the make. make(out_dir, log) writes the part's files under out_dir (as it would under the pack's
     folder) and returns what it adds to coop_puppet.json (a dict), or None when it did not finish (then nothing is
     kept: its files go into the pack as made, and the next make tries again).
-    No store: make(mod_dir, log), the make of before. Returns the dict."""
+    table (an rstb.Rstb) and rows ((ActorInfo rows, GameActorInfo rows), lists): the make's shared state; make is then
+    make(out_dir, log, rec) and sizes through rec.table and adds rows to rec.ai / rec.gai (Recorder), kept with the
+    part and done again on a reuse. No store: make(mod_dir, ...), the make of before. Returns the dict (as JSON)."""
+    rec = Recorder(table) if table is not None else None
+    call = (lambda out, say: make(out, say, rec)) if rec is not None else make
     if store is None:
-        return make(mod_dir, log)
+        piece = _json(call(mod_dir, log))
+        if rec is not None:
+            rec.rows_into(rows)
+        return piece
     p = BY_NAME[part]
     key = part_key(part, game, flags, reads)
-    rec = store.find(part, key)
-    if rec is not None:
-        store.place(part, key, rec, mod_dir, p.copy)
-        for line in rec.get("log", []):
+    store.keys[part] = key
+    found = store.find(part, key)
+    if found is not None and rec is not None and not rec.replay(found.get("state")):
+        log(f"part {part}: the kept copy read size-table entries that are other now; made again")
+        found = None
+    if found is not None:
+        if rec is not None:
+            rec.rows_into(rows)
+        store.place(part, key, found, mod_dir, p.copied(found["manifest"]))
+        for line in found.get("log", []):
             log(line.replace(PACK, mod_dir))
-        log(f"part {part}: reused {key[:12]} ({len(rec['files'])} files)")
-        return rec["manifest"]
+        log(f"part {part}: reused {key[:12]} ({len(found['files'])} files)")
+        return found["manifest"]
     logged = []
     staging = store.staging(part)
 
@@ -408,19 +538,21 @@ def run(part, make, mod_dir, store=None, game=None, flags=None, reads=(), log=pr
 
     t = time.monotonic()
     try:
-        piece = make(staging, say)
+        piece = _json(call(staging, say))
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise
     seconds = time.monotonic() - t
+    if rec is not None:
+        rec.rows_into(rows)
     if piece is None:   # not finished: placed as made, not kept
         _copy_tree(staging, mod_dir)
         shutil.rmtree(staging, ignore_errors=True)
         log(f"part {part}: made, not kept ({seconds:.1f} s)")
         return piece
-    rec = store.put(part, key, staging, piece, logged, seconds)
-    store.place(part, key, rec, mod_dir, p.copy)
-    log(f"part {part}: made {key[:12]} in {seconds:.1f} s ({len(rec['files'])} files)")
+    found = store.put(part, key, staging, piece, logged, seconds, rec.dump() if rec is not None else None)
+    store.place(part, key, found, mod_dir, p.copied(piece))
+    log(f"part {part}: made {key[:12]} in {seconds:.1f} s ({len(found['files'])} files)")
     return piece
 
 

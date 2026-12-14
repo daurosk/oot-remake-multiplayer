@@ -522,6 +522,26 @@ $s25 = @{ choice = 'on'; runs = @(); sent = [ordered]@{} }
 $log25 = New-Log 'filter25_log.txt' 'cccc2525cccc2525cccc2525cccc2525' @($heal25, $knock25)
 Check ($null -eq (New-ProblemReport @($log25) $s25 (Join-Path $tmp 'f25') '' 'Testuser' 'TESTPC-01')) 'filter-25: these lines alone make no report'
 
+# filter-25 rows 1229, 1220: the relay's direct-way fallback is context, the video-memory refusal is routine; the lines
+# that say why at their end keep 700 chars
+$relay25 = '[hos host] coop: host: relay: a guest asked for the direct way: not taken, they come through the relay'
+$lc25 = '[hos host] coop: multiplayer tab: local co-op: launcher: 0 started, 0 ran already, 1 did not start; restart asked [], restarted [], lost [], not refit []: '
+$why25 = 'Local co-op: 2 games need about 4 GB of video memory each; this PC''s NVIDIA GeForce RTX 2060 has 6 GB. Play with fewer players on this PC, or online with a second PC.'
+Check ((Get-ProblemKind $relay25) -eq 'context') 'filter-25: the relay fallback is context'
+Check ((Get-ProblemKind ($lc25 + $why25)) -eq '') 'filter-25: the video-memory refusal is routine'
+foreach ($l in @(
+    ($lc25 + 'Player 2''s game did not start: access denied'),
+    ($lc25 + $why25 + ' Game 2 closed at its start.'),
+    ($lc25.Replace('lost []', 'lost [2]') + $why25)
+)) { Check ((Get-ProblemKind $l) -eq 'problem') "filter-25 problem: $l" }
+$s25r = @{ choice = 'on'; runs = @(); sent = [ordered]@{} }
+$log25r = New-Log 'filter25r_log.txt' 'dddd2525dddd2525dddd2525dddd2525' @($relay25, ($lc25 + $why25))
+Check ($null -eq (New-ProblemReport @($log25r) $s25r (Join-Path $tmp 'f25r') '' 'Testuser' 'TESTPC-01')) 'filter-25: the relay and video-memory lines alone make no report'
+$cuts25 = @('coop: mods: randomizer: the game reads it, failed: ', 'coop: hearts: save check: refused: ', 'coop: lift: Pot has no Liftable, refused: ')
+$long25 = New-Log 'filter25_cut_log.txt' 'eeee2525eeee2525eeee2525eeee2525' @($cuts25 | ForEach-Object { '[hos host] warning: ' + $_ + ('z' * 900) })
+$longLines25 = @((Read-ProblemRun $long25 (New-MaskState) 'Testuser' 'TESTPC-01').Events.Values | ForEach-Object { $_.Line })
+Check ($longLines25.Count -eq 3 -and @($longLines25 | Where-Object { $_.Length -eq 700 }).Count -eq 3) 'filter-25: randomizer, heart check and Liftable lines keep 700 chars'
+
 # filter-23 (0143): a map change event refused on purpose (under a menu, on the way to the title) is context
 $ctx23 = @(
     '[hos ModuleSystemWorker2] coop: pause world: the map change event Dm_SY_BancChangeGo is refused while the world runs under a menu (asked again once the menu shuts; said 8 times at most)',

@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdio>
 #include <functional>
+#include <optional>
 #include <set>
 #include <string>
 #include <thread>
@@ -21,6 +22,8 @@
 #include "coop/voice/echo.hpp"
 #include "coop/voice/engine.hpp"
 #include "voice/echo_rig.hpp"
+
+#include <speex/speex_echo.h>
 
 using coop::voice::EchoBreak;
 using coop::voice::EchoCanceller;
@@ -85,6 +88,32 @@ struct Drive {
   std::pair<std::size_t, std::size_t> mic_lost{0, 0};    // the microphone's ring dropped these samples
   double ring_ppm = 0;  // the mixer's clock: render writes (1 + ppm) samples per microphone sample (the room's drift)
   std::function<void(std::size_t, EchoCanceller&)> at_block;  // called every 5 ms (before the burst)
+  bool reference = false;  // after each frame, time the bare filter (Speex MDF, the canceller's) on the same frame
+};
+
+// The cost test's yardstick: the Speex MDF the canceller runs (10 ms frames, 100 ms tail, stereo reference,
+// 48 kHz), alone. Timed right after each canceller frame on the same frame, it shares that moment's CPU (clock,
+// load, another process), so cost / reference is the canceller's own work, not the machine's.
+class BareFilter {
+ public:
+  BareFilter() : state_(speex_echo_state_init_mc(480, 4800, 1, 2)) {
+    int rate = 48000;
+    speex_echo_ctl(state_, SPEEX_ECHO_SET_SAMPLING_RATE, &rate);
+  }
+  ~BareFilter() { speex_echo_state_destroy(state_); }
+  BareFilter(const BareFilter&) = delete;
+  BareFilter& operator=(const BareFilter&) = delete;
+  // One 20 ms frame (two MDF frames); the microseconds it took.
+  double frame(const std::int16_t* mic, const std::int16_t* play) {
+    std::array<std::int16_t, kSamplesPerFrame> out{};
+    const auto t0 = std::chrono::steady_clock::now();
+    speex_echo_cancellation(state_, mic, play, out.data());
+    speex_echo_cancellation(state_, mic + 480, play + 2 * 480, out.data() + 480);
+    return std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
+  }
+
+ private:
+  SpeexEchoState* state_;
 };
 
 struct Result {
@@ -94,6 +123,9 @@ struct Result {
   std::vector<double> frame_us;    // per frame while LOCKED
   std::vector<double> search_us;   // per frame while SEARCHING
   std::vector<double> burst_us;    // per burst (all its frames)
+  std::vector<double> ref_us;      // Drive::reference: the bare filter on each frame_us frame (same index)
+  std::vector<double> ref_search_us;  // ... on each search_us frame
+  std::vector<double> ref_burst_us;   // ... on each burst's frames (burst_us leaves these out)
   coop::voice::EchoProbe probe;
   std::vector<std::pair<std::size_t, EchoBreak>> drops;  // where (sample) and why
   std::vector<std::size_t> locks;  // where it locked
@@ -103,6 +135,9 @@ Result run(const Feed& f, const Drive& d = {}) {
   RefRing ring;
   EchoCanceller c;
   Result r;
+  std::optional<BareFilter> bare;
+  if (d.reference) bare.emplace();
+  std::array<std::int16_t, 2 * kSamplesPerFrame> play{};
   const std::size_t n = f.mic.size();
   r.out.assign(n, 0);
   r.cleaned.assign(n / kSamplesPerFrame + 1, false);
@@ -131,6 +166,7 @@ Result run(const Feed& f, const Drive& d = {}) {
       ++delivered;
     }
     const auto b0 = std::chrono::steady_clock::now();
+    double ref_burst = 0, burst_skip = 0;
     c.burst(delivered, ring);
     std::size_t at = 0;
     while (pending.size() - at >= static_cast<std::size_t>(kSamplesPerFrame)) {
@@ -141,6 +177,19 @@ Result run(const Feed& f, const Drive& d = {}) {
       const bool ok = c.process(frame, count, ring, out);
       const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - f0).count();
       (was_locked && ok ? r.frame_us : r.search_us).push_back(us);
+      if (bare) {
+        const auto p0 = std::chrono::steady_clock::now();
+        for (int i = 0; i < kSamplesPerFrame; ++i) {
+          const std::size_t s = pending_at[at + static_cast<std::size_t>(i)];
+          play[2 * static_cast<std::size_t>(i)] = static_cast<std::int16_t>(std::lround(std::clamp(f.left[s], -1.0f, 1.0f) * 32767.0f));
+          play[2 * static_cast<std::size_t>(i) + 1] = static_cast<std::int16_t>(std::lround(std::clamp(f.right[s], -1.0f, 1.0f) * 32767.0f));
+        }
+        const double ref = bare->frame(frame.data(), play.data());
+        (was_locked && ok ? r.ref_us : r.ref_search_us).push_back(ref);
+        ref_burst += ref;
+        // The whole reference step (play built, filter run) is left out of the burst's time.
+        burst_skip += std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - p0).count();
+      }
       const std::size_t start = pending_at[at];
       for (int i = 0; i < kSamplesPerFrame; ++i) {
         r.out[pending_at[at + static_cast<std::size_t>(i)]] = ok ? out[static_cast<std::size_t>(i)] : frame[static_cast<std::size_t>(i)];
@@ -153,7 +202,8 @@ Result run(const Feed& f, const Drive& d = {}) {
       drops = c.probe().drops;
       at += kSamplesPerFrame;
     }
-    r.burst_us.push_back(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - b0).count());
+    r.burst_us.push_back(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - b0).count() - burst_skip);
+    if (bare) r.ref_burst_us.push_back(ref_burst);
     pending.erase(pending.begin(), pending.begin() + static_cast<std::ptrdiff_t>(at));
     pending_at.erase(pending_at.begin(), pending_at.begin() + static_cast<std::ptrdiff_t>(at));
   }
@@ -544,24 +594,72 @@ TEST_CASE("echo cancel: Engine on headphones sends the raw frames") {
   CHECK(r.stats.echo_locks == 0);
 }
 
-// Bar 10: the cost per 20 ms frame on the game thread (printed; the bars only
-// in an optimized build without sanitizers).
+// Bar 10: the cost per 20 ms frame on the game thread. The design's bars (LOCKED median 500 us, a 12-frame
+// burst 6 ms, SEARCHING median 20 us) are wall clock on the owner's PC; a shared CI runner is 2x slower and
+// loses the CPU to other jobs, so wall clock cannot be the check. The check is the cost against the bare
+// Speex filter timed on the same frame right after it (BareFilter): the same CPU at the same moment, so the
+// ratio is the canceller's own work. 5 runs of the same deterministic input; each frame and each burst counts
+// at its quietest run (a slow code path is slow in every run; a stall is not). Measured (review r2: MSVC with 10
+// copies + a build at once, gcc 13 idle): LOCKED x1.21-1.24, burst p75 x1.25-1.31; the old modulo-indexed track()
+// was LOCKED x1.44-1.52 (gcc x1.93), burst p75 x1.47-1.56 (gcc x1.93-2.03). The bars sit between: LOCKED x1.35
+// (~250 us on the dev PC, inside the design's 500 us), burst p75 x1.38.
+// Wall clock is printed for the owner. The bars only in an optimized build without sanitizers.
 TEST_CASE("echo cancel: cost per frame") {
   Feed f = far_feed(16, 91);
   f.echo = echo_of(f, room_at(120));
   make_mic(f, 91);
   Drive d;
   d.burst = 12 * kSamplesPerFrame;  // a game hitch: 12 frames in one call
-  const Result r = run(f, d);
-  std::vector<double> bursts;
-  for (double us : r.burst_us) bursts.push_back(us);
-  const double locked_median = median(r.frame_us);
-  double locked_max = 0;
-  for (double us : r.frame_us) locked_max = std::max(locked_max, us);
-  const double burst_max = bursts.empty() ? 0 : *std::max_element(bursts.begin(), bursts.end());
-  MESSAGE("cost: LOCKED median " << locked_median << " us, max " << locked_max << " us; SEARCHING median "
-                                 << median(r.search_us) << " us; 12-frame burst max " << burst_max << " us");
-  CHECK(r.frame_us.size() > 100);
+  d.reference = true;
+  constexpr int kRuns = 5;
+  std::vector<Result> runs;
+  for (int k = 0; k < kRuns; ++k) runs.push_back(run(f, d));
+  const Result& r0 = runs.front();
+  CHECK(r0.frame_us.size() > 100);
+  // The input is deterministic: every run has the same frames in the same states.
+  for (const Result& r : runs) {
+    REQUIRE(r.frame_us.size() == r0.frame_us.size());
+    REQUIRE(r.search_us.size() == r0.search_us.size());
+    REQUIRE(r.burst_us.size() == r0.burst_us.size());
+  }
+  auto fastest = [&](std::vector<double> Result::*v) {
+    std::vector<double> m = runs.front().*v;
+    for (const Result& r : runs) {
+      for (std::size_t i = 0; i < m.size(); ++i) m[i] = std::min(m[i], (r.*v)[i]);
+    }
+    return m;
+  };
+  // The ratio of one run (the canceller and the filter at the same moment), from the run where that frame or
+  // burst was quietest (least canceller + filter time). Each side's fastest run taken apart paired a quiet canceller
+  // run with another run's quiet filter: under load a 4 ms burst is rarely quiet in all 5 runs, and that alone
+  // read x2.4 (review r2, 10 copies at once). The least ratio would lean low (a stalled filter reads cheap).
+  auto quietest_x = [&](std::vector<double> Result::*v, std::vector<double> Result::*ref) {
+    std::vector<double> m;
+    for (std::size_t i = 0; i < (runs.front().*v).size(); ++i) {
+      const Result* q = nullptr;
+      for (const Result& r : runs) {
+        if ((r.*ref)[i] > 0 && (!q || (r.*v)[i] + (r.*ref)[i] < (q->*v)[i] + (q->*ref)[i])) q = &r;
+      }
+      if (q) m.push_back((q->*v)[i] / std::max((q->*ref)[i], 1e-3));
+    }
+    return m;
+  };
+  const auto frame = fastest(&Result::frame_us), ref = fastest(&Result::ref_us);
+  const auto search = fastest(&Result::search_us), burst = fastest(&Result::burst_us);
+  const auto locked_x = quietest_x(&Result::frame_us, &Result::ref_us);
+  const auto search_x = quietest_x(&Result::search_us, &Result::ref_search_us);
+  const auto bursts_x = quietest_x(&Result::burst_us, &Result::ref_burst_us);
+  const double burst_max = burst.empty() ? 0 : *std::max_element(burst.begin(), burst.end());
+  // The burst bar is on the upper quartile of the bursts: a slow burst path runs in every burst, while the
+  // single worst burst is the one a loaded runner hit in all 5 runs (max x1.9 under load, p75 <= x1.31).
+  std::vector<double> bx = bursts_x;
+  std::sort(bx.begin(), bx.end());
+  const double burst_x = bx.empty() ? 0 : bx.back(), burst_p75 = bx.empty() ? 0 : bx[bx.size() * 3 / 4];
+  const double locked_median = median(frame);
+  MESSAGE("cost: LOCKED median " << locked_median << " us (bare filter " << median(ref) << " us, x" << median(locked_x)
+                                 << "); SEARCHING median " << median(search) << " us (x" << median(search_x)
+                                 << "); 12-frame burst max " << burst_max << " us (x" << burst_x << ", p75 x" << burst_p75
+                                 << " the filter on its frames); design bars 500 / 20 / 6000 us");
 #if defined(NDEBUG) && !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__) && !defined(COOP_SANITIZED)
 #if defined(__has_feature)
 #if !__has_feature(address_sanitizer) && !__has_feature(thread_sanitizer)
@@ -572,9 +670,9 @@ TEST_CASE("echo cancel: cost per frame") {
 #endif
 #endif
 #ifdef COOP_ECHO_COST_BARS
-  CHECK(locked_median <= 500.0);
-  CHECK(burst_max <= 6000.0);
-  CHECK(median(r.search_us) <= 20.0);
+  CHECK(median(locked_x) <= 1.35);
+  CHECK(burst_p75 <= 1.38);
+  CHECK(median(search_x) <= 0.1);
 #endif
 }
 

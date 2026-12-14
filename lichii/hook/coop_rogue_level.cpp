@@ -4,6 +4,8 @@
 
 #include <algorithm>
 
+#include "coop_rogue_arsenal.h"
+
 namespace CoopRogueLevel {
 
 std::uint32_t BaseFor(int level) {
@@ -130,6 +132,167 @@ int AutoPick(std::span<const Offer> offers) {
         if (best < 0 || offers[i].weight > offers[best].weight) best = i;
     }
     return best;
+}
+
+// ---- P1 ----
+
+namespace {
+
+namespace ar = CoopRogueArsenal;
+
+Kind KindOf(ar::Kind k) {
+    switch (k) {
+    case ar::Kind::weapon: return Kind::weapon;
+    case ar::Kind::ability: return Kind::ability;
+    case ar::Kind::upgrade: return Kind::upgrade;
+    case ar::Kind::combo: return Kind::combo;
+    }
+    return Kind::weapon;
+}
+
+std::uint8_t AgesOf(ar::Ages a) {
+    return a == ar::Ages::child ? kAgeChild : a == ar::Ages::adult ? kAgeAdult : kAgesBoth;
+}
+
+std::uint8_t IdOf(std::string_view arsenal_id) {
+    for (std::size_t i = 0; i < ar::kRows.size(); ++i) {
+        if (ar::kRows[i].id == arsenal_id) return static_cast<std::uint8_t>(i + 1);
+    }
+    return 0;
+}
+
+struct Built {
+    std::vector<Row> rows;
+    Built() {
+        static_assert(ar::kRows.size() < kGrantHeart, "coop_rogue_level: the arsenal's ids run into the grants'");
+        for (std::size_t i = 0; i < ar::kRows.size(); ++i) {
+            const ar::Row& a = ar::kRows[i];
+            if (!a.live || a.trial) continue;
+            Row r;
+            r.id = static_cast<std::uint8_t>(i + 1);
+            r.kind = KindOf(a.kind);
+            r.max_level = a.max_level;
+            r.ages = AgesOf(a.ages);
+            r.partner_a = IdOf(a.partner_a);
+            r.partner_b = IdOf(a.partner_b);
+            r.name = a.name;
+            rows.push_back(r);
+        }
+        // Phase 3's grant rows (design 4.5): {id, kind, max level, ages, cap = max level, -, -, filler, name}.
+        rows.push_back(Row{kGrantHeart, Kind::grant, 17, kAgesBoth, 17, 0, 0, false, "Heart Container"});
+        rows.push_back(Row{kGrantMagic, Kind::grant, 2, kAgesBoth, 2, 0, 0, false, "Great Fairy's Magic"});
+        rows.push_back(Row{kGrantDefence, Kind::grant, 1, kAgesBoth, 1, 0, 0, false, "Great Fairy's Defence"});
+        rows.push_back(Row{kGrantBow, Kind::grant, 3, kAgeAdult, 3, 0, 0, false, "Bow"});
+        rows.push_back(Row{kGrantSlingshot, Kind::grant, 3, kAgeChild, 3, 0, 0, false, "Slingshot"});
+        rows.push_back(Row{kGrantBombs, Kind::grant, 3, kAgesBoth, 3, 0, 0, false, "Bomb Bag"});
+        rows.push_back(Row{kGrantDekuShield, Kind::grant, 1, kAgeChild, 1, 0, 0, false, "Deku Shield"});
+        rows.push_back(Row{kGrantHylianShield, Kind::grant, 1, kAgesBoth, 1, 0, 0, false, "Hylian Shield"});
+        rows.push_back(Row{kGrantMirrorShield, Kind::grant, 1, kAgeAdult, 1, 0, 0, false, "Mirror Shield"});
+        rows.push_back(Row{kFillerHeart, Kind::grant, 1, kAgesBoth, 0, 0, 0, true, "Heart Refill"});
+        rows.push_back(Row{kFillerMagic, Kind::grant, 1, kAgesBoth, 0, 0, 0, true, "Magic Refill"});
+        rows.push_back(Row{kFillerAmmo, Kind::grant, 1, kAgesBoth, 0, 0, 0, true, "Ammo Refill"});
+    }
+};
+
+const Built& TheTable() {
+    static const Built b;
+    return b;
+}
+
+}  // namespace
+
+std::span<const Row> Table() { return TheTable().rows; }
+
+const Row* Find(std::uint8_t id) {
+    for (const Row& r : TheTable().rows) {
+        if (r.id == id) return &r;
+    }
+    return nullptr;
+}
+
+std::string_view ArsenalId(std::uint8_t id) {
+    if (id == 0 || static_cast<std::size_t>(id) > ar::kRows.size()) return {};
+    return ar::kRows[static_cast<std::size_t>(id) - 1].id;
+}
+
+int Picks::Level(std::uint8_t id) const {
+    for (const auto& [i, l] : rows) {
+        if (i == id) return l;
+    }
+    return 0;
+}
+
+std::vector<std::uint8_t> PackPicks(const Picks& p) {
+    std::vector<std::uint8_t> b;
+    b.reserve(3 + 2 * kMaxPickRows);
+    b.push_back(kPicksVersion);
+    b.push_back(p.choosing ? kPicksChoosing : 0);
+    b.push_back(static_cast<std::uint8_t>(std::clamp(p.answered, 1, 255)));
+    for (std::size_t i = 0; i < p.rows.size() && i < kMaxPickRows; ++i) {
+        b.push_back(p.rows[i].first);
+        b.push_back(p.rows[i].second);
+    }
+    return b;
+}
+
+std::optional<Picks> UnpackPicks(std::span<const std::uint8_t> b) {
+    if (b.size() < 3 || b[0] == 0 || (b.size() - 3) % 2 != 0 || b.size() > 3 + 2 * kMaxPickRows) return std::nullopt;
+    Picks p;
+    p.choosing = (b[1] & kPicksChoosing) != 0;
+    p.answered = std::max<int>(b[2], 1);
+    for (std::size_t at = 3; at + 1 < b.size(); at += 2) p.rows.emplace_back(b[at], b[at + 1]);
+    return p;
+}
+
+int Take(Picks& p, std::uint8_t id, int held) {
+    const Row* row = Find(id);
+    if (row == nullptr || row->filler) return 1;
+    held = std::clamp(held, 0, 254);
+    for (auto& [i, l] : p.rows) {
+        if (i == id) {
+            l = static_cast<std::uint8_t>(std::min({std::max<int>(l, held) + 1, row->max_level, 255}));
+            return l;
+        }
+    }
+    const int level = std::max(std::min(held + 1, row->max_level), 1);
+    if (p.rows.size() < kMaxPickRows) p.rows.emplace_back(id, static_cast<std::uint8_t>(level));
+    return level;
+}
+
+std::vector<std::pair<std::uint8_t, std::uint8_t>> Gained(const Picks& was, const Picks& now) {
+    std::vector<std::pair<std::uint8_t, std::uint8_t>> out;
+    for (const auto& [id, l] : now.rows) {
+        if (l > was.Level(id)) out.emplace_back(id, l);
+    }
+    return out;
+}
+
+Me MeOf(const Picks& p, std::uint8_t age, bool hearts_low, std::span<const std::pair<std::uint8_t, int>> held) {
+    Me me;
+    me.age = age;
+    me.hearts_low = hearts_low;
+    for (const auto& [id, l] : p.rows) me.owned.emplace_back(id, static_cast<int>(l));
+    for (const auto& [id, l] : held) {
+        if (l <= 0) continue;
+        auto it = std::find_if(me.owned.begin(), me.owned.end(), [&](const auto& o) { return o.first == id; });
+        if (it == me.owned.end()) me.owned.emplace_back(id, l);
+        else it->second = std::max(it->second, l);
+    }
+    return me;
+}
+
+std::vector<int> Ledger::Due(int party_level) {
+    std::vector<int> out;
+    if (!seen_) {
+        seen_ = true;
+        if (party_level - 1 > kJoinMostPicks) {
+            dropped_ = party_level - 1 - kJoinMostPicks;
+            queued_ = party_level - kJoinMostPicks;
+        }
+    }
+    for (int l = queued_ + 1; l <= party_level; ++l) out.push_back(l);
+    queued_ = std::max(queued_, party_level);
+    return out;
 }
 
 }  // namespace CoopRogueLevel

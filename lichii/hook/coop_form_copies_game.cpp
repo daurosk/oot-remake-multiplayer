@@ -37,6 +37,7 @@
 #include "coop_brain_state.h"
 #include "coop_navi_pos.h"
 #include "coop_pvp_native.h"
+#include "coop_dbno_game.h"  // design-form-grab phase 2: our Link's life over a hold (NG5)
 #include "coop_form_grab.h"
 #include "coop_hv_mode.h"
 #include "coop_hv_side.h"
@@ -222,6 +223,30 @@ void Say(const std::string& text) {
     LOG_INFO(Core, "coop: enemy form copies: {}", text);
 }
 
+// design-form-grab phase 2 (any thread): our form's hold now (Frame sets it, the driver and the strike notes read it).
+struct GrabHolder {
+    std::atomic<bool> lock{false};
+    std::atomic<std::uint32_t> victims{0};  // bit n: player n is held by our form
+};
+GrabHolder& TheGrabHolder() {
+    static GrabHolder g;
+    return g;
+}
+
+// Our Link's life (the Life component the DBNO glue keeps, CoopDbno::kLifeValueEntry), none: not read.
+template <typename G>
+std::optional<std::int32_t> OurLinkLife(G& guest) {
+    const std::uint64_t comp = CoopDbno::OurLifeComponent();
+    std::uint64_t value = 0;
+    std::int32_t life = 0;
+    if (comp == 0 || !guest.Read(comp + CoopDbno::kLifeValueEntry, &value, sizeof value) || value == 0 ||
+        !guest.Read(value + 8, &life, sizeof life)) {
+        return std::nullopt;
+    }
+    return life;
+}
+
+
 std::string Hex(std::uint64_t v) {
     char text[24];
     std::snprintf(text, sizeof text, "%#llx", static_cast<unsigned long long>(v));
@@ -303,6 +328,14 @@ struct Shared {
     std::set<std::uint64_t> live;
     // A3m 1c, the caller to the present thread: our Link's Rider as this frame read it (C17).
     std::uint64_t ridden_key = 0;  // the copy our Rider rides (0: none of ours)
+    // design-form-grab phase 2: the Foe copy holding our Link now and its form epoch (caller thread, from the Rider
+    // read), our Link's life (same read, NG5's line); the holds GRAB_STATE told us of (network thread in, present out);
+    // NG5's watch over one hold of ours (any thread: the Life-step hook's refusals).
+    std::optional<cg::Sender::Hold> grab_hold;
+    std::optional<std::int32_t> our_life;
+    cg::Pairs grab_pairs;
+    std::vector<std::string> grab_lines;
+    cg::OwnBiteWatch grab_bites;
     bool rider_any = false;        // it rides something
     bool rider_idle = true;        // its state is idle
 
@@ -756,6 +789,14 @@ private:
         s.ridden_key = ridden_key;
         s.rider_any = rider_any;
         s.rider_idle = rider_idle;
+        // design-form-grab phase 2 step 1: who holds our Link (the Foe copy's player and form epoch) for GRAB_STATE.
+        s.grab_hold.reset();
+        if (holder) {
+            if (const auto it = states_.find(ridden_key); it != states_.end()) {
+                s.grab_hold = cg::Sender::Hold{*holder, it->second.epoch};
+            }
+        }
+        s.our_life = OurLinkLife(guest);
         // design-form-grab phase 1 step 2: the holder's moves are kept, not asked, until the game's own release.
         if (grab_held_ && grab_held_ != holder) {
             s.copies.HoldBack(*grab_held_, false);  // (also when its copy is gone: never left held)
@@ -1278,11 +1319,88 @@ struct FrameSide {
     std::map<std::uint64_t, Shared::Target> shown_targets;
     std::map<std::uint64_t, fc::Hold> holds;
     std::map<std::uint8_t, bool> foe_said;
+    cg::Sender grab_sender;  // design-form-grab phase 2: GRAB_STATE of the holds on our Link
+    std::string grab_gear;   // phase 3 (NG4): our shield and tunic when the hold began ("" none)
     std::uint64_t session_since_ms = 0;  // swap effect: when this session began here (0: no session)
     bool HasFoe() const {
         return std::any_of(shown_targets.begin(), shown_targets.end(), [](const auto& e) { return e.second.foe; });
     }
 };
+
+// design-form-grab phase 2, present thread (Frame, in a session): step 1, the holds on our Link said as GRAB_STATE
+// (the victim's game owns each hold); the others' holds kept (OnEvent) and expired; steps 3 + 4, our form's lock and
+// no-strike victims while a pair names it, NG5's watch begun and ended with the pair.
+void GrabFrame(Shared& s, FrameSide& f, coop::host::Session* session, std::uint64_t now_ms) {
+    std::vector<proto::GrabState> out;
+    std::vector<std::string> lines;
+    cg::HolderStep h;
+    std::optional<cg::Sender::Hold> was;
+    {
+        std::lock_guard lock(s.mutex);
+        was = f.grab_sender.Current();
+        // (an off: the holder's form or copy went = holder_gone, else the game's own release)
+        const proto::GrabEnd why = was && !s.copies.FormKindOf(was->holder) ? proto::GrabEnd::holder_gone
+                                                                           : proto::GrabEnd::released;
+        out = f.grab_sender.Tick(s.grab_hold, why, now_ms);
+        lines.swap(s.grab_lines);
+        for (auto& l : s.grab_pairs.Expire(now_ms)) {
+            lines.push_back(std::move(l));
+        }
+        h = cg::HolderFor(s.grab_pairs, s.self, s.ours_on, s.ours_epoch);
+        GrabHolder& g = TheGrabHolder();
+        const bool locked = g.lock.load(std::memory_order_acquire);
+        if (h.lock && !locked) {
+            s.grab_bites.Begin(s.our_life);
+            lines.push_back("grab: our form holds P" + std::to_string(h.victims.front()) +
+                            " (their game's own hold): our form asks nothing new and strikes nobody held until off");
+        } else if (!h.lock && locked) {
+            if (const auto end = s.grab_bites.End(s.our_life)) {
+                lines.push_back(*end);
+            }
+            lines.push_back("grab: our form's hold is over: the pad drives it again");
+        }
+        std::uint32_t mask = 0;
+        for (const std::uint8_t v : h.victims) {
+            if (v < 32) {
+                mask |= 1u << v;
+            }
+        }
+        g.victims.store(mask, std::memory_order_release);
+        g.lock.store(h.lock, std::memory_order_release);
+    }
+    for (const proto::GrabState& m : out) {
+        const bool sent = session->with_client([&](coop::net::Client& c) { return c.send(m); });
+        if (!(was && m.On() && was->holder == m.holder && was->epoch == m.epoch)) {  // (the 500 ms repeats unsaid)
+            lines.push_back("grab: GRAB_STATE " + std::string(m.On() ? "on" : "off") + " (P" +
+                            std::to_string(m.holder) + "'s form, epoch " + std::to_string(m.epoch) + ", seq " +
+                            std::to_string(m.seq) +
+                            (m.On() ? std::string() : ", " + cg::Pairs::EndName(m.End())) + ")" +
+                            (sent ? "" : " (not sent)"));
+        }
+    }
+    // Phase 3 (NG4's line): our shield and tunic at a hold's start and end (the sampler's last PLAYER_EQUIP): a Like
+    // Like's swallow takes nothing (its Foe's attack entry 0 has no theft attributes); "CHANGED" = NG4 fails.
+    for (const proto::GrabState& m : out) {
+        std::string gear = "shield ? tunic ?";
+        if (const auto& e = session->sampler().last_equipment()) {
+            gear = "shield " + e->shield.value_or("-") + ", tunic " + e->armor.value_or("-");
+        }
+        if (m.On()) {
+            if (was && was->holder == m.holder && was->epoch == m.epoch) {
+                continue;  // (a 500 ms repeat)
+            }
+            f.grab_gear = gear;
+            lines.push_back("grab: our equipment before the hold: " + gear);
+        } else if (!f.grab_gear.empty()) {
+            lines.push_back("grab: our equipment after the hold: " + gear +
+                            (gear == f.grab_gear ? " (same)" : " (CHANGED from " + f.grab_gear + ")"));
+            f.grab_gear.clear();
+        }
+    }
+    for (const auto& l : lines) {
+        Say(l);
+    }
+}
 
 FrameSide& TheFrameSide() {
     static FrameSide f;
@@ -1299,8 +1417,15 @@ void Stop(Shared& s, FrameSide& f) {
     f.shown_targets.clear();
     f.holds.clear();
     f.foe_said.clear();
+    f.grab_sender.Reset();  // (the seq goes on: the others keep our last seq while the session lasts)
+    TheGrabHolder().lock.store(false, std::memory_order_release);
+    TheGrabHolder().victims.store(0, std::memory_order_release);
     std::lock_guard lock(s.mutex);
     s.copies.Clear();
+    s.grab_pairs.Clear();
+    if (const auto line = s.grab_bites.End(std::nullopt)) {
+        Say(*line + " (session over)");
+    }
     s.sender.Reset();
     s.resend = false;
     s.targets.clear();
@@ -1333,6 +1458,34 @@ void OurMoveTaken(const coop::protocol::BossAction& action, std::string_view var
     }
 }
 
+bool GrabLocked() noexcept {
+    return TheGrabHolder().lock.load(std::memory_order_acquire);
+}
+
+bool GrabHolds(std::uint8_t player) noexcept {
+    return player < 32 && (TheGrabHolder().victims.load(std::memory_order_acquire) & (1u << player)) != 0;
+}
+
+bool RefuseOwnFormBite(std::uint64_t attacker) noexcept {
+    if (attacker == 0 || attacker != CoopEnemyFormsGame::OurFormActor()) {
+        return false;
+    }
+    std::optional<std::string> line;
+    {
+        Shared& s = TheShared();
+        std::lock_guard lock(s.mutex);
+        line = s.grab_bites.Bite();
+        static bool said_outside = false;
+        if (!s.grab_bites.On() && !std::exchange(said_outside, true)) {
+            line = "grab: our own form's hit on our Link refused (no hold of ours)";
+        }
+    }
+    if (line) {
+        Say(*line);
+    }
+    return true;
+}
+
 void OnEvent(const coop::net::Event& event) {
     if (!SwitchOnNow()) {
         return;
@@ -1341,6 +1494,7 @@ void OnEvent(const coop::net::Event& event) {
     if (event.kind == coop::net::EventKind::player_left) {
         std::lock_guard lock(s.mutex);
         s.copies.Forget(event.player);
+        s.grab_pairs.Forget(event.player);  // design-form-grab phase 2: their holds end
         return;
     }
     if (event.kind == coop::net::EventKind::player_joined) {
@@ -1356,6 +1510,12 @@ void OnEvent(const coop::net::Event& event) {
         const bool villain = CoopHvMode::InForce().on && CoopHvSideGame::SideOf(m->player_number) == proto::HvSide::villain;
         std::lock_guard lock(s.mutex);
         s.copies.Form(*m, SteadyMs(), villain ? fc::Copies::kLostHoldMs : fc::Copies::kBridgeOffMs);
+    } else if (const auto* grab = std::get_if<proto::GrabState>(&event.message)) {
+        // design-form-grab phase 2 step 1: a hold another game owns (it names its held player: the relayed sender).
+        std::lock_guard lock(s.mutex);
+        if (const auto line = s.grab_pairs.Apply(grab->player_number, *grab, SteadyMs())) {
+            s.grab_lines.push_back(*line);
+        }
     } else if (const auto* moves = std::get_if<proto::FormMoves>(&event.message)) {
         std::lock_guard lock(s.mutex);
         s.copies.Moves(*moves);
@@ -1384,6 +1544,8 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, coo
     FrameSide& f = TheFrameSide();
     if (session == nullptr) {
         f.session_since_ms = 0;  // (swap effect: the next session's first kQuietJoinMs are quiet)
+        TheGrabHolder().lock.store(false, std::memory_order_release);  // (design-form-grab P2: no session, no pair)
+        TheGrabHolder().victims.store(0, std::memory_order_release);
     }
     // A3m 1c: with no session a Foe copy our Link rides is still held (below); nothing else is shown.
     if (!SwitchOnNow() || main_base == 0 || (session == nullptr && f.holds.empty() && !f.HasFoe())) {
@@ -1441,6 +1603,7 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, coo
             std::lock_guard lock(s.mutex);
             s.self = self;
         }
+        GrabFrame(s, f, session, now_ms);
 
         // Theirs. A3m step 1: PvP on for a player as for their _Pvp body (CoopPvpNativeGame::Wants: the session's
         // PvP, our glue + pack, their PVP_NATIVE, up) -> their Foe copy when the pack has it.

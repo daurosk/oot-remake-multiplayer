@@ -4708,6 +4708,56 @@ TEST_CASE("kill credit: type 572, session channel, both ways, the killer never t
   CHECK(decode(short_k, back) != Error::none);
 }
 
+TEST_CASE("grab state: type 573, session channel, both ways, 9 bytes, the holder never the held (design-form-grab P2)") {
+  CHECK(static_cast<std::uint16_t>(MessageType::grab_state) == 573);
+  CHECK(type_name(573) == "GRAB_STATE");
+  CHECK(channel_of(MessageType::grab_state) == kChannelSession);
+  CHECK(allowed_on_channel(MessageType::grab_state, kChannelSession));
+  CHECK_FALSE(allowed_on_channel(MessageType::grab_state, kChannelPlayerSamples));
+  CHECK(may_send(Sender::client, MessageType::grab_state));
+  CHECK(may_send(Sender::server, MessageType::grab_state));
+
+  Message back;
+  const GrabState on{0, 2, 7, 1, kGrabOn};
+  const Bytes b = must_encode(Message{on});
+  CHECK(b.size() == 4 + 1 + 1 + 4 + 2 + 1);
+  REQUIRE(decode(b, back) == Error::none);
+  CHECK(back == Message{on});
+  CHECK(std::get<GrabState>(back).On());
+  CHECK(check_received(Message{on}, Sender::client, kChannelSession) == Error::none);
+  GrabState relayed = on;
+  relayed.player_number = 3;
+  CHECK(check_received(Message{relayed}, Sender::server, kChannelSession) == Error::none);
+  CHECK(check_received(Message{relayed}, Sender::client, kChannelSession) == Error::wrong_sender);
+
+  GrabState off = relayed;
+  off.seq = 2;
+  off.flags = static_cast<std::uint8_t>(static_cast<std::uint8_t>(GrabEnd::released) << 1);
+  REQUIRE(decode(must_encode(Message{off}), back) == Error::none);
+  CHECK_FALSE(std::get<GrabState>(back).On());
+  CHECK(std::get<GrabState>(back).End() == GrabEnd::released);
+
+  Bytes out;
+  GrabState bad = on;
+  bad.holder = 0;
+  CHECK(encode(Message{bad}, out) == Error::bad_value);
+  bad = relayed;
+  bad.holder = 3;  // itself
+  CHECK(encode(Message{bad}, out) == Error::bad_value);
+  bad = on;
+  bad.epoch = 0;
+  CHECK(encode(Message{bad}, out) == Error::bad_value);
+  bad = on;
+  bad.flags = kGrabOn | (1 << 1);  // on with an end
+  CHECK(encode(Message{bad}, out) == Error::bad_value);
+  bad = on;
+  bad.flags = 0x10;  // a bit no build knows
+  CHECK(encode(Message{bad}, out) == Error::bad_value);
+  bad = on;
+  bad.flags = static_cast<std::uint8_t>(4 << 1);  // no such end
+  CHECK(encode(Message{bad}, out) == Error::bad_value);
+}
+
 // Seed gate (docs/seed-gate.md): HELLO's seeds and REFUSED wrong_world's world.
 TEST_CASE("seed gate: HELLO carries the seeds, REFUSED wrong_world the host's world, and both round-trip") {
   Hello h;

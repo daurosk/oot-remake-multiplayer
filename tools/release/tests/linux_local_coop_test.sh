@@ -43,7 +43,7 @@ out=$FAKE_DIR/${prof##*/}
 printf '%s\n' "${args[@]}" >"$out.args"
 for k in OOT_COOP_LOCAL_HOST LICHII_COOP_PAD LICHII_COOP_KEYBOARD LICHII_COOP_COLOR HOS_FULLSCREEN HOS_FPS_MAX HOS_ASPECT \
     HOS_OUTPUT_RES HOS_WINDOW_SIZE HOS_WINDOW_TITLE LONGSHOT_SET LONGSHOT_CACHE OOT_COOP_RESTART_LOOP OOT_COOP_KIT_START \
-    SDL_VIDEODRIVER LICHII_COOP_VOICE LONGSHOT_KEEP LONGSHOT_KEEP_BASE; do
+    SDL_VIDEODRIVER LICHII_COOP_VOICE LICHII_COOP_MUSIC LONGSHOT_KEEP LONGSHOT_KEEP_BASE; do
     [[ -n ${!k+x} ]] && printf '%s=%s\n' "$k" "${!k}"
 done >"$out.env"
 pwd >"$out.cwd"
@@ -172,7 +172,7 @@ check 'start 3: voice and music off in games 2-3 only; LONGSHOT_KEEP = each game
     for p in profile profileB profileC; do
         k=$(sed -n "s/^LONGSHOT_KEEP=//p" "$1/$p.env"); s=$(sed -n "/^--set$/{n;p}" "$1/$p.args" | paste -sd, -)
         [[ -n $k && $k == "$s" ]] || exit 1
-    done
+    done || exit 1   # (the voice/music lines above end their && list here: before, only the lines below decided)
     grep -q "^LONGSHOT_KEEP=.*system/controls:mouse_camera=2" "$1/profileB.env" &&
     k=$(sed -n "s/^LONGSHOT_KEEP=//p" "$1/profile.env" | sed "s/=[^,]*//g"); b=$(sed -n "s/^LONGSHOT_KEEP_BASE=//p" "$1/profile.env")
     [[ $b == *"a/b:x=,"* && $b == *"system/graphics:output_res=,"* && "$(sed "s/=[^,]*//g" <<<"$b")" == "$k" ]]' _ "$FAKE_DIR"
@@ -194,6 +194,22 @@ check 'local_fps 30: game 1 HOS_FPS_MAX=30, game 2 frame_rate_cap=-1; its colour
     ! grep -q HOS_ASPECT "$1/profile.env" && ! grep -q output_res "$1/profile.args"' _ "$FAKE_DIR"
 check 'a game 2 that closes at once: its code and log said, game 1 plays on (code 0)' bash -c '[ "$(cat "$1/code")" = 0 ] &&
     grep -q "game 2 closed (code 3). Its log: .*game-output-player2.log" "$1/out"' _ "$tmp"
+
+# (design-local-coop-music-0144 P2: coop-options.ini local_music = all: every game plays the music; unknown: one)
+printf 'local_music = all\n' >"$KIT/data/coop-options.ini"
+start 2
+check 'local_music all: no LICHII_COOP_MUSIC in games 1-2 (every game its music), game 2 still no voice' bash -c '
+    [ -f "$1/profileB.env" ] && ! grep -q LICHII_COOP_MUSIC "$1/profile.env" && ! grep -q LICHII_COOP_MUSIC "$1/profileB.env" &&
+    grep -qx LICHII_COOP_VOICE=off "$1/profileB.env"' _ "$FAKE_DIR"
+printf 'local_music = loud\n' >"$KIT/data/coop-options.ini"
+start 2
+check 'local_music unknown is one: game 2 LICHII_COOP_MUSIC=off, game 1 none' bash -c '
+    ! grep -q LICHII_COOP_MUSIC "$1/profile.env" && grep -qx LICHII_COOP_MUSIC=off "$1/profileB.env"' _ "$FAKE_DIR"
+printf 'local_music = one\n' >"$KIT/data/coop-options.ini"
+start 2
+check 'local_music one: game 2 LICHII_COOP_MUSIC=off, game 1 none' bash -c '
+    ! grep -q LICHII_COOP_MUSIC "$1/profile.env" && grep -qx LICHII_COOP_MUSIC=off "$1/profileB.env"' _ "$FAKE_DIR"
+rm -f "$KIT/data/coop-options.ini"
 
 start 2 FAKE_EXIT=profile:2
 check 'game 1 ends with its own code 2: code 2, game 2 had started, the session end said' bash -c '[ "$(cat "$1/code")" = 2 ] &&

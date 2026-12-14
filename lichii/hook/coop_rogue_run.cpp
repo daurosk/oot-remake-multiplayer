@@ -5,6 +5,8 @@
 
 #include <algorithm>
 
+#include "coop_rogue_level.h"
+
 namespace CoopRogue {
 namespace {
 
@@ -162,6 +164,7 @@ bool Run::Tick(std::uint64_t now, const Party& party) {
     case RunState::gather:
         if (party.in_arena >= 1 && (party.in_arena >= party.players || InState(now) >= kGatherMaxMs)) {
             info_.party_size = static_cast<std::uint8_t>(std::clamp(party.in_arena, 1, 255));
+            info_.xp_need = CoopRogueLevel::NeedFor(1, info_.party_size);   // (level 1's need, design-rogue-levelup 4.0)
             Enter(RunState::countdown, now);
             return true;
         }
@@ -197,8 +200,23 @@ bool Run::SetWave(std::uint16_t wave) {
 bool Run::AddKill(std::uint32_t xp) {
     if (!owner_ || info_.state != RunState::waves) return false;
     ++info_.kills;
-    (void)xp;   // (the experience: design-rogue-levelup's pool entry, CoopRogueModule::AddXp, on its merge)
+    (void)xp;   // (the experience: design-rogue-levelup's pool, Run::AddXp, which the module calls with the same xp)
     return true;
+}
+
+int Run::AddXp(std::uint32_t points, int party_now) {
+    if (!owner_ || info_.state != RunState::waves || points == 0) return 0;
+    CoopRogueLevel::Progress p;
+    p.level = std::max<int>(info_.party_level, 1);
+    p.xp_into = info_.xp;
+    p.party = std::max<int>(info_.party_size, 1);
+    const int gained = CoopRogueLevel::AddXp(p, points, party_now);
+    info_.party_level = static_cast<std::uint16_t>(std::min(p.level, 0xffff));
+    info_.xp = p.xp_into;
+    info_.party_size = static_cast<std::uint8_t>(std::clamp(p.party, 1, 255));
+    info_.xp_need = CoopRogueLevel::NeedFor(p.level, p.party);
+    if (gained > 0) dirty_ = true;
+    return gained;
 }
 
 bool Run::Again(std::uint64_t now, std::uint32_t run_id, std::uint64_t seed) {

@@ -47,6 +47,10 @@ struct FakeGame final : nui::Game {
     std::vector<Made> calls;
     std::map<std::uint64_t, std::string> texts;   // text pane -> what was set
     std::map<std::uint64_t, bool> visible;
+    std::map<std::uint64_t, std::string> pictures;   // icon part -> the name set
+    void IconWords() {
+        for (const auto& [off, word] : ru::addr::kIconWords) Put<std::uint32_t>(At(off), word);
+    }
     std::string last_path;
     int fill_after = 1;       // steps after the make before the slot fills (-1: never)
     int pending_fill = -1;
@@ -128,7 +132,7 @@ struct FakeGame final : nui::Game {
         if (f == At(fsa::kPaneTable)) return kTable;
         if (f == At(fsa::kTablePane)) {
             const std::uint64_t p = PaneOf(last_path);
-            if (last_path.find("/T_Text_0") != std::string::npos) Put<std::uint32_t>(p + fsa::kPaneFlags, 2u << 22);
+            if (last_path.find("/T_") != std::string::npos) Put<std::uint32_t>(p + fsa::kPaneFlags, 2u << 22);
             return p;
         }
         if (f == At(fsa::kPaneSetMsg)) {
@@ -139,6 +143,21 @@ struct FakeGame final : nui::Game {
         }
         if (f == At(fsa::kSetVisible)) {
             visible[x[0]] = x[1] != 0;
+            return 0;
+        }
+        if (f == At(ru::addr::kIconPartMake)) {   // (the item choice's make: the picture and its shadow)
+            std::uint64_t holder = 0;
+            Read(x[0] + ru::addr::kIconLayoutAt, &holder, sizeof holder);
+            if (holder == kPart) {
+                Put<std::uint64_t>(x[0] + ru::addr::kIconAt, x[0] + 0x1000);
+                Put<std::uint64_t>(x[0] + ru::addr::kIconShadowAt, x[0] + 0x2000);
+            }
+            return 0;
+        }
+        if (f == At(ru::addr::kIconPartSet)) {
+            std::uint64_t name = 0;
+            Read(x[1], &name, sizeof name);
+            pictures[x[0]] = Text(name);
             return 0;
         }
         if (f == At(rs::addr::kMake)) {
@@ -206,8 +225,10 @@ TEST_CASE("rogue pick ui: the view's slots, arrows, name and lines") {
     CHECK(s.slots == std::array<bool, 3>{false, true, true});
     CHECK(s.arrows);
     CHECK(s.name == "Bomb Bloom");
-    CHECK(s.lines[0] == "Level 3: choose one");
-    CHECK(s.lines[1] == "12 s");
+    CHECK(s.lines[0] == "Choose one");
+    CHECK(s.lines[1] == "Level 3   12 s");
+    CHECK(s.reroll.empty());   // (no rerolls left in this view)
+    CHECK(s.skip == "Skip");
     CHECK(ru::SlotPath(2) == "Pa_RogueSlot_02");
     CHECK(ru::LineText(1, 1) == "Pa_RogueLine_1/T_Text_01");
 }
@@ -243,8 +264,14 @@ TEST_CASE("rogue pick ui: the trigger makes the screen, opens and fills it, A pi
     CHECK(g.To(kOpenFn).size() == 1);
     CHECK(g.To(kOpenFn)[0].x[0] == kOurs);
     CHECK_FALSE(g.CalledOn(kBanner));   // (never a screen not ours)
-    CHECK(g.texts[PaneOf("Pa_RogueLine_0/T_Text_00")] == "Level 2: choose one");
-    CHECK(g.texts[PaneOf("Pa_RogueLine_1/T_Text_01")] == "30 s");
+    CHECK(g.texts[PaneOf("Pa_RogueLine_0/T_Text_00")] == "Choose one");
+    CHECK(g.texts[PaneOf("Pa_RogueLine_1/T_Text_01")] == "Level 2   30 s");
+    CHECK(g.texts[PaneOf("Pa_Guide_01/T_Guide_00")] == "Reroll (2)");
+    CHECK(g.texts[PaneOf("Pa_Guide_02/T_Guide_00")] == "Skip");
+    CHECK(g.visible[PaneOf("A_Guide_00")]);            // (the X guide shows, the heading in its place not)
+    CHECK_FALSE(g.visible[PaneOf("Pa_RogueLine_0")]);
+    CHECK(g.To(At(ru::addr::kIconPartMake)).empty());  // (the icon calls' words not as checked: no pictures)
+    CHECK(Has(dev.TakeLines(), "pictures off"));
     CHECK_FALSE(g.texts[PaneOf("Pa_SlideListB_00/T_Text_00")].empty());
     CHECK(g.visible[PaneOf("Pa_RogueSlot_00")]);
     CHECK_FALSE(g.visible[PaneOf("Pa_RogueSlot_01/N_ReplaceIcon_00")]);
@@ -325,4 +352,84 @@ TEST_CASE("rogue pick ui: a make that never fills: polled up to 3 s, then not ma
     CHECK(Has(lines, "rogue: screen CoopRoguePick_00 not made"));
     CHECK(Has(lines, ", auto)"));
     CHECK(g.To(kOpenFn).empty());
+}
+
+TEST_CASE("rogue pick ui P4: the game's icon name of an offer") {
+    namespace lv = CoopRogueLevel;
+    CHECK(ru::PictureOf(lv::kGrantBow, 1) == "Weapon_Range_Bow");
+    CHECK(ru::PictureOf(lv::kGrantBow, 3) == "Item_Quiver_Large");
+    CHECK(ru::PictureOf(lv::kGrantSlingshot, 1) == "Weapon_Range_SlingShot");
+    CHECK(ru::PictureOf(lv::kGrantMagic, 2) == "Item_FairyBless_MPDouble");
+    CHECK(ru::PictureOf(lv::kGrantMirrorShield, 1) == "Weapon_Shield_Mirror");
+    CHECK(ru::PictureOf(lv::kGrantHeart, 1).empty());     // (the game has no heart icon: name only)
+    CHECK(ru::PictureOf(lv::kFillerAmmo, 1).empty());
+    CHECK(ru::PictureOf(0, 1).empty());
+}
+
+TEST_CASE("rogue pick ui P4: pictures made once per slot and set by name, X rerolls, B skips") {
+    FakeGame g;
+    g.IconWords();
+    ru::Dev dev;
+    dev.Request();
+    std::uint64_t t = Run(dev, g, 1000, 10, [&] { return dev.ScreenState() == rs::State::made; });
+    t = Run(dev, g, t, 3, [] { return false; });
+    const auto makes = g.To(At(ru::addr::kIconPartMake));
+    REQUIRE(makes.size() == 3);
+    for (const auto& m : makes) {
+        std::uint64_t holder = 0;
+        g.Read(m.x[0] + ru::addr::kIconLayoutAt, &holder, sizeof holder);
+        CHECK(holder == kPart);
+        CHECK(m.x[1] == 0);
+    }
+    const auto sets = g.To(At(ru::addr::kIconPartSet));
+    REQUIRE_FALSE(sets.empty());
+    for (const auto& s : sets) CHECK(s.x[2] == 1);   // (hidden until the texture is in)
+    int shown = 0;
+    for (int i = 0; i < 3; ++i) {
+        const std::string slot = ru::SlotPath(i);
+        if (g.visible[PaneOf(slot + "/N_ReplaceIcon_00")]) ++shown;
+    }
+    CHECK(shown == static_cast<int>(g.pictures.size()));
+    for (const auto& [part, name] : g.pictures) CHECK(name.rfind("Item_", 0) == 0);
+    std::int32_t s[4] = {0, 0, 0, 0};
+    CHECK(dev.OnPad(pk::kPadX, s, t) == 0);
+    t = Run(dev, g, t, 2, [] { return false; });
+    auto lines = dev.TakeLines();
+    CHECK(Has(lines, "rogue: reroll 1 level 2, offers"));
+    CHECK(Has(lines, ", 1 left"));
+    CHECK(g.texts[PaneOf("Pa_Guide_01/T_Guide_00")] == "Reroll (1)");
+    CHECK(g.To(At(ru::addr::kIconPartMake)).size() == 3);   // (made once per layout)
+    CHECK(dev.OnPad(0, s, t) == 0);
+    CHECK(dev.OnPad(pk::kPadB, s, t + 1) == 0);
+    lines = dev.TakeLines();
+    CHECK(Has(lines, "rogue: pick skipped (level 2)"));
+    CHECK_FALSE(Has(lines, "rogue: pick 0 ("));
+}
+
+TEST_CASE("rogue pick ui P4: after a load the pictures are made again, with no rerolls left the heading shows") {
+    FakeGame g;
+    g.IconWords();
+    g.made = true;
+    g.List();
+    ru::Screen screen;
+    ru::Shown s;
+    s.slots = {true, true, true};
+    s.pictures = {"Item_Bomb", "", "Weapon_Range_Bow"};
+    s.reroll = "Reroll (2)";
+    s.skip = "Skip";
+    screen.Step(g, kOurs, s);
+    CHECK(g.To(At(ru::addr::kIconPartMake)).size() == 3);
+    CHECK(g.To(At(ru::addr::kIconPartSet)).size() == 2);
+    CHECK_FALSE(g.visible[PaneOf("Pa_RogueSlot_01/N_ReplaceIcon_00")]);
+    CHECK(g.visible[PaneOf("Pa_RogueSlot_02/N_ReplaceIcon_00")]);
+    screen.Step(g, kOurs, s);   // (nothing new: nothing called)
+    CHECK(g.To(At(ru::addr::kIconPartSet)).size() == 2);
+    screen.DropPictures();
+    screen.Step(g, kOurs, s);
+    CHECK(g.To(At(ru::addr::kIconPartMake)).size() == 6);
+    CHECK(g.To(At(ru::addr::kIconPartSet)).size() == 4);
+    s.reroll.clear();
+    screen.Step(g, kOurs, s);
+    CHECK_FALSE(g.visible[PaneOf("A_Guide_00")]);
+    CHECK(g.visible[PaneOf("Pa_RogueLine_0")]);
 }

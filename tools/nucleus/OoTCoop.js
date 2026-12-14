@@ -19,7 +19,8 @@ Game.GUID = "OoTCoopLongshot";
 Game.ExecutableName = "longshot.exe";
 Game.MaxPlayers = 4;
 Game.MaxPlayersOneMonitor = 4;
-Game.Description = "Split-screen OoT Co-op on Longshot. Add the longshot.exe of a kit's co-op game (the kit's " +
+Game.Description = "Split-screen OoT Co-op on Longshot, for 0.13 kits only (0.14 and later: the kit's own " +
+    "Start Squadala Local Co-op.bat). Add the longshot.exe of a 0.13 kit's co-op game (the kit's " +
     "hookshot\\game folder). Player 1 hosts on this PC, the others join. Each game needs about 10 GB of RAM. " +
     "Friends on other PCs can join too, with the room name or join code on the Squadala relay, or the invite " +
     "code, that the server window shows and copies. This PC: Join a game on this network when another PC hosts.";
@@ -34,7 +35,7 @@ Game.AddOption("This PC",
                "with its invite code. Join a game on this network: no server here; each game joins the first game " +
                "hosted on this network (or the host named by join_lan_host in coop-options.ini), no password needed. " +
                "Join a game on another PC: no server here; the host's invite code or 'address:port password' line " +
-               "(first line of nucleus-players\join.txt, else the clipboard); every game connects DIRECTLY to the " +
+               "(first line of nucleus-players\\join.txt, else the clipboard); every game connects DIRECTLY to the " +
                "host's address (router forward, VPN or same network).",
                "ThisPC", [COOP_HOST, COOP_JOIN, COOP_REMOTE], COOP_HOST);
 
@@ -671,6 +672,127 @@ function coopNoteInstance(mine, player, inst) {
     coopWrite(path, out.join("\r\n") + "\r\n");
 }
 
+// fix-nucleus-0144: a game of Squadala 0.14 or later (Longshot 4) cannot run under Nucleus. Its folder is
+// <Squadala home>\longshot-<tag>: Longshot.exe there is the builder, which starts builds\<name>\longshot-game.exe
+// itself (in a job object), so Nucleus would follow the builder (Process.HasExited: Access is denied) and not the game.
+// And each local player must be a Longshot profile of its own (its own squadala\coop.ini and settings, one builder
+// per profile, a profile lock against a second one): the instance folders and files below are never read there. The
+// kit's own Start Squadala Local Co-op.bat does all of that. So a 0.14 game folder is told so and nothing starts.
+// A 0.14 game folder: builds\ (the builder's game folders), squadala\coop-kit.txt (the module home) or the game
+// program itself (longshot-game.exe). A 0.13 kit's hookshot\game has none of them.
+function coopV4Game(game) {
+    return System.IO.Directory.Exists(coopPath(game, "builds")) ||
+           System.IO.File.Exists(coopPath(coopPath(game, "squadala"), "coop-kit.txt")) ||
+           System.IO.File.Exists(coopPath(game, "longshot-game.exe"));
+}
+// The kit a 0.14 game names (its squadala\coop-kit.txt, else the one of the version folder two above a builds\<name>
+// folder), "" when none.
+function coopV4Kit(game) {
+    var homes = [coopPath(game, "squadala")], up = System.IO.Path.GetDirectoryName(game);
+    up = up ? System.IO.Path.GetDirectoryName(up) : null;
+    if (up) {
+        homes.push(coopPath(String(up), "squadala"));
+    }
+    for (var i = 0; i < homes.length; i++) {
+        var named = coopTrim(coopRead(coopPath(homes[i], "coop-kit.txt")).split(/\r?\n/)[0]);
+        if (named !== "" && System.IO.Directory.Exists(named)) {
+            return named;
+        }
+    }
+    return "";
+}
+var COOP_LOCAL_BAT = "Start Squadala Local Co-op.bat";
+function coopV4Text(game) {
+    var kit = coopV4Kit(game), bat = "", tops = kit !== "" ? [kit, String(System.IO.Path.GetDirectoryName(kit) || "")] : [];
+    for (var i = 0; i < tops.length && bat === ""; i++) {
+        if (tops[i] !== "" && System.IO.File.Exists(coopPath(tops[i], COOP_LOCAL_BAT))) {
+            bat = coopPath(tops[i], COOP_LOCAL_BAT);
+        }
+    }
+    return "This is a Squadala 0.14 (or later) game (" + game + "). Nucleus Co-op works only with 0.13 kits: on " +
+        "0.14 the game is started by Longshot.exe and each player needs a Longshot profile of their own, which " +
+        "Nucleus cannot do. Nothing is started. For split-screen on this PC, close Nucleus and start " +
+        (bat !== "" ? bat : "the kit's " + COOP_LOCAL_BAT + " (in the kit folder, beside Start Squadala.bat)") +
+        ": it starts 2 to 4 games, one controller each, and places the windows.";
+}
+
+// fix-nucleus-0144: Nucleus links the game into an instance folder only when it makes the folder, and the folders
+// are kept (Game.KeepSymLinkOnExit). After a new kit, or the game picked again in another folder, every link there
+// (longshot.exe too) still names the OLD game folder: each player would start an old game (that cannot join this
+// kit's) or a half game whose files are gone. Nucleus's links cannot be made again here (they need its admin
+// helper), so such an instance stops the start with what to delete. '' when every link shows the game's own file:
+// a file link opens (the old target is not gone) with the game's size, a folder link opens with the game folder's
+// number of files. (Own files and the handler's own copies and junctions are coopLinkMissing's.)
+function coopLinkedLength(p) {
+    var s = System.IO.File.OpenRead(p);
+    try {
+        return Number(s.Length);
+    } finally {
+        s.Close();
+    }
+}
+function coopCount(list) {
+    return list.Length !== undefined ? Number(list.Length) : list.length;
+}
+function coopStaleInstance(game, inst) {
+    var i, n, name, from, to, had;
+    var files = System.IO.Directory.GetFiles(game);
+    n = coopCount(files);
+    for (i = 0; i < n; i++) {
+        from = String(files[i]);
+        name = String(System.IO.Path.GetFileName(from));
+        to = coopPath(inst, name);
+        if (coopOwnFile(name) || !System.IO.File.Exists(to) || !coopFileIsLink(to)) {
+            continue;
+        }
+        try {
+            had = coopLinkedLength(to);
+        } catch (e) {
+            return name + " links to a file that is gone (" + e + ")";
+        }
+        if (had !== coopLinkedLength(from)) {
+            return name + " links to another file (" + had + " bytes, the game's has " + coopLinkedLength(from) + ")";
+        }
+    }
+    var dirs = System.IO.Directory.GetDirectories(game);
+    n = coopCount(dirs);
+    for (i = 0; i < n; i++) {
+        from = String(dirs[i]);
+        name = String(System.IO.Path.GetFileName(from));
+        to = coopPath(inst, name);
+        if (coopOwnDir(name) || !System.IO.Directory.Exists(to) || !coopIsLink(to)) {
+            continue;
+        }
+        try {
+            had = coopCount(System.IO.Directory.GetFiles(to));
+        } catch (e) {
+            return "the " + name + " folder links to a folder that is gone (" + e + ")";
+        }
+        if (had !== coopCount(System.IO.Directory.GetFiles(from))) {
+            return "the " + name + " folder links to another folder (" + had + " files, the game's has " +
+                   coopCount(System.IO.Directory.GetFiles(from)) + ")";
+        }
+    }
+    return "";
+}
+function coopStaleText(inst, why) {
+    var content = String(System.IO.Path.GetDirectoryName(inst) || inst);
+    return "Nucleus's files for this game are from an earlier kit or game folder (" + inst + ": " + why + "). " +
+        "Nothing is started. End this session in Nucleus, delete the folder " + content + " (it holds only links " +
+        "and copies: the saves stay in the game folder and its nucleus-players folder) and press Play again: " +
+        "Nucleus makes it again from this game.";
+}
+var coopRefusedTold = false;   // the 0.14 / stale-instance message: once per session, not once per player
+function coopRefuse(text) {
+    if (!coopRefusedTold) {
+        coopRefusedTold = true;
+        coopTell(text);
+    } else {
+        Context.Log("OoT Co-op: " + text);
+    }
+    throw new Error(text);
+}
+
 Game.Play = function () {
     var player = Context.PlayerID + 1;                  // 1 to 4
     var game = String(Context.RootInstallFolder);       // the game folder Nucleus was given
@@ -679,12 +801,20 @@ Game.Play = function () {
     Context.Log("OoT Co-op: player " + player + ": Game.Play reached (Nucleus's links of the game are made): " + inst);
     // Row 508 F7: a refusal in this script's own steps (N1: Windows Security, N5: a compatibility mark) is said in
     // plain steps, not as a bare Win32Exception.
+    if (coopV4Game(game)) {
+        coopRefuse(coopV4Text(game));
+    }
     var refused = coopPreflight(inst, game, String(Context.ExePath));
     if (refused !== "") {
         Context.Log("OoT Co-op: preflight failed: " + refused);
         coopTell(coopDeniedText);
         throw new Error(coopDeniedText);
     }
+    var stale = coopStaleInstance(game, inst);
+    if (stale !== "") {
+        coopRefuse(coopStaleText(inst, stale));
+    }
+    coopRefusedTold = false;
     var mine = coopPath(game, "nucleus-players");
     System.IO.Directory.CreateDirectory(mine);
     var sessionFile = coopPath(mine, "session.txt");

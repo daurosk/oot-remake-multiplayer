@@ -61,6 +61,15 @@ local_ini_get() {
           if (n == k) { v = substr($0, i + 1); gsub(/^[ \t]+|[ \t]+$/, "", v); got = 1 } }
         END { if (got) print v; exit !got }' "$1"
 }
+
+# local_coop_music: which games of the session play the game's music, from the kit's coop-options.ini local_music:
+# all (every game, as before 0.14.4), else one (the default, and any other value: game 1 alone). Windows:
+# local-coop.ps1 Get-KitLocalMusic; design-local-coop-music-0144 phase 2.
+local_coop_music() {
+    local v
+    v=$(local_ini_get "$DATA/coop-options.ini" local_music 2>/dev/null) || v=
+    if [[ ${v,,} == all ]]; then printf 'all\n'; else printf 'one\n'; fi
+}
 # local_ini_set FILE KEY VALUE [spaced]: the key's first active line becomes key=value (later ones go), else it is
 # added; spaced: "key = value" (as Windows' Set-KitLocalIniValue -Spaced writes coop-options.ini and coop.ini).
 local_ini_set() {
@@ -323,7 +332,8 @@ local_coop_wait_host() {
 # window is placed by local_place.py, which X does (SDL_VIDEODRIVER=x11: an X11 session or XWayland; on Wayland a
 # client has no place of its own). Games 2..N have no voice chat (LICHII_COOP_VOICE=off: one PC, one microphone,
 # design-voice-linux phase 2: voice is game 1's) and no music (LICHII_COOP_MUSIC=off: one track, played once, by game 1;
-# their sound effects play: design-local-coop-music-0144).
+# their sound effects play: design-local-coop-music-0144; local_music = all in coop-options.ini: every game's music,
+# LOCAL_COOP_MUSIC, local_coop_music).
 local_coop_launch() {
     local p=$1 prof=$2 log=$3 port=$4 pw=$5 fps=$6 shape=$7 placed=${8-} list l k title
     local -a args=(play --profile "$prof")
@@ -352,7 +362,8 @@ local_coop_launch() {
         done <<<"$shape"
         export HOS_WINDOW_TITLE=$title LONGSHOT_CACHE=$SQUADALA_CACHE LONGSHOT_KEEP=$list LONGSHOT_KEEP_BASE=$base
         [[ $placed == 1 ]] && export SDL_VIDEODRIVER=x11
-        ((p > 1)) && export LICHII_COOP_VOICE=off LICHII_COOP_MUSIC=off   # (music: game 1's alone, patch-v4 0064)
+        ((p > 1)) && export LICHII_COOP_VOICE=off
+        ((p > 1)) && [[ ${LOCAL_COOP_MUSIC-one} != all ]] && export LICHII_COOP_MUSIC=off   # (music: game 1's alone, patch-v4 0064)
         if ((p == 1)); then
             export OOT_COOP_LOCAL_HOST="$port:$pw" LICHII_COOP_PAD=1 LICHII_COOP_KEYBOARD=focus HOS_FULLSCREEN=0
             ((fps > 0)) && export HOS_FPS_MAX=$fps
@@ -422,6 +433,7 @@ local_coop_start() {
     pw=$(local_coop_hex 12)
     fps=$(local_ini_get "$DATA/coop-options.ini" local_fps 2>/dev/null) || fps=0
     [[ $fps == 30 || $fps == 60 ]] || fps=0
+    LOCAL_COOP_MUSIC=$(local_coop_music)
     LOCAL_COOP_BASE_SET=${LONGSHOT_SET-}
     LOCAL_COOP_P1_COLOR=${LICHII_COOP_COLOR-}
     LOCAL_COOP_TITLE=${HOS_WINDOW_TITLE:-Squadala!}
@@ -1045,6 +1057,7 @@ local_coop_add() {
     LOCAL_COOP_TITLE=${v% - player [0-9]}
     fps=$(local_ini_get "$DATA/coop-options.ini" local_fps 2>/dev/null) || fps=0
     [[ $fps == 30 || $fps == 60 ]] || fps=0
+    LOCAL_COOP_MUSIC=$(local_coop_music)
     for ((p = 2; p <= 4; p++)); do
         dirs[p]=$(local_coop_profile_dir "$main" "$p")
         local_coop_seat_pid "${dirs[p]}" >/dev/null && running+=("$p")

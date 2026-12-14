@@ -2459,3 +2459,112 @@ TEST_CASE("pvp native fix-pvp-gate-closed-hits-0142: an owed take is carried onc
     CHECK(c.refused);
     CHECK(c.take == 0);
 }
+
+TEST_CASE("pvp native build-pvp-guard-reaction-p3: the victim's word is armed only on guarded, written for one step") {
+    CHECK(ArmsVictimWord(proto::PvpOutcome::guarded, false));
+    CHECK_FALSE(ArmsVictimWord(proto::PvpOutcome::guarded, true));        // formed: the form's own path
+    CHECK_FALSE(ArmsVictimWord(proto::PvpOutcome::taken, false));
+    CHECK_FALSE(ArmsVictimWord(proto::PvpOutcome::guard_broken, false));  // p2b's rule: a broken guard writes nothing
+    CHECK_FALSE(ArmsVictimWord(proto::PvpOutcome::late, false));
+    CHECK(FirstTables().guard_words.defender == kGuardSuccess);
+    CHECK(FirstTables().guard_words.copy == kGuardSuccessRepelAttacker);
+    CHECK(kGuardSuccess == 3);
+    CHECK(kGuardSuccessRepelAttacker == 4);
+
+    OurGuardWord w;
+    const GuardWord found{kGuardTypeNotSet, 0x10};
+    CHECK(w.Step(0x1000, found, 3).step == WordStep::none);  // nothing armed
+    CHECK_FALSE(w.Busy());
+    w.Arm(7);
+    CHECK(w.Busy());
+    CHECK(w.Step(0, found, 3).step == WordStep::none);  // no Life: kept armed
+    auto act = w.Step(0x1000, found, 3);
+    CHECK(act.step == WordStep::write);
+    CHECK(act.words == GuardWord{3, static_cast<std::uint8_t>(0x10 | kDefenderWordBit)});
+    CHECK(act.seq == 7);
+    // Exactly one step later what was found goes back, whatever the game left there.
+    act = w.Step(0x1000, GuardWord{3, 0x14}, 3);
+    CHECK(act.step == WordStep::restore);
+    CHECK(act.words == found);
+    CHECK(act.seq == 7);
+    CHECK(w.Step(0x1000, found, 3).step == WordStep::none);
+    CHECK_FALSE(w.Busy());
+    // Disarmed (PvP off, a forget, a scene change) before our Link's step: nothing written.
+    w.Arm(8);
+    w.Disarm();
+    CHECK(w.Step(0x1000, found, 3).step == WordStep::none);
+    // Disarmed after the write: the held word is still put back on the next step.
+    w.Arm(9);
+    CHECK(w.Step(0x1000, found, 3).step == WordStep::write);
+    w.Disarm();
+    CHECK(w.Step(0x1000, found, 3).step == WordStep::restore);
+    // Our Link's Life remade between the two steps: nothing put back on the new one.
+    w.Arm(10);
+    CHECK(w.Step(0x1000, found, 3).step == WordStep::write);
+    CHECK(w.Step(0x2000, found, 3).step == WordStep::none);
+    CHECK_FALSE(w.Busy());
+}
+
+TEST_CASE("pvp native build-pvp-guard-reaction-p3: the copy's word follows its guard toward us") {
+    CopyGuardWords words;
+    const GuardWord found{kGuardTypeNotSet, 0x01};
+    const GuardWord ours{4, static_cast<std::uint8_t>(0x01 | kDefenderWordBit)};
+    // Never guarding (an empty ring, an older peer): never written.
+    CHECK(words.Step(2, 0x5000, found, false, 4).step == WordStep::none);
+    CHECK_FALSE(words.AnyHeld());
+    // Solo / a non-_Pvp copy: no player number, nothing.
+    CHECK(words.Step(0, 0x5000, found, true, 4).step == WordStep::none);
+    CHECK(words.Step(proto::kMaxPlayers + 1, 0x5000, found, true, 4).step == WordStep::none);
+    // On: written once, kept while on, written again only when the game changed it.
+    auto act = words.Step(2, 0x5000, found, true, 4);
+    CHECK(act.step == WordStep::write);
+    CHECK(act.words == ours);
+    CHECK(words.AnyHeld());
+    CHECK(words.Step(2, 0x5000, ours, true, 4).step == WordStep::none);
+    act = words.Step(2, 0x5000, found, true, 4);
+    CHECK(act.step == WordStep::keep);
+    CHECK(act.words == ours);
+    // Off: what was found first goes back, once.
+    act = words.Step(2, 0x5000, ours, false, 4);
+    CHECK(act.step == WordStep::restore);
+    CHECK(act.words == found);
+    CHECK(words.Step(2, 0x5000, found, false, 4).step == WordStep::none);
+    CHECK_FALSE(words.AnyHeld());
+    // Another player's copy is its own.
+    CHECK(words.Step(3, 0x6000, found, true, 4).step == WordStep::write);
+    CHECK_FALSE(words.Of(2).Held());
+    CHECK(words.Of(3).Held());
+    // A remade body (scene change, a new player on the number): the old hold is dropped, nothing put back on the new.
+    CHECK(words.Step(3, 0x7000, found, false, 4).step == WordStep::none);
+    CHECK_FALSE(words.AnyHeld());
+    // The flag byte's other bits stay the game's: a bit it sets while we hold is neither pinned off nor undone.
+    CHECK(words.Step(2, 0x5000, found, true, 4).step == WordStep::write);
+    const GuardWord game_bit{4, static_cast<std::uint8_t>(0x41 | kDefenderWordBit)};
+    CHECK(words.Step(2, 0x5000, game_bit, true, 4).step == WordStep::none);
+    act = words.Step(2, 0x5000, game_bit, false, 4);
+    CHECK(act.step == WordStep::restore);
+    CHECK(act.words == GuardWord{kGuardTypeNotSet, 0x41});
+    OurGuardWord w;
+    w.Arm(11);
+    CHECK(w.Step(0x1000, found, 3).step == WordStep::write);
+    act = w.Step(0x1000, GuardWord{3, static_cast<std::uint8_t>(0x81 | kDefenderWordBit)}, 3);
+    CHECK(act.step == WordStep::restore);
+    CHECK(act.words == GuardWord{kGuardTypeNotSet, 0x81});
+}
+
+TEST_CASE("pvp native build-pvp-guard-reaction-p3: the copies whose word is written") {
+    const std::uint32_t p2 = 1u << 2, p3 = 1u << 3;
+    CHECK(CopyWordBits(p2 | p3, 0, false) == (p2 | p3));
+    CHECK(CopyWordBits(p2 | p3, p3, false) == p2);  // a formed player's Foe copy: never
+    CHECK(CopyWordBits(p2 | p3, 0, true) == 0);     // we are formed: none
+    CHECK(CopyWordBits(0, 0, false) == 0);
+    CopyGuardFlags flags;
+    CHECK_FALSE(flags.AnyWord());
+    flags.SetWords(p2);
+    CHECK(flags.Word(2));
+    CHECK_FALSE(flags.Word(3));
+    CHECK_FALSE(flags.Word(0));
+    CHECK(flags.AnyWord());
+    flags.SetWords(0);  // PvP off / reset
+    CHECK_FALSE(flags.Word(2));
+}

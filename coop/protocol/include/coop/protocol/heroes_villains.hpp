@@ -75,7 +75,7 @@ struct HvSettings {
   bool fanfare = true;                       // "nofanfare" turns off: the game's banner and sound (games')
   // design-hv-setup-menu-0144 Phase 2: where a Start sends everyone, hv_place: a kHvPlaces scene, "" (no line) the whole
   // world. Kept as sent (a value that is no row is the preflight's kHvSessionPlace, never guessed into one).
-  std::string place;
+  std::string place{};
   bool operator==(const HvSettings&) const = default;
 };
 

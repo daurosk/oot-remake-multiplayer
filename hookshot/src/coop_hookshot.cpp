@@ -99,6 +99,7 @@
 #include "coop_heroes_villains_game.h"
 #include "coop_hv_side_game.h"
 #include "coop_hv_spirit_game.h"
+#include "coop_rogue_levels.h"
 #include "coop_rogue_module.h"
 #include "coop_rogue_pick_ui.h"
 #include "coop_horse_hit.h"
@@ -2010,6 +2011,15 @@ public:
         if (g_api == nullptr || g_api->call(ctx_, &k, &x0) == 0) return std::nullopt;
         return x0;
     }
+    std::optional<std::uint64_t> CallFloat(std::uint64_t f, std::uint64_t x0, float s0) override {   // (as PartyGame's)
+        HosCoopCall k{};
+        k.function = f;
+        k.x[0] = x0;
+        k.s0 = s0;
+        std::uint64_t r = 0;
+        if (g_api == nullptr || g_api->call(ctx_, &k, &r) == 0) return std::nullopt;
+        return r;
+    }
     std::uint64_t Main() const override { return CoopRuntime::MainBase(); }
 
 private:
@@ -2487,7 +2497,12 @@ void NativeStep(void* ctx) {
                   now);
         for (const auto& l : swap.TakeLines()) LOG_INFO(Core, "coop: {}", l);
     }
-    if (CoopRoguePickUi::DevOn()) {   // Trial of Courage P0: the pick screen (LICHII_COOP_ROGUE_DEV=1 only)
+    // Trial of Courage P1 (coop_rogue_levels.h): a run's level-ups and their pick screen; no run: returns at once.
+    if (CoopRogueLevels::Step(game, now, CoopRuntime::MainBuildHex(), !CoopSave::SessionLive())) {
+        static CoopOffFrame::Slot rogue_levels_heap_read;   // (made or unloaded: its screen heap line now, off the frame)
+        rogue_levels_heap_read.Start([] { UiHeapLog(false); });
+    }
+    if (CoopRoguePickUi::DevOn() && !CoopRogueLevels::Busy()) {   // P0: the dev pick (LICHII_COOP_ROGUE_DEV=1), no run on
         if (CoopRoguePickUi::Step(game, now, CoopRuntime::MainBuildHex(), !CoopSave::SessionLive())) {
             static CoopOffFrame::Slot rogue_heap_read;   // (made or unloaded: its screen heap line now, off the frame)
             rogue_heap_read.Start([] { UiHeapLog(false); });
@@ -4057,6 +4072,35 @@ int World(std::uint32_t event, std::uint64_t a, std::uint64_t b) {
         // (no life) reaches this step too (sum 0). The walk hands them to the Sync (CoopObjects::NoteOurLinkStepHit).
         // A new hit is a new copy of the record the step took last (Life+0x1b20.., CoopHitReplay::Fingerprint; the
         // attack id alone repeats across hits of one attack, review-b213-1) in a step that did not take our replay.
+        // build-pvp-guard-reaction-p3 (coop_pvp_native.h OurGuardWord / CopyGuardWords): the game's guard-type word on
+        // the Life the game would have written it on, for a strike that crossed the wire; the game's own selectors play
+        // the reaction. What we found is put back.
+        static std::atomic<std::uint32_t> guard_word_lines{0};
+        const auto read_guard_word = [a](CoopPvpNative::GuardWord* w) {
+            return CoopRuntime::Read(a + CoopPvpNative::kLifeDefenderGuardType, &w->type, sizeof w->type) &&
+                   CoopRuntime::Read(a + CoopPvpNative::kLifeGuardWordFlags, &w->flags, sizeof w->flags);
+        };
+        const auto write_guard_word = [a](const CoopPvpNative::GuardWord& w) {
+            return CoopRuntime::Write(a + CoopPvpNative::kLifeDefenderGuardType, &w.type, sizeof w.type) &&
+                   CoopRuntime::Write(a + CoopPvpNative::kLifeGuardWordFlags, &w.flags, sizeof w.flags);
+        };
+        if (a != 0 && a == CoopDbno::OurLifeComponent() && CoopPvpNative::TheOurGuardWord().Busy()) {
+            // The victim: our Link plays the game's guard (GuardSuccess) for one step after a guarded strike.
+            static const std::uint32_t defender_word = CoopPvpNative::FirstTables().guard_words.defender;
+            if (CoopPvpNative::GuardWord found; read_guard_word(&found)) {
+                const auto act = CoopPvpNative::TheOurGuardWord().Step(a, found, defender_word);
+                if (act.step != CoopPvpNative::WordStep::none && write_guard_word(act.words) &&
+                    guard_word_lines.fetch_add(1, std::memory_order_relaxed) < 64) {
+                    if (act.step == CoopPvpNative::WordStep::write) {
+                        LOG_INFO(Core, "coop: pvp: guard word: our Link def {} -> {} for strike {} (was flag {:#04x})",
+                                 found.type, act.words.type, act.seq, found.flags);
+                    } else {
+                        LOG_INFO(Core, "coop: pvp: guard word: our Link def {} -> {} restored (strike {})", found.type,
+                                 act.words.type, act.seq);
+                    }
+                }
+            }
+        }
         if (a != 0 && a == CoopDbno::OurLifeComponent()) {
             if (replay_taken != CoopHitReplay::kNoId) {
                 // fix-pvp-gate-closed-hits-0142: our replay dealt its strike: nothing is owed for a copy's sword to
@@ -4088,8 +4132,14 @@ int World(std::uint32_t event, std::uint64_t a, std::uint64_t b) {
                     CoopRuntime::Read(value + 8, &life, sizeof life)) {
                     life_before = life;
                 }
-                *sum = CoopPvpNativeGame::OnOurLinkStep(attacker, from, *sum, life_before,
-                                                        rec[CoopHitReplay::kRecStrength]);
+                // design-form-grab phase 2 step 4 (NG5): our own form's bite ("...ToPlayer") naming our own hidden
+                // Link is refused (sum 0), as OnOurLinkStep refuses a closed gate's; said once per hold.
+                if (CoopFormCopiesGame::RefuseOwnFormBite(attacker)) {
+                    *sum = 0;
+                } else {
+                    *sum = CoopPvpNativeGame::OnOurLinkStep(attacker, from, *sum, life_before,
+                                                            rec[CoopHitReplay::kRecStrength]);
+                }
                 CoopObjects::NoteOurLinkStepHit(id, rec, *sum);
             }
         }
@@ -4182,6 +4232,31 @@ int World(std::uint32_t event, std::uint64_t a, std::uint64_t b) {
                 }
             }
         }
+        // build-pvp-guard-reaction-p3: the attacker's half. A _Pvp copy whose shown guard faces us carries the game's
+        // GuardSuccessRepelAttacker word while it does, so our Link's own step reads it (main+0x49f950) and plays the
+        // bounce, the spark and the hit-stop as against a Stalfos' shield. Written in the copy's step whenever the flag
+        // is on (not at the hit), so the order of the two Lives' steps does not matter; put back once it is off.
+        if (a != 0 && (CoopPvpNative::TheCopyGuardFlags().AnyWord() || CoopPvpNative::TheCopyGuardWords().AnyHeld()) &&
+            CoopPvpNative::TheCopyLives().Holds(a)) {
+            static const std::uint32_t copy_word = CoopPvpNative::FirstTables().guard_words.copy;
+            BridgeGuest guest;
+            const std::uint8_t number = CoopObjects::PvpCopyOfLife(guest, a);
+            if (CoopPvpNative::GuardWord found; number != 0 && read_guard_word(&found)) {
+                const auto act = CoopPvpNative::TheCopyGuardWords().Step(
+                    number, a, found, CoopPvpNative::TheCopyGuardFlags().Word(number), copy_word);
+                if (act.step != CoopPvpNative::WordStep::none && write_guard_word(act.words) &&
+                    act.step != CoopPvpNative::WordStep::keep &&
+                    guard_word_lines.fetch_add(1, std::memory_order_relaxed) < 64) {
+                    if (act.step == CoopPvpNative::WordStep::write) {
+                        LOG_INFO(Core, "coop: pvp: guard word: copy P{} def {} -> {} (guards toward us)", number,
+                                 found.type, act.words.type);
+                    } else {
+                        LOG_INFO(Core, "coop: pvp: guard word: copy P{} def {} -> {} restored", number, found.type,
+                                 act.words.type);
+                    }
+                }
+            }
+        }
         // pvp-knockdown-2 (coop_pvp_native.h CopySteps): a _Pvp copy's hits, read here too, where its step has them.
         // The record holds an attack for this one frame (the next step takes the emptied slot) and the walk runs
         // every two, so the walk read half of the hits with no count, no kind and no strength. The count is the
@@ -4234,12 +4309,16 @@ int World(std::uint32_t event, std::uint64_t a, std::uint64_t b) {
         // game's hit gives (the life table) was scaled where that hit was dealt.
         // Trial of Courage P0a (coop_rogue_effects_game.h): after it, a hit of the Effect Runner's own bomb (the
         // record's attacker) takes the row's percent on an enemy and is dropped on our Link; one load while unarmed.
-        const std::int32_t own = CoopRogueEffectsGame::LifeStep(
+        // P1 (coop_rogue_levels.h): while my pick of a run is open, an enemy's hit on our Link is 0; one load otherwise.
+        const std::int32_t own = CoopRogueLevels::Shield(
             a,
-            CoopDifficulty::TheKinds().Step(
-                a, *sum, CoopDifficulty::Now(), CoopDifficulty::SteadyMs(),
-                [a] { return CoopHitReplay::ResolveLifeAttacker(a, CoopRuntimeRead); },
-                CoopDifficulty::DamageTakenNow()),
+            CoopRogueEffectsGame::LifeStep(
+                a,
+                CoopDifficulty::TheKinds().Step(
+                    a, *sum, CoopDifficulty::Now(), CoopDifficulty::SteadyMs(),
+                    [a] { return CoopHitReplay::ResolveLifeAttacker(a, CoopRuntimeRead); },
+                    CoopDifficulty::DamageTakenNow()),
+                [a] { return CoopHitReplay::ResolveLifeAttacker(a, CoopRuntimeRead); }),
             [a] { return CoopHitReplay::ResolveLifeAttacker(a, CoopRuntimeRead); });
         t_life_pass = 0;
         t_life_dead = 0;
@@ -6290,6 +6369,13 @@ void UseLocalPads() {
     LOG_INFO(Core, "coop: local co-op: {}", info && take ? "this Hookshot gives the module its pads (patch 0016)"
                                                           : "this Hookshot has no pads for local co-op (patch 0016)");
     CoopLocalGame::Install(std::move(deps));
+    // (design-local-coop-music-0144: the kit starts games 2..N of a local session with LICHII_COOP_MUSIC=off unless
+    // coop-options.ini says local_music = all; patch-v4 0064 then plays the game's music groups at volume 0 here)
+    if (const char* music = std::getenv("LICHII_COOP_MUSIC"); music && *music) {
+        LOG_INFO(Core, "coop: local co-op: LICHII_COOP_MUSIC={}: {}", music,
+                 std::string_view(music) == "off" ? "music off in this game (game 1 plays it; sound effects on)"
+                                                  : "music as the game plays it");
+    }
     CoopNativePlayerGame::SetLocalPads(&CoopLocalGame::PadOf);   // (rows 368/369: the pad sites give player k controller k)
     if (const char* slot = std::getenv("LICHII_COOP_LOCAL"); slot && *slot) {
         CoopLocalGame::AutoStart(std::atoi(slot));
@@ -7061,6 +7147,7 @@ COOP_HOOKSHOT_EXPORT uint64_t hos_coop_pad(uint64_t buttons, int32_t stick[4]) n
                               CoopRoguePick::kPadStickRight == CoopPauseTab::kPadStickRight &&
                               CoopRoguePickUi::kPadL == CoopPauseTab::kPadL && CoopRoguePickUi::kPadR == CoopPauseTab::kPadR &&
                               CoopRoguePickUi::kPadUp == CoopPauseTab::kPadUp);
+                pad.buttons = CoopRogueLevels::OnPad(pad.buttons, s, SteadyMs());   // P1: a run's pick (no run: as it came)
                 pad.buttons = CoopRoguePickUi::OnPad(pad.buttons, s, SteadyMs());
                 return CoopEnemyFormsGame::OnPad(pad.buttons, s, SteadyMs());
             });

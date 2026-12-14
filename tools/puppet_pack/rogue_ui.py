@@ -25,8 +25,33 @@ then finds no CoopRoguePick_00 and the dev trigger says so):
   Mals/*: LayoutMsg/CoopRoguePick_00.msbt, a copy of ShortCut_01.msbt in each language with the Select guide's letter
       the A button's (form_swap_ui.make_messages: A picks); the game's own words, no new text.
 Every file already in the Common archive stays byte for byte (we add files, edit none: the layout-insert rule).
+
+Phase P2 adds two more screens the same way (each all or nothing: one that cannot be made is left out and logged, the
+others are still made; the module then finds none of it and says so):
+  CoopRogueHud_00: the mini-game timer's layout MiniGameTimer_00 (frame W_Base_01 and the time T_NumLoop_00 in the
+      game's Number font) with HUD_LINES copies of its own "New Record!" text pane T_Good_00 (font NormalBgWhite) under
+      the frame, one under the other (wave, level, my picks); the record badge N_IsNewRecords_00 and the frame's flash
+      and effect pictures (P_Flash_00, P_Eff_00, drawn only by its animations) stored hidden. The layout has no part to
+      copy a line part from, so the lines are copies of the layout's own text pane (snail_uiedit's clone, the one
+      pause_menu.add_column ships). Row: SortKey (and DrawUnitId when it has one) from the game's Timer_00 row.
+      LayoutMsg/CoopRogueHud_00.msbt = MiniGameTimer_00.msbt with a label per line, each with that language's own
+      T_Good_00 text (shown only until the module's first write; no new words).
+  CoopRogueResult_00: the Game Over card GameOver_00: the title T_GameOver_00 ("Game Over", drawn through its capture
+      C_Capture_00 -> P_Capture_00, both kept), the line T_Text_00 widened to RESULT_TEXT_WIDTH, RESULT_LINES copies of
+      T_Text_00 in the room the two buttons leave between the title and T_Text_00 (one per player); both buttons, the
+      screenshot capture behind (C_CaptureBG_00 / P_CaptureBG_00) and the blur layers stored hidden. Row: SortKey from
+      the game's UIGameOverScreen row. LayoutMsg/CoopRogueResult_00.msbt = GameOver_00.msbt as it is.
+  P5 (the party level bar): CoopRogueHud_00 also gets HUD_BAR, a part of the game's magic gauge PaMpGauge_00, under
+      the lines, centred on the frame, of the HUD's own magic gauge's size; its pane record is PlayerStatus_00's
+      Pa_MpGauge_00 (a part with no override or property lists) under our name, STORED HIDDEN: the module shows it only
+      once it found the gauge's fill animation FunctionalAnimGaugeRatio in it (coop_rogue_hud.h Bar), so without that
+      the HUD looks as P2 made it (the design's fallback: the numbers only). No PlayerStatus_00 / PaMpGauge_00 or a
+      template not as expected: the HUD is made without the bar (logged), never left out for it.
+  Both rows have the pick row's keys: Common, UISimpleInfoScreen, Name = BodyLayoutFile, NO LifetimeGroup (made by the
+  module for a run, coop_rogue_screens.h).
 """
 import copy
+import struct
 
 from . import form_swap_ui as fs
 from . import ui_pack
@@ -44,6 +69,37 @@ SORT_BELOW_FORM_SWAP = 2               # SortKey = ShortCut_00's - 2 (CoopFormSw
 MIN_GAP = 3                            # to ShortCutBG_00
 ROW_KEYS_FROM_SOURCE = ("DrawUnitId",)
 NEVER_KEYS = ("LifetimeGroup", "HeapInitialSize", "IsEnableControl", "IsPauseLower", "IsAllocTextureDataOnInitialize")
+
+# ---- P2: the run HUD and the result card ----
+HUD = "CoopRogueHud_00"                # hookshot/src/coop_rogue_hud.h kScreen
+HUD_SOURCE = "MiniGameTimer_00"
+HUD_ROW = "Timer_00"                   # its UIScreen row (UITimerScreen)
+HUD_ROW_CLASS = "UITimerScreen"
+HUD_TIME = "T_NumLoop_00"              # the time (coop_rogue_hud.h kTimePath)
+HUD_FRAME = "W_Base_01"                # the frame the lines go under
+HUD_LINE_SOURCE = "T_Good_00"          # the text pane the lines are copies of
+HUD_LINE = "T_RogueHud_%02d"           # coop_rogue_hud.h LinePath
+HUD_LINES = 3                          # CoopRogueHud::kLines
+HUD_LINE_SIZE = (1600.0, 60.0)         # each line's box at the source's own font size (44)
+HUD_LINE_GAP = 4.0
+HUD_HIDE = ("N_IsNewRecords_00", "P_Flash_00", "P_Eff_00")
+HUD_BAR = "Pa_RogueBar_00"             # P5: the level bar (coop_rogue_hud.h kBarPane)
+HUD_BAR_LAYOUT = "PaMpGauge_00"        # the game's magic gauge part
+HUD_BAR_HOST = "PlayerStatus_00"       # the HUD layout whose Pa_MpGauge_00 is the bar's pane record
+HUD_BAR_TEMPLATE = "Pa_MpGauge_00"
+HUD_BAR_GAP = 8.0                      # between the last line and the bar
+PART_TYPE = 6                          # a part pane's kind (snail_uiedit.TYPE_DICT: its records in dict 0xC0)
+RESULT = "CoopRogueResult_00"          # hookshot/src/coop_rogue_result.h kScreen
+RESULT_SOURCE = "GameOver_00"
+RESULT_ROW_CLASS = "UIGameOverScreen"
+RESULT_TEXT = "T_Text_00"              # the run's numbers (coop_rogue_result.h kTextPath)
+RESULT_TITLE = "P_Capture_00"          # where the title shows (its lower edge: the lines' top)
+RESULT_LINE = "T_RogueResult_%02d"     # coop_rogue_result.h LinePath
+RESULT_LINES = 5                       # CoopRogueResult::kLines: 4 players and "+N"
+RESULT_TEXT_WIDTH = 2600.0
+RESULT_HIDE = ("Pa_Button_00", "Pa_Button_01", "C_CaptureBG_00", "P_CaptureBG_00", "C_CaptureBlur_00",
+               "C_CaptureBlur_01", "N_TextBack_00", "P_CaptureBlur_01", "P_CaptureBlur_Effect_01")
+_EDITOR_ERRORS = (KeyError, IndexError, ValueError, AssertionError, TypeError, struct.error)
 
 
 class RogueUiError(ValueError):
@@ -116,14 +172,207 @@ def make_layout(screen, slide, slot, holder, line):
         raise _err(e) from e
 
 
-def add_category(cat):
+def _editor(d, what):
+    from . import snail_layout, snail_uiedit
+    try:
+        return snail_uiedit.Editor(snail_layout.Layout(bytes(d)))
+    except _EDITOR_ERRORS as e:
+        raise RogueUiError("%s: a layout the pane editor cannot read (%s: %s)" % (what, type(e).__name__, e)) from e
+
+
+def _built(ed, name, what):
+    from . import snail_layout, snail_uiedit
+    try:
+        snail_uiedit.rename(ed.lay, name)
+        ed.validate()
+        return snail_layout.build(ed.lay)
+    except _EDITOR_ERRORS as e:
+        raise RogueUiError("%s: the edited layout does not hold together (%s: %s)" % (what, type(e).__name__, e)) from e
+
+
+def _text_copies(ed, source, names, places, size, what):
+    """Copies of the text pane named source (its material, passes and text record with it), one per name, at the
+    places ((x, y) in the root's frame), each a child of the root, shown, scale 1, of the given size."""
+    block = []
+    for name, (x, y) in zip(names, places):
+        new = ed.clone(source, name)
+        if new.typed is None or getattr(new.typed, "t", None) != "Text":
+            raise RogueUiError("%s: %s is not a text pane" % (what, source))
+        v = new.view
+        v.pos, v.size, v.scale, v.visible = (x, y), size, (1.0, 1.0), True
+        block.append(new)
+    ed.insert("RootPane", block)
+
+
+def _need(d, names, source):
+    try:
+        if fs.coop_menu.layout_name(d) != source:
+            raise RogueUiError("the layout is not %s" % source)
+        have = {p.name for p in ui_pack.read_layout(d)[0]}
+    except ui_pack.UiPackError as e:
+        raise _err(e) from e
+    for n in names:
+        if n not in have:
+            raise RogueUiError("%s has no %s" % (source, n))
+
+
+def hud_places(timer):
+    """[(x, y)] of the HUD lines: under the frame, one under the other, centred on it."""
+    try:
+        fx, fy = fs.origin(timer, HUD_FRAME, HUD_SOURCE)
+        _, _, _, fh = fs.pane(timer, HUD_FRAME, HUD_SOURCE)
+    except fs.FormSwapError as e:
+        raise _err(e) from e
+    if not fh > 0:
+        raise RogueUiError("%s's %s has no size" % (HUD_SOURCE, HUD_FRAME))
+    _, h = HUD_LINE_SIZE
+    top = fy - fh / 2 - HUD_LINE_GAP
+    return [(fx, top - h / 2 - i * (h + HUD_LINE_GAP)) for i in range(HUD_LINES)]
+
+
+def bar_place(timer, bar_size):
+    """(x, y) of the level bar: centred on the frame, under the last HUD line."""
+    x, y = hud_places(timer)[-1]
+    _, h = HUD_LINE_SIZE
+    return x, y - h / 2 - HUD_BAR_GAP - bar_size[1] / 2
+
+
+def bar_pane(status, timer):
+    """P5: the level bar's pane (a snail_uiedit.NewPane): PlayerStatus_00's Pa_MpGauge_00 part under our name, showing
+    PaMpGauge_00, at bar_place, its own size, scale 1, stored hidden (the module shows it; see the notes)."""
+    _need(status, (HUD_BAR_TEMPLATE,), HUD_BAR_HOST)
+    try:
+        parts = {p.name: p for p in ui_pack.read_layout(status)[1]}
+    except ui_pack.UiPackError as e:
+        raise _err(e) from e
+    host = _editor(status, HUD_BAR_HOST)
+    try:
+        v = host.pane(HUD_BAR_TEMPLATE)
+        if HUD_BAR_TEMPLATE not in parts or v.type != PART_TYPE:
+            raise RogueUiError("%s's %s is not a part" % (HUD_BAR_HOST, HUD_BAR_TEMPLATE))
+        size = tuple(v.size)
+        if not (size[0] > 0 and size[1] > 0):
+            raise RogueUiError("%s's %s has no size" % (HUD_BAR_HOST, HUD_BAR_TEMPLATE))
+        if v.material != 0xFFFF or v.ext != 0xFFFF:
+            raise RogueUiError("%s's %s has a material or an extension (not a plain part)" %
+                               (HUD_BAR_HOST, HUD_BAR_TEMPLATE))
+        new = host.new_part(HUD_BAR_TEMPLATE, HUD_BAR, HUD_BAR_LAYOUT, size=size)
+        nv = new.view
+        nv.pos, nv.scale, nv.visible = bar_place(timer, size), (1.0, 1.0), False
+        return new
+    except _EDITOR_ERRORS as e:
+        raise RogueUiError("%s: %s: %s" % (HUD_BAR_HOST, type(e).__name__, e)) from e
+
+
+def make_hud_layout(timer, status=None):
+    """CoopRogueHud_00.buil from the mini-game timer's layout (see the notes); with status (PlayerStatus_00's bytes)
+    the P5 level bar too."""
+    _need(timer, (HUD_TIME, HUD_FRAME, HUD_LINE_SOURCE) + HUD_HIDE, HUD_SOURCE)
+    places = hud_places(timer)
+    bar = bar_pane(status, timer) if status is not None else None
+    ed = _editor(timer, HUD_SOURCE)
+    try:
+        _text_copies(ed, HUD_LINE_SOURCE, [HUD_LINE % i for i in range(HUD_LINES)], places, HUD_LINE_SIZE, HUD_SOURCE)
+        for n in HUD_HIDE:
+            ed.pane(n).visible = False
+        if bar is not None:
+            ed.insert("RootPane", [bar])
+    except _EDITOR_ERRORS as e:
+        raise RogueUiError("%s: %s: %s" % (HUD_SOURCE, type(e).__name__, e)) from e
+    return _built(ed, HUD, HUD_SOURCE)
+
+
+def make_hud_with_bar(timer, have):
+    """(CoopRogueHud_00.buil, why the bar was left out or None): the bar when the archive has its part layout and
+    host, else (or when the bar cannot be made) the HUD without it, as P2 made it."""
+    why = None
+    if HUD_BAR_LAYOUT + ".buil" not in have:
+        why = "%s has no %s" % (fs.COMMON_ARCHIVE, HUD_BAR_LAYOUT + ".buil")
+    elif HUD_BAR_HOST + ".buil" not in have:
+        why = "%s has no %s" % (fs.COMMON_ARCHIVE, HUD_BAR_HOST + ".buil")
+    else:
+        try:
+            return make_hud_layout(timer, have[HUD_BAR_HOST + ".buil"]), None
+        except (RogueUiError, ui_pack.UiPackError) as e:
+            why = str(e)
+    return make_hud_layout(timer), why
+
+
+def result_places(card):
+    """[(x, y)] of the result's player lines: evenly in the room between the title's lower edge and T_Text_00's upper
+    edge (where the two buttons were); refused when a line does not fit."""
+    try:
+        _, ty = fs.origin(card, RESULT_TITLE, RESULT_SOURCE)
+        _, _, _, th = fs.pane(card, RESULT_TITLE, RESULT_SOURCE)
+        x, y = fs.origin(card, RESULT_TEXT, RESULT_SOURCE)
+        _, _, _, h = fs.pane(card, RESULT_TEXT, RESULT_SOURCE)
+    except fs.FormSwapError as e:
+        raise _err(e) from e
+    top, bottom = ty - th / 2, y + h / 2
+    step = (top - bottom) / RESULT_LINES
+    if step < h:
+        raise RogueUiError("no room for %d lines %.0f high between the title (%.1f) and %s (%.1f)" %
+                           (RESULT_LINES, h, top, RESULT_TEXT, bottom))
+    return [(x, top - step * (i + 0.5)) for i in range(RESULT_LINES)]
+
+
+def make_result_layout(card):
+    """CoopRogueResult_00.buil from the Game Over card's layout (see the notes)."""
+    _need(card, (RESULT_TEXT, RESULT_TITLE, "T_GameOver_00", "C_Capture_00") + RESULT_HIDE, RESULT_SOURCE)
+    places = result_places(card)
+    try:
+        _, _, _, h = fs.pane(card, RESULT_TEXT, RESULT_SOURCE)
+    except fs.FormSwapError as e:
+        raise _err(e) from e
+    ed = _editor(card, RESULT_SOURCE)
+    try:
+        ed.pane(RESULT_TEXT).size = (RESULT_TEXT_WIDTH, h)
+        _text_copies(ed, RESULT_TEXT, [RESULT_LINE % i for i in range(RESULT_LINES)], places,
+                     (RESULT_TEXT_WIDTH, h), RESULT_SOURCE)
+        for n in RESULT_HIDE:
+            ed.pane(n).visible = False
+    except _EDITOR_ERRORS as e:
+        raise RogueUiError("%s: %s: %s" % (RESULT_SOURCE, type(e).__name__, e)) from e
+    return _built(ed, RESULT, RESULT_SOURCE)
+
+
+def hud_messages(data):
+    """Our copy of MiniGameTimer_00.msbt: a label per HUD line with the language's own T_Good_00 text."""
+    from . import msbt as _msbt
+    try:
+        parts = _msbt.read(data).text(HUD_LINE_SOURCE)
+    except Exception as e:   # (msbt's own errors, a missing label)
+        raise RogueUiError("%s: %s" % (fs.MSG % HUD_SOURCE, e)) from e
+    text = "".join(p for p in parts if isinstance(p, str)) if parts else ""
+    try:
+        return ui_pack.add_labels(data, {HUD_LINE % i: text or " " for i in range(HUD_LINES)})
+    except ui_pack.UiPackError as e:
+        raise _err(e) from e
+
+
+def add_category(cat, screens=(SCREEN,)):
     names = cat.get("Common") if isinstance(cat, dict) else None
     if not isinstance(names, list) or fs.SOURCE not in names:
         raise RogueUiError("the layout category table has no Common list with %s" % fs.SOURCE)
-    if SCREEN not in names:
-        at = next((i for i, n in enumerate(names) if str(n).lower() > SCREEN.lower()), len(names))
-        names.insert(at, SCREEN)
+    for screen in screens:
+        if screen not in names:
+            at = next((i for i, n in enumerate(names) if str(n).lower() > screen.lower()), len(names))
+            names.insert(at, screen)
     return cat
+
+
+def _with_row(rows, row):
+    rows = [r for r in rows if r.get("Name") != row["Name"]] + [row]
+    rows.sort(key=lambda r: str(r.get("Name", "")).encode())
+    return rows
+
+
+def _our_row(name, sort_key, src):
+    row = {"ArchiveCategory": ["Common"], "BodyLayoutFile": name, "Class": fs.CLASS, "Name": name, "SortKey": sort_key}
+    for k in ROW_KEYS_FROM_SOURCE:
+        if k in src:
+            row[k] = copy.deepcopy(src[k])
+    return row
 
 
 def add_row(rows):
@@ -141,19 +390,43 @@ def add_row(rows):
     top, low = src.get("SortKey"), back.get("SortKey") if back else None
     if not isinstance(top, int) or not isinstance(low, int) or top - low < MIN_GAP:
         raise RogueUiError("no sort key %d below %s above %s" % (SORT_BELOW_FORM_SWAP, fs.SOURCE_ROW, fs.BACKDROP_ROW))
-    row = {"ArchiveCategory": ["Common"], "BodyLayoutFile": SCREEN, "Class": fs.CLASS, "Name": SCREEN,
-           "SortKey": top - SORT_BELOW_FORM_SWAP}
-    for k in ROW_KEYS_FROM_SOURCE:
-        if k in src:
-            row[k] = copy.deepcopy(src[k])
-    rows = [r for r in rows if r.get("Name") != SCREEN] + [row]
-    rows.sort(key=lambda r: str(r.get("Name", "")).encode())
-    return rows
+    return _with_row(rows, _our_row(SCREEN, top - SORT_BELOW_FORM_SWAP, src))
+
+
+def _source_row(rows, layout, cls, name=None):
+    if not isinstance(rows, list):
+        raise RogueUiError("the screens table is not a list")
+    for r in rows:
+        if (isinstance(r, dict) and r.get("BodyLayoutFile") == layout and r.get("Class") == cls and
+                (name is None or r.get("Name") == name) and isinstance(r.get("SortKey"), int)):
+            return r
+    raise RogueUiError("the screens table has no %s row on %s with a sort key" % (cls, layout))
+
+
+def add_hud_row(rows):
+    """The screens table with the HUD's row: SortKey (and DrawUnitId) of the game's Timer_00 row."""
+    src = _source_row(rows, HUD_SOURCE, HUD_ROW_CLASS, HUD_ROW)
+    return _with_row(rows, _our_row(HUD, src["SortKey"], src))
+
+
+def add_result_row(rows):
+    """The screens table with the result card's row: SortKey (and DrawUnitId) of the game's Game Over row."""
+    src = _source_row(rows, RESULT_SOURCE, RESULT_ROW_CLASS)
+    return _with_row(rows, _our_row(RESULT, src["SortKey"], src))
+
+
+# screen -> (its source layout, the layout maker, the row adder, the messages maker (None: the source's as they are))
+def _screens():
+    return {
+        HUD: (HUD_SOURCE, make_hud_layout, add_hud_row, hud_messages),
+        RESULT: (RESULT_SOURCE, make_result_layout, add_result_row, None),
+    }
 
 
 def make(reader, dicts, recompress):
-    """({rel: file bytes as the game reads them}, growth, (Common's plain size before, after)); raises RogueUiError
-    (or UiPackError) when any one cannot be made."""
+    """({rel: file bytes as the game reads them}, growth, (Common's plain size before, after), {P2 screen: why it was
+    left out, or None when made}); raises RogueUiError (or UiPackError) when the pick screen cannot be made (the HUD
+    and the result card are each left out on their own)."""
     from . import byml, sarc
     files, growth = {}, []
     raw = reader.read(fs.COMMON_ARCHIVE)
@@ -163,24 +436,53 @@ def make(reader, dicts, recompress):
     for n in (fs.SOURCE, fs.LIST, fs.SLOT, fs.SLOT_HOLDER, LINE):
         if n + ".buil" not in have:
             raise RogueUiError("%s has no %s" % (fs.COMMON_ARCHIVE, n + ".buil"))
-    if SCREEN + ".buil" in have:
-        raise RogueUiError("%s has %s already" % (fs.COMMON_ARCHIVE, SCREEN + ".buil"))
-    ours = make_layout(have[fs.SOURCE + ".buil"], have[fs.LIST + ".buil"], have[fs.SLOT + ".buil"],
-                       have[fs.SLOT_HOLDER + ".buil"], have[LINE + ".buil"])
-    ui_pack.check_own_parts(entries, entries + [(SCREEN + ".buil", ours)], fs.COMMON_ARCHIVE)
-    entries = entries + [(SCREEN + ".buil", ours)] * fs.COPIES
+    for n in (SCREEN, HUD, RESULT):
+        if n + ".buil" in have:
+            raise RogueUiError("%s has %s already" % (fs.COMMON_ARCHIVE, n + ".buil"))
+    ours = {SCREEN: make_layout(have[fs.SOURCE + ".buil"], have[fs.LIST + ".buil"], have[fs.SLOT + ".buil"],
+                                have[fs.SLOT_HOLDER + ".buil"], have[LINE + ".buil"])}
+    left = {}
+    for screen, (source, maker, _, _) in _screens().items():
+        try:
+            if source + ".buil" not in have:
+                raise RogueUiError("%s has no %s" % (fs.COMMON_ARCHIVE, source + ".buil"))
+            if screen == HUD:
+                ours[screen], left[HUD_BAR] = make_hud_with_bar(have[source + ".buil"], have)
+            else:
+                ours[screen] = maker(have[source + ".buil"])
+            left[screen] = None
+        except (RogueUiError, ui_pack.UiPackError) as e:
+            left[screen] = str(e)
+
+    def rows_edit(rows):
+        rows = add_row(rows)
+        for screen, (_, _, adder, _) in _screens().items():
+            if screen in ours:
+                try:
+                    rows = adder(rows)
+                except RogueUiError as e:
+                    left[screen] = str(e)
+                    del ours[screen]
+        return rows
+
+    rel, data, grew = ui_pack.edit_screens(reader, dicts, recompress, rows_edit)
+    files[rel] = data
+    made = [(n + ".buil", d) for n, d in ours.items()]
+    ui_pack.check_own_parts(entries, entries + made, fs.COMMON_ARCHIVE)
+    for item in made:
+        entries = entries + [item] * fs.COPIES
     archive = sarc.write(entries, data_align=16)
     growth.append((fs.COMMON_ARCHIVE, len(plain), len(archive), True))
     sizes = (len(plain), len(archive))
     files[fs.COMMON_ARCHIVE] = recompress(dicts, raw, archive)
     raw = reader.read(fs.CATEGORY)
     cplain = dicts.decompress(raw)
-    made = byml.dumps(add_category(byml.loads(cplain)))
-    growth.append((fs.CATEGORY, len(cplain), len(made), True))
-    files[fs.CATEGORY] = recompress(dicts, raw, made)
-    rel, data, grew = ui_pack.edit_screens(reader, dicts, recompress, add_row)
-    files[rel] = data
+    made_cat = byml.dumps(add_category(byml.loads(cplain), list(ours)))
+    growth.append((fs.CATEGORY, len(cplain), len(made_cat), True))
+    files[fs.CATEGORY] = recompress(dicts, raw, made_cat)
     growth.append(grew)
+    sources = {SCREEN: (fs.SOURCE, fs.make_messages)}
+    sources.update({n: (src, m) for n, (src, _, _, m) in _screens().items() if n in ours})
     langs = 0
     for rel in sorted(reader.glob(fs.MALS_GLOB)):
         raw = reader.read(rel)
@@ -189,28 +491,38 @@ def make(reader, dicts, recompress):
         names = {n for n, _ in msgs}
         if fs.MSG % fs.SOURCE not in names or fs.MSG % SCREEN in names:
             continue
-        try:
-            msgs.append((fs.MSG % SCREEN, fs.make_messages(dict(msgs)[fs.MSG % fs.SOURCE])))
-        except fs.FormSwapError as e:
-            raise _err(e) from e
+        by = dict(msgs)
+        for screen, (source, maker) in sources.items():
+            if fs.MSG % source not in names:
+                continue
+            try:
+                msgs.append((fs.MSG % screen, maker(by[fs.MSG % source]) if maker else by[fs.MSG % source]))
+            except fs.FormSwapError as e:
+                raise _err(e) from e
         packed = sarc.write(msgs, data_align=16)
         growth.append((rel, len(mplain), len(packed), True))
         files[rel] = recompress(dicts, raw, packed)
         langs += 1
     if langs == 0:
         raise RogueUiError("no language has %s" % (fs.MSG % fs.SOURCE))
-    return files, growth, sizes
+    return files, growth, sizes, left
 
 
 def build(romfs, out_romfs, dicts, table, write, recompress, log=print, run=None):
     """The files into out_romfs, their size-table entries grown; all or nothing. Returns the files written."""
     run = run or ui_pack.PackRun(romfs, table)
-    files, growth, (before, after) = make(run, dicts, recompress)
+    files, growth, (before, after), left = make(run, dicts, recompress)
     run.check(growth)
     run.commit(files, growth)
     for rel, data in files.items():
         write(out_romfs, rel, data)
-    log("Trial of Courage's pick screen: %s, the item choice's layout with %d slots and 2 lines (%d files; Common "
-        "archive %d -> %d bytes plain, no LifetimeGroup: made only for a pick)" % (SCREEN, SLOTS, len(files), before,
-                                                                                 after))
+    for screen, why in sorted(left.items()):
+        if why:
+            log("Trial of Courage: %s left out: %s" % (screen, why))
+    shown = [SCREEN] + [n for n, why in sorted(left.items()) if not why and n in _screens()]
+    if left.get(HUD) is None and HUD in left:
+        shown[shown.index(HUD)] = HUD + (" with the level bar" if not left.get(HUD_BAR) else "")
+    log("Trial of Courage's screens: %s (pick: the item choice's layout with %d slots and 2 lines; %d files; Common "
+        "archive %d -> %d bytes plain, no LifetimeGroup: made only for a run)" % (", ".join(shown), SLOTS, len(files),
+                                                                                 before, after))
     return list(files)

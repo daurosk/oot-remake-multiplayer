@@ -12,7 +12,7 @@ namespace pk = CoopRoguePick;
 using CoopRogueLevel::Offer;
 
 pk::Pick Three(int level) {
-    return {level, {Offer{1, 10}, Offer{2, 30}, Offer{3, 20}}, {"One", "Two", "Three"}};
+    return {level, {Offer{1, 10}, Offer{2, 30}, Offer{3, 20}}, {"One", "Two", "Three"}, {}};   // (no pictures)
 }
 
 std::uint64_t Pad(pk::Picker& p, std::uint64_t b, std::uint64_t now, std::optional<pk::Chosen>& c) {
@@ -93,7 +93,7 @@ TEST_CASE("rogue pick: the cursor turns with Left / Right (edges only, wrapping)
 
 TEST_CASE("rogue pick: fewer than 3 offers do not wrap and hide the empty slot") {
     pk::Picker p;
-    p.Queue({4, {Offer{7, 0}, Offer{8, 0}}, {"Heart Refill", "Magic Refill"}});
+    p.Queue({4, {Offer{7, 0}, Offer{8, 0}}, {"Heart Refill", "Magic Refill"}, {}});
     p.Step(0, true);
     auto v = *p.ViewNow(0);
     CHECK(v.slots == std::array<int, 3>{pk::kNone, 0, 1});
@@ -133,4 +133,116 @@ TEST_CASE("rogue pick: Clear ends everything with nothing chosen") {
     CHECK_FALSE(p.Open());
     CHECK_FALSE(p.Step(100000, true).has_value());
     CHECK_FALSE(p.ViewNow(0).has_value());
+}
+
+TEST_CASE("rogue pick P1: held (a menu, the talk, a load) stops the timer and opens nothing") {
+    pk::Picker p;
+    p.Queue(Three(2));
+    CHECK_FALSE(p.Step(0, true, true).has_value());
+    CHECK_FALSE(p.Open());                       // (held: nothing opens)
+    p.Step(1000, true);
+    REQUIRE(p.Open());
+    CHECK(p.ViewNow(1000)->seconds_left == 30);
+    p.Step(6000, true);
+    CHECK_FALSE(p.Step(16000, true, true).has_value());   // 10 s held
+    CHECK_FALSE(p.Step(26000, true, true).has_value());   // ... 20 s
+    p.Step(26000, true);
+    CHECK(p.ViewNow(26000)->seconds_left == 25);  // (5 s ran before the hold, 20 s did not count)
+    CHECK_FALSE(p.Step(1000 + pk::kSoloMs + 20000 - 1, true).has_value());
+    CHECK(p.Step(1000 + pk::kSoloMs + 20000, true).has_value());
+}
+
+TEST_CASE("rogue pick P1: a run's end clears an open pick, the A still down stays held until let go") {
+    pk::Picker p;
+    p.Queue(Three(2));
+    p.Queue(Three(3));
+    p.Step(0, false);
+    REQUIRE(p.Open());
+    std::optional<pk::Chosen> c;
+    CHECK(Pad(p, pk::kPadLeft, 10, c) == 0);
+    p.Clear();
+    CHECK_FALSE(p.Open());
+    CHECK(p.Waiting() == 0);
+    CHECK_FALSE(p.Step(5000, false).has_value());
+    CHECK(Pad(p, pk::kPadA, 5010, c) == pk::kPadA);   // (closed by Clear, not by a press: the pad is Link's again)
+    CHECK_FALSE(c.has_value());
+}
+
+TEST_CASE("rogue pick P4: B skips (nothing taken), held until let go") {
+    pk::Picker p;
+    p.Queue(Three(4));
+    p.Step(0, true);
+    std::optional<pk::Chosen> c;
+    CHECK(Pad(p, pk::kPadB, 10, c) == 0);
+    REQUIRE(c.has_value());
+    CHECK(c->skipped);
+    CHECK(c->level == 4);
+    CHECK(c->index == pk::kNone);
+    CHECK(c->id == 0);
+    CHECK_FALSE(c->automatic);
+    CHECK_FALSE(p.Open());
+    c.reset();
+    CHECK(Pad(p, pk::kPadB, 20, c) == 0);              // (the skipping B never reaches Link)
+    CHECK(Pad(p, 0, 30, c) == 0);
+    CHECK(Pad(p, pk::kPadB, 40, c) == pk::kPadB);      // (Link's again)
+    CHECK_FALSE(c.has_value());
+}
+
+TEST_CASE("rogue pick P4: X asks a reroll, 2 per run, counted down, the new offers keep the level and the timer") {
+    pk::Picker p;
+    p.Queue(Three(2));
+    p.Queue(Three(3));
+    p.Step(1000, true);
+    CHECK(p.RerollsLeft() == pk::kRerolls);
+    CHECK(p.ViewNow(1000)->rerolls_left == 2);
+    std::optional<pk::Chosen> c;
+    Pad(p, pk::kPadRight, 1010, c);
+    CHECK(p.Cursor() == 1);
+    Pad(p, pk::kPadX, 1020, c);
+    CHECK_FALSE(c.has_value());
+    CHECK(p.RerollsLeft() == 1);
+    Pad(p, 0, 1030, c);
+    Pad(p, pk::kPadX, 1040, c);                        // (one ask at a time: not taken yet)
+    CHECK(p.RerollsLeft() == 1);
+    const auto r = p.TakeReroll();
+    REQUIRE(r.has_value());
+    CHECK(*r == 1u);                                   // (the seed's reroll: the run's count so far)
+    CHECK_FALSE(p.TakeReroll().has_value());
+    CHECK(p.OpenLevel() == 2);
+    pk::Pick fresh{2, {Offer{7, 10}, Offer{8, 10}, Offer{9, 10}}, {"Seven", "Eight", "Nine"}, {"Item_Bomb", "", ""}};
+    p.Reroll(fresh);
+    CHECK(p.Cursor() == 0);
+    const auto v = p.ViewNow(2000);
+    REQUIRE(v.has_value());
+    CHECK(v->level == 2);
+    CHECK(v->caption == "Seven");
+    CHECK(v->pictures[1] == "Item_Bomb");              // (the middle slot shows the offer under the cursor)
+    CHECK(v->seconds_left == 29);                      // (the timer runs on)
+    Pad(p, 0, 2010, c);
+    Pad(p, pk::kPadX, 2020, c);
+    CHECK(*p.TakeReroll() == 2u);
+    CHECK(p.RerollsLeft() == 0);
+    Pad(p, 0, 2030, c);
+    Pad(p, pk::kPadX, 2040, c);                        // (none left: X does nothing)
+    CHECK_FALSE(p.TakeReroll().has_value());
+    Pad(p, 0, 2050, c);
+    Pad(p, pk::kPadA, 2060, c);
+    REQUIRE(c.has_value());
+    CHECK(c->id == 7);
+    CHECK(p.RerollsLeft() == 0);                       // (per run: the next level has none either)
+    p.Clear();                                         // (a new run)
+    CHECK(p.RerollsLeft() == pk::kRerolls);
+}
+
+TEST_CASE("rogue pick P4: a reroll asked but never rolled is given back when the pick closes") {
+    pk::Picker p;
+    p.Queue(Three(2));
+    p.Step(0, true);
+    std::optional<pk::Chosen> c;
+    Pad(p, pk::kPadX, 10, c);
+    CHECK(p.RerollsLeft() == 1);
+    const auto auto_pick = p.Step(pk::kSoloMs, true);   // (the timer ends it before the glue rolled)
+    REQUIRE(auto_pick.has_value());
+    CHECK(p.RerollsLeft() == 2);
+    CHECK_FALSE(p.TakeReroll().has_value());
 }

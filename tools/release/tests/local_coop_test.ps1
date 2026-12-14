@@ -501,6 +501,28 @@ try {
     Check (-not $env:LICHII_COOP_MUSIC) 'game 1: plays the music (no LICHII_COOP_MUSIC, even one left in the environment)'
     foreach ($pl in 2, 3, 4) { Set-KitLocalEnvironment $pl 27561 'pw' 0; Check ($env:LICHII_COOP_MUSIC -eq 'off') "game ${pl}: music off for the run (sound effects on)" }
     Check (@($script:KitLocalRunKeys) -contains 'LICHII_COOP_MUSIC') 'LICHII_COOP_MUSIC is a run key: put back after the starts, never left for a split-screen game'
+    # (design-local-coop-music-0144 P2: coop-options.ini local_music = one (default) or all; anything else is one)
+    $musicWas = $script:KitLocalMusic
+    Remove-Item (Join-Path $kit 'coop-options.ini') -ErrorAction SilentlyContinue
+    Check ((Get-KitLocalMusic $kit) -eq 'one') 'local_music: no file is one (game 1 alone)'
+    Write-File (Join-Path $kit 'coop-options.ini') "# local_music = all`r`n"
+    Check ((Get-KitLocalMusic $kit) -eq 'one') 'local_music: the shipped commented line is one'
+    Write-File (Join-Path $kit 'coop-options.ini') "local_music = all`r`n"
+    Check ((Get-KitLocalMusic $kit) -eq 'all') 'local_music = all'
+    Write-File (Join-Path $kit 'coop-options.ini') "local_music = ALL   # every game`r`n"
+    Check ((Get-KitLocalMusic $kit) -eq 'all') 'local_music = ALL with a comment is all'
+    Write-File (Join-Path $kit 'coop-options.ini') "local_music = one`r`n"
+    Check ((Get-KitLocalMusic $kit) -eq 'one') 'local_music = one'
+    Write-File (Join-Path $kit 'coop-options.ini') "local_music = loud`r`n"
+    Check ((Get-KitLocalMusic $kit) -eq 'one') 'local_music: an unknown value is one'
+    $script:KitLocalMusic = 'all'
+    foreach ($pl in 1, 2, 3, 4) { Set-KitLocalEnvironment $pl 27561 'pw' 0; Check (-not $env:LICHII_COOP_MUSIC) "local_music all: game ${pl} plays the music (no LICHII_COOP_MUSIC)" }
+    Check ($env:LICHII_COOP_VOICE -eq 'off') 'local_music all: game 4 still has no voice (game 1''s)'
+    $script:KitLocalMusic = 'one'
+    Set-KitLocalEnvironment 2 27561 'pw' 0
+    Check ($env:LICHII_COOP_MUSIC -eq 'off') 'local_music one: game 2 music off'
+    $script:KitLocalMusic = $musicWas
+    Remove-Item (Join-Path $kit 'coop-options.ini') -ErrorAction SilentlyContinue
     Set-KitLocalEnvironment 3 27561 'pw' 30
     # (row 301: each game's window shape, Hookshot patch 0047's switches; none given: none set, none left from before)
     Check (-not $env:HOS_ASPECT -and -not $env:HOS_OUTPUT_RES -and -not $env:HOS_WINDOW_SIZE) 'game 3 with no shape: the game''s own picture'

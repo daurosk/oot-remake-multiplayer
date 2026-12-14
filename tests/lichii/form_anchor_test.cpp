@@ -1499,19 +1499,19 @@ TEST_CASE("form target player: NearPlayerAhead takes the nearest player ahead of
     const std::array<float, 3> at{7.0f, 1.0f, -2.0f};
     const auto rows = Facing(1.5707964f);  // (+x)
     CHECK_FALSE(NearPlayerAhead(at, rows, 2.0f, {}));
-    CHECK_FALSE(NearPlayerAhead(at, std::nullopt, 2.0f, {{2, {8.0f, 1.0f, -2.0f}}}));  // (no rows: no ahead)
-    auto p = NearPlayerAhead(at, rows, 2.0f, {{2, {8.0f, 1.0f, -2.0f}}});
+    CHECK_FALSE(NearPlayerAhead(at, std::nullopt, 2.0f, {{2, {8.0f, 1.0f, -2.0f}, {}}}));  // (no rows: no ahead)
+    auto p = NearPlayerAhead(at, rows, 2.0f, {{2, {8.0f, 1.0f, -2.0f}, {}}});
     REQUIRE(p);
     CHECK(p->number == 2);
     CHECK(p->ahead_m == doctest::Approx(1.0f));
     CHECK(p->flat_m == doctest::Approx(1.0f));
     // Behind the form, at R or past it (in front of Link already), or out of reach to the side: none.
-    CHECK_FALSE(NearPlayerAhead(at, rows, 2.0f, {{2, {6.0f, 1.0f, -2.0f}}}));
-    CHECK_FALSE(NearPlayerAhead(at, rows, 2.0f, {{2, {9.5f, 1.0f, -2.0f}}}));
-    CHECK_FALSE(NearPlayerAhead(at, rows, 2.0f, {{2, {8.0f, 1.0f, 3.0f}}}));
-    CHECK_FALSE(NearPlayerAhead(at, rows, 2.0f, {{2, {std::nanf(""), 1.0f, -2.0f}}}));
+    CHECK_FALSE(NearPlayerAhead(at, rows, 2.0f, {{2, {6.0f, 1.0f, -2.0f}, {}}}));
+    CHECK_FALSE(NearPlayerAhead(at, rows, 2.0f, {{2, {9.5f, 1.0f, -2.0f}, {}}}));
+    CHECK_FALSE(NearPlayerAhead(at, rows, 2.0f, {{2, {8.0f, 1.0f, 3.0f}, {}}}));
+    CHECK_FALSE(NearPlayerAhead(at, rows, 2.0f, {{2, {std::nanf(""), 1.0f, -2.0f}, {}}}));
     // The nearest of two (flat distance), one to the side.
-    p = NearPlayerAhead(at, rows, 2.0f, {{2, {8.5f, 1.0f, -2.0f}}, {3, {7.5f, 1.0f, -1.0f}}});
+    p = NearPlayerAhead(at, rows, 2.0f, {{2, {8.5f, 1.0f, -2.0f}, {}}, {3, {7.5f, 1.0f, -1.0f}, {}}});
     REQUIRE(p);
     CHECK(p->number == 3);
     CHECK(p->ahead_m == doctest::Approx(0.5f));
@@ -1545,7 +1545,7 @@ TEST_CASE("form target player: a ZL hold with no lock stands Link half-way to a 
 
 TEST_CASE("form target player: the winner line says when no player was ahead within R") {
     Hold w;
-    w.a.SetNearPlayers({{2, {12.0f, 1.0f, -2.0f}}});  // 5 m ahead: in front of Link at R already
+    w.a.SetNearPlayers({{2, {12.0f, 1.0f, -2.0f}, {}}});  // 5 m ahead: in front of Link at R already
     w.Step(true);
     CHECK(w.X() == doctest::Approx(9.0f));
     w.Step(false);
@@ -1556,7 +1556,7 @@ TEST_CASE("form target player: the winner line says when no player was ahead wit
 TEST_CASE("form target player: the lockable players' list goes stale") {
     NearPlayers n;
     CHECK(n.Get().empty());
-    n.Publish({{2, {1.0f, 2.0f, 3.0f}}});
+    n.Publish({{2, {1.0f, 2.0f, 3.0f}, {}}});
     REQUIRE(n.Get().size() == 1);
     CHECK(n.Get()[0].number == 2);
     n.Publish({});
@@ -1777,11 +1777,11 @@ TEST_CASE("form lock-on 0143 P3: NearPlayerAhead takes an enemy from the same li
     CHECK(p->name == "Enemy_Stalchild");
     CHECK(p->ahead_m == doctest::Approx(1.2f));
     // A player nearer than the enemy wins, and the other way round.
-    p = NearPlayerAhead(at, rows, 2.0f, {{0, {8.2f, 1.0f, -2.0f}, "Enemy_Stalchild"}, {2, {7.8f, 1.0f, -2.0f}}});
+    p = NearPlayerAhead(at, rows, 2.0f, {{0, {8.2f, 1.0f, -2.0f}, "Enemy_Stalchild"}, {2, {7.8f, 1.0f, -2.0f}, {}}});
     REQUIRE(p);
     CHECK(p->number == 2);
     CHECK(p->name.empty());
-    p = NearPlayerAhead(at, rows, 2.0f, {{2, {8.6f, 1.0f, -2.0f}}, {0, {7.5f, 1.0f, -2.0f}, "Enemy_Keese"}});
+    p = NearPlayerAhead(at, rows, 2.0f, {{2, {8.6f, 1.0f, -2.0f}, {}}, {0, {7.5f, 1.0f, -2.0f}, "Enemy_Keese"}});
     REQUIRE(p);
     CHECK(p->name == "Enemy_Keese");
     // Behind the form or past R (in front of Link already): none, as for a player.

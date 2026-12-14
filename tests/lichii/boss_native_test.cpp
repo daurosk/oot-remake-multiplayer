@@ -6516,6 +6516,78 @@ TEST_CASE("native boss: fix-enemy-move-same-verb: its AI asks the owner's variat
     CHECK(NotTakenNotes(t) == 0);
 }
 
+// fix-enemy-heal-hold-verb40-0144 (row 1218, v0.14.3): row 822's shape, but its game does not update the copy: slot 0's
+// record keeps kRecordTookRequest past kHealHoldSteps. The heal waits (no try, no give-up), says it once per kind, and
+// asks the owner's 233 the moment the copy updates (the bit cleared).
+namespace {
+constexpr std::uint64_t kRecord = 0x5000000;
+void RecordTook(FakeGuest& g, bool took) {
+    const std::uint64_t record = kRecord;
+    g.Write(kBsa + addr::kBsaActionRecords, &record, sizeof record);
+    const std::uint8_t flags = took ? 0x0b : 0x09;  // (bit 0 a move, bit 3 as the accept path sets it)
+    g.Write(kRecord + addr::kRecordFlags, &flags, sizeof flags);
+}
+}  // namespace
+
+TEST_CASE("native boss: fix-enemy-heal-hold-verb40: no update holds verb 40 past kHealHoldSteps: waits, asks once it updates") {
+    Table t;
+    t.SetOn(true, true);
+    FakeGuest g;
+    Row822(t, g);
+    RecordTook(g, true);
+    const std::uint64_t actor = kActor;
+    g.Write(kBsa + addr::kBsaActor, &actor, sizeof actor);
+    const std::uint32_t mask = 0x80;  // (a gate request on the copy's actor)
+    g.Write(kActor + addr::kActorRequestMask, &mask, sizeof mask);
+    CHECK(FramesToAsk(t, g, Table::kHealHoldSteps + 10 * Table::kHealSteps) == 0);  // no try, no give-up
+    CHECK(t.Totals().heal_given_up == 0);
+    CHECK(t.Totals().heal_update_held == 1);
+    int said = 0;
+    for (const std::string& n : t.TakeNotes()) {
+        CHECK(n.find("asked again 3 times") == std::string::npos);
+        if (n.find("verb 233) waits for its game to update it: its slot (verb 40)") != std::string::npos) {
+            ++said;
+            CHECK(n.find("(its update: gated (requests ") != std::string::npos);
+        }
+    }
+    CHECK(said == 1);
+    CHECK(FramesToAsk(t, g, Table::kHealHoldSteps + 10 * Table::kHealSteps) == 0);
+    CHECK(t.TakeNotes().empty());  // (said once per kind)
+    RecordTook(g, false);  // the copy updated
+    REQUIRE(FramesToAsk(t, g, 2) > 0);  // asked at once
+    CHECK(g.Get<std::int32_t>(kBlock + addr::kReqVerb) == 233);
+    CHECK_FALSE(t.Step(g, true, addr::kActionTaken, kMain));
+    CHECK(t.Totals().heal_hold_ended == 1);
+    CHECK(FramesToAsk(t, g, Table::kHealHoldSteps + 10 * Table::kHealSteps) == 0);  // taken: never asked again
+    CHECK(t.Totals().heal_given_up == 0);
+}
+
+TEST_CASE("native boss: fix-enemy-heal-hold-verb40: a free slot record (updated, took nothing) is asked, not waited for") {
+    Table t;
+    t.SetOn(true, true);
+    FakeGuest g;
+    Row822(t, g);
+    RecordTook(g, false);
+    REQUIRE(FramesToAsk(t, g, Table::kHealSteps + 5) > 0);  // the next try is made
+    CHECK(g.Get<std::int32_t>(kBlock + addr::kReqVerb) == 233);
+    CHECK(t.Totals().heal_held == 0);
+    CHECK(t.Totals().heal_update_held == 0);
+}
+
+TEST_CASE("native boss: fix-enemy-heal-hold-verb40: a new session (Reset) says the update wait again") {
+    Table t;
+    t.SetOn(true, true);
+    for (int session = 0; session < 2; ++session) {
+        FakeGuest g;
+        Row822(t, g);
+        RecordTook(g, true);
+        CHECK(FramesToAsk(t, g, Table::kHealHoldSteps + 10 * Table::kHealSteps) == 0);
+        CHECK(t.Totals().heal_update_held == 1);  // (counts_ start over with the session)
+        t.Reset();
+        t.SetOn(true, true);
+    }
+}
+
 TEST_CASE("native boss: fix-enemy-move-same-verb: a same-verb hold past kHealHoldSteps is said with the variation") {
     Table t;
     t.SetOn(true, true);

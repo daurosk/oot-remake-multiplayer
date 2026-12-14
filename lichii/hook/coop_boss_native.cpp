@@ -1174,6 +1174,35 @@ void Table::NoteGameAsk(Entry& e, const Request& request) {
     e.game_asks[Get<std::int32_t>(request, addr::kReqSlot)] = {Get<std::int32_t>(request, addr::kReqVerb), steps_};
 }
 
+namespace {
+// fix-enemy-heal-hold-verb40-0144: whether action slot `slot`'s record took a request since the BSA's last update (h:
+// kRecordTookRequest): then any request now is answered busy, whoever asks. Not known (no record, a bad read): empty.
+std::optional<bool> TookRequestSinceUpdate(CoopPuppet::Guest& guest, std::uint64_t bsa, std::int32_t slot) {
+    std::uint64_t record = 0;
+    std::uint8_t flags = 0;
+    if (slot < 0 || static_cast<std::size_t>(slot) >= addr::kBsaActionSlots ||
+        !guest.Read(bsa + addr::kBsaActionRecords + 8 * static_cast<std::uint64_t>(slot), &record, sizeof record) ||
+        record == 0 || !guest.Read(record + addr::kRecordFlags, &flags, sizeof flags)) {
+        return std::nullopt;
+    }
+    return (flags & addr::kRecordTookRequest) != 0;
+}
+
+// What the copy's last update was: "gated (requests 0x..)" when its actor's request mask holds kActorUpdateGate
+// bits, else the BSA's update kind (h: kBsaUpdateKind).
+std::string UpdateText(CoopPuppet::Guest& guest, std::uint64_t bsa) {
+    std::uint64_t actor = 0;
+    std::uint32_t mask = 0;
+    std::uint32_t kind = 0;
+    guest.Read(bsa + addr::kBsaUpdateKind, &kind, sizeof kind);
+    if (guest.Read(bsa + addr::kBsaActor, &actor, sizeof actor) && actor != 0 &&
+        guest.Read(actor + addr::kActorRequestMask, &mask, sizeof mask) && (mask & addr::kActorUpdateGate) != 0) {
+        return "gated (requests " + Hex(mask) + ")";
+    }
+    return kind == 2 ? std::string("gated") : kind == 1 ? std::string("full") : std::string("not known");
+}
+}  // namespace
+
 bool Table::HealHeld(CoopPuppet::Guest& guest, std::uint64_t bsa, Entry& e) {
     // fix-enemy-move-heal-residual-0142 (row 822): Withered Deku Baba's slot ran verb 40 through all kHealTries asks
     // of the owner's 233, every one answered busy, while its AI asked nothing there (its last ask: 233, old). A move
@@ -1182,12 +1211,21 @@ bool Table::HealHeld(CoopPuppet::Guest& guest, std::uint64_t bsa, Entry& e) {
     // waits until the slot runs another verb (the move ended), then asks at once; a try spent on the hold is given back.
     // Not a hold: a refusal (no busy answer since), its AI asking in that slot (the timed tries as before), verb 0
     // (nothing runs), or kHealHoldSteps past the hold's first try (the tries go on, the give-up is said).
+    //
+    // fix-enemy-heal-hold-verb40-0144 (rows 1218-1233, v0.14.3): what "holds" the slot is no request at all. Busy is
+    // the record's kRecordTookRequest bit (h), which only the copy's BSA update clears; while its game does not update
+    // it (an update gate, h: kActorUpdateGate, or no update), the bit stays from the last request taken, +0x54 keeps
+    // verb 40, every ask is busy and its AI asks nothing. Such a hold has no kHealHoldSteps end: the heal waits for
+    // the bit to clear (the copy updated: the slot takes a request) and asks then; past kHealHoldSteps it is said
+    // once per kind, not given up.
     const bool waited = std::exchange(e.heal_waiting, false);
     const std::int32_t slot = e.put_action->slot;
     std::int32_t runs = -1;
     const bool read = slot >= 0 && static_cast<std::size_t>(slot) < addr::kBsaActionSlots &&
                       guest.Read(addr::ActionVerbAt(bsa, static_cast<std::size_t>(slot)), &runs, sizeof runs);
-    if (waited && (!read || runs != e.heal_held_verb)) {
+    const std::optional<bool> took = TookRequestSinceUpdate(guest, bsa, slot);
+    const bool not_updated = took.value_or(false);
+    if (waited && (!read || runs != e.heal_held_verb || (took && !*took))) {
         // The hold ended, whatever the slot runs now (another move, nothing, or the owner's verb): the try spent on
         // the hold is asked now, not given up.
         ++counts_.heal_hold_ended;
@@ -1211,8 +1249,17 @@ bool Table::HealHeld(CoopPuppet::Guest& guest, std::uint64_t bsa, Entry& e) {
     const bool busy_since = e.busy_step != ~std::uint64_t{0} && e.busy_step >= e.heal_held_since;
     const auto ask = e.game_asks.find(slot);
     const bool ai_asked = ask != e.game_asks.end() && ask->second.second > e.heal_held_since;
-    if (!busy_since || ai_asked || steps_ - e.heal_held_since >= kHealHoldSteps) {
+    const bool past = steps_ - e.heal_held_since >= kHealHoldSteps;
+    if (!busy_since || ai_asked || (took && !*took) || (past && !not_updated)) {  // (a free slot: asked now)
         return false;
+    }
+    if (past && std::find(update_held_kinds_.begin(), update_held_kinds_.end(), e.name) == update_held_kinds_.end()) {
+        update_held_kinds_.push_back(e.name);
+        ++counts_.heal_update_held;
+        Note(e.name + ": the owner's move (verb " + std::to_string(e.put_action->verb) + ") waits for its game to update " +
+             "it: its slot (verb " + std::to_string(runs) + ") took a request before its last update, " +
+             std::to_string(steps_ - e.heal_held_since) + " frames ago or more (its update: " + UpdateText(guest, bsa) +
+             "); asked once it updates (said once per kind)");
     }
     if (!waited) {
         ++counts_.heal_held;
@@ -2958,6 +3005,7 @@ void Table::Reset() {
     dying_.clear();
     shot_ends_.clear();
     stream_notes_ = 0;
+    update_held_kinds_.clear();  // (said once per kind per session)
     for (auto& slot : dying_life_) {
         slot.store(0, std::memory_order_relaxed);
     }

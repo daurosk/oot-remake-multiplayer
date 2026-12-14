@@ -96,6 +96,7 @@
 #include "coop_cheats.h"
 #include "coop_cheat_give.h"
 #include "coop_link_life.h"
+#include "coop_rogue_grants.h"  // Trial of Courage P3: a pick's grant given on the present frame
 #include "coop_chests.h"
 #include "coop_flags.h"
 #ifdef COOP_HOOKSHOT
@@ -5955,6 +5956,29 @@ void StuckLoadFrame(Core::System& system) {
 }
 #endif
 
+// Trial of Courage grants (design-rogue-levelup P3): a pick's gift written into our game's flags, Life and MaxLife
+// into our Link's Life component first (LinkBackedFlags, as the cheats' gift and the shared pickups), solo or in a
+// session (a run's flags are not shared: FlagWatcher::set_run); my inventory's grant levels read for the roll.
+// Nothing while no run's levels are on (CoopRogueGrants::Wanted).
+void RogueGrantsFrame(Core::System& system) {
+    if (!CoopRogueGrants::Wanted()) return;
+    static Kernel::KProcess* seen = nullptr;
+    static u64 base = 0;
+    auto* process = system.ApplicationProcess();
+    if (process == nullptr || system.GetApplicationProcessProgramID() != kOcarinaProgramId ||
+        CoopGameBuild::Find(Hex(system.GetApplicationProcessBuildID(), 8)) == nullptr) {
+        return;
+    }
+    if (process != seen) {
+        seen = process;
+        base = Coop::MainOf(system, process);
+    }
+    EmulatorMemory memory(system.ApplicationMemory(), base);
+    coop::host::GameFlagStore flags(memory);
+    CoopLinkLife::GameLinkLife link(system, base);
+    for (const auto& line : CoopRogueGrants::Frame(flags, &link)) LOG_INFO(Core, "coop: {}", line);
+}
+
 void OnFrameBody(Core::System& system) {
     PickGuardFrame(system);
 #ifdef COOP_HOOKSHOT
@@ -5982,6 +6006,15 @@ void OnFrameBody(Core::System& system) {
     CoopFrameTop::Here("slot-opens");  // fix-283: the part that just ran (coop_frame_top.h)
     CoopTestInput::OnFrame(system);
     CoopFrameTop::Here("test-input");  // fix-283: the part that just ran (coop_frame_top.h)
+    {   // (its own guard: a throw costs only this frame's grants)
+        static CoopBoundary::Site site{"CoopHook::RogueGrantsFrame"};
+        CoopBoundary::Run(site, [&] { RogueGrantsFrame(system); },
+                          [](const char* where, const char* what, std::uint64_t n) {
+                              LOG_ERROR(Core, "coop: {} threw ({}, {} so far): the trial's grants skipped this "
+                                              "frame", where, what, n);
+                          });
+    }
+    CoopFrameTop::Here("rogue-grants");  // the part that just ran (coop_frame_top.h)
     Start();
     CoopFrameTop::Here("start");  // fix-283: the part that just ran (coop_frame_top.h)
     // g_coop only changes in Start (before this), End (which keeps the old

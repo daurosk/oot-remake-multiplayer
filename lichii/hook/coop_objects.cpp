@@ -7141,7 +7141,11 @@ private:
                     words = CoopPvpNative::StrikeKind(words, (*rec)[CoopHitReplay::kRecStrength]);
                     CoopPvpNative::Vec3 place{};
                     std::memcpy(place.data(), &(*rec)[CoopHitReplay::kRecPlace], 12);
-                    CoopPvpNativeGame::NoteFormSwing(*former, n, words, place);
+                    // design-form-grab phase 2 step 3: no strike of our form on a player it holds (their game's
+                    // own hold bites them).
+                    if (!(*former == 0 && CoopFormCopiesGame::GrabHolds(n))) {
+                        CoopPvpNativeGame::NoteFormSwing(*former, n, words, place);
+                    }
                     ++pvp_form_hits_;
                     std::string_view enemy = "Foe copy";
                     if (*former == 0) {

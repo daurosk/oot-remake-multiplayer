@@ -10,7 +10,7 @@ from puppet_pack import build  # noqa: E402
 import test_puppet_pack as _whole  # noqa: E402  (its made-up romfs; its tests are not collected here)
 
 # The stages of build() in their order (the design's section 1b table; ui-* split the UI stage, check 3).
-STAGES = ["setup", "tunics", "look", "characters", "puppets", "actors-small", "native", "ui-run", "ui-characters-tab",
+STAGES = ["setup", "tunics", "look", "characters", "puppets", "native", "actors-small", "ui-run", "ui-characters-tab",
           "ui-title", "ui-coop-menu-trial", "ui-pause-tab", "ui-coop-menu", "ui-map-icons", "ui-talk", "ui-chat",
           "ui-form-swap", "form-icons", "tables", "maps"]
 

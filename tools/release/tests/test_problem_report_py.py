@@ -377,6 +377,25 @@ class Masking(unittest.TestCase):
         self.assertEqual([len(e["line"]) for e in events.values()], [700, 700])
         self.assertFalse(pr.has_address('guest_memory: x3 0x100002d000 "Talk.buil" 0000'))
 
+    def test_relay_vram_and_long_why_filter25(self):
+        relay = "[hos host] coop: host: relay: a guest asked for the direct way: not taken, they come through the relay"
+        head = ("[hos host] coop: multiplayer tab: local co-op: launcher: 0 started, 0 ran already, 1 did not start; "
+                "restart asked [], restarted [], lost [], not refit []: ")
+        why = ("Local co-op: 2 games need about 4 GB of video memory each; this PC's NVIDIA GeForce RTX 2060 has 6 GB. "
+               "Play with fewer players on this PC, or online with a second PC.")
+        self.assertEqual(pr.line_kind(relay), "context")
+        self.assertEqual(pr.line_kind(head + why), "")
+        for l in (head + "Player 2's game did not start: access denied", head + why + " Game 2 closed at its start.",
+                  head.replace("lost []", "lost [2]") + why):
+            self.assertEqual(pr.line_kind(l), "problem", l)
+        cuts = ["coop: mods: randomizer: the game reads it, failed: ", "coop: hearts: save check: refused: ",
+                "coop: lift: Pot has no Liftable, refused: "]
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "longshot_log.txt"
+            log.write_text("".join("[hos host] warning: " + c + "z" * 900 + "\n" for c in cuts), encoding="utf-8")
+            events = pr.read_run(str(log), pr.Mask(), USER, PC, [])[1]
+        self.assertEqual([len(e["line"]) for e in events.values()], [700, 700, 700])
+
     def test_crash_record_age_0141(self):
         with tempfile.TemporaryDirectory() as d:
             old = Path(d) / "crash-20261119T180000Z.txt"

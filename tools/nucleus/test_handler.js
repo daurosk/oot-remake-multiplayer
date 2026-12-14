@@ -37,7 +37,8 @@ function mkdirs(p) {
 // The .NET calls the handler uses, on the real file system.
 var startedServers = [];
 var deleted = [];   // the folders Directory.Delete was given
-var attrMode = "number";   // how the DirectoryInfo stand-in reports FileAttributes (below)
+var attrMode = "number";
+var linkTargets = {};   // made-up file links (lower-case path -> the file it shows): FileInfo says ReparsePoint   // how the DirectoryInfo stand-in reports FileAttributes (below)
 var System = {
     IO: {
         Path: {
@@ -50,7 +51,14 @@ var System = {
             ReadAllText: function (p) { return readFile(p); },
             WriteAllText: function (p, t) { writeFile(p, t); },
             Delete: function (p) { if (fso.FileExists(p)) fso.DeleteFile(p); },
-            Copy: function (a, b, over) { fso.CopyFile(a, b, over); }
+            Copy: function (a, b, over) { fso.CopyFile(a, b, over); },
+            // (through a link: linkTargets names what a made-up file link shows; a gone target throws, as .NET does)
+            OpenRead: function (p) {
+                var t = linkTargets[String(p).toLowerCase()];
+                if (t !== undefined) p = t;
+                if (!fso.FileExists(p)) throw new Error("Could not find file '" + p + "'");
+                return { Length: fso.GetFile(p).Size, Close: function () { } };
+            }
         },
         Directory: {
             Exists: function (p) { return fso.FolderExists(p); },
@@ -70,7 +78,7 @@ var System = {
             var f = fso.GetFile(p);
             this.Length = f.Size;
             this.LastWriteTimeUtc = String(f.DateLastModified);
-            this.Attributes = f.Attributes;
+            this.Attributes = linkTargets[String(p).toLowerCase()] !== undefined ? (f.Attributes | 1024) : f.Attributes;
         },
         DirectoryInfo: function (p) {
             var link = (fso.GetFolder(p).Attributes & 1024) !== 0, n = link ? 1040 : 16;
@@ -692,6 +700,87 @@ try { playAs(0); } catch (e) { f7threw = String(e.message || e); }
 fso.MoveFile(exe0 + ".gone", exe0);
 check(f7threw.indexOf("Access is denied") >= 0 && logged.join("\n").indexOf("is not there") >= 0,
       "row 508 F7: the instance exe gone: our text, the log names it: " + logged.join(" | "));
+delete System.Windows;
+
+// fix-nucleus-0144: a Squadala 0.14 game folder (<home>\longshot-<tag>: builds\, squadala\coop-kit.txt) is refused
+// before anything is written or started: the player is told once (Nucleus cannot follow Longshot.exe's game, nor give
+// each player a profile) and pointed at the kit's own Start Squadala Local Co-op.bat (found from coop-kit.txt, here
+// a 0.14.0 kit's "Squadala files" folder, the .bat one above it).
+var v4 = fso.BuildPath(root, "Squadala\\longshot-4.0.0"), v4top = fso.BuildPath(root, "kit4"), v4kit = fso.BuildPath(v4top, "Squadala files");
+mkdirs(fso.BuildPath(v4, "builds\\abc123"));
+writeFile(fso.BuildPath(v4, "builds\\abc123\\longshot-game.exe"), "the game");
+writeFile(fso.BuildPath(v4, "Longshot.exe"), "the builder");
+mkdirs(fso.BuildPath(v4, "squadala"));
+mkdirs(v4kit);
+writeFile(fso.BuildPath(v4, "squadala\\coop-kit.txt"), v4kit + "\r\n");
+var v4bat = fso.BuildPath(v4top, "Start Squadala Local Co-op.bat");
+writeFile(v4bat, "");
+told = [];
+System.Windows = { Forms: { MessageBox: { Show: function (t) { told.push(t); } } } };
+newSession();
+logged = [];
+var v4ini = readFile(fso.BuildPath(instances[1], "coop.ini")), v4threw = [];
+Context.RootInstallFolder = v4;
+for (var v = 0; v < 2; v++) {
+    try { playAs(v); } catch (e) { v4threw.push(String(e.message || e)); }
+}
+check(v4threw.length === 2 && v4threw[0].indexOf("0.13 kits") >= 0 && v4threw[0].indexOf(v4bat) >= 0 &&
+      v4threw[0].indexOf("Nothing is started") >= 0, "0.14 game: refused, the kit's local co-op .bat named: " + v4threw.join(" | "));
+check(told.length === 1 && told[0] === v4threw[0], "0.14 game: the player is told once, not once per player: " + told.length);
+check(startedWindows.length === 0 && !fso.FolderExists(fso.BuildPath(v4, "nucleus-players")) &&
+      readFile(fso.BuildPath(instances[1], "coop.ini")) === v4ini, "0.14 game: no server, no session, no instance file written");
+// Only the game program there (no builds\, no coop-kit.txt): still 0.14, the .bat said in words.
+fso.DeleteFolder(fso.BuildPath(v4, "builds"), true);
+fso.DeleteFolder(fso.BuildPath(v4, "squadala"), true);
+writeFile(fso.BuildPath(v4, "longshot-game.exe"), "the game");
+coopRefusedTold = false;
+v4threw = [];
+try { playAs(0); } catch (e) { v4threw.push(String(e.message || e)); }
+check(v4threw.length === 1 && v4threw[0].indexOf("the kit's Start Squadala Local Co-op.bat") >= 0, "0.14 game program only: refused: " + v4threw.join(" | "));
+Context.RootInstallFolder = game;
+
+// fix-nucleus-0144: instance folders Nucleus linked from an earlier kit's game (kept: Game.KeepSymLinkOnExit). Its
+// longshot.exe link shows the old kit's exe (another size), or a file that is gone: stopped, told what to delete.
+var content = fso.BuildPath(root, "content\\OoTCoopLongshot");
+var oldExe = fso.BuildPath(root, "oldkit\\hookshot\\game\\longshot.exe"), exe1 = fso.BuildPath(instances[0], "longshot.exe");
+mkdirs(fso.GetParentFolderName(oldExe));
+writeFile(oldExe, "an older kit's game exe, of another size");
+writeFile(fso.BuildPath(game, "longshot.exe"), "the game exe Nucleus linked in");
+linkTargets[exe1.toLowerCase()] = oldExe;
+told = [];
+coopRefusedTold = false;
+newSession();
+var staleThrew = "";
+try { playAs(0); } catch (e) { staleThrew = String(e.message || e); }
+check(staleThrew.indexOf("earlier kit") >= 0 && staleThrew.indexOf("longshot.exe links to another file") >= 0 &&
+      staleThrew.indexOf("delete the folder " + content + " ") >= 0, "stale instance: an old kit's exe: " + staleThrew);
+check(told.length === 1 && startedWindows.length === 0, "stale instance: told, no server started");
+linkTargets[exe1.toLowerCase()] = fso.BuildPath(root, "oldkit-gone\\longshot.exe");
+coopRefusedTold = false;
+staleThrew = "";
+try { playAs(0); } catch (e) { staleThrew = String(e.message || e); }
+check(staleThrew.indexOf("links to a file that is gone") >= 0, "stale instance: a link to a gone file: " + staleThrew);
+// The link shows the game's own exe: plays.
+linkTargets[exe1.toLowerCase()] = fso.BuildPath(game, "longshot.exe");
+newSession();
+staleThrew = "";
+try { playAs(0); } catch (e) { staleThrew = String(e.message || e); }
+check(staleThrew === "" && startedWindows.length === 1, "a current link plays: " + staleThrew);
+// A folder link to an old kit's folder (another number of files): stopped too.
+var oldTexts = fso.BuildPath(root, "oldkit\\hookshot\\game\\texts"), texts1 = fso.BuildPath(instances[1], "texts");
+mkdirs(oldTexts);
+writeFile(fso.BuildPath(oldTexts, "en.txt"), "old words");
+writeFile(fso.BuildPath(oldTexts, "fr.txt"), "old words");
+shell.Run("cmd /c rmdir \"" + texts1 + "\"", 0, true);
+shell.Run("cmd /c mklink /J \"" + texts1 + "\" \"" + oldTexts + "\"", 0, true);
+coopRefusedTold = false;
+newSession();
+staleThrew = "";
+try { playAs(1); } catch (e) { staleThrew = String(e.message || e); }
+check(staleThrew.indexOf("the texts folder links to another folder") >= 0, "stale instance: an old kit's folder: " + staleThrew);
+shell.Run("cmd /c rmdir \"" + texts1 + "\"", 0, true);
+delete linkTargets[exe1.toLowerCase()];
+fso.DeleteFile(fso.BuildPath(game, "longshot.exe"));
 delete System.Windows;
 
 // Clean up: the links first (rmdir removes a link, not what it names), then the rest.

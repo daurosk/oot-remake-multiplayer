@@ -357,3 +357,34 @@ TEST_CASE("rogue run: a kill adds to the party's kills and experience, in waves 
     mirror.Mirror(r, 0);
     CHECK_FALSE(mirror.AddKill(1));   // a mirror counts nothing
 }
+
+TEST_CASE("rogue run P1: AddXp fills the party level (design-rogue-levelup 4.0), waves and owner only") {
+    Run r = At(S::waves);
+    const RunInfo w = r.Now(T0 + kCountdownMs);
+    CHECK(w.party_level == 1);
+    CHECK(w.xp_need == 6);   // NeedFor(1, 1), set when the countdown began
+    r.Sent(T0 + kCountdownMs);
+    CHECK(r.AddXp(5, 1) == 0);
+    CHECK(r.Now(T0 + kCountdownMs).xp == 5);
+    CHECK(r.AddXp(0, 1) == 0);
+    CHECK(r.AddXp(1 + 11 + 3, 1) == 2);   // 6 to leave L1, 11 to leave L2: level 3 with 3 over
+    const RunInfo n = r.Now(T0 + kCountdownMs);
+    CHECK(n.party_level == 3);
+    CHECK(n.xp == 3);
+    CHECK(n.xp_need == 18);
+    CHECK(r.AddXp(18, 2) == 1);           // a second player now: level 4 begins with 2
+    const RunInfo f = r.Now(T0 + kCountdownMs);
+    CHECK(f.party_level == 4);
+    CHECK(f.xp == 3);
+    CHECK(f.party_size == 2);             // (the players when level 4 began)
+    CHECK(f.xp_need == 40);               // NeedFor(4, 2) = 25 x 16 / 10
+    CHECK(r.SendDue(T0 + kCountdownMs + kSendGapMs));   // (a level change goes out at once)
+    Run g = At(S::gather);
+    CHECK(g.AddXp(100, 1) == 0);
+    Run o = At(S::over);
+    CHECK(o.AddXp(100, 1) == 0);
+    Run m;
+    RunInfo in = w;
+    m.Mirror(in, T0);
+    CHECK(m.AddXp(100, 1) == 0);          // (a guest's game never adds)
+}

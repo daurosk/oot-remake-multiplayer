@@ -40,6 +40,9 @@ $script:KitLocalRunKeys = $script:KitLocalKeys + @('OOT_COOP_LOCAL_HOST', 'HOS_W
 # LICHII_COOP_VOICE as this script found it (design-voice-linux P2): game 1 (and a split-screen game) keeps it, games
 # 2..N start with off (voice only in game 1: this PC's one microphone, a remote voice heard once).
 $script:KitLocalVoiceAtLoad = $env:LICHII_COOP_VOICE
+# Which games of the session play the game's music (Get-KitLocalMusic, read with local_fps at each start): 'one' (game 1
+# alone, the default) or 'all'. design-local-coop-music-0144 phase 2.
+$script:KitLocalMusic = 'one'
 # Row 325 is undone (owner, 2026-12-08: "make the default fov on local play be normal"): every game of a local co-op
 # session starts at its player's own Field of view, as a game started alone (the kit sets neither HOS_FOV_DEFAULT nor a
 # LONGSHOT_SET system/fov entry). HOS_FOV_DEFAULT stays in the run keys above, so no game inherits one from an older start.
@@ -575,6 +578,16 @@ function Get-KitLocalFps([string]$Kit) {
     if ($v -eq '30') { return 30 }
     if ($v -eq '60') { return 60 }
     return 0
+}
+
+# Which games of a local session play the game's music: coop-options.ini local_music = all (every game, as before
+# 0.14.4), else 'one' (the default, and any other value): game 1 alone, games 2..N start with LICHII_COOP_MUSIC=off
+# (patch-v4 0064); every game plays its sound effects either way. design-local-coop-music-0144 phase 2.
+function Get-KitLocalMusic([string]$Kit) {
+    $text = ''
+    try { $text = [System.IO.File]::ReadAllText((Join-Path $Kit 'coop-options.ini')) } catch { }
+    if ((Get-KitLocalIniValue $text 'local_music') -ieq 'all') { return 'all' }
+    return 'one'
 }
 
 # Same file (a hard link to it, or a copy that is still the same): length and time agree.
@@ -1801,8 +1814,9 @@ function Set-KitLocalEnvironment([int]$Player, [int]$Port, [string]$Password, [i
     } else {
         $env:HOS_WINDOW_NOACTIVATE = '1'          # (opens behind: the focus stays where it is)
         $env:LICHII_COOP_VOICE = 'off'            # (this run only: game 1 has the voice; the kit's file stays as it is)
-        $env:LICHII_COOP_MUSIC = 'off'            # (this run only: game 1 plays the music, every game its sound effects;
-                                                  #  patch-v4 0064, design-local-coop-music-0144)
+        if ($script:KitLocalMusic -ne 'all') {    # (local_music = all: every game plays it, as before 0.14.4)
+            $env:LICHII_COOP_MUSIC = 'off'        # (this run only: game 1 plays the music, every game its sound effects;
+        }                                         #  patch-v4 0064, design-local-coop-music-0144)
     }
 }
 
@@ -1944,6 +1958,7 @@ function Start-KitLocalCoop([string]$Kit, [string]$Exe, [int]$Players, [int]$Pau
     $port = Get-KitLocalPort
     $password = New-KitLocalPassword
     $fps = Get-KitLocalFps $Kit
+    $script:KitLocalMusic = Get-KitLocalMusic $Kit   # (local_music: which games play the music, Set-KitLocalEnvironment)
     $script:KitLocalPlayer1Color = "$env:LICHII_COOP_COLOR"   # (with the setup window's colour for player 1: Save-KitLocalSetup)
     Set-KitLocalPlayer1Name (Join-Path $game 'coop.ini')
     $split = Start-KitLocalSplit $Kit $Exe $Players
@@ -2243,6 +2258,7 @@ function Start-KitLocalCoopV4([string]$Kit, $Install, [int]$Players, [int]$Place
     $port = Get-KitLocalPort
     $password = New-KitLocalPassword
     $fps = Get-KitLocalFps $Kit
+    $script:KitLocalMusic = Get-KitLocalMusic $Kit   # (local_music: which games play the music, Set-KitLocalEnvironment)
     $script:KitLocalPlayer1Color = "$env:LICHII_COOP_COLOR"   # (with the setup window's colour for player 1: Save-KitLocalSetup)
     Set-KitLocalPlayer1Name $l1.CoopIni
     $layouts = @($l1)
@@ -2761,6 +2777,7 @@ function Add-KitLocalCoopV4([string]$Kit, $Install, [int]$Players, [int]$Port, [
         }
     }
     $fps = Get-KitLocalFps $Kit
+    $script:KitLocalMusic = Get-KitLocalMusic $Kit   # (local_music: which games play the music, Set-KitLocalEnvironment)
     $l1 = Get-KitV4Layout $Install (Get-KitV4ProfileDir $Install 1)
     # (free memory for the games about to start, not the ones that run; hidden window: the log, and the page's problem line)
     $memory = Get-KitMemoryProblem @(2..$Players | Where-Object { $running -notcontains $_ }).Count
@@ -2930,6 +2947,7 @@ function Add-KitLocalCoop([string]$Kit, [string]$Exe, [int]$Players, [int]$Port,
     $ids = Get-KitLocalRunningIds $game
     $running = @($ids.Keys | Sort-Object)
     $fps = Get-KitLocalFps $Kit
+    $script:KitLocalMusic = Get-KitLocalMusic $Kit   # (local_music: which games play the music, Set-KitLocalEnvironment)
     # (fix-local-games-memory-share-0143: the games the session runs once these start, game 1 included; each one's share
     # of the card is said before a game opens, and under Longshot's floor none is started, Test-KitLocalVramRefused)
     $toStart = @(2..$Players | Where-Object { $running -notcontains $_ })

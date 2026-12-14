@@ -16,6 +16,18 @@
 // from a 6-row dev table (CoopRogueLevel::Roll); the screen is made, then opened; Left / Right turn it, A takes the
 // offer: 'rogue: pick <i> <id> <name>' in the log, it closes, the pad is Link's again once A is let go, and the screen
 // is unloaded. Link stands still while it is open (every button and both sticks held). At timer 0 the auto-pick.
+//
+// P4 (design-rogue-levelup row P4; reports/read-rogue-icon-set.md section 1):
+//  - Pictures: each slot's Pa_ReplaceIcon_00 gets the game's own icon object pair, made as the item choice makes them
+//    (addr::kIconPartMake on a 0x40 part whose +0x20 is the part layout holding P_ReplaceIcon_00: it makes the picture
+//    and its shadow, P_ReplaceIconSh_00) and set as the item choice's fill sets them (addr::kIconPartSet: "<name>" and
+//    "<name>_Sh" from UI/Tex/Icon, the game's texture load; hidden until loaded). The offer's icon name: PictureOf (only
+//    names of the game's 128 icons; a row with no fitting icon shows the frame and name only, N_ReplaceIcon_00 hidden).
+//    Both functions' first words are checked (addr::kIconWords): another word = no pictures, said once. The objects are
+//    made once per layout and dropped (never called again) when the layout changes or a load came (DropPictures).
+//  - Guides: B "Skip" (the Back guide's words, Pa_Guide_02), X "Reroll (n)" in the Sort guide (A_Guide_00 >
+//    Pa_Guide_01, the pack stores it hidden; its letter set to X) shown while rerolls are left, in the place of the
+//    heading line Pa_RogueLine_0 (hidden meanwhile). The level and the time are on line 1.
 #pragma once
 
 #include <array>
@@ -40,6 +52,25 @@ inline constexpr const char* kArrowLeftPath = "Pa_SlideListB_00/N_Arrow_00";
 inline constexpr const char* kArrowRightPath = "Pa_SlideListB_00/N_Arrow_01";
 inline constexpr const char* kSlotPicture = "N_ReplaceIcon_00";
 inline constexpr const char* kSlotCount = "N_Num_00";
+inline constexpr const char* kSlotIconPath = "Pa_ReplaceIcon_00/P_ReplaceIcon_00";   // (under a slot: its picture)
+inline constexpr const char* kRerollGuide = "A_Guide_00";
+inline constexpr const char* kRerollText = "Pa_Guide_01/T_Guide_00";
+inline constexpr const char* kRerollLetter = "Pa_Guide_01/T_Icon_00";
+inline constexpr const char* kSkipText = "Pa_Guide_02/T_Guide_00";
+inline constexpr const char* kLetterX = "\xEE\x81\x82";   // U+E042, the X button's letter (docs/game-ui.md)
+
+namespace addr {   // (offsets from main, build e0f3ccfa; reports/read-rogue-icon-set.md section 1)
+inline constexpr std::uint64_t kIconPartMake = 0xa37320;   // (part 0x40 with +0x20 the layout, heap 0): +0x30/+0x38
+inline constexpr std::uint64_t kIconPartSet = 0xa737e0;    // (part, &(const char*) name, hide, pouch)
+inline constexpr std::uint64_t kIconPart = 0x40, kIconLayoutAt = 0x20, kIconAt = 0x30, kIconShadowAt = 0x38;
+inline constexpr std::array<std::pair<std::uint64_t, std::uint32_t>, 4> kIconWords{{
+    {0xa37320, 0xd503237f}, {0xa37324, 0xa9bc7bfd},   // pacibsp; stp x29, x30, [sp, #-0x40]!
+    {0xa737e0, 0xd503237f}, {0xa737e4, 0xd10343ff},   // pacibsp; sub sp, sp, #0xd0
+}};
+}  // namespace addr
+
+// The game's icon name an offer shows (row id, the level it would become); "" none.
+std::string_view PictureOf(std::uint8_t id, int level);
 inline constexpr int kLines = 2;
 std::string SlotPath(int slot);                     // "Pa_RogueSlot_01"
 std::string LineText(int line, int box);            // "Pa_RogueLine_1/T_Text_00" (box 0) or ".../T_Text_01"
@@ -49,7 +80,10 @@ struct Shown {
     std::array<bool, CoopRoguePick::kSlots> slots{};
     bool arrows = false;
     std::string name;                               // under the cursor
-    std::array<std::string, kLines> lines;          // heading, timer
+    std::array<std::string, kLines> lines;          // heading, level + timer
+    std::array<std::string, CoopRoguePick::kSlots> pictures;   // the game's icon names ("" none)
+    std::string reroll;                             // the X guide's words ("" : no rerolls left, guide hidden)
+    std::string skip;                               // the B guide's words
     bool operator==(const Shown&) const = default;
 };
 Shown ShownFor(const CoopRoguePick::View& v);
@@ -60,6 +94,9 @@ public:
     // Each frame: `screen` the live screen (0: none), `shown` what it shows (none: closed). Opens, fills, closes.
     void Step(CoopNativeUi::Game& game, std::uint64_t screen, const std::optional<Shown>& shown);
     bool IsOpen() const { return open_; }
+    // A load came (or the screen may be another): the picture objects are never called again; made anew on the
+    // next fill (the heap they came from may be gone).
+    void DropPictures();
     std::vector<std::string> TakeLines() { return std::exchange(lines_, {}); }
 
     static constexpr std::size_t kPathBytes = 128;
@@ -74,11 +111,20 @@ private:
     bool SetText(CoopNativeUi::Game& game, std::uint64_t pane, const std::string& text);
     bool Fill(CoopNativeUi::Game& game, std::uint64_t screen, const Shown& s, bool all);
     void Say(const std::string& line);
+    std::uint64_t PathOut(CoopNativeUi::Game& game, std::uint64_t layout, const std::string& path, std::uint64_t& out);
+    std::uint64_t NextText();
+    void MakePictures(CoopNativeUi::Game& game, std::uint64_t layout);
+    bool SetPicture(CoopNativeUi::Game& game, std::size_t slot, const std::string& name);
 
     std::uint64_t block_ = 0, layout_ = 0;
     std::array<std::uint64_t, CoopRoguePick::kSlots> slot_{}, picture_{}, count_{};
     std::array<std::array<std::uint64_t, 2>, kLines> line_{};
     std::uint64_t name_ = 0, left_ = 0, right_ = 0;
+    std::array<std::uint64_t, CoopRoguePick::kSlots> icon_part_{};
+    std::array<std::string, CoopRoguePick::kSlots> icon_name_;
+    std::uint64_t reroll_guide_ = 0, reroll_text_ = 0, reroll_letter_ = 0, skip_text_ = 0, heading_ = 0;
+    int icons_ok_ = -1;   // the functions' words: -1 not read yet, 0 another, 1 as checked
+    bool refill_ = false;
     bool open_ = false;
     std::uint64_t open_screen_ = 0;
     std::optional<Shown> shown_;
@@ -102,6 +148,7 @@ public:
 
 private:
     void Chosen(const CoopRoguePick::Chosen& c);
+    CoopRoguePick::Pick DevPick(int level, std::uint32_t reroll, std::string& ids);
 
     std::mutex mutex_;
     CoopRoguePick::Picker picker_;

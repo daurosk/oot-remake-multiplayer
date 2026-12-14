@@ -22,6 +22,14 @@ the PC with a higher or uncapped cap and leave the others uneven. A game alone k
 Insert menu keeps showing it. `LICHII_COOP_LOCAL_PACE=off` keeps a game's own cap. A PC that cannot hold
 60 in every window still gives the windows behind uneven frames: `local_fps = 30` (coop-options.ini).
 
+## Music with one game per player
+
+Only game 1 plays the game's music (field, battle, boss, fanfares, song jingles, cutscene music); every game plays
+its own sound effects. `local_music = all` in `coop-options.ini` (in `Squadala files`) gives every game its music, as
+before 0.14.4; `one` (the default) or any other value: game 1 alone. Games 2..N start with `LICHII_COOP_MUSIC=off`
+for that run (patch-v4 0064), and their log says `coop: local co-op: LICHII_COOP_MUSIC=off: music off in this game`.
+Split screen in one game, a game started alone, online play: the music as always.
+
 ## Choosing the layout
 
 Where each player's game goes is set in the kit's `coop-options.ini` (in `Squadala files`). The **setup window** writes it
@@ -183,6 +191,8 @@ hosts on this PC) and, once it runs, games 2-4 (controllers 2-4, mouse camera of
 - On an X11 desktop or XWayland each window goes to its place of the layout (its part of a monitor, or its own monitor,
   full screen where `local_full` says so) and its picture has that shape. Without X, your desktop places them.
 - `local_fps = 30` or `60` in `coop-options.ini` caps every game, as on Windows.
+- Only game 1 plays the music (every game its sound effects); `local_music = all` gives every game its music, as on
+  Windows.
 - The kit's log: `Squadala files/data/logs/local-coop.log`; each game's output: `data/logs/game-output-player<N>.log`
   (`bash start-squadala.sh --logs` takes them).
 - Steam Deck: Desktop Mode only. Game Mode shows one window at a time, so there the start says so and opens one game.

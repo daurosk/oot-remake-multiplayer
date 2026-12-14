@@ -509,6 +509,8 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
         g.withheld.Reset();
         g.guarded_watch.clear();
         CoopPvpNative::TheCopyGuardFlags().Set(0);
+        CoopPvpNative::TheCopyGuardFlags().SetWords(0);  // build-pvp-guard-reaction-p3: the copies' words go back
+        CoopPvpNative::TheOurGuardWord().Disarm();
     }
     for (std::uint8_t n = 1; n <= proto::kMaxPlayers; ++n) {
         if ((forget & Bit(n)) != 0) {
@@ -525,6 +527,7 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
             g.falls[n] = {};
             g.copy_guards.Forget(n);  // build-pvp-shield-block-p1
             g.withheld.Forget(n);
+            CoopPvpNative::TheOurGuardWord().Disarm();  // build-pvp-guard-reaction-p3: a word not yet written
         }
     }
 
@@ -654,6 +657,15 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
             }
         }
         CoopPvpNative::TheCopyGuardFlags().Set(guards);
+        // build-pvp-guard-reaction-p3: the same copies get the game's guard word in their Life step (the attacker's
+        // bounce off their shield), never a formed player's Foe copy, none while we are formed.
+        std::uint32_t foes = 0;
+        for (std::uint8_t n = 1; guards != 0 && n <= proto::kMaxPlayers; ++n) {
+            const std::uint64_t body = (guards & Bit(n)) != 0 ? CoopPuppet::TheDirector().LivePvpActor(n) : 0;
+            if (body != 0 && CoopFormCopiesGame::FoeCopyOf(body) == n) foes |= Bit(n);
+        }
+        CoopPvpNative::TheCopyGuardFlags().SetWords(
+            CoopPvpNative::CopyWordBits(guards, foes, CoopEnemyFormsGame::OurFormActor() != 0));
     }
     // build-pvp-shield-block-p1 N2: what our Link plays half a second after a strike our game said guarded.
     while (!g.guarded_watch.empty() && SteadyUs() >= g.guarded_watch.front().due_us) {
@@ -997,6 +1009,11 @@ void Frame(const std::optional<std::string>& scene, const std::optional<coop::ho
             if (outcome < g.outcomes.size()) ++g.outcomes[outcome];
             if (d->result.outcome == proto::PvpOutcome::guarded && g.guarded_watch.size() < 16) {
                 g.guarded_watch.push_back({a, s.seq, SteadyUs() + 500'000});  // build-pvp-shield-block-p1 N2
+            }
+            // build-pvp-guard-reaction-p3: the take-0 replay of a guarded strike also gives our Link the game's guard
+            // word for one Life step (coop_hookshot's LIFE_STEP writes it): the game's guard push and clang.
+            if (CoopPvpNative::ArmsVictimWord(d->result.outcome, CoopEnemyFormsGame::OurFormActor() != 0)) {
+                CoopPvpNative::TheOurGuardWord().Arm(s.seq);
             }
             if (d->result.outcome == proto::PvpOutcome::late || d->result.outcome == proto::PvpOutcome::out_of_reach ||
                 d->result.outcome == proto::PvpOutcome::kept_off) {

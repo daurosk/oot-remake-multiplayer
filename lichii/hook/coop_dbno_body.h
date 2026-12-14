@@ -40,15 +40,17 @@
 // - The adult's pose (row 190, adult). Crawl's clips (Tunnel_*) are in the
 //   child's banks only, so an adult in Crawl stood upright and his puppet
 //   copied that. The game's own adult AS has the lying start of its own
-//   stand-up: the AS command DamageLStand (the adult AS root's command 61; its
-//   tree plays Damage_Down_{F,B,L,R,Half}_StandUp per weapon and slope, the
-//   clips the game's LDamageStandUp (85) and the fairy's revival
-//   (Player.event.action.revivalfairystandup) play). While our adult Link is
-//   in our Crawl, that command is played on his AS slot 0 at rate 0 through
+//   stand-up: the AS command DamageLStandStartPose (kLyingPose, command 62:
+//   one clip, Damage_Down_Half_StandUp; the stand-up itself, DamageLStand,
+//   command 61, is the one the game's LDamageStandUp (85) and the fairy's
+//   revival (Player.event.action.revivalfairystandup) play, its clip picked
+//   by the hit's direction, the slope and the item in hand: fix-dbno-adult-
+//   pose-0144, at kLyingPose). While our adult Link is
+//   in our Crawl, kLyingPose is played on his AS slot 0 at rate 0 through
 //   the game's own play call (main+0x2022a0, the puppets' kPlayAs): frame 0
 //   is him lying, held. Slot 0 is read every frame and played again when the
-//   game played another command on it. Getting up: the held command is played
-//   again at rate 1 (the game's stand-up from that pose), and the game's own
+//   game played another command on it. Getting up: kStandUpPose (DamageLStand)
+//   is played at rate 1 (the game's stand-up from that pose), and the game's own
 //   LDamageStandUp (85) is asked, the game's getting up from lying (the
 //   game's own requests on our slot are skipped until it is taken, as for the
 //   crawl, at most kMaxAsks frames; refused: the game's own Wait stands him
@@ -238,16 +240,27 @@ struct WorldCheck {
 inline constexpr std::array<WorldCheck, 3> kWorldChecks{WorldCheck{addr::kWantsSwim, verb::kSwim},
                                                         WorldCheck{addr::kWantsFall, verb::kFall},
                                                         WorldCheck{addr::kWantsSlide, verb::kSlide}};
-// The adult's lying pose: the game's own AS command, held at frame 0. Every leaf of its tree
-// (Damage_Down_{F,B,L,R,Half}_StandUp, per weapon and slope) has Link lying at frame 0 (the clips'
-// base frame in Player_Adult_01_Animation: Skl_Root turned 90 degrees, 0.15-0.4 m up; standing is
-// about 0.85 m). It is played with no fade-in (CoopPuppet::addr::FadeInFrames): at rate 0 the
-// game's default fade from the pose before never finishes, and the adult knelt half way (rc17j).
-inline constexpr std::string_view kLyingPose = "DamageLStand";
+// The adult's lying pose: the game's own AS command, held at frame 0, with no fade-in (CoopPuppet::addr::FadeInFrames:
+// at rate 0 the game's default fade from the pose before never finishes, and the adult knelt half way, rc17j).
+// fix-dbno-adult-pose-0144 (owner 12-14: "stays in a random pose"): it was DamageLStand, whose tree picks its clip from
+// the game's own AS variables (AS/Player_Adult.root.asb, version 0x41b; node table at 0x58d0, 0x24 a node): its root
+// (node 0x1ff1) is a tag switch, "Restart" -> Damage_Down_Half_StandUp, else node 0x1fe5's tree, in which node 0x1fdd
+// picks by the float DamageStandAngle (blackboard float 24, the direction of the hit that knocked him down: [-45, 45]
+// B on his back, [-135, -45] L, [45, 135] R, beyond 135 F face down) and the next ones by the slope (+-30 degrees:
+// _U30 / _D30) and the item in hand (_Sword, _Shield, _Bow, _Hook, _Hammer, _Bottle, _LSword). We set none of them,
+// so frame 0 was face down, on his back or on a side as the last hit and the ground had it, and a play of the same
+// command again (each "held again") took the Restart branch: the Half pose. DamageLStandStartPose (command 62, the
+// lying start of that same stand-up) is one clip, Damage_Down_Half_StandUp (node 0x1fef), no selector: the same pose
+// every down, on any ground, with any item, on every screen (Character Select puppets play the command by name).
+inline constexpr std::string_view kLyingPose = "DamageLStandStartPose";
+// Getting up from it: the game's own stand-up command, played on at kPlayRate. The game's LDamageStandUp (85) plays
+// this command with skip-if-same, so its node goes on with ours.
+inline constexpr std::string_view kStandUpPose = "DamageLStand";
+// Whether an AS command is the adult's held lying pose or the stand-up played from it.
+constexpr bool AdultLyingCommand(std::string_view command) { return command == kLyingPose || command == kStandUpPose; }
 inline constexpr float kHeldRate = 0.0f;
 inline constexpr float kPlayRate = 1.0f;
-// Plays at kPlayRate on getting up (the first, and again if the game's own
-// LDamageStandUp asked the command with skip-if-same and kept it held).
+// kStandUpPose plays at kPlayRate on getting up (the first, and again while slot 0 still shows a held one).
 inline constexpr int kMaxReleases = 3;
 // Whether our Link is laid down by kLyingPose now: an adult, lying, not in
 // an event, in our Crawl (taken), not on a horse.

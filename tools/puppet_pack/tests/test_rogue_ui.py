@@ -15,6 +15,34 @@ from test_form_swap_ui import HOLDER, LANGS, build, files, hidden, rows  # noqa:
 LINE = [("RootPane", -1, 0, 0, 0, 0), ("T_Text_00", 0, 0, 0, 1000, 76), ("T_Text_01", 0, 0, 0, 1000, 76)]
 
 
+TIMER = [("RootPane", -1, 0, 0, 0, 0), ("N_All_00", 0, 0, 904, 90, 120), ("W_Base_01", 1, 0, 0, 990, 130),
+         ("T_NumLoop_00", 1, 0, 0, 450, 96), ("P_Flash_00", 1, 0, 0, 2700, 130), ("P_Eff_00", 1, 0, 0, 2700, 130),
+         ("N_IsNewRecords_00", 1, 0, 94, 60, 80), ("T_Good_00", 6, 8, 2, 612, 120)]
+CARD = [("RootPane", -1, 0, 0, 0, 0), ("C_CaptureBG_00", 0, 0, 0, 3840, 2160), ("C_Capture_00", 0, 0, 0, 2940, 414),
+        ("T_GameOver_00", 2, 0, 0, 2940, 414), ("C_CaptureBlur_00", 0, 0, 0, 3140, 614),
+        ("C_CaptureBlur_01", 0, 0, 0, 3140, 614), ("P_CaptureBG_00", 0, 0, 0, 3840, 2160),
+        ("N_InOut_00", 0, 0, 0, 200, 200), ("N_Pos_00", 7, 0, 286, 60, 80), ("Pa_Button_00", 8, 0, -410, 720, 180),
+        ("Pa_Button_01", 8, 0, -598, 720, 180), ("T_Text_00", 8, 0, -828, 1500, 84), ("N_Text_00", 7, 0, 226, 60, 80),
+        ("N_TextBack_00", 12, 0, 0, 100, 100), ("N_TextFront_00", 12, 0, 0, 100, 100),
+        ("P_CaptureBlur_01", 14, 0, 10, 3140, 614), ("P_Capture_00", 14, 0, 0, 2940, 414),
+        ("P_CaptureBlur_Effect_01", 14, 0, 20, 3140, 614)]
+
+
+def timer(change=None):
+    return build(TIMER, {}, ru.HUD_SOURCE, change)
+
+
+def card(change=None):
+    return build(CARD, {}, ru.RESULT_SOURCE, change)
+
+
+def p2_rows():
+    return rows() + [{"Name": ru.HUD_ROW, "BodyLayoutFile": ru.HUD_SOURCE, "Class": ru.HUD_ROW_CLASS, "SortKey": 2000,
+                      "LifetimeGroup": "Resident"},
+                     {"Name": "GameOver_00", "BodyLayoutFile": ru.RESULT_SOURCE, "Class": ru.RESULT_ROW_CLASS,
+                      "SortKey": 8000, "IsEnableControl": True, "IsHeapReverse": True}]
+
+
 def line(change=None):
     return build(LINE, {}, ru.LINE, change)
 
@@ -69,6 +97,56 @@ class LayoutTest(unittest.TestCase):
             ru.make_layout(screen, slide, slot, files()[3], build(LINE[:1], {}, ru.LINE))
 
 
+class P2LayoutTest(unittest.TestCase):
+    """The HUD's and the result card's places, from the files' own sizes (the 1.1.1 numbers). The copies themselves are
+    made by the pane editor, which reads only real layouts: GameFilesTest checks them on the game's files."""
+
+    def test_hud_places(self):
+        # under the frame (904, 130 high: lower edge 839), 60-high lines 4 apart
+        self.assertEqual(ru.hud_places(timer()), [(0.0, 805.0), (0.0, 741.0), (0.0, 677.0)])
+
+    def test_result_places(self):
+        # between the title's lower edge (226 - 207 = 19) and T_Text_00's upper edge (-542 + 42 = -500): 5 of 103.8
+        got = ru.result_places(card())
+        self.assertEqual(len(got), ru.RESULT_LINES)
+        for (x, y), want in zip(got, (-32.9, -136.7, -240.5, -344.3, -448.1)):
+            self.assertEqual(x, 0.0)
+            self.assertAlmostEqual(y, want, places=3)
+
+    def test_result_refused_when_tight(self):
+        with self.assertRaises(ru.RogueUiError):   # (T_Text_00 right under the title: no room for 5 lines)
+            ru.result_places(card({"T_Text_00": (0, -600, 1500, 84)}))
+
+    def test_bar_place(self):
+        # (P5) under the last line (677, 60 high), HUD_BAR_GAP below it, centred on the frame.
+        self.assertEqual(ru.bar_place(timer(), (1256.0, 155.0)), (0.0, 677.0 - 30.0 - ru.HUD_BAR_GAP - 77.5))
+
+    def test_bar_refused(self):
+        with self.assertRaises(ru.RogueUiError):   # (a host with no Pa_MpGauge_00)
+            ru.bar_pane(build(LINE, {}, ru.HUD_BAR_HOST), timer())
+        with self.assertRaises(ru.RogueUiError):   # (not PlayerStatus_00)
+            ru.bar_pane(build(LINE, {}, "SimpleInfo_00"), timer())
+
+    def test_refused_before_editing(self):
+        with self.assertRaises(ru.RogueUiError):   # (another layout)
+            ru.make_hud_layout(cm.rename(timer(), "SimpleInfo_00"))
+        with self.assertRaises(ru.RogueUiError):   # (no time pane)
+            ru.make_hud_layout(build([r for r in TIMER if r[0] != "T_NumLoop_00"], {}, ru.HUD_SOURCE))
+        with self.assertRaises(ru.RogueUiError):   # (no title capture)
+            ru.make_result_layout(build([r for r in CARD if r[0] != "C_Capture_00" and r[1] != 2], {},
+                                        ru.RESULT_SOURCE))
+        with self.assertRaises(ru.RogueUiError):   # (a layout the pane editor cannot read: left out, not a crash)
+            ru.make_hud_layout(timer())
+
+    def test_hud_messages(self):
+        out = msbt.read(ru.hud_messages(make_msbt([("0000", "0:00"), (ru.HUD_LINE_SOURCE, "New Record!")])))
+        for i in range(ru.HUD_LINES):
+            self.assertEqual(out.text(ru.HUD_LINE % i), ["New Record!"])   # (the game's own words, no new text)
+        self.assertEqual(out.text("0000"), ["0:00"])
+        with self.assertRaises(ru.RogueUiError):
+            ru.hud_messages(make_msbt([("0000", "0:00")]))
+
+
 class TablesTest(unittest.TestCase):
     def test_row_keys(self):
         out = ru.add_row(rows())
@@ -95,11 +173,30 @@ class TablesTest(unittest.TestCase):
         with self.assertRaises(ru.RogueUiError):
             ru.add_row(tight)
 
+    def test_p2_rows(self):
+        out = ru.add_result_row(ru.add_hud_row(ru.add_row(p2_rows())))
+        by = {r["Name"]: r for r in out}
+        self.assertEqual(by[ru.HUD], {"ArchiveCategory": ["Common"], "BodyLayoutFile": ru.HUD, "Class": fs.CLASS,
+                                      "Name": ru.HUD, "SortKey": 2000})
+        self.assertEqual(by[ru.RESULT], {"ArchiveCategory": ["Common"], "BodyLayoutFile": ru.RESULT,
+                                         "Class": fs.CLASS, "Name": ru.RESULT, "SortKey": 8000})
+        for n in (ru.HUD, ru.RESULT):
+            for k in ru.NEVER_KEYS:
+                self.assertNotIn(k, by[n])   # (no LifetimeGroup: made by the module for a run only)
+        self.assertEqual([r["Name"] for r in out], sorted(r["Name"] for r in out))
+        self.assertEqual(len(ru.add_hud_row(out)), len(out))   # (once)
+        with self.assertRaises(ru.RogueUiError):
+            ru.add_hud_row(rows())
+        with self.assertRaises(ru.RogueUiError):
+            ru.add_result_row(rows())
+
     def test_category(self):
         cat = ru.add_category({"Common": ["ActionGuide_00", fs.SCREEN, fs.SOURCE, "Title_00"]})
         self.assertEqual(cat["Common"], ["ActionGuide_00", fs.SCREEN, ru.SCREEN, fs.SOURCE, "Title_00"])
         with self.assertRaises(ru.RogueUiError):
             ru.add_category({"Common": ["Title_00"]})
+        cat = ru.add_category({"Common": ["ActionGuide_00", fs.SOURCE, "Title_00"]}, [ru.SCREEN, ru.HUD, ru.RESULT])
+        self.assertEqual(cat["Common"], ["ActionGuide_00", ru.HUD, ru.SCREEN, ru.RESULT, fs.SOURCE, "Title_00"])
 
 
 class BuildTest(unittest.TestCase):
@@ -110,11 +207,11 @@ class BuildTest(unittest.TestCase):
     def romfs(self, root, lays):
         screen, slide, slot, holder, ln = lays
         self.common = [(fs.SOURCE + ".buil", screen), (fs.LIST + ".buil", slide), (fs.SLOT + ".buil", slot),
-                       (fs.SLOT_HOLDER + ".buil", holder), (ru.LINE + ".buil", ln)]
+                       (fs.SLOT_HOLDER + ".buil", holder), (ru.LINE + ".buil", ln)] + getattr(self, "extra", [])
         files_ = {
             fs.COMMON_ARCHIVE: sarc.write(self.common * 4, data_align=16),
             fs.CATEGORY: byml.dumps({"Common": ["ActionGuide_00", fs.SOURCE, "SimpleInfo_00"]}),
-            fs.SCREENS: byml.dumps(rows()),
+            fs.SCREENS: byml.dumps(p2_rows()),
         }
         for lang in LANGS:
             files_["Mals/%s.Product.110.sarc.zs" % lang] = sarc.write(
@@ -166,6 +263,20 @@ class BuildTest(unittest.TestCase):
             self.assertEqual(msbt.read(msgs[fs.MSG % ru.SCREEN]).text(fs.SELECT_ICON), [fs.A_LETTER])
         self.assertIn("Common archive", logs[-1])   # (its plain size before and after, for the report)
 
+    def test_p2_left_out_on_its_own(self):
+        """The HUD's and the result's sources are here but not readable by the pane editor (synthetic): both are left
+        out with a line each; the pick screen is still made, and no row or file of the two is written."""
+        lays = layouts()
+        self.extra = [(ru.HUD_SOURCE + ".buil", timer()), (ru.RESULT_SOURCE + ".buil", card())]
+        written, err, logs = self.run_build(lays)
+        self.assertIsNone(err)
+        names = [n for n, _ in sarc.read_entries(written[fs.COMMON_ARCHIVE])]
+        self.assertEqual(names.count(ru.SCREEN + ".buil"), fs.COPIES)
+        self.assertNotIn(ru.HUD + ".buil", names)
+        self.assertNotIn(ru.RESULT + ".buil", names)
+        self.assertEqual([r for r in byml.loads(written[fs.SCREENS]) if r["Name"] in (ru.HUD, ru.RESULT)], [])
+        self.assertEqual(sum("left out" in s for s in logs), 2)
+
     def test_after_form_swap_in_one_run(self):
         written, err, _ = self.run_build(layouts(), with_form_swap=True)
         self.assertIsNone(err)
@@ -190,16 +301,45 @@ class GameFilesTest(unittest.TestCase):
         from puppet_pack import zs
         romfs = os.environ["COOP_GAME_ROMFS"]
         dicts = zs.Dicts.from_romfs(romfs)
-        files_, _, (before, after) = ru.make(ui_pack.PackRun(romfs, None), dicts, lambda d, raw, data: data)
+        files_, _, (before, after), left = ru.make(ui_pack.PackRun(romfs, None), dicts, lambda d, raw, data: data)
+        self.assertEqual(left, {ru.HUD: None, ru.RESULT: None, ru.HUD_BAR: None})
         entries = sarc.read_entries(files_[fs.COMMON_ARCHIVE])
         d = next(x for n, x in entries if n == ru.SCREEN + ".buil")
         print("\nCoopRoguePick_00: Common archive %d -> %d bytes plain (+%d); slots %s; lines %s" % (
             before, after, after - before, [fs.origin(d, ru.SLOT_NAME % i) for i in range(ru.SLOTS)],
             [fs.origin(d, ru.LINE_NAME % i) for i in range(2)]))
+        ours = (ru.SCREEN + ".buil", ru.HUD + ".buil", ru.RESULT + ".buil")
+        self.assertEqual([n for n, _ in entries if n in ours].count(ru.HUD + ".buil"), fs.COPIES)
+        hud = next(x for n, x in entries if n == ru.HUD + ".buil")
+        card_ = next(x for n, x in entries if n == ru.RESULT + ".buil")
+        self.assertEqual(cm.layout_name(hud), ru.HUD)
+        self.assertEqual(cm.layout_name(card_), ru.RESULT)
+        self.assertEqual([fs.origin(hud, ru.HUD_LINE % i) for i in range(ru.HUD_LINES)], ru.hud_places(hud))
+        self.assertEqual([fs.pane(hud, ru.HUD_LINE % i)[2:] for i in range(ru.HUD_LINES)], [ru.HUD_LINE_SIZE] * 3)
+        for n in ru.HUD_HIDE:
+            self.assertTrue(hidden(hud, n), n)
+        # P5: the level bar, a PaMpGauge_00 part under the lines, stored hidden (the module shows it).
+        self.assertEqual([p.name for p in ui_pack.read_layout(hud)[1]], [ru.HUD_BAR])
+        self.assertTrue(hidden(hud, ru.HUD_BAR))
+        bar_size = fs.pane(hud, ru.HUD_BAR)[2:]
+        for got, want in zip(fs.origin(hud, ru.HUD_BAR), ru.bar_place(hud, bar_size)):
+            self.assertAlmostEqual(got, want, places=3)   # (float32 in the file)
+        ui_pack.check_own_parts(entries, entries, fs.COMMON_ARCHIVE)
+        print("CoopRogueHud_00 level bar %s at %s" % (bar_size, fs.origin(hud, ru.HUD_BAR)))
+        for n in ru.RESULT_HIDE:
+            self.assertTrue(hidden(card_, n), n)
+        for n in ("T_GameOver_00", "C_Capture_00", "P_Capture_00", "T_Text_00", ru.RESULT_LINE % 0):
+            self.assertFalse(hidden(card_, n), n)
+        self.assertEqual(fs.pane(card_, ru.RESULT_TEXT)[2], ru.RESULT_TEXT_WIDTH)
+        print("CoopRogueHud_00 lines %s; CoopRogueResult_00 lines %s" % (
+            [fs.origin(hud, ru.HUD_LINE % i) for i in range(ru.HUD_LINES)],
+            [tuple(round(v, 1) for v in fs.origin(card_, ru.RESULT_LINE % i)) for i in range(ru.RESULT_LINES)]))
+        rows_ = {r["Name"]: r for r in byml.loads(files_[fs.SCREENS])}
+        self.assertEqual((rows_[ru.HUD]["SortKey"], rows_[ru.RESULT]["SortKey"]), (2000, 8000))
         with open(os.path.join(romfs, *fs.COMMON_ARCHIVE.split("/")), "rb") as f:
             old = dict(sarc.read_entries(dicts.decompress(f.read())))
         for n, x in entries:
-            if n != ru.SCREEN + ".buil":
+            if n not in ours:
                 self.assertEqual(x, old[n], n)
 
 

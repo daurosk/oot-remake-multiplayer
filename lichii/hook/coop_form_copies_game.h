@@ -54,6 +54,15 @@ void Frame(std::uint64_t main_base, const std::optional<std::string>& scene, coo
            std::uint64_t server_now_us);
 // Present thread (coop_fairy.cpp Publish): the players whose Link copy is hidden (their form's copy is live).
 std::set<std::uint8_t> HideLinkOf();
+// design-form-grab phase 2 (any thread): our live form holds another player now (a GRAB_STATE pair names our player and
+// form epoch): its driver asks nothing new (coop_enemy_forms_game.cpp, step 3). GrabHolds(n): player n is one it holds
+// (our form's swing on their copy is not noted as a strike, coop_objects.cpp).
+bool GrabLocked() noexcept;
+bool GrabHolds(std::uint8_t player) noexcept;
+// design-form-grab phase 2 step 4 (NG5, any thread: hookshot's Life step on our Link, a NEW hit record with a resolved
+// attacker): true when `attacker` is our own live form (its bite "...ToPlayer" named our own hidden Link): the caller
+// refuses it (sum 0). Said once per hold ("grab: our own form's bite on our Link refused"), once outside a hold.
+bool RefuseOwnFormBite(std::uint64_t attacker) noexcept;
 // fix-form-copy-tag-marker-0143, any thread: each player whose form copy is live here (HideLinkOf's players) with that
 // copy's place (its snap target this frame) and their enemy kind, for CoopFormCopies::ShownAt. Forms off: none.
 std::map<std::uint8_t, CoopFormCopies::ShownCopy> ShownCopies();

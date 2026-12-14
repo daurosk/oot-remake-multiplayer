@@ -1,0 +1,445 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Trial of Courage P2 (design-rogue-levelup): the run HUD (hookshot/src/coop_rogue_hud.h) and the result card
+// (coop_rogue_result.h): their texts (and that they fit, Width), the card's pad and make rule, and the shared text
+// screen against a pretend game: made with our own pane, opened, written (never into the slot a pane shows), closed,
+// unloaded; nothing called while nothing is asked.
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "coop_form_swap_screen.h"
+#include "coop_rogue_hud.h"
+#include "coop_rogue_result.h"
+#include "coop_rogue_screens.h"
+
+namespace {
+
+namespace nui = CoopNativeUi;
+namespace rs = CoopRogueScreens;
+namespace hud = CoopRogueHud;
+namespace res = CoopRogueResult;
+namespace fsa = CoopFormSwapScreen::addr;
+
+constexpr std::uint64_t kMain = 0x80020000;
+constexpr std::uint64_t kBlock = 0x90000000, kGlobal = 0x91000000, kManager = 0x91100000, kUiGlobal = 0x91200000,
+                        kUiManager = 0x91300000, kScreens = 0x92000000, kOurs = 0x93000000, kLayout = 0x94000000,
+                        kOpenFn = 0x804d6100, kCloseFn = 0x802f6990;
+constexpr const char* kBuild = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348";
+
+std::uint64_t At(std::uint64_t off) { return kMain + off; }
+
+std::uint64_t PaneOf(const std::string& name) {
+    std::uint64_t h = 0;
+    for (char c : name) h = (h * 31 + static_cast<unsigned char>(c)) & 0xffffff;
+    return 0x98000000 + h * 0x100;
+}
+
+struct FakeGame final : nui::Game {
+    std::map<std::uint64_t, std::uint8_t> mem;
+    struct Made {
+        std::uint64_t function;
+        std::array<std::uint64_t, 5> x;
+    };
+    std::vector<Made> calls;
+    std::map<std::uint64_t, std::string> texts;        // text pane -> what it shows
+    std::map<std::uint64_t, std::uint64_t> shown_ref;  // text pane -> the Ref it points at
+    bool made = false;
+    int pending_fill = -1;
+    std::uint64_t next_block = kBlock;
+
+    FakeGame() {
+        nui::SetSceneLoading(false);
+        nui::SetRunningScreens(std::vector<std::uint64_t>{}, true);
+        for (const auto& [off, word] : rs::addr::kWords) Put<std::uint32_t>(At(off), word);
+        Put<std::uint64_t>(At(rs::addr::kManagerSlot), kGlobal);
+        Put<std::uint64_t>(kGlobal, kManager);
+        Put<std::uint64_t>(At(nui::addr::kUiManagerGot), kUiGlobal);
+        Put<std::uint64_t>(kUiGlobal, kUiManager);
+        Put<std::uint64_t>(kUiManager + nui::addr::kUiScreens, kScreens);
+        Put<std::uint64_t>(At(nui::addr::kInfoVtable) + 5 * 8, kOpenFn);
+        Put<std::uint64_t>(At(nui::addr::kInfoVtable) + 6 * 8, kCloseFn);
+        Put<std::uint64_t>(kOurs, At(nui::addr::kInfoVtable));
+        Put<std::uint8_t>(kOurs + nui::addr::kScreenState, 0);
+        Put<std::int8_t>(kOurs + nui::addr::kScreenRequest, 0);
+        Put<std::uint64_t>(kOurs + nui::addr::kScreenLayout, kLayout);
+        List();
+    }
+    void List() {
+        std::vector<std::uint64_t> s;
+        if (made) s.push_back(kOurs);
+        Put<std::uint32_t>(kUiManager + nui::addr::kUiCount, static_cast<std::uint32_t>(s.size()));
+        for (std::size_t i = 0; i < s.size(); ++i) Put<std::uint64_t>(kScreens + i * 8, s[i]);
+    }
+    void Frame() {
+        if (pending_fill > 0 && --pending_fill == 0) {
+            made = true;
+            List();
+        }
+        if (mem[kOurs + nui::addr::kScreenState] == 3) Put<std::uint8_t>(kOurs + nui::addr::kScreenState, 0);
+    }
+    bool Read(std::uint64_t a, void* out, std::size_t n) override {
+        auto* o = static_cast<std::uint8_t*>(out);
+        for (std::size_t i = 0; i < n; ++i) {
+            const auto it = mem.find(a + i);
+            if (it == mem.end()) return false;
+            o[i] = it->second;
+        }
+        return true;
+    }
+    bool Write(std::uint64_t a, const void* in, std::size_t n) override {
+        const auto* p = static_cast<const std::uint8_t*>(in);
+        for (std::size_t i = 0; i < n; ++i) mem[a + i] = p[i];
+        return true;
+    }
+    std::string Text(std::uint64_t a) {
+        std::string s;
+        for (char c; Read(a + s.size(), &c, 1) && c != 0;) s.push_back(c);
+        return s;
+    }
+    template <typename T>
+    void Put(std::uint64_t a, T v) {
+        Write(a, &v, sizeof v);
+    }
+    std::optional<std::uint64_t> Call(std::uint64_t f, const std::array<std::uint64_t, 5>& x) override {
+        calls.push_back({f, x});
+        if (f == At(nui::addr::kMalloc)) {
+            const std::uint64_t b = next_block;
+            next_block += 0x10000;
+            return b;
+        }
+        if (f == At(fsa::kFindPane)) {
+            const std::string name = Text(x[1]);
+            if (x[0] != kLayout || name.rfind("T_", 0) != 0) return 0;
+            Put<std::uint32_t>(PaneOf(name) + fsa::kPaneFlags, 2u << 22);
+            return PaneOf(name);
+        }
+        if (f == At(fsa::kPaneSetMsg)) {
+            std::uint64_t text = 0;
+            Read(x[1], &text, sizeof text);
+            texts[x[0]] = Text(text);
+            shown_ref[x[0]] = x[1];
+            return 1;
+        }
+        if (f == At(rs::addr::kMake)) {
+            pending_fill = 1;
+            return 0;
+        }
+        if (f == At(rs::addr::kUnload)) {
+            made = false;
+            List();
+            return 0;
+        }
+        if (f == kOpenFn) Put<std::uint8_t>(x[0] + nui::addr::kScreenState, nui::addr::kStateOpen);
+        if (f == kCloseFn) Put<std::uint8_t>(x[0] + nui::addr::kScreenState, 3);
+        return 0;
+    }
+    std::uint64_t Main() const override { return kMain; }
+    std::size_t Count(std::uint64_t f) const {
+        return static_cast<std::size_t>(std::count_if(calls.begin(), calls.end(), [&](const Made& m) { return m.function == f; }));
+    }
+};
+
+CoopRogue::RunInfo Run(std::uint16_t wave, std::uint16_t level, std::uint32_t xp, std::uint32_t need,
+                       std::uint32_t kills, std::uint32_t ms) {
+    CoopRogue::RunInfo r;
+    r.state = CoopRogue::RunState::waves;
+    r.wave = wave;
+    r.party_level = level;
+    r.xp = xp;
+    r.xp_need = need;
+    r.kills = kills;
+    r.elapsed_ms = ms;
+    return r;
+}
+
+}  // namespace
+
+TEST_CASE("rogue hud: clock, wave, level and my picks") {
+    CHECK(hud::Clock(0) == "0:00");
+    CHECK(hud::Clock(754999) == "12:34");
+    CHECK(hud::Clock(3723000) == "1:02:03");
+    const auto t = hud::TextsFor(Run(7, 5, 34, 60, 0, 754000), {"Bomb Bloom 2", "Heart Container 1"}, {});
+    REQUIRE(t.size() == hud::Panes().size());
+    CHECK(t[0] == "12:34");
+    CHECK(t[1] == "Wave 7");
+    CHECK(t[2] == "Level 5   34 / 60");
+    CHECK(t[3] == "Bomb Bloom 2, Heart Container 1");
+    CHECK(hud::TextsFor(Run(0, 0, 0, 6, 0, 0), {}, {})[1] == "Get ready!");   // (the countdown)
+    CHECK(hud::TextsFor(Run(0, 0, 0, 6, 0, 0), {}, {})[2] == "Level 1   0 / 6");
+    CHECK(hud::Panes() == std::vector<std::string>{"T_NumLoop_00", "T_RogueHud_00", "T_RogueHud_01", "T_RogueHud_02"});
+}
+
+TEST_CASE("rogue hud: a long picks line fits its width, the rest as +N") {
+    std::vector<std::string> many;
+    for (int i = 0; i < 30; ++i) many.push_back("Great Fairy's Defence " + std::to_string(i % 3 + 1));
+    const std::string line = hud::Fit(many, hud::kLineWidth);
+    CHECK(nui::Width(line) <= hud::kLineWidth);
+    REQUIRE(line.rfind(" +") != std::string::npos);
+    const int rest = std::stoi(line.substr(line.rfind(" +") + 2));
+    const auto shown = static_cast<int>(std::count(line.begin(), line.end(), ',')) + 1;
+    CHECK(shown + rest == 30);
+    CHECK(hud::Fit({}, hud::kLineWidth).empty());
+    CHECK(hud::Fit({std::string(400, 'W')}, hud::kLineWidth) == "+1");   // (not even one fits)
+}
+
+TEST_CASE("rogue result: the run line and one line per player, +N past the lines") {
+    const auto run = Run(7, 6, 0, 0, 85, 754000);
+    auto t = res::TextsFor(run, {{"Saria", 5}, {"Link", 3}}, {});
+    REQUIRE(t.size() == res::Panes().size());
+    CHECK(t[0] == "Wave 7   Time 12:34   Defeated 85   Level 6");
+    CHECK(t[1] == "Saria: 5 picks");
+    CHECK(t[2] == "Link: 3 picks");
+    CHECK(t[3].empty());
+    CHECK(t[5].empty());
+    std::vector<res::Player> five(5, {"P", 1}), seven(7, {"P", 1});
+    CHECK(res::TextsFor(run, five, {})[5] == "P: 1 picks");      // (five fit the five lines)
+    t = res::TextsFor(run, seven, {});
+    CHECK(t[4] == "P: 1 picks");
+    CHECK(t[5] == "+3 more");
+    t = res::TextsFor(run, {{std::string(300, 'M'), 2}}, {});
+    CHECK(nui::Width(t[1]) <= res::kLineWidth);
+    CHECK(t[1].size() > 10);
+    CHECK(t[1].substr(t[1].size() - 9) == ": 2 picks");
+    CHECK(nui::Width(t[0]) <= res::kLineWidth);
+}
+
+TEST_CASE("rogue result: made only after the pick screen and the HUD are gone, not over the game's Game Over") {
+    using St = rs::State;
+    CHECK_FALSE(res::Want(false, St::none, St::none, St::none, false));
+    CHECK(res::Want(true, St::none, St::none, St::none, false));
+    CHECK_FALSE(res::Want(true, St::none, St::made, St::none, false));     // (pick still made)
+    CHECK_FALSE(res::Want(true, St::none, St::none, St::closing, false));  // (HUD being unloaded)
+    CHECK_FALSE(res::Want(true, St::none, St::none, St::none, true));      // (the game's own Game Over up)
+    CHECK(res::Want(true, St::made, St::none, St::none, true));            // (made: stays)
+    CHECK_FALSE(res::Want(false, St::made, St::none, St::none, false));    // (the run left over/result: unloaded)
+}
+
+TEST_CASE("rogue result: the card's pad holds everything, A closes it, that A stays held until let go") {
+    res::Pad pad;
+    std::int32_t stick[4] = {5, 6, 7, 8};
+    CHECK(pad.OnPad(0x3, stick) == 0x3);   // (closed: as it came)
+    CHECK(stick[0] == 5);
+    pad.Open();
+    CHECK(pad.OnPad(res::kPadA, stick) == 0);   // (an A held from before: does not close)
+    CHECK(pad.IsOpen());
+    CHECK(stick[0] == 0);
+    CHECK(pad.OnPad(1ull << 12, stick) == 0);
+    CHECK(pad.OnPad(res::kPadA, stick) == 0);   // (pressed now: closes)
+    CHECK_FALSE(pad.IsOpen());
+    CHECK(pad.TakeClosed());
+    CHECK_FALSE(pad.TakeClosed());
+    CHECK(pad.OnPad(res::kPadA | 0x2, stick) == 0x2);   // (the closing A held)
+    CHECK(pad.OnPad(0, stick) == 0);
+    CHECK(pad.OnPad(res::kPadA, stick) == res::kPadA);   // (a new A is Link's)
+}
+
+TEST_CASE("rogue hud: the text screen made, opened direct, written, never into a shown slot, closed, unloaded") {
+    FakeGame g;
+    rs::Lifetime life{hud::kScreen, hud::kOwnPane};
+    hud::TextScreen screen{"hud", hud::Panes(), nui::addr::kInfoOpenDirect};
+    std::uint64_t t = 1000;
+    // nothing asked: nothing called
+    for (int i = 0; i < 5; ++i, t += 16) {
+        screen.Step(g, life.Screen(), std::nullopt, t);
+        life.Step(g, false, kBuild, t);
+    }
+    CHECK(g.calls.empty());
+    // asked: made, found by our own pane, opened mode 3, every pane written
+    auto texts = hud::TextsFor(Run(1, 1, 0, 6, 0, 0), {}, {});
+    for (int i = 0; i < 10 && !screen.IsOpen(); ++i, t += 16) {
+        g.Frame();
+        screen.Step(g, life.Screen(), life.Now() == rs::State::made ? std::optional(texts) : std::nullopt, t);
+        life.Step(g, true, kBuild, t);
+    }
+    REQUIRE(screen.IsOpen());
+    CHECK(g.Count(At(rs::addr::kMake)) == 1);
+    REQUIRE(g.Count(kOpenFn) == 1);
+    const auto open = std::find_if(g.calls.begin(), g.calls.end(), [](const auto& c) { return c.function == kOpenFn; });
+    CHECK(open->x[1] == nui::addr::kInfoOpenDirect);
+    for (std::size_t i = 0; i < texts.size(); ++i) CHECK(g.texts[PaneOf(hud::Panes()[i])] == texts[i]);
+    // the same texts: nothing written again
+    const std::size_t sets = g.Count(At(fsa::kPaneSetMsg));
+    screen.Step(g, life.Screen(), texts, t += 16);
+    CHECK(g.Count(At(fsa::kPaneSetMsg)) == sets);
+    // the clock changing every frame: each write goes into a slot the pane does not show (and did not just show)
+    std::set<std::uint64_t> used;
+    for (int i = 0; i < 60; ++i, t += 16) {
+        const std::uint64_t before = g.shown_ref[PaneOf("T_NumLoop_00")];
+        texts[0] = hud::Clock(static_cast<std::uint32_t>(i) * 1000);
+        screen.Step(g, life.Screen(), texts, t);
+        const std::uint64_t after = g.shown_ref[PaneOf("T_NumLoop_00")];
+        if (after != before) used.insert(after);
+    }
+    for (int i = 0; i < 30; ++i, t += 16) screen.Step(g, life.Screen(), texts, t);   // (a slot frees up: the last shows)
+    CHECK(used.size() <= hud::TextScreen::kSlotsPerPane);
+    CHECK(g.texts[PaneOf("T_NumLoop_00")] == "0:59");   // (the last one shown, once a slot was free)
+    // closed, then unloaded only once closed
+    for (int i = 0; i < 20 && life.Now() != rs::State::none; ++i, t += 16) {
+        g.Frame();
+        screen.Step(g, life.Screen(), std::nullopt, t);
+        life.Step(g, false, kBuild, t);
+    }
+    CHECK_FALSE(screen.IsOpen());
+    CHECK(g.Count(kCloseFn) == 1);
+    CHECK(g.Count(At(rs::addr::kUnload)) == 1);
+    CHECK(life.Now() == rs::State::none);
+}
+
+// ---- P5: the level bar ----
+
+namespace {
+
+// A pretend game for the bar: the HUD's layout with (or without) Pa_RogueBar_00 and its animations, float calls kept.
+struct BarGame final : nui::Game {
+    static constexpr std::uint64_t kLay = 0x94000000, kPane = 0x95000000, kPlayer = 0x96000000;
+    std::map<std::uint64_t, std::uint8_t> mem;
+    std::map<std::string, std::uint64_t> anims;   // path -> animation
+    std::map<std::uint64_t, std::int32_t> last;   // player -> its last frame
+    bool has_pane = true, floats = true;
+    std::vector<std::pair<std::uint64_t, float>> stops;
+    std::vector<std::uint64_t> shows;
+    std::size_t calls = 0;
+
+    void Anim(const std::string& name, std::int32_t frames) {
+        const std::uint64_t a = 0x97000000 + anims.size() * 0x100, p = kPlayer + anims.size() * 0x100;
+        anims[std::string(hud::kBarPane) + "/" + name] = a;
+        Write(a + hud::addr::kAnimPlayer, &p, sizeof p);
+        last[p] = frames;
+    }
+    bool Read(std::uint64_t a, void* out, std::size_t n) override {
+        auto* o = static_cast<std::uint8_t*>(out);
+        for (std::size_t i = 0; i < n; ++i) {
+            const auto it = mem.find(a + i);
+            if (it == mem.end()) return false;
+            o[i] = it->second;
+        }
+        return true;
+    }
+    bool Write(std::uint64_t a, const void* in, std::size_t n) override {
+        const auto* p = static_cast<const std::uint8_t*>(in);
+        for (std::size_t i = 0; i < n; ++i) mem[a + i] = p[i];
+        return true;
+    }
+    std::string Text(std::uint64_t a) {
+        std::string s;
+        for (char c; Read(a + s.size(), &c, 1) && c != 0;) s.push_back(c);
+        return s;
+    }
+    std::optional<std::uint64_t> Call(std::uint64_t f, const std::array<std::uint64_t, 5>& x) override {
+        ++calls;
+        if (f == At(nui::addr::kMalloc)) return 0x90000000;
+        if (f == At(fsa::kFindPane)) return x[0] == kLay && has_pane && Text(x[1]) == hud::kBarPane ? kPane : 0;
+        if (f == At(hud::addr::kAnimFind)) {
+            const auto it = anims.find(Text(x[1]));
+            return x[0] == kLay && it != anims.end() ? it->second : 0;
+        }
+        if (f == At(hud::addr::kAnimLastFrame)) {
+            const auto it = last.find(x[0]);
+            return it == last.end() ? 0 : static_cast<std::uint64_t>(static_cast<std::uint32_t>(it->second));
+        }
+        if (f == At(hud::addr::kPaneShow)) {
+            if (x[1] == 1) shows.push_back(x[0]);
+            return 0;
+        }
+        return 0;
+    }
+    std::optional<std::uint64_t> CallFloat(std::uint64_t f, std::uint64_t x0, float s0) override {
+        ++calls;
+        if (!floats || f != At(hud::addr::kAnimStopAt)) return std::nullopt;
+        stops.emplace_back(x0, s0);
+        return 0;
+    }
+    std::uint64_t Main() const override { return kMain; }
+    std::uint64_t AnimOf(const char* name) const { return anims.at(std::string(hud::kBarPane) + "/" + name); }
+};
+
+}  // namespace
+
+TEST_CASE("rogue hud bar: xp of need -> the fill's frame (full at 0, empty at the last frame)") {
+    CHECK(hud::BarFrame(0, 60, 100) == doctest::Approx(100.0f));
+    CHECK(hud::BarFrame(30, 60, 100) == doctest::Approx(50.0f));
+    CHECK(hud::BarFrame(45, 60, 120) == doctest::Approx(30.0f));
+    CHECK(hud::BarFrame(60, 60, 100) == doctest::Approx(0.0f));
+    CHECK(hud::BarFrame(90, 60, 100) == doctest::Approx(0.0f));    // (never past full)
+    CHECK(hud::BarFrame(5, 0, 100) == doctest::Approx(0.0f));      // (no need: full)
+    CHECK(hud::BarFrame(30, 60, 0) == doctest::Approx(0.0f));      // (no last frame read)
+    CHECK(hud::BarFrame(30, 60, -4) == doctest::Approx(0.0f));
+}
+
+TEST_CASE("rogue hud bar: found, its length at the gauge's last frame, fill and trail stopped, shown once") {
+    BarGame g;
+    g.Anim(hud::kBarFill, 100);
+    g.Anim(hud::kBarTrace, 100);
+    g.Anim(hud::kBarMax, 40);
+    hud::Bar bar;
+    bar.Step(g, BarGame::kLay, 15, 60);
+    REQUIRE(g.stops.size() == 3);
+    CHECK(g.stops[0] == std::make_pair(g.AnimOf(hud::kBarMax), 40.0f));
+    CHECK(g.stops[1].first == g.AnimOf(hud::kBarFill));
+    CHECK(g.stops[1].second == doctest::Approx(75.0f));
+    CHECK(g.stops[2].first == g.AnimOf(hud::kBarTrace));
+    CHECK(g.stops[2].second == doctest::Approx(75.0f));
+    CHECK(g.shows == std::vector<std::uint64_t>{BarGame::kPane});
+    CHECK(bar.Shown());
+    const auto lines = bar.TakeLines();
+    CHECK(std::find(lines.begin(), lines.end(), "rogue: hud bar: shown") != lines.end());
+
+    const std::size_t calls = g.calls;
+    bar.Step(g, BarGame::kLay, 15, 60);   // (the same xp: nothing called)
+    CHECK(g.calls == calls);
+    bar.Step(g, BarGame::kLay, 30, 60);
+    REQUIRE(g.stops.size() == 5);
+    CHECK(g.stops[3].second == doctest::Approx(50.0f));
+    CHECK(g.shows.size() == 1);           // (shown once per layout)
+
+    bar.Step(g, 0, 0, 0);                 // (the HUD closed: forgotten, nothing called)
+    CHECK(!bar.Shown());
+    CHECK(g.stops.size() == 5);
+    bar.Step(g, BarGame::kLay, 30, 60);   // (open again: found again, shown again)
+    CHECK(g.shows.size() == 2);
+}
+
+TEST_CASE("rogue hud bar: no fill animation, no bar pane or no float calls: hidden, the numbers only, said once") {
+    SUBCASE("the fill animation is not in the lookup's list (read-rogue-icon-set NOT proven)") {
+        BarGame g;
+        g.Anim(hud::kBarMax, 40);
+        hud::Bar bar;
+        bar.Step(g, BarGame::kLay, 15, 60);
+        CHECK(g.stops.empty());
+        CHECK(g.shows.empty());
+        const auto lines = bar.TakeLines();
+        REQUIRE(lines.size() == 1);
+        CHECK(lines[0] == "rogue: hud bar: no FunctionalAnimGaugeRatio in Pa_RogueBar_00: the numbers only");
+        const std::size_t calls = g.calls;
+        bar.Step(g, BarGame::kLay, 30, 60);   // (not looked for again on this layout)
+        CHECK(g.calls == calls);
+        CHECK(bar.TakeLines().empty());
+    }
+    SUBCASE("a pack before P5") {
+        BarGame g;
+        g.has_pane = false;
+        g.Anim(hud::kBarFill, 100);
+        hud::Bar bar;
+        bar.Step(g, BarGame::kLay, 15, 60);
+        CHECK(g.stops.empty());
+        CHECK(g.shows.empty());
+        CHECK(bar.TakeLines() == std::vector<std::string>{"rogue: hud bar: no Pa_RogueBar_00 (a pack before P5): the "
+                                                          "numbers only"});
+    }
+    SUBCASE("a game with no float calls") {
+        BarGame g;
+        g.floats = false;
+        g.Anim(hud::kBarFill, 100);
+        hud::Bar bar;
+        bar.Step(g, BarGame::kLay, 15, 60);
+        CHECK(g.shows.empty());
+        CHECK(!bar.Shown());
+    }
+}

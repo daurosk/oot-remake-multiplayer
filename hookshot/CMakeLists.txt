@@ -57,7 +57,7 @@ add_library(hookshot_coop MODULE src/coop_hookshot.cpp src/coop_draw.cpp src/coo
   src/coop_look.cpp src/coop_look_live.cpp src/coop_look_tunic.cpp src/coop_look_paint.cpp src/coop_look_parts.cpp src/coop_look_menu.cpp src/coop_snail_custom.cpp src/coop_menu_state.cpp src/coop_map_drawn.cpp src/coop_look_view.cpp
   src/coop_ui_ipc_codec.cpp src/coop_ui_ipc_os.cpp src/coop_ui_restart_os.cpp src/coop_mods_edits.cpp src/coop_profile_mods.cpp src/coop_host_sym.cpp
   src/coop_scene_flow.cpp
-  src/coop_start_merge.cpp src/coop_start_merge_os.cpp src/coop_start_merge_module.cpp src/coop_rogue_module.cpp src/coop_rogue_screens.cpp src/coop_rogue_pick_ui.cpp
+  src/coop_start_merge.cpp src/coop_start_merge_os.cpp src/coop_start_merge_module.cpp src/coop_rogue_module.cpp src/coop_rogue_screens.cpp src/coop_rogue_pick_ui.cpp src/coop_rogue_levels.cpp src/coop_rogue_hud.cpp src/coop_rogue_result.cpp
   ${_coop_sources})
 # compat/ first: its core/ and common/ headers stand in for the emulator's.
 target_include_directories(hookshot_coop PRIVATE compat src "${_coop_hook}" ../server)

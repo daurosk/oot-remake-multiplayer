@@ -88,6 +88,8 @@ $KeepPrevious = 2
 # update straight back on the next start).
 $UpdaterFiles = @('scripts\update.ps1', 'Update.bat', 'Revert.bat')
 $KitPage = ''
+$KitNewTag = ''
+$KitFailHint = @()
 
 # --- The kit's layout -------------------------------------------------------------------
 # From 0.14.0 a kit folder ("top") holds Start Squadala.bat, Start Squadala Local Co-op.bat, collect-logs.cmd, Tools\
@@ -119,9 +121,90 @@ function Resolve-KitTop([string]$Dir) {
 
 # The kit folder this run is about: -Kit (Update.bat gives its own folder: the top, Tools\, or an old kit), else the kit
 # of this scripts\ folder.
+# An Update.bat that is not in a kit (player report fix-update-to-0143-failed-0144: the release's Update.bat "put in the
+# folder" said "Update failed: ... is not a co-op kit"; Explorer's Extract All puts the kit in a Squadala-<version> folder
+# inside the folder the player picked, and 0.14 keeps the game in %LOCALAPPDATA%\Squadala): the one kit Find-KitNear finds
+# is the kit (the run says so and asks before it changes anything); none or several: Invoke-KitUpdate says which.
+# Not for -Check, -Status or -Tidy (a start's own kit). Searched once per run.
+$KitRunTopCache = @{}
+$KitNearKits = @()
 function Get-KitRunTop {
     $d = if ($Kit) { $Kit } else { Split-Path -Parent $PSScriptRoot }
-    try { return (Resolve-KitTop $d) } catch { return $d }
+    try { $top = Resolve-KitTop $d } catch { return $d }
+    if ($Check -or $Status -or $Tidy) { return $top }
+    if ($script:KitRunTopCache.ContainsKey($top)) { return $script:KitRunTopCache[$top] }
+    $found = $top
+    if (-not (Test-KitFolder $top) -and -not (Test-KitUnfinished $top)) {
+        $script:KitNearKits = @(Find-KitNear $top)
+        if ($script:KitNearKits.Count -eq 1) { $found = $script:KitNearKits[0] }
+    }
+    $script:KitRunTopCache[$top] = $found
+    return $found
+}
+
+# The Squadala home (kit-paths.ps1 Get-KitV4Home, which this file cannot dot-source: it runs alone from a temp file):
+# SQUADALA_HOME, else the folder %LOCALAPPDATA%\Squadala-home.txt names, else %LOCALAPPDATA%\Squadala; '' with neither.
+function Get-KitSquadalaHome {
+    if ($env:SQUADALA_HOME) { return $env:SQUADALA_HOME }
+    if (-not $env:LOCALAPPDATA) { return '' }
+    $p = Join-Path $env:LOCALAPPDATA 'Squadala-home.txt'
+    if (Test-Path -LiteralPath $p -PathType Leaf) {
+        $h = ''
+        try { $h = ([System.IO.File]::ReadAllText($p)).Trim() } catch { }
+        if ($h -and [System.IO.Path]::IsPathRooted($h)) { return $h }
+    }
+    return (Join-Path $env:LOCALAPPDATA 'Squadala')
+}
+
+# The kit folders (tops) for a folder that is no kit: the kits in its subfolders, two deep (the folder a zip was unzipped
+# into: <it>\Squadala-<version>\), else the kits the Squadala home names (install.json "kit" and each version's
+# squadala\coop-kit.txt: Start Squadala writes them at every start, so they name the kit played last). Full paths, each once.
+function Find-KitNear([string]$Dir) {
+    $sub = @()
+    try {
+        $d = [System.IO.Path]::GetFullPath($Dir).TrimEnd('\')
+        # (not a whole drive: C:\ two deep is every program's folder)
+        if ($d -and (Split-Path -Parent $d) -and (Test-Path -LiteralPath $d -PathType Container)) {
+            foreach ($a in @(Get-ChildItem -LiteralPath $d -Directory -ErrorAction SilentlyContinue)) {
+                $sub += $a.FullName
+                $sub += @(Get-ChildItem -LiteralPath $a.FullName -Directory -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+            }
+        }
+    } catch { }
+    $kits = @(Select-KitTops $sub)
+    if ($kits.Count) { return $kits }
+    $named = @()
+    $sq = Get-KitSquadalaHome
+    if ($sq -and (Test-Path -LiteralPath $sq -PathType Container)) {
+        $vdirs = @(Get-ChildItem -LiteralPath $sq -Directory -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+        try {
+            $j = [System.IO.File]::ReadAllText((Join-Path $sq 'install.json')) | ConvertFrom-Json
+            if ($j.kit) { $named += [string]$j.kit }
+            if ($j.version_dir) { $vdirs = @([string]$j.version_dir) + $vdirs }
+        } catch { }
+        foreach ($v in $vdirs) {
+            $f = Join-Path $v 'squadala\coop-kit.txt'
+            try { if (Test-Path -LiteralPath $f -PathType Leaf) { $named += ([System.IO.File]::ReadAllText($f)).Trim() } } catch { }
+        }
+    }
+    return @(Select-KitTops $named)
+}
+
+# The kit folders among these folders (a kit's Tools\ or "Squadala files\" counts as its kit), each once, in order.
+function Select-KitTops([string[]]$Dirs) {
+    $seen = @{}
+    $out = @()
+    foreach ($x in @($Dirs)) {
+        if (-not $x -or -not [System.IO.Path]::IsPathRooted($x)) { continue }
+        try {
+            if (-not (Test-Path -LiteralPath $x -PathType Container)) { continue }
+            $t = Resolve-KitTop $x
+            if ($seen.ContainsKey($t.ToLowerInvariant())) { continue }
+            $seen[$t.ToLowerInvariant()] = $true
+            if ((Test-KitFolder $t) -or (Test-KitUnfinished $t)) { $out += $t }
+        } catch { }
+    }
+    return $out
 }
 
 # Home of a kit folder, an unpacked release or a kept version: "Squadala files\" when it holds the kit's scripts or its
@@ -275,17 +358,27 @@ function Get-KitErrorText($Err) {
     return $text
 }
 
-# How to update by hand, for every failure message.
-function Get-KitManualSteps([string]$Page) {
+# How to update by hand, for every failure message (player report fix-update-to-0143-failed-0144: the steps named an
+# emulator kit's emulator\user, which a Squadala kit has not, and the player could not follow them). A Squadala kit from
+# 0.14 keeps the game, saves and settings in the Squadala home, and a new kit's start takes a 0.13 kit's game and saves
+# (longshot-install.ps1, "An earlier kit's game"): a new kit folder is the whole update.
+function Get-KitManualSteps([string]$Page, [string]$Tag = '') {
     $where = if ($Page -and $Page -match '^https://') { $Page } else { "https://github.com/$Repo/releases" }
+    $zip = if ($Tag -and (Test-KitSafeVersion $Tag)) { "Squadala-$Tag-windows.zip" } else { 'Squadala-<newest version>-windows.zip' }
     return [string[]]@(
-        'To update by hand:',
-        "  1. Close the games and the server window, and download the newest Squadala-...-windows.zip from $where",
-        '  2. Unzip it to a new folder with a short path, such as C:\Squadala-new.',
-        '  3. Copy the folder emulator\user (keys, firmware, saves, settings, your name, the puppet pack)',
-        '     and the file coop-options.ini from this kit into the new folder. Missing switches are added',
-        '     to coop-options.ini when you start the new kit.',
-        '  4. Play from the new folder ("Start Squadala.bat", or Host.bat / Join.bat in an emulator kit).')
+        'To update by hand (your game, saves and settings are kept):',
+        '  1. Close Squadala: the game and its other windows.',
+        "  2. Download $zip (only that file) from",
+        "     $where",
+        '  3. Right-click the downloaded zip, "Extract All...", and extract it to a NEW folder with a short',
+        '     path, such as C:\Squadala-new (not into your old kit folder).',
+        '  4. Open the new folder (and the Squadala-... folder in it, if there is one) and double-click',
+        '     "Start Squadala.bat". It finds your game, saves and settings by itself: from 0.14 they are in',
+        '     %LOCALAPPDATA%\Squadala, not in the kit folder (a 0.13 kit: keep the old folder until the new one works).',
+        '  5. Only if you changed coop-options.ini: copy it from your old kit (its "Squadala files" folder,',
+        '     or the kit folder itself before 0.14) into the new "Squadala files" folder.',
+        '  6. Play from the new folder from now on. Delete the old kit folder once the new one works',
+        '     (an emulator kit with Host.bat / Join.bat: keep its emulator\user folder, your emulator saves).')
 }
 
 # --- Releases ---------------------------------------------------------------------------
@@ -1651,7 +1744,16 @@ function Invoke-KitUpdate {
     # (Update.bat in Tools\ or at the top, an old kit, or this script in a kit's scripts\: the kit folder, Resolve-KitTop)
     $dir = [System.IO.Path]::GetFullPath((Get-KitRunTop))
     if (-not (Test-KitFolder $dir) -and -not (Test-KitUnfinished $dir)) {
-        throw "$dir is not a co-op kit. Put Update.bat in the kit folder or in its Tools folder (beside ""Start Squadala.bat"", or Host.bat in an older kit)."
+        # (the said lines come after "Update failed: ...", whose one line Get-KitErrorText cuts at 200 characters)
+        $script:KitFailHint = @(
+            $(if ($script:KitNearKits.Count -gt 1) { "This PC has several kits: $($script:KitNearKits -join '; ')." }
+              else { 'No kit was found in it or named by Squadala on this PC.' }),
+            'Every kit already has an Update.bat: double-click Tools\Update.bat in your kit folder (the folder with',
+            '"Start Squadala.bat"), or move this Update.bat into that folder and double-click it there.')
+        throw "This Update.bat is not in a kit folder ($dir)."
+    }
+    if ($dir -ne [System.IO.Path]::GetFullPath((Resolve-KitTop $(if ($Kit) { $Kit } else { Split-Path -Parent $PSScriptRoot })))) {
+        Write-Host "This Update.bat is not in a kit folder; it updates the kit it found: $dir"
     }
     $mine = Get-KitVersion $dir
     # (a damaged VERSION.txt: this kit counts as no release, the update goes on, nothing is named after it)
@@ -1732,6 +1834,7 @@ function Invoke-KitUpdate {
         if (-not $newest) { throw 'No release with a kit was found in the release list.' }
     }
     $script:KitPage = $newest.Page
+    $script:KitNewTag = $newest.Tag
     if (-not $Api) {
         foreach ($u in $newest.Zip, $newest.Sum) {
             if (-not (Test-KitDownloadUrl $u $Repo)) { throw "The release list names a download outside this project's releases: $u" }
@@ -1945,9 +2048,14 @@ function Invoke-KitGameRepair([string]$KitDir) {
 # <kit>\hookshot\logs\start-log.txt with the one before kept as start-log.1.txt. Not for -Check, -Status or -Tidy (a
 # start's quiet look while its own log is open). Never stops the update.
 $KitUpdateLog = ''
-function Start-KitUpdateLog([string]$KitDir) {
+# Not in a kit (Update.bat dropped in another folder, no kit found): Update-log.txt beside Update.bat ($Fallback).
+function Start-KitUpdateLog([string]$KitDir, [string]$Fallback = '') {
     try {
         $log = $env:OOT_COOP_START_LOG
+        if (-not $log -and $KitDir -and -not (Test-Path -LiteralPath (Join-Path $KitDir 'hookshot') -PathType Container) -and
+            $Fallback -and (Test-Path -LiteralPath $Fallback -PathType Container)) {
+            $log = Join-Path $Fallback 'Update-log.txt'
+        }
         if (-not $log) {
             if (-not $KitDir -or -not (Test-Path -LiteralPath (Join-Path $KitDir 'hookshot') -PathType Container)) { return $false }
             $logDir = Join-Path $KitDir 'hookshot\logs'
@@ -1971,7 +2079,8 @@ if (-not $NoRun) {
         $logTop = Get-KitRunTop
         $logAt = if (Test-Path -LiteralPath (Join-Path $logTop "$KitHomeName\hookshot\logs") -PathType Container) { Join-Path $logTop $KitHomeName }
                  elseif (Test-Path -LiteralPath (Join-Path $logTop 'hookshot') -PathType Container) { $logTop } else { Get-KitHomeDir $logTop }
-        [void](Start-KitUpdateLog $logAt)
+        $fallback = if ((Test-KitFolder $logTop) -or (Test-KitUnfinished $logTop)) { '' } elseif ($Kit) { [System.IO.Path]::GetFullPath($Kit).TrimEnd('\') } else { '' }
+        [void](Start-KitUpdateLog $logAt $fallback)
     }
     try {
         $code = Invoke-KitUpdate
@@ -1984,7 +2093,11 @@ if (-not $NoRun) {
     } catch {
         if ($Check -or $Status -or $Tidy) { exit 0 }
         Write-Host "$(if ($Revert) { 'Going back failed' } else { 'Update failed' }): $(Get-KitErrorText $_)"
-        if (-not $Revert) { foreach ($l in Get-KitManualSteps $script:KitPage) { Write-Host $l } }
+        foreach ($l in @($script:KitFailHint)) { if ($l) { Write-Host $l } }
+        if (-not $Revert) { foreach ($l in Get-KitManualSteps $script:KitPage $script:KitNewTag) { Write-Host $l } }
+        if ($script:KitUpdateLog -and -not $env:OOT_COOP_START_LOG) {
+            Write-Host "Asking for help? Send this file (it holds this window's lines): $($script:KitUpdateLog)"
+        }
         exit 1
     }
 }

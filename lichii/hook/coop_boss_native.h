@@ -98,6 +98,20 @@ inline constexpr std::uint64_t kBsaBrainVerb = 0x28;      // s32, the current br
 // for the whole fight.)
 inline constexpr std::uint64_t kBsaActionVerbs = 0x54;
 inline constexpr std::size_t kBsaActionSlots = 5;
+// fix-enemy-heal-hold-verb40-0144 (read in the image, main+0xc08f0 / main+0xcb9c0): each action slot's record is the
+// u64 at BSA +0x1c0 + 8 * slot; its byte +0x7c bit 1 is "took a request since the BSA's last update" (set with bit 3
+// by the request function's accept path, main+0xc1100; with it set every request is answered 3, busy, main+0xc0f18).
+// Only the BSA update main+0xcb9c0 clears it (main+0xcbd1c, all five records), at the start of an update that runs;
+// when its actor (BSA +0x18) has any of bits 0xC4 in its request mask (u32 +0x464, the OR of its requests' masks)
+// the update skips that part and only writes 2 to BSA +0x44 (1 after a full update, main+0xcc3e8). A request taken
+// before such a gate keeps the slot's verb at +0x54 unchanged until the actor updates again.
+inline constexpr std::uint64_t kBsaActor = 0x18;
+inline constexpr std::uint64_t kBsaUpdateKind = 0x44;          // u32: 1 a full update, 2 a gated one
+inline constexpr std::uint64_t kBsaActionRecords = 0x1c0;
+inline constexpr std::uint64_t kRecordFlags = 0x7c;            // u8
+inline constexpr std::uint8_t kRecordTookRequest = 1u << 1;
+inline constexpr std::uint64_t kActorRequestMask = 0x464;      // u32
+inline constexpr std::uint32_t kActorUpdateGate = 0xC4;
 inline constexpr std::uint64_t kBsaActionAttributes = 0x1a40;
 inline constexpr std::uint64_t kBsaAttributeStride = 0x10;
 inline constexpr std::uint64_t kBsaAttributeBits = 0x8;
@@ -597,6 +611,9 @@ struct Counts {
     // fix-enemy-move-same-verb-0143: holds where its slot runs the owner's very verb under a named variation (SlotRuns
     // cannot tell the variation: the run is its own or an earlier one, not the owner's put, which was answered busy).
     std::uint64_t heal_held_same_verb = 0;
+    // fix-enemy-heal-hold-verb40-0144: holds past kHealHoldSteps whose slot still took a request before the copy's
+    // last update (its game has not updated it since: the heal waits for the update, no give-up).
+    std::uint64_t heal_update_held = 0;
     std::uint64_t early_asks_learnt = 0;
     // enemy-sync phase 2 (held from the first frame): our bosses and enemies whose state now (the brain verb its
     // BSA is in) went out before any change of theirs was kept; copies first held from such a state.
@@ -1251,6 +1268,7 @@ private:
     void Stream(Entry& e, std::string kind);
     std::uint64_t stream_notes_ = 0;
     std::uint64_t hold_notes_ = 0;  // the start holds' lines (at most kMaxStreamNotes)
+    std::vector<std::string> update_held_kinds_;  // fix-enemy-heal-hold-verb40-0144: kinds said once
 
     mutable std::mutex mutex_;
     std::map<std::uint64_t, Entry> by_bsa_;

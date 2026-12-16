@@ -3,10 +3,10 @@
 # (she is never a shared object). B (epona-own.B.txt) is the first rider; A watches from 10 m, then
 # gets on its own Epona while B rides again.
 # Run: tools\autotest\run.ps1 -Runtime hookshot -Scenario epona-own   (Hookshot only)
-# after make-puppet-pack in both kits (CoopRide_Epona). Pass lines (count them in the logs):
+# (no pack piece: the horse copy is the game's own Epona, design-epona-native-seat-0144 P4). Pass lines (count them in the logs):
 #   B min=1  coop: ride: we ride Animal_Epona_Adult                  (B got on)
 #   A min=1  coop: ride: P\d+ rides Animal_Epona_Adult               (A draws B's horse)
-#   A min=1  coop: spawn: CoopRide_Epona: create copy
+#   A min=1  coop: spawn: Animal_Epona_Adult: create copy
 #   A min=1  coop: quests: .*Get_Epona.*Complete                     (B's "Epona won" reached A)
 #   A min=1  coop: ride: we ride Animal_Epona_Adult                  (A rides too, own horse)
 #   B min=1  coop: ride: P\d+ rides Animal_Epona_Adult               (B draws A's horse while riding)

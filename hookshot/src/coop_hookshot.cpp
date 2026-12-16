@@ -3546,8 +3546,9 @@ bool Start(const HosCoopApi* api) {
     if (direct) {
         LOG_WARNING(Core, "coop: the game was not started with Start Squadala (the kit's start file): the title and the chat say so");
     }
-    // design-epona-native-seat-0144: LICHII_COOP_HORSE_SEAT holds another player's horse copy (coop_ride.h).
-    g_hold = EnvOn("LICHII_COOP_OBJECTS_AI_HOLD") || EnvOn("LICHII_COOP_HORSE_SEAT");
+    // design-epona-native-seat-0144: another player's horse copy is held (coop_ride.h; P4: on unless
+    // LICHII_COOP_HORSE_SEAT=0).
+    g_hold = EnvOn("LICHII_COOP_OBJECTS_AI_HOLD") || CoopRide::HorseSeatOn();
     CoopLinkSound::SetProbe(EnvOn("LICHII_COOP_DEBUG_SOUND"));  // every user's sounds named once in the log
     // Flags through the game's own functions (coop_flag_native.h): its writes as events from the applier's wrap, ours
     // through its setters on the calc thread. LICHII_COOP_FLAG_EVENTS=0 / LICHII_COOP_FLAG_SETTERS=0: as on the
@@ -6589,7 +6590,7 @@ void DressCharacters(void* ctx) {
         }
     }
     // Each player's Epona in their colours (CoopCharColours::HorseLook, look parts 33 to 36): our own (found by name,
-    // as our Navi: solo too) and each other player's copy of theirs (coop_ride.h's CoopRide_Epona, ridden or free).
+    // as our Navi: solo too) and each other player's copy of theirs (coop_ride.h: the game's own Epona, ridden or free).
     // No colour chosen: nothing is searched or written.
     {
         const auto part = [](const auto& look, CoopLook::Part p) -> std::optional<std::uint32_t> {

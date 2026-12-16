@@ -11,12 +11,12 @@
 #   b-got-off B min=1 coop: ride: we got off
 #   a-sees-ride A min=1 coop: ride: P\d+ rides Animal_Epona_Adult
 #   a-sees-off A min=1 coop: ride: P\d+ off the horse
-#   horse-made-A A min=1 coop: spawn: CoopRide_Epona: create copy
+#   horse-made-A A min=1 coop: spawn: Animal_Epona_Adult: create copy
 #   a-never-hides A max=0 (?<!fairy )coop: puppet: P\d+ show -> (?:hide|hold)(?<=coop: ride: P\d+ rides [\s\S]*)(?=[\s\S]*coop: ride: P\d+ off the horse)
 # epona's own notes:
 # epona (issues 86, 199), checked by itself: both warp into Hyrule Field as adult (no save set up);
 # B gets on the field's Epona, rides, gets off; A watches (epona.A.txt / epona.B.txt).
-# Run: tools\autotest\run.ps1 -Scenario epona, after make-puppet-pack in both kits (CoopRide_Epona).
+# Run: tools\autotest\run.ps1 -Scenario epona, (no pack piece: the horse copy is the game's own Epona, design-epona-native-seat-0144 P4).
 # Shots "mounted", "riding", "riding2": B's puppet on a horse in A's window; "dismounted",
 # "walking": on foot, no copy horse. b-rides 0 = B never got on (place/press missed): INCONCLUSIVE.
 # horse-made-A counts the spawn of the copy (an old pack or a failed spawn FAILs it). a-never-hides
@@ -26,14 +26,14 @@
 # epona (issue 199), A: the watcher. Loads into Hyrule Field as adult like B (epona.B.txt) and
 # stands 10 m south of Epona, facing her, while B gets on, rides and gets off.
 # Before issue 199 B's puppet vanished here ("P2 show -> hide (riding)"). Now:
-# - A's log: "coop: ride: P2 rides Animal_Epona_Adult (horse copy CoopRide_Epona)" and the spawn
-#   director's "CoopRide_Epona: create copy" once B is on; "P2 off the horse (copy deleted)" after
+# - A's log: "coop: ride: P2 rides Animal_Epona_Adult (horse copy the game's Animal_Epona_Adult, brain held)" and the spawn
+#   director's "Animal_Epona_Adult: create copy" once B is on; "P2 off the horse (copy deleted)" after
 #   B gets off; no "P2 show -> hide (riding)". With LICHII_COOP_DEBUG_ANIM=1: "P2 plays 'Horse..."
 # - Shots: "mounted", "riding", "riding2": B's puppet on a horse in A's window, moving between
 #   riding and riding2 (two horses near the spot only before B rides off: the field's own Epona
 #   in A's game stays where she is). "dismounted", "walking": B's puppet on foot, no copy horse.
-# The kits' puppet pack must be made again (make-puppet-pack.cmd) to have CoopRide_Epona; an old
-# pack logs no create and shows B in the riding pose without a horse (the fallback).
+# The horse copy is the game's own Epona (no pack piece, design-epona-native-seat-0144 P4); with
+# LICHII_COOP_HORSE_SEAT=0 A logs no create and shows B in the riding pose without a horse.
 # (the A script's own switches LICHII_COOP_DEBUG_ANIM=1: the steps file's line above is the one the emulator ran with)
 mark start
 # The lane saves are child and Hookshot's warp (the bridge's teleport) keeps the save's age: big-run-0115

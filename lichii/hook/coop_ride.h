@@ -15,12 +15,13 @@
 //   When the rider gets off it sends riding off a few times.
 // - The other games (Rides): for each remote whose puppet is live and who
 //   rides (fresh PLAYER_RIDE, Visibility::ride), one copy of the horse at the
-//   puppet's place, made by CoopSpawn's director as the stand-in
-//   CoopRide_Epona (the horse's model and animations, built by
-//   tools/puppet_pack; never the game's own horse, which has AI). Getting
-//   off, leaving, a stale ride or the puppet going: the copy is deleted.
-// - No stand-in in the pack (an old pack) or no horse found: the puppet still
-//   shows in its riding pose where the rider is (never invisible).
+//   puppet's place, made by CoopSpawn's director as the game's own
+//   Animal_Epona_Adult with her brain held (design-epona-native-seat-0144:
+//   the rider's Link copy is seated on her by the game's own ride, coop_puppet's
+//   HorseRideCall). Getting off, leaving, a stale ride or the puppet going: the
+//   copy is deleted once the seat has let go.
+// - No PLAYER_RIDE from their game, or LICHII_COOP_HORSE_SEAT=0: no horse copy;
+//   the puppet still shows in its riding pose where the rider is (never invisible).
 //
 // epona-sync (protocol 18): every player has their own Epona, seen by the
 // others also while nobody rides her. A game that has won her (Get_Epona
@@ -64,13 +65,13 @@ using Vec3 = CoopPuppet::Vec3;
 using Mat3 = CoopPuppet::Mat3;
 using Quat = CoopPuppet::Quat;
 
-// The horse a player rides and its copy's pack (tools/puppet_pack STAND_INS).
+// The horse a player rides; another player's copy of it is the game's own actor too (HorseSeatOn).
 inline constexpr std::string_view kHorse = "Animal_Epona_Adult";
-inline constexpr std::string_view kHorseStandIn = "CoopRide_Epona";
 bool IsHorse(std::string_view actor_name);
 
-// design-epona-native-seat-0144 (coord reports/design-epona-native-seat-0144.md), behind LICHII_COOP_HORSE_SEAT
-// (default off until dauro's OK: then the stand-in above). On: the copy of another player's horse is the game's own
+// design-epona-native-seat-0144 (coord reports/design-epona-native-seat-0144.md), LICHII_COOP_HORSE_SEAT: on unless
+// "0" (P4: default on, the stand-in CoopRide_Epona and the seat offset gone; "0": no horse copy at all, the rider's
+// puppet in its riding pose only). On: the copy of another player's horse is the game's own
 // Animal_Epona_Adult (CoopSpawn::Copy::real), its brain held from its first frame (coop_hold.h: no horse AI node runs
 // on it), placed from the rider's PLAYER_RIDE; it is never ours: our scans leave it out (Glue's walk, so the Rider and
 // OurEponaOut / CoopHorseCall's rescue never take it for our Epona), and a horse manager link to it (read guard,
@@ -165,9 +166,9 @@ public:
     // `live_puppets`: CoopPuppet::LivePuppets (bit n: puppet n is live and
     // not parked). One copy per remote who rides here and whose puppet is
     // live, at the puppet's place; or, for a free horse (kRideFree), at the
-    // place its owner's game gave (their puppet need not be live). A remote
-    // whose command names a horse and whose game sent no ride under kStaleUs
-    // gets one at the seat (Seat) under their puppet. One key for a player's horse from the
+    // place its owner's game gave (their puppet need not be live). Only what
+    // their game sends: no copy for a rider whose game sends no ride (P4: the
+    // seat offset gone). One key for a player's horse from the
     // first message until she is gone, across getting on and off.
     std::vector<CoopSpawn::Copy> Plan(const std::optional<std::string>& scene, bool local_event,
                                       const std::vector<CoopPuppet::Remote>& remotes,
@@ -180,29 +181,21 @@ public:
     // PLAYER_RIDE and each change of riding / free / off ("heard P2: riding Animal_Epona_Adult").
     std::vector<std::string> Heard();
 
-    // fix-epona-ride-sync-0144: the seat, a rider's horse in their Link's frame (PLAYER_RIDE's offset), for a
-    // rider whose game sends no ride (Plan: their command names a horse, no PLAYER_RIDE under kStaleUs): our own
-    // when we ride (Glue), else the last one heard from any rider, else kSeat (owner log 12-14: a rider's puppet at
-    // y 151.8 over the horses standing at y 150.1 there). Any thread.
-    static constexpr Vec3 kSeat{0.0f, -1.7f, 0.0f};
-    void SetSeat(const Vec3& offset);
-    Vec3 Seat();
-
     // design-epona-native-seat-0144 P1 (HorseSeatOn): each copy is the game's own horse (Copy::real, setter: her
-    // physics takes the place written), not the pack's stand-in. Present thread.
+    // physics takes the place written). P4: off (LICHII_COOP_HORSE_SEAT=0) Plan makes no copy. Present thread.
     void SetNative(bool on) { native_ = on; }
     bool Native() const { return native_; }
     // Read guard: player `number`'s copy was linked by the horse manager: deleted, and not made again for this
     // mount (their next ride, a new key, may be). Present thread.
     void Refuse(std::uint8_t number);
-    // The name the log gives a copy: the stand-in's, or the game's own horse.
+    // The name the log gives a copy: the game's own horse, brain held.
     std::string CopyName() const;
     // design-epona-native-seat-0144 P3: bit n while player n's Link copy is seated on their horse copy
     // (CoopPuppet::HorseSeated: mounting, riding or getting off). Plan keeps that copy where it was last drawn, same
     // key, after their ride is over (off, stale, left, elsewhere, our cutscene) until the seat lets it go: never a
     // delete under a pending or riding Rider. Present thread, before Plan.
     void SetSeated(std::uint32_t seated) { seated_ = seated; }
-    // After Plan: the key of each player's copy that is ridden now (riding, or at the seat with no PLAYER_RIDE):
+    // After Plan: the key of each player's copy that is ridden now (their PLAYER_RIDE says riding):
     // the horse their Link copy is seated on (CoopPuppet::SetHorseRideHost). Not a free, got-off or kept one.
     const std::map<std::uint8_t, std::uint64_t>& RiddenKeys() const { return ridden_keys_; }
 
@@ -238,13 +231,11 @@ private:
     static constexpr std::uint8_t kShownOff = 0x40;      // P2: got off on their screen, their game still says riding
     std::mutex mutex_;
     std::map<std::uint8_t, Ride> rides_;  // guarded
-    // present thread: kRideRiding, kRideFree or kShownSeat (a horse at the seat, their game sending none)
+    // present thread: kRideRiding, kRideFree, kShownOff or kShownKept
     std::map<std::uint8_t, std::uint8_t> shown_;
-    static constexpr std::uint8_t kShownSeat = 0x80;
     std::vector<std::string> changes_;    // present thread
     std::vector<std::string> heard_;      // guarded
-    Vec3 seat_ = kSeat;                   // guarded
-    bool native_ = false;                 // P1: copies are the game's own horse
+    bool native_ = true;                  // P1: copies are the game's own horse (P4: false = no copies)
     std::uint32_t seated_ = 0;            // P3: SetSeated (present thread)
     std::map<std::uint8_t, std::uint64_t> ridden_keys_;  // P3: RiddenKeys (present thread)
     static constexpr std::uint8_t kShownKept = 0x20;     // P3: kept for a seat that has not let go yet

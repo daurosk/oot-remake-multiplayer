@@ -31,6 +31,7 @@
 #include "coop_horse_guard.h"
 #include "coop_sites.h"
 #include "coop_puppet.h"
+#include "coop_ride.h"  // HorseSeatOn (design-epona-native-seat-0144 P4)
 #include "coop_core_switches.h"
 #include "coop_puppet_config.h"
 
@@ -197,8 +198,8 @@ void PatchMain(std::uint64_t title_id, std::string_view module, std::string_view
              "of cave",
              kCaveOffset, kHooks[0].offset, kHooks[1].offset, kCave.size());
     // The AI hold's own cave and hook (coop_hold.h), when asked for.
-    // (design-epona-native-seat-0144: LICHII_COOP_HORSE_SEAT holds another player's horse copy with it.)
-    if (EnvOn("LICHII_COOP_OBJECTS_AI_HOLD") || EnvOn("LICHII_COOP_HORSE_SEAT")) {
+    // (design-epona-native-seat-0144: another player's horse copy is held with it; P4: on unless LICHII_COOP_HORSE_SEAT=0.)
+    if (EnvOn("LICHII_COOP_OBJECTS_AI_HOLD") || CoopRide::HorseSeatOn()) {
         const std::size_t at = header + CoopHold::kHookOffset;
         if (Word(original, at) != CoopHold::kHookOriginal ||
             Word(out, at) != CoopHold::kHookOriginal) {
@@ -239,9 +240,9 @@ void PatchMain(std::uint64_t title_id, std::string_view module, std::string_view
                      CoopCounters::kCaveOffset, CoopCounters::kStartOffset);
         }
     }
-    // design-epona-native-seat-0144 P2: the horse guard (coop_horse_guard.h), with LICHII_COOP_HORSE_SEAT. All three
-    // entries or none: words as shipped and the cave and its table zero (room), else left out with a line.
-    if (EnvOn("LICHII_COOP_HORSE_SEAT")) {
+    // design-epona-native-seat-0144 P2: the horse guard (coop_horse_guard.h), P4: on unless LICHII_COOP_HORSE_SEAT=0.
+    // All three entries or none: words as shipped and the cave and its table zero (room), else left out with a line.
+    if (CoopRide::HorseSeatOn()) {
         namespace hg = CoopHorseGuard;
         const std::size_t cave_at = header + hg::kCaveOffset;
         const std::size_t table_at = header + hg::kTableOffset;

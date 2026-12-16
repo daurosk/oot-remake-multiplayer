@@ -24,9 +24,10 @@ bool IsHorse(std::string_view actor_name) {
 }
 
 bool HorseSeatOn() {
+    // P4 (design-epona-native-seat-0144): on unless "0".
     static const bool on = [] {
         const char* v = std::getenv("LICHII_COOP_HORSE_SEAT");
-        return v != nullptr && *v != '\0' && std::string_view(v) != "0";
+        return v == nullptr || std::string_view(v) != "0";
     }();
     return on;
 }
@@ -327,10 +328,6 @@ void Rides::Receive(const proto::PlayerRide& ride, std::uint64_t now_us) {
         }
     }
     r.velocity = velocity;
-    // A rider's seat (their horse in their Link's frame) is every rider's: the seat a ride with none sent uses.
-    if ((ride.flags & proto::kRideRiding) != 0 && Finite(ride.offset)) {
-        seat_ = ride.offset;
-    }
     r.message = ride;
     r.at_us = now_us;
 }
@@ -370,12 +367,13 @@ std::vector<CoopSpawn::Copy> Rides::Plan(const std::optional<std::string>& scene
                                          const std::vector<CoopPuppet::Remote>& remotes,
                                          std::uint32_t live_puppets, std::uint64_t now_us) {
     std::vector<CoopSpawn::Copy> out;
+    if (!native_) {
+        return out;  // P4: LICHII_COOP_HORSE_SEAT=0: no horse copy (the rider's puppet in its riding pose only)
+    }
     std::map<std::uint8_t, Ride> rides;
-    Vec3 seat{};
     {
         std::lock_guard lock(mutex_);
         rides = rides_;
-        seat = seat_;
     }
     std::map<std::uint8_t, std::uint8_t> shown;
     for (const auto& r : remotes) {
@@ -392,13 +390,9 @@ std::vector<CoopSpawn::Copy> Rides::Plan(const std::optional<std::string>& scene
         const bool heard = ride != nullptr && ride->at_us != 0 && now_us < ride->at_us + kStaleUs;
         const bool fresh = heard && ride->message.flags != 0;
         const bool unridden = fresh && (ride->message.flags & proto::kRideFree) != 0;
-        // fix-epona-ride-sync-0144 (owner 12-14: a rider floated in the air on the others' screens, no horse under
-        // them; owner log: P1's puppet showed 'riding' for its whole ride, HorseWait to DismountHorse, and no
-        // "P1 rides" line ever came: no fresh PLAYER_RIDE of theirs here). Their command names a horse and their
-        // game has sent no ride at all (never, or none for kStaleUs): the horse copy goes under them anyway, at the
-        // seat (Rides::Seat), turned with them. A ride their game does send replaces it with the same key (Receive's
-        // next mount), so the horse never blinks; their game's "off" (a fresh ride with no flags) is believed.
-        const bool seat_only = !heard && coop::host::activity_of(anim) == coop::host::Activity::riding;
+        // design-epona-native-seat-0144 P4: no horse copy without their game's PLAYER_RIDE (the seat offset of
+        // fix-epona-ride-sync-0144, a horse put under a rider at a guessed seat, is gone: the game's own ride seats
+        // the rider's Link copy on the horse their game names, never on a place of ours).
         // build-sync-epona-0144 P2: their game says riding, their own command has been on foot for kGetOffUs: they
         // got off and the off is late or lost. The copy gets off too: it stays standing where it was last drawn.
         bool got_off = false;
@@ -408,7 +402,7 @@ std::vector<CoopSpawn::Copy> Rides::Plan(const std::optional<std::string>& scene
         } else {
             afoot_since_.erase(r.number);
         }
-        if ((!fresh && !seat_only) || !(r.fade > 0.0f) || !scene) {
+        if (!fresh || !(r.fade > 0.0f) || !scene) {
             continue;
         }
         // A ridden horse goes under their puppet, so it needs that puppet drawn here. A free one stands where her
@@ -428,17 +422,16 @@ std::vector<CoopSpawn::Copy> Rides::Plan(const std::optional<std::string>& scene
         }
         const Mat3 frame = r.rotation ? CoopPuppet::QuatToMatrix(*r.rotation) : kIdentity;
         CoopSpawn::Copy c;
-        // (seat only: the mount Receive gives their next ride, so that ride keeps this copy)
-        const std::uint32_t mount = seat_only ? (ride != nullptr ? ride->mount : 0u) + 1u : ride->mount;
+        const std::uint32_t mount = ride->mount;
         if (const auto no = refused_.find(r.number); no != refused_.end() && no->second == mount) {
             continue;  // design-epona-native-seat-0144 read guard: this mount's copy was linked by the horse manager
         }
         c.key = kKeyBit | (std::uint64_t(r.number) << 32) | mount;
-        c.actor = seat_only ? std::string(kHorse) : ride->message.horse;
+        c.actor = ride->message.horse;
         // design-epona-native-seat-0144 P1: the game's own horse (her brain held by the Director's hold entry,
         // CopyHorseActors), placed with her setter so her physics takes the place written.
-        c.real = native_;
-        c.setter = native_;
+        c.real = true;
+        c.setter = true;
         const auto last = drawn_.find(r.number);
         if (got_off) {
             c.position = last->second.position;
@@ -474,11 +467,11 @@ std::vector<CoopSpawn::Copy> Rides::Plan(const std::optional<std::string>& scene
             c.position = at;
             c.rotation = CoopPuppet::QuatToMatrix(ride->message.rotation);
         } else {
-            const Vec3 d = FromFrame(frame, seat_only ? seat : ride->message.offset);
+            const Vec3 d = FromFrame(frame, ride->message.offset);
             c.position = {r.position[0] + d[0], r.position[1] + d[1], r.position[2] + d[2]};
-            c.rotation = seat_only ? frame : Absolute(frame, CoopPuppet::QuatToMatrix(ride->message.rotation));
+            c.rotation = Absolute(frame, CoopPuppet::QuatToMatrix(ride->message.rotation));
         }
-        if (!seat_only && ride->message.animation) {
+        if (ride->message.animation) {
             proto::Animation a = *ride->message.animation;
             a.frame = CoopObjects::FrameAfter(a.frame, a.rate,
                                               std::int64_t(now_us) - std::int64_t(ride->at_us));
@@ -486,13 +479,13 @@ std::vector<CoopSpawn::Copy> Rides::Plan(const std::optional<std::string>& scene
         }
         drawn_[r.number] = Drawn{c.position, c.rotation.value_or(Mat3{1, 0, 0, 0, 1, 0, 0, 0, 1}), now_us, c.key, c.actor};
         out.push_back(std::move(c));
-        shown[r.number] = got_off ? kShownOff : unridden ? proto::kRideFree : seat_only ? kShownSeat : proto::kRideRiding;
+        shown[r.number] = got_off ? kShownOff : unridden ? proto::kRideFree : proto::kRideRiding;
     }
     // design-epona-native-seat-0144 P3: a horse copy whose rider's Link copy is still seated on it (the seat lets go
     // first: get-off, Rider idle, unbind) stays where it was last drawn, same key, whatever else ended this frame.
     ridden_keys_.clear();
     for (const auto& [number, how] : shown) {
-        if (how == proto::kRideRiding || how == kShownSeat) {
+        if (how == proto::kRideRiding) {
             ridden_keys_[number] = drawn_[number].key;
         }
     }
@@ -505,8 +498,8 @@ std::vector<CoopSpawn::Copy> Rides::Plan(const std::optional<std::string>& scene
         c.actor = d.actor.empty() ? std::string(kHorse) : d.actor;
         c.position = d.position;
         c.rotation = d.rotation;
-        c.real = native_;
-        c.setter = native_;
+        c.real = true;
+        c.setter = true;
         out.push_back(std::move(c));
         shown[number] = kShownKept;
     }
@@ -528,10 +521,6 @@ std::vector<CoopSpawn::Copy> Rides::Plan(const std::optional<std::string>& scene
             changes_.push_back("P" + std::to_string(number) + " got off on their screen (on foot " +
                                std::to_string(kGetOffUs / 1000) + " ms) while their game still says riding: " +
                                "the horse copy stands where they left her");
-        } else if (how == kShownSeat) {
-            changes_.push_back("P" + std::to_string(number) + " rides on their screen with no PLAYER_RIDE from " +
-                               "their game: " + std::string(kHorse) + " under them at the seat (horse copy " +
-                               CopyName() + ")");
         } else if (how == proto::kRideRiding) {
             changes_.push_back("P" + std::to_string(number) + " rides " +
                                rides[number].message.horse + " (horse copy " +
@@ -565,18 +554,13 @@ void Rides::Refuse(std::uint8_t number) {
         const auto it = rides_.find(number);
         mount = it != rides_.end() ? it->second.mount : 0;
     }
-    // A seat-only copy has the mount its next ride gets (Plan): that one is refused too.
-    const auto shown = shown_.find(number);
-    if (shown != shown_.end() && shown->second == kShownSeat) {
-        ++mount;
-    }
     refused_[number] = mount;
     changes_.push_back("P" + std::to_string(number) + "'s horse copy was linked by our horse manager: deleted, not " +
                        "made again until their next ride (read guard)");
 }
 
 std::string Rides::CopyName() const {
-    return native_ ? "the game's " + std::string(kHorse) + ", brain held" : std::string(kHorseStandIn);
+    return "the game's " + std::string(kHorse) + ", brain held";
 }
 
 std::vector<std::string> Rides::Changes() {
@@ -590,19 +574,6 @@ std::vector<std::string> Rides::Heard() {
     std::vector<std::string> out;
     out.swap(heard_);
     return out;
-}
-
-void Rides::SetSeat(const Vec3& offset) {
-    if (!Finite(offset)) {
-        return;
-    }
-    std::lock_guard lock(mutex_);
-    seat_ = offset;
-}
-
-Vec3 Rides::Seat() {
-    std::lock_guard lock(mutex_);
-    return seat_;
 }
 
 } // namespace CoopRide
@@ -729,7 +700,7 @@ public:
             return;
         }
         main_ = main_base;
-        // design-epona-native-seat-0144 P1: the copies are the game's own horse (LICHII_COOP_HORSE_SEAT), and each
+        // design-epona-native-seat-0144 P1/P4: the copies are the game's own horse (LICHII_COOP_HORSE_SEAT), and each
         // one the director has live is known to every scan of ours (and the hold) before the walk below.
         rides_.SetNative(HorseSeatOn());
         if (rides_.Native()) {
@@ -772,9 +743,6 @@ public:
             const bool was_free = rider_.Free();
             if (auto m = rider_.Tick(riding, own_position, own_rotation, horses, now_us, owns_)) {
                 const bool sent = session->with_client([&](coop::net::Client& c) { return c.send(*m); });
-                if ((m->flags & proto::kRideRiding) != 0) {
-                    rides_.SetSeat(m->offset);  // fix-epona-ride-sync-0144: our own seat, measured on our horse
-                }
                 if (rider_.Free() != was_free) {
                     LOG_INFO(Core, "coop: ride: our Epona {}{}",
                              rider_.Free() ? fmt::format("is out with nobody on her at {:.1f} {:.1f} {:.1f}, "

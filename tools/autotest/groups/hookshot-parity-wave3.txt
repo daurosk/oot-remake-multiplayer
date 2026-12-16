@@ -46,7 +46,7 @@ hs-ocarina-given  expect='B:ocarina bool 0x[0-9a-f]+ 0 -> 1 for the held ocarina
 # twins: puppets moving, riding, crawling, the HUD hearts. Pass lines: each scenario's header (and hs-crawl/hs-epona's).
 walk  label="walk (puppet follows)"
 hs-crawl  expect='A:coop: test warp done'  expect="B:(?<!fairy )coop: puppet: P\d+ (?:their command|plays) '(?!Wait)"  label="#86 crawl (twin of crawl)"  see=hs-crawl-A  see=hs-crawl-B
-hs-epona  expect='B:coop: ride: we ride Animal_Epona_Adult'  expect='A:coop: ride: P\d+ rides Animal_Epona_Adult'  expect='A:coop: spawn: CoopRide_Epona: create copy'  label="#199 Epona (twin of epona)"  see=hs-epona-A  see=hs-epona-B
+hs-epona  expect='B:coop: ride: we ride Animal_Epona_Adult'  expect='A:coop: ride: P\d+ rides Animal_Epona_Adult'  expect='A:coop: spawn: Animal_Epona_Adult: create copy'  label="#199 Epona (twin of epona)"  see=hs-epona-A  see=hs-epona-B
 color-field  label="#202 colours in the field (adult)"
 hearts  label="HUD hearts (puppet life)"
 ocarina-hand  label="#152 ocarina in hand"

@@ -295,7 +295,7 @@ struct PvpStrike {
 };
 
 // HORSE_HIT (anim-sync-all P3, docs/protocol.md "Horse hits"): the sender's own game hit `owner`'s Epona as its
-// copy (CoopRide_Epona, with her hit sensor and a Life its game never lets die). To the owner only; the owner's
+// copy (the game's own Animal_Epona_Adult, brain held, with her own hit sensor and a Life its game never lets die). To the owner only; the owner's
 // game replays the hit on its real Epona, and her reaction (rearing, running off, throwing her rider) is its own.
 // record: the hit as the sender's game took it on the copy (as DAMAGE's protocol 14 tail: the attacker pointer,
 // words 0 and 1, and the present word 3 are zero). amount: what the sender's game counted on the copy (Life

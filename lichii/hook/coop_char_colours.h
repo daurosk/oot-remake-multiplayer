@@ -385,8 +385,8 @@ private:
 NaviBody& TheNaviBody();
 
 // A player's Epona in their colours (co-op's look parts 33 to 36): the coat, the mane and tail, the saddle and the
-// eyes, on their own horse (Animal_Epona_Adult) and on the copy of it in the others' games (CoopRide_Epona, the same
-// model). The coat and the saddle are the material's own blend colour (p_model_blend_color: rgb and how much of it);
+// eyes, on their own horse (Animal_Epona_Adult) and on the copy of it in the others' games (the game's own
+// Animal_Epona_Adult too, coop_ride.h). The coat and the saddle are the material's own blend colour (p_model_blend_color: rgb and how much of it);
 // the mane and tail and the eyes are the params Link's hair and eyes use. As NaviBody: a part with no colour is never
 // written, a colour taken off puts the file's value back, and the game is called only when a value differs.
 struct HorseColours {

@@ -551,8 +551,8 @@ then `PLAYER_FORM` on with a new epoch and the new scene once the form taken aga
 ### Horse hits (`HORSE_HIT`, anim-sync-all P3)
 
 Hitting another player's Epona ([puppet.md](puppet.md), [Riding](puppet.md#riding-issue-199)). Each game has its own
-Epona; the others see her as the stand-in `CoopRide_Epona`, which has her target sensor, her `SensorHitRef` and a
-Life of its own that the hook never lets reach 0 (`lichii/hook/coop_horse_hit.h`). When our own Link (or a piece he
+Epona; the others see her as the game's own `Animal_Epona_Adult` with her brain held (design-epona-native-seat-0144
+P4; the stand-in `CoopRide_Epona` is gone), with her own target sensor, her `SensorHitRef` and her Life, which the hook never lets reach 0 (`lichii/hook/coop_horse_hit.h`). When our own Link (or a piece he
 holds, or a shot we made) hits that copy, our game sends the hit to the horse's player, whose game replays it on its
 real Epona: her reaction (rearing, running off, throwing her rider) is her own game's, and the others see it through
 her pose and `PLAYER_RIDE`. It needs no bump of its own (an older game skips the type) and ships with protocol 21. Types 575 to 579 are kept for it.

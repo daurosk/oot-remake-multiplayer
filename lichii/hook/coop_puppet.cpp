@@ -7101,7 +7101,7 @@ std::optional<Call> Director::GrabRideCall(Slot& slot, Guest& guest, bool ending
     return std::nullopt;
 }
 
-// design-epona-native-seat-0144 P3 (coord reports/design-epona-native-seat-0144.md; LICHII_COOP_HORSE_SEAT, default off):
+// design-epona-native-seat-0144 P3 (coord reports/design-epona-native-seat-0144.md; LICHII_COOP_HORSE_SEAT, on unless "0" since P4):
 // another player who rides Epona is seated on their horse copy (the game's own Animal_Epona_Adult with its own Ridable,
 // its brain held, coop_ride.h) by the game's own ride call, as OneShotPlayerRideOnLastRiddenAnimal seats Link:
 // main+0x2e9d5c0(their copy's Rider, the link cell naming the horse, mode 1, seat 0, [main+0x4c7e618]). The steps are

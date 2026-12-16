@@ -70,9 +70,9 @@ B_AGAIN = r"coop: ride: our Epona has us on her again"               # b-on-agai
 A_HERE = r"coop: ride: P\d+'s Animal_Epona_Adult is here, nobody on her"   # hs-epona-seen.A.txt 'await' line
 A_RIDES = r"coop: ride: P\d+ rides Animal_Epona_Adult"               # a-rides
 A_WAITS = r"coop: ride: P\d+'s Animal_Epona_Adult waits, nobody on her \(the same copy\)"   # a-waits
-A_SAME = r"coop: ride: P\d+ rides Animal_Epona_Adult \(horse copy CoopRide_Epona, the same copy\)"   # a-same-copy
+A_SAME = r"coop: ride: P\d+ rides Animal_Epona_Adult \(horse copy the game's Animal_Epona_Adult, brain held, the same copy\)"   # a-same-copy
 A_GONE = r"coop: ride: P\d+(?:'s horse gone| off the horse) \(copy deleted\)"   # coop_ride.cpp:334-336
-A_COPY = r"coop: spawn: CoopRide_Epona: create copy"                 # a-one-copy (coop_spawn.cpp:2031 Say)
+A_COPY = r"coop: spawn: Animal_Epona_Adult: create copy"                 # a-one-copy (coop_spawn.cpp:2031 Say)
 NOTE_SENT = r"coop: ocarina note \d+ \(Ocarina_%s\) sent"             # test_rows.test_ocarina_notes (coop_ocarina_sound.cpp)
 
 

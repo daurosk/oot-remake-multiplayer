@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // anim-sync-all P3 (coord reports/design-anim-sync-all.md, "Phase 3: horse hit"; docs/protocol.md "Horse hits"):
-// hitting another player's Epona. Every game draws another player's Epona as a stand-in (CoopRide_Epona, coop_ride.h).
-// The pack gives that stand-in Epona's own target sensor, SensorHit and Life (tools/puppet_pack/build.py
-// RIDE_HIT_COMPONENTS), so our Link's sword or shot hits it through the game's own collision: its Life takes the hit
+// hitting another player's Epona. Every game draws another player's Epona as the game's own Animal_Epona_Adult, brain
+// held (coop_ride.h, design-epona-native-seat-0144 P4; the stand-in CoopRide_Epona and its pack hit pieces are gone).
+// Her own target sensor, SensorHit and Life are there, so our Link's sword or shot hits her through the game's own collision: her Life takes the hit
 // and plays its reaction (the hitter's spark and flash), and its Life step never lets it die (the _Pvp copies' rule,
 // CoopPvpNative::CopyLives, a table of its own here). The step notes each hit (CoopPvpNative::CopySteps); a hit of
 // our game's own (our Link, a piece it holds, a shot we made) goes to the horse's player as HORSE_HIT, whose game

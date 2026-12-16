@@ -1539,7 +1539,7 @@ class BuildPackTest(unittest.TestCase):
         self.assertEqual([n for _, n in build.STAND_INS],
                          ["CoopShot_Seed", "CoopShot_Arrow", "CoopShot_Hook", "CoopShot_HookLong",
                           "CoopShot_Lure", "CoopShot_SinkingLure", "CoopShot_Bomb",
-                          "CoopShot_Bombchu", "CoopShot_Boomerang", "CoopRide_Epona", "CoopShotFx_Seed", "CoopShotFx_Arrow",
+                          "CoopShot_Bombchu", "CoopShot_Boomerang", "CoopShotFx_Seed", "CoopShotFx_Arrow",
                           "CoopShotTrail_Seed"])
 
     def test_field_stand_in_is_the_fields_effect_user_only(self):
@@ -1833,88 +1833,11 @@ class BuildPackTest(unittest.TestCase):
         self.assertNotIn("ASRef", boom)
         self.assertNotIn("PhysicsRef", boom)
         self.assertIn("ModelInfoRef", boom)
-        # Issue 199: the ridden horse keeps her animations (the hook plays the rider's horse's), and
-        # none of her AI, physics or riding.
-        horse_src = dict(bomb, Components=dict(bomb["Components"], AIScheduleRef="x", RidableRef="y",
-                                               HorseRef="z"))
-        _, horse_ap, _ = build.build_stand_in(
-            {"Actor/Animal_Epona_Adult.engine__actor__ActorParam.bgyml": byml.dumps(horse_src)},
-            "Animal_Epona_Adult", "CoopRide_Epona")
-        horse = byml.loads(horse_ap)["Components"]
-        self.assertEqual(horse["ASRef"], bomb["Components"]["ASRef"])
-        for k in ("AIScheduleRef", "RidableRef", "HorseRef", "PhysicsRef"):
-            self.assertNotIn(k, horse)
-
-    def test_ride_hit(self):
-        # P3 (design-anim-sync-all, horse hit): CoopRide_Epona gets her target sensor chain only (no character
-        # controller, entity, matter body or attack sensor), her SensorHitRef and a Life of her own with no
-        # calculator extension (pvp_life), so our Link's blade can hit another player's horse.
-        ph = "Component/Physics/Animal_Epona_Adult.engine__component__PhysicsParam.bgyml"
-        cs = "Phive/ControllerSetParam/Epona.phive__ControllerSetParam.bgyml"
-        tgt = "Phive/RigidBodySensorParam/Horse_Tgt_0.phive__RigidBodySensorParam.bgyml"
-        atk = "Phive/RigidBodySensorParam/Horse_Atk_0.phive__RigidBodySensorParam.bgyml"
-        shape = "Phive/ShapeParam/Horse_Tgt.phive__ShapeParam.bgyml"
-        ctl = "Phive/RigidBodyControllerSensorParam/Horse_Tgt.phive__RigidBodyControllerSensorParam.bgyml"
-        ccol = "Phive/ContactCollectionSensorParam/AnimalReceipt.phive__ContactCollectionSensorParam.bgyml"
-        hitp = "Component/SensorHitParam/Horse.game__component__SensorHitParam.bgyml"
-        life = "Component/LifeParam/Animal_Horse.game__component__LifeParam.bgyml"
-        dmg = "Life/DamageParameters/Horse.game__life__DamageParameters.bgyml"
-        lp = "Life/LifeParameters/Animal_Horse.game__life__LifeParameters.bgyml"
-        work = lambda p: "Work/" + p[:-len(".bgyml")] + ".gyml"
-        src = {"Components": {"ModelInfoRef": "?Component/ModelInfo/E.engine__component__ModelInfo.bgyml",
-                              "ASRef": "?Component/ASParam/E.engine__component__ASParam.bgyml",
-                              "PhysicsRef": "?" + ph, "SensorHitRef": "?" + hitp, "LifeRef": "?" + life,
-                              "AIScheduleRef": "x", "RidableRef": "y"}}
-        members = {
-            "Actor/Animal_Epona_Adult.engine__actor__ActorParam.bgyml": byml.dumps(src),
-            ph: byml.dumps({"ControllerSetPath": work(cs)}),
-            cs: byml.dumps({
-                "PathCharacterController": "Work/Phive/CharacterControllerParam/H.phive__CharacterControllerParam.gyml",
-                "CColEntityNamePathAry": [{"Name": "Body", "FilePath": "x"}],
-                "MatterRigidBodyNamePathAry": [{"Name": "M", "FilePath": "y"}],
-                "CColSensorNamePathAry": [{"Name": "TgtContact", "FilePath": work(ccol)},
-                                          {"Name": "AtkContact", "FilePath": "z"}],
-                "ControllerSensorNamePathAry": [{"Name": "Tgt", "FilePath": work(ctl)}, {"Name": "Atk", "FilePath": "z"}],
-                "RigidBodySensorNamePathAry": [{"Name": "TgtBody", "FilePath": work(tgt)},
-                                               {"Name": "Kick", "FilePath": work(atk)}],
-                "AliasSensorList": [{"AliasSensor": "Tgt", "ControllerName": "Tgt", "RigidBodyName": "TgtBody"}],
-                "ShapeNamePathAry": [{"Name": "Body_Body", "FilePath": "b"}, {"Name": "Tgt_TgtBody", "FilePath": work(shape)},
-                                     {"Name": "Atk_Atk", "FilePath": "a"}]}),
-            tgt: byml.dumps({"LayerSensor": "Animal", "ShapeName": "Tgt_TgtBody"}),
-            atk: byml.dumps({"LayerSensor": "Animal", "ShapeName": "Atk_Atk"}),
-            shape: byml.dumps({"Radius": 1.0}), ctl: byml.dumps({"Units": []}), ccol: byml.dumps({"Mask": "AnimalReceipt"}),
-            hitp: byml.dumps({"AtHitInfoBufferSize": 8}),
-            life: byml.dumps({"DamageParameters": work(dmg), "LifeParameters": work(lp)}),
-            dmg: byml.dumps({"DamageCalculatorExtensionType": byml.UInt(2067386005), "GuardCalculatorExtensionType": byml.UInt(1)}),
-            lp: byml.dumps({"LifeGameDataSyncParam": "", "MaxLife": 220}),
-        }
-        comps = build.flatten_actor_param(members, "Animal_Epona_Adult")
-        hit = build.ride_hit(members, comps, "CoopRide_Epona")
-        pack, ap, names = build.build_stand_in(members, "Animal_Epona_Adult", "CoopRide_Epona", None, hit)
-        horse = byml.loads(ap)["Components"]
-        self.assertEqual(horse["SensorHitRef"], "?" + hitp)
-        self.assertEqual(horse["ASRef"], src["Components"]["ASRef"])
-        for k in ("AIScheduleRef", "RidableRef"):
-            self.assertNotIn(k, horse)
-        files = sarc.read(pack)
-        own_cs = byml.loads(files[build.ref_to_member(byml.loads(files[build.ref_to_member(horse["PhysicsRef"])])
-                                                      ["ControllerSetPath"])])
-        self.assertEqual(sorted(own_cs), sorted(list(build.RIDE_HIT_SENSORS) + ["ShapeNamePathAry"]))
-        self.assertEqual([e["Name"] for e in own_cs["RigidBodySensorNamePathAry"]], ["TgtBody"])
-        self.assertEqual([e["Name"] for e in own_cs["ShapeNamePathAry"]], ["Tgt_TgtBody"])
-        for p in (tgt, shape, ctl, ccol, hitp):
-            self.assertIn(p, names)
-        self.assertNotIn(atk, names)
-        own_life = byml.loads(files[build.ref_to_member(horse["LifeRef"])])
-        self.assertNotEqual(horse["LifeRef"], "?" + life)
-        own_dmg = byml.loads(files[build.ref_to_member(own_life["DamageParameters"])])
-        self.assertEqual(own_dmg["DamageCalculatorExtensionType"], byml.UInt(build.EXTENSION_NONE))
-        self.assertEqual(own_dmg["GuardCalculatorExtensionType"], byml.UInt(build.EXTENSION_NONE))
-        self.assertNotIn("LifeGameDataSyncParam", byml.loads(files[build.ref_to_member(own_life["LifeParameters"])]))
-        # A source without the target sensor: no hit files (the build logs it and keeps the model-only copy).
-        del members[tgt]
-        with self.assertRaises(build.BuildError):
-            build.ride_hit(members, comps, "CoopRide_Epona")
+        # design-epona-native-seat-0144 P4: no horse stand-in (another player's Epona is the game's own, brain held).
+        self.assertNotIn("CoopRide_Epona", [n for _, n in build.STAND_INS])
+        self.assertNotIn("Animal_Epona_Adult", [s for s, _ in build.STAND_INS])
+        self.assertNotIn("CoopRide_Epona", build.STAND_IN_EXTRA_COMPONENTS)
+        self.assertFalse(hasattr(build, "ride_hit"))
 
     def test_actor_param_chain(self):
         members = fake_player_pack("Adult")

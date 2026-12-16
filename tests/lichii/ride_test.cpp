@@ -179,7 +179,7 @@ TEST_CASE("ride: the others draw the horse under the riding puppet, turned with 
     CHECK(c.animation->frame > 10.0f);  // moved on by the 100 ms since it was sent
     const auto changes = rides.Changes();
     REQUIRE(changes.size() == 1);
-    CHECK(changes[0] == "P2 rides Animal_Epona_Adult (horse copy CoopRide_Epona)");
+    CHECK(changes[0] == "P2 rides Animal_Epona_Adult (horse copy the game's Animal_Epona_Adult, brain held)");
     CHECK(rides.Changes().empty());
 
     // Same key while the ride goes on.
@@ -209,9 +209,10 @@ TEST_CASE("ride: the others draw the horse under the riding puppet, turned with 
     CHECK(rides.Plan(scene, false, {Rider(puppet, turn, "Wait")}, kP2Live,
                      5'140'000 + CoopRide::Rides::kStaleUs + 1)
               .empty());
-    // fix-epona-ride-sync-0144: still riding on their screen with their rides lost: a horse at the seat under them.
+    // design-epona-native-seat-0144 P4: still riding on their screen with their rides lost: no horse at a guessed
+    // seat (fix-epona-ride-sync-0144's seat offset is gone); the puppet keeps its riding pose.
     CHECK(rides.Plan(scene, false, {Rider(puppet, turn)}, kP2Live, 5'140'000 + CoopRide::Rides::kStaleUs + 2)
-              .size() == 1);
+              .empty());
 
     // Riding off, then on again: a new key, so a new copy is made.
     proto::PlayerRide off;
@@ -227,61 +228,34 @@ TEST_CASE("ride: the others draw the horse under the riding puppet, turned with 
     CHECK(rides.Plan(scene, false, {Rider(puppet, turn, "Wait")}, kP2Live, 6'120'000).empty());
 }
 
-TEST_CASE("ride: a player who never sent a ride is still seated on a horse (fix-epona-ride-sync-0144)") {
+// design-epona-native-seat-0144 P4: the seat offset (fix-epona-ride-sync-0144: a horse put under a rider whose game
+// sent no PLAYER_RIDE, at a guessed seat) is gone with the stand-in: only their game's ride makes a horse copy, and the
+// game's own ride seats their Link copy on it.
+TEST_CASE("native-seat P4: a player who never sent a ride gets no horse at a guessed seat, their game's ride does") {
     CoopRide::Rides rides;
     const std::optional<std::string> scene = std::string("HyruleField");
-    // Owner 12-14: P1's puppet rode (HorseWait ... DismountHorse) and no PLAYER_RIDE of theirs was heard: they
-    // floated. Their command names a horse: one copy under them at the seat, turned with them, no animation of its own.
     const Vec3 at{10.0f, 151.8f, 20.0f};
     const Quat turn = Yaw(30.0f);
-    auto copies = rides.Plan(scene, false, {Rider(at, turn, "HorseWait")}, kP2Live, 1'000'000);
-    REQUIRE(copies.size() == 1);
-    CHECK(copies[0].actor == "Animal_Epona_Adult");
-    CHECK((copies[0].key >> 61) == 1);
-    CHECK(Near(copies[0].position,
-               Add(at, CoopRide::FromFrame(CoopPuppet::QuatToMatrix(turn), CoopRide::Rides::kSeat))));
-    REQUIRE(copies[0].rotation);
-    CHECK(Near(*copies[0].rotation, CoopPuppet::QuatToMatrix(turn)));
-    CHECK_FALSE(copies[0].animation);
-    const std::uint64_t key = copies[0].key;
-    auto changes = rides.Changes();
-    REQUIRE(changes.size() == 1);
-    CHECK(changes[0] == "P2 rides on their screen with no PLAYER_RIDE from their game: Animal_Epona_Adult under them "
-                        "at the seat (horse copy CoopRide_Epona)");
-    // On foot on their screen: no horse (nothing tells where she is).
-    CHECK(rides.Plan(scene, false, {Rider(at, turn, "Wait")}, kP2Live, 1'010'000).empty());
-    changes = rides.Changes();
-    REQUIRE(changes.size() == 1);
-    CHECK(changes[0] == "P2 off the horse (copy deleted)");
-    // Not while their puppet is not live, elsewhere, in our cutscene, or for a child.
-    CHECK(rides.Plan(scene, false, {Rider(at, turn)}, 0, 1'020'000).empty());
-    CHECK(rides.Plan(std::string("LonLonRanch"), false, {Rider(at, turn)}, kP2Live, 1'030'000).empty());
-    CHECK(rides.Plan(scene, true, {Rider(at, turn)}, kP2Live, 1'040'000).empty());
-    CoopPuppet::Remote child = Rider(at, turn);
-    child.adult = false;
-    CHECK(rides.Plan(scene, false, {child}, kP2Live, 1'050'000).empty());
-
-    // Their game's ride comes after all: the same copy (the key of their next mount), now at their offset.
-    CHECK(rides.Plan(scene, false, {Rider(at, turn)}, kP2Live, 1'060'000).front().key == key);
-    (void)rides.Changes();
+    CHECK(rides.Plan(scene, false, {Rider(at, turn, "HorseWait")}, kP2Live, 1'000'000).empty());
+    CHECK(rides.Changes().empty());
+    // Their game's ride comes: a copy at their offset, the game's own horse.
     proto::PlayerRide on;
     on.flags = proto::kRideRiding;
     on.horse = "Animal_Epona_Adult";
     on.offset = {0.0f, -1.2f, 0.2f};
     rides.Receive(Relayed(on), 1'070'000);
-    copies = rides.Plan(scene, false, {Rider(at, turn)}, kP2Live, 1'080'000);
+    auto copies = rides.Plan(scene, false, {Rider(at, turn)}, kP2Live, 1'080'000);
     REQUIRE(copies.size() == 1);
-    CHECK(copies[0].key == key);
+    CHECK(copies[0].real);
     CHECK(Near(copies[0].position, Add(at, CoopRide::FromFrame(CoopPuppet::QuatToMatrix(turn), on.offset))));
-    changes = rides.Changes();
+    auto changes = rides.Changes();
     REQUIRE(changes.size() == 1);
-    CHECK(changes[0] == "P2 rides Animal_Epona_Adult (horse copy CoopRide_Epona, the same copy)");
-    // Heard: their first ride; the seat is now theirs for any rider whose game sends none.
+    CHECK(changes[0] == "P2 rides Animal_Epona_Adult (horse copy the game's Animal_Epona_Adult, brain held)");
+    REQUIRE(rides.RiddenKeys().count(2) == 1);
     const auto heard = rides.Heard();
     REQUIRE(heard.size() == 1);
     CHECK(heard[0] == "heard P2: riding Animal_Epona_Adult");
     CHECK(rides.Heard().empty());
-    CHECK(Near(rides.Seat(), on.offset));
 
     // Their game says off (a fresh ride with no flags): believed, though the sampled command still names a horse.
     rides.Receive(Relayed(proto::PlayerRide{}), 1'100'000);
@@ -290,18 +264,8 @@ TEST_CASE("ride: a player who never sent a ride is still seated on a horse (fix-
     // Riding off sent three times: heard once.
     rides.Receive(Relayed(proto::PlayerRide{}), 1'130'000);
     CHECK(rides.Heard().empty());
-}
-
-TEST_CASE("ride: the seat is our own when we ride, and a bad one is not taken (fix-epona-ride-sync-0144)") {
-    CoopRide::Rides rides;
-    CHECK(Near(rides.Seat(), CoopRide::Rides::kSeat));
-    rides.SetSeat({0.0f, -1.5f, 0.1f});
-    CHECK(Near(rides.Seat(), Vec3{0.0f, -1.5f, 0.1f}));
-    rides.SetSeat({0.0f, std::nanf(""), 0.0f});
-    CHECK(Near(rides.Seat(), Vec3{0.0f, -1.5f, 0.1f}));
-    auto copies = rides.Plan(std::string("HyruleField"), false, {Rider({0, 0, 0}, Yaw(0))}, kP2Live, 1'000'000);
-    REQUIRE(copies.size() == 1);
-    CHECK(Near(copies[0].position, Vec3{0.0f, -1.5f, 0.1f}));
+    // Stale with the command still riding: no horse either.
+    CHECK(rides.Plan(scene, false, {Rider(at, turn)}, kP2Live, 1'130'000 + CoopRide::Rides::kStaleUs + 1).empty());
 }
 
 TEST_CASE("ride: a rider's puppet shows in its riding command, never parked or hidden") {
@@ -452,7 +416,7 @@ TEST_CASE("epona-sync: the others draw a free Epona where her owner's game has h
     const std::uint64_t key = copies[0].key;
     auto changes = rides.Changes();
     REQUIRE(changes.size() == 1);
-    CHECK(changes[0] == "P2's Animal_Epona_Adult is here, nobody on her (horse copy CoopRide_Epona)");
+    CHECK(changes[0] == "P2's Animal_Epona_Adult is here, nobody on her (horse copy the game's Animal_Epona_Adult, brain held)");
 
     // The owner gets on: the same copy (one key), now under the puppet.
     proto::PlayerRide on;
@@ -466,7 +430,7 @@ TEST_CASE("epona-sync: the others draw a free Epona where her owner's game has h
     CHECK(Near(copies[0].position, Vec3{50.0f, 1.0f, 60.0f}));
     changes = rides.Changes();
     REQUIRE(changes.size() == 1);
-    CHECK(changes[0] == "P2 rides Animal_Epona_Adult (horse copy CoopRide_Epona, the same copy)");
+    CHECK(changes[0] == "P2 rides Animal_Epona_Adult (horse copy the game's Animal_Epona_Adult, brain held, the same copy)");
 
     // And off again: still the same copy, waiting where it was left.
     rides.Receive(Relayed(loose), 1'200'000);
@@ -657,14 +621,14 @@ TEST_CASE("sync-epona P2: riding again within the second keeps the copy under th
     }
 }
 
-// build-sync-epona-0144 P1 guards: another player's horse here is never the game's own horse (it would run on its own
-// AI, become our owned or last-ridden horse, answer our Epona's Song, or write the spur/carrot HUD): its copy is only
-// ever the stand-in, and our own horse walk never takes a copy for ours.
-TEST_CASE("sync-epona P1: a horse copy is only ever the stand-in, never ours to ride, call or send") {
+// build-sync-epona-0144 P1 guards, design-epona-native-seat-0144 P4: another player's horse here is the game's own horse
+// with her brain held (never her AI running, never our owned or last-ridden horse: the P1/P2 guards); no stand-in
+// is left (CoopRide_Epona gone), so a horse copy that is not real is never made.
+TEST_CASE("native-seat P4: a horse copy is only ever the game's own horse, brain held, no stand-in is left") {
     CHECK(CoopRide::IsHorse("Animal_Epona_Adult"));
-    CHECK_FALSE(CoopRide::IsHorse(CoopRide::kHorseStandIn));
-    CHECK(CoopSpawn::StandInOnly("Animal_Epona_Adult"));
-    CHECK(std::string(CoopSpawn::StandIn("Animal_Epona_Adult")) == std::string(CoopRide::kHorseStandIn));
+    CHECK_FALSE(CoopRide::IsHorse("CoopRide_Epona"));
+    CHECK(CoopSpawn::StandInOnly("Animal_Epona_Adult"));  // a non-real copy: no stand-in to make, dropped
+    CHECK(CoopSpawn::StandIn("Animal_Epona_Adult").empty());
     CoopRide::Rides rides;
     proto::PlayerRide loose;
     loose.flags = proto::kRideFree;
@@ -675,12 +639,14 @@ TEST_CASE("sync-epona P1: a horse copy is only ever the stand-in, never ours to 
     const auto copies =
         rides.Plan(std::string("HyruleField"), false, {Rider({20.0f, 1.0f, 60.0f}, Yaw(0.0f), "Wait")}, kP2Live, 1'000'000);
     REQUIRE(copies.size() == 1);
-    CHECK_FALSE(copies[0].real);  // never the game's own actor whatever the pack has
+    CHECK(copies[0].real);  // the game's own horse (her brain held by the Director's hold entry)
+    CHECK(copies[0].setter);
 }
 
 // design-epona-native-seat-0144 P1 (LICHII_COOP_HORSE_SEAT): the copy is the game's own Animal_Epona_Adult, its brain
-// held, never ours. Before: always the stand-in (no Ridable), and nothing kept our scans off a copy.
-TEST_CASE("native-seat P1: switch on, the copy is the game's own Animal_Epona_Adult (real, setter), off the stand-in") {
+// held, never ours. Before: always the stand-in (no Ridable), and nothing kept our scans off a copy. P4: the switch is
+// on by default and off ("0") makes no horse copy (the stand-in is gone).
+TEST_CASE("native-seat P1/P4: switch on, the copy is the game's own Animal_Epona_Adult (real, setter), off none") {
     CoopRide::Rider rider;
     const Vec3 there{10.0f, 0.0f, 10.0f};
     HorseSeen horse;
@@ -691,17 +657,23 @@ TEST_CASE("native-seat P1: switch on, the copy is the game's own Animal_Epona_Ad
     const std::optional<std::string> scene = std::string("HyruleField");
     for (const bool native : {false, true}) {
         CoopRide::Rides rides;
+        CHECK(rides.Native());  // P4: on by default
         rides.SetNative(native);
         rides.Receive(Relayed(*sent), 5'000'000);
         const auto copies = rides.Plan(scene, false, {Rider(there, Yaw(0.0f))}, kP2Live, 5'010'000);
+        if (!native) {
+            CHECK(copies.empty());
+            CHECK(rides.Changes().empty());
+            CHECK(rides.RiddenKeys().empty());
+            continue;
+        }
         REQUIRE(copies.size() == 1);
         CHECK(copies[0].actor == "Animal_Epona_Adult");
-        CHECK(copies[0].real == native);
-        CHECK(copies[0].setter == native);
+        CHECK(copies[0].real);
+        CHECK(copies[0].setter);
         const auto changes = rides.Changes();
         REQUIRE(changes.size() == 1);
-        CHECK(changes[0] == (native ? "P2 rides Animal_Epona_Adult (horse copy the game's Animal_Epona_Adult, brain held)"
-                                    : "P2 rides Animal_Epona_Adult (horse copy CoopRide_Epona)"));
+        CHECK(changes[0] == "P2 rides Animal_Epona_Adult (horse copy the game's Animal_Epona_Adult, brain held)");
     }
 }
 
@@ -795,8 +767,14 @@ TEST_CASE("native-seat P1: the copy's brain is held with the switch, and the dir
     CHECK(objects.find("for (const u64 horse : CoopRide::CopyHorseActors())") != std::string::npos);
     // enemy-sync P7 removed the enemies' AI hold: only the horse copies are held, with the seat switch.
     CHECK(objects.find("TheMover().Hold(std::move(held), CoopHold::MasksFor(1))") != std::string::npos);
-    CHECK(read("/../lichii/hook/coop_svc.cpp").find("EnvOn(\"LICHII_COOP_HORSE_SEAT\")") != std::string::npos);
-    CHECK(read("/../hookshot/src/coop_hookshot.cpp").find("EnvOn(\"LICHII_COOP_HORSE_SEAT\")") != std::string::npos);
+    CHECK(read("/../lichii/hook/coop_svc.cpp").find("EnvOn(\"LICHII_COOP_OBJECTS_AI_HOLD\") || CoopRide::HorseSeatOn()") !=
+          std::string::npos);
+    CHECK(read("/../lichii/hook/coop_svc.cpp").find("if (CoopRide::HorseSeatOn()) {") != std::string::npos);
+    CHECK(read("/../hookshot/src/coop_hookshot.cpp").find("EnvOn(\"LICHII_COOP_OBJECTS_AI_HOLD\") || CoopRide::HorseSeatOn()") !=
+          std::string::npos);
+    // P4: on unless "0" (the env read once).
+    CHECK(read("/../lichii/hook/coop_ride.cpp").find("return v == nullptr || std::string_view(v) != \"0\";") !=
+          std::string::npos);
     CHECK(read("/../lichii/hook/coop_spawn.cpp").find("StandInOnly(copy.actor) && !copy.real") != std::string::npos);
     CHECK(read("/../lichii/hook/coop_hook.cpp").find("asker.SetCopies(CoopRide::CopyHorseActors())") !=
           std::string::npos);
@@ -959,11 +937,13 @@ TEST_CASE("native-seat P3: the horse copy stays under a seated rider after the r
     rides.SetSeated(0);
     CHECK(rides.Plan(scene, false, {Rider(there, Yaw(0.0f), "Wait")}, kP2Live, 5'130'000).empty());
     CHECK(rides.Changes() == std::vector<std::string>{"P2 off the horse (copy deleted)"});
-    // Switch off (the stand-in): the seat is never bound, nothing is kept.
+    // Switch off (P4: no horse copy at all): the seat is never bound, nothing is kept.
     CoopRide::Rides off_rides;
+    off_rides.SetNative(false);
     off_rides.Receive(Relayed(*sent), 6'000'000);
-    REQUIRE(off_rides.Plan(scene, false, {Rider(there, Yaw(0.0f))}, kP2Live, 6'010'000).size() == 1);
-    CHECK_FALSE(off_rides.Plan(scene, false, {Rider(there, Yaw(0.0f))}, kP2Live, 6'020'000)[0].real);
+    off_rides.SetSeated(1u << 2);
+    CHECK(off_rides.Plan(scene, false, {Rider(there, Yaw(0.0f))}, kP2Live, 6'010'000).empty());
+    CHECK(off_rides.RiddenKeys().empty());
 }
 
 TEST_CASE("native-seat P3: the director seats only with the switch, writes no place while seated, deletes after (source)") {

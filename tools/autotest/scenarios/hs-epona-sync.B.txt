@@ -10,8 +10,8 @@
 #   b-on-again   B min=1 coop: ride: our Epona has us on her again
 #   a-rides      A min=1 coop: ride: P\d+ rides Animal_Epona_Adult
 #   a-waits      A min=1 coop: ride: P\d+'s Animal_Epona_Adult waits, nobody on her \(the same copy\)
-#   a-same-copy  A min=1 coop: ride: P\d+ rides Animal_Epona_Adult \(horse copy CoopRide_Epona, the same copy\)
-#   a-one-copy   A: 'coop: spawn: CoopRide_Epona: create copy' exactly once (count by hand: a second one is a blink)
+#   a-same-copy  A min=1 coop: ride: P\d+ rides Animal_Epona_Adult \(horse copy the game's Animal_Epona_Adult, brain held, the same copy\)
+#   a-one-copy   A: 'coop: spawn: Animal_Epona_Adult: create copy' exactly once (count by hand: a second one is a blink)
 # INCONCLUSIVE, not FAIL: b-rides 0 (B never got on), or b-free 0 with 'our Epona is gone' right after
 # the setenum (the game took the field's Epona away at Complete: then only the song brings her, owner check).
 # Shots (both games): by-horse, mounted, gallop, jump, dismounted (the horse stands alone in A's window,

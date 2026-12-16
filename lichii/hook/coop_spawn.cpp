@@ -1866,9 +1866,8 @@ std::string_view StandIn(std::string_view actor) {
         // Issue 85: the game's own boomerang made here homes on our enemies
         // and hits them; the stand-in is its model only.
         {"Weapon_Boomerang", "CoopShot_Boomerang"},
-        // Issue 199: another player's Epona under their puppet (coop_ride.h):
-        // her model and animations, no AI, physics or riding.
-        {"Animal_Epona_Adult", "CoopRide_Epona"},
+        // (Issue 199's CoopRide_Epona is gone: another player's Epona is the game's own, brain held, coop_ride.h,
+        // design-epona-native-seat-0144 P4.)
     }};
     for (const auto& [shared, stand_in] : kStandIns) {
         if (shared == actor) {
@@ -1897,8 +1896,9 @@ std::string_view EffectStandIn(std::string_view actor) {
 }
 
 bool StandInOnly(std::string_view actor) {
-    // Issue 199: the game's own Epona made here would be a second horse with
-    // her own AI (she runs off, or to us): only ever the stand-in.
+    // Issue 199: the game's own Epona made here with her AI running would be a second horse (she runs off, or to
+    // us): only a real copy (Copy::real: the ride copy, her brain held, coop_ride.h); no stand-in exists any more
+    // (design-epona-native-seat-0144 P4), so a non-real one is never made.
     return CoopProjectiles::IsLure(actor) || actor == "Animal_Epona_Adult";
 }
 
@@ -1947,7 +1947,7 @@ std::set<std::string> StandInsIn(std::string_view manifest) {
     std::set<std::string> out;
     for (const std::string_view shared :
          {"Shootable_DekuSeed", "NormalArrow", "Shootable_Hook", "Shootable_HookLong", "Weapon_Lure",
-          "Weapon_SinkingLure", "Weapon_Boomerang", "Animal_Epona_Adult"}) {
+          "Weapon_SinkingLure", "Weapon_Boomerang"}) {
         const std::string quoted = "\"" + std::string(StandIn(shared)) + "\"";
         if (manifest.find(quoted) != std::string_view::npos) {
             out.insert(std::string(StandIn(shared)));
@@ -2882,7 +2882,7 @@ std::optional<CoopPuppet::Call> Director::Next(CoopPuppet::Guest& guest, std::ui
         }
         if (StandInOnly(copy.actor) && !copy.real) {
             // Never the game's own lure: a fish here would go for it. (design-epona-native-seat-0144: a ride copy
-            // asks for the game's own horse only with LICHII_COOP_HORSE_SEAT, its brain held, coop_ride.h.)
+            // is always real, its brain held, coop_ride.h; a non-real horse has no stand-in and is dropped.)
             std::lock_guard lock(mutex_);
             if (no_stand_in_.count(copy.actor) != 0) {
                 started_.insert(copy.key);

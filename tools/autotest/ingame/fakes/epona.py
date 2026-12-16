@@ -9,8 +9,8 @@
   (hs-epona.B.txt header); once won she is where B left her, or near B once called by Epona's Song (X Y A X Y A on
   the ocarina, ocarina_notes.py) and then logs 'our Epona is out with nobody on her at ...'.
 - A pressed within 2.5 m of her (ocarina away) gets on / off; the ride lines on B and on A are coop_ride.cpp's
-  (:323-336 for A's 'P2 rides ... (horse copy CoopRide_Epona[, the same copy])' / 'waits' / 'is here' / 'off the
-  horse', :490-503 for B's), A's 'coop: spawn: CoopRide_Epona: create copy N' once when its copy is made
+  (:323-336 for A's 'P2 rides ... (horse copy the game's Animal_Epona_Adult, brain held[, the same copy])' / 'waits' / 'is here' / 'off the
+  horse', :490-503 for B's), A's 'coop: spawn: Animal_Epona_Adult: create copy N' once when its copy is made
   (coop_spawn.cpp:2031).
 Selftest switches (tests/test_ingame_epona.py): BT_FAKE_EPONA_BUG=blink -> A makes a second horse copy at the
 remount (its line still says the same copy);
@@ -68,13 +68,13 @@ def _a_sees(a, how):
     if (how and before is None) or (_bug() == "blink" and how == "riding" and before == "free"):
         a.a_copy += 1                                   # a new copy each time one appears (the last one deleted)
         n = a.a_copy
-        a.later(2, lambda: a.say("coop: spawn: CoopRide_Epona: create copy %d" % n))
+        a.later(2, lambda: a.say("coop: spawn: Animal_Epona_Adult: create copy %d" % n))
     same = ", the same copy)" if before else ")"
     if how == "riding":
-        a.later(4, lambda: a.say("coop: ride: P2 rides Animal_Epona_Adult (horse copy CoopRide_Epona%s" % same))
+        a.later(4, lambda: a.say("coop: ride: P2 rides Animal_Epona_Adult (horse copy the game's Animal_Epona_Adult, brain held%s" % same))
     elif how == "free":
         a.later(4, lambda: a.say("coop: ride: P2's Animal_Epona_Adult " + (
-            "waits, nobody on her (the same copy)" if before else "is here, nobody on her (horse copy CoopRide_Epona)")))
+            "waits, nobody on her (the same copy)" if before else "is here, nobody on her (horse copy the game's Animal_Epona_Adult, brain held)")))
     else:
         a.later(4, lambda: a.say("coop: ride: P2 off the horse (copy deleted)" if before == "riding"
                                  else "coop: ride: P2's horse gone (copy deleted)"))

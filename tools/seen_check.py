@@ -234,7 +234,7 @@ def self_test() -> int:
         "coop: seen: p2 activity Wait",
         "coop: seen: p2 activity HorseRide",
     ]
-    a.append("[hos Presentation Thread] coop: ride: P2 rides Animal_Epona_Adult (horse copy CoopRide_Epona)")
+    a.append("[hos Presentation Thread] coop: ride: P2 rides Animal_Epona_Adult (horse copy the game's Animal_Epona_Adult, brain held)")
     got = report(check([("A", a)]))
     by = {line.split(": ", 1)[0]: line for line in got}
     if got[0] != "#177 falling floor: SEEN (1)" or not got[6].startswith("#85 hookshot: WRONG (A line 2:") \

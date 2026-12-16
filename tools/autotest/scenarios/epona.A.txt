@@ -1,14 +1,14 @@
 # epona (issue 199), A: the watcher. Loads into Hyrule Field as adult like B (epona.B.txt) and
 # stands 10 m south of Epona, facing her, while B gets on, rides and gets off.
 # Before issue 199 B's puppet vanished here ("P2 show -> hide (riding)"). Now:
-# - A's log: "coop: ride: P2 rides Animal_Epona_Adult (horse copy CoopRide_Epona)" and the spawn
-#   director's "CoopRide_Epona: create copy" once B is on; "P2 off the horse (copy deleted)" after
+# - A's log: "coop: ride: P2 rides Animal_Epona_Adult (horse copy the game's Animal_Epona_Adult, brain held)" and the spawn
+#   director's "Animal_Epona_Adult: create copy" once B is on; "P2 off the horse (copy deleted)" after
 #   B gets off; no "P2 show -> hide (riding)". With LICHII_COOP_DEBUG_ANIM=1: "P2 plays 'Horse..."
 # - Shots: "mounted", "riding", "riding2": B's puppet on a horse in A's window, moving between
 #   riding and riding2 (two horses near the spot only before B rides off: the field's own Epona
 #   in A's game stays where she is). "dismounted", "walking": B's puppet on foot, no copy horse.
-# The kits' puppet pack must be made again (make-puppet-pack.cmd) to have CoopRide_Epona; an old
-# pack logs no create and shows B in the riding pose without a horse (the fallback).
+# The horse copy is the game's own Epona (no pack piece, design-epona-native-seat-0144 P4); with
+# LICHII_COOP_HORSE_SEAT=0 A logs no create and shows B in the riding pose without a horse.
 #! noload
 #! start coop: test warp done
 #! switches LICHII_COOP_DEBUG_ANIM=1

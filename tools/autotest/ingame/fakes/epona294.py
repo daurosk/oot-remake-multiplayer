@@ -85,7 +85,7 @@ def press(game, buttons):
         def come():
             game.say("coop: ride: our Epona is out with nobody on her at 0.0 0.0 0.0, sending PLAYER_RIDE free")
             if o is not None:
-                o.later(30, lambda: o.say("coop: ride: P%d's %s is here, nobody on her (horse copy CoopRide_Epona)"
+                o.later(30, lambda: o.say("coop: ride: P%d's %s is here, nobody on her (horse copy the game's Animal_Epona_Adult, brain held)"
                                           % (me, EPONA)))
         game.later(60, come)
     return False

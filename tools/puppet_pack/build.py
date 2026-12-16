@@ -204,10 +204,8 @@ STAND_INS = (
     # Issue 85: another player's thrown boomerang. The game's own one made here homed on this
     # game's enemies and hit them.
     ("Weapon_Boomerang", "CoopShot_Boomerang"),
-    # Issue 199: another player's Epona under their puppet while they ride. The game's own horse
-    # made here would run on her own AI; the stand-in is her model and animations only, placed
-    # and played by the hook (lichii/hook/coop_ride.h).
-    ("Animal_Epona_Adult", "CoopRide_Epona"),
+    # (Issue 199's CoopRide_Epona is gone: another player's Epona is the game's own horse with her brain held,
+    # seated by the game's own ride, lichii/hook/coop_ride.h; design-epona-native-seat-0144 P4.)
     # Issue 166: the seed and the arrow once more, as stand-ins that also keep the shootable's own
     # effect and sound users (STAND_IN_XLINK). The hook asks for these first and plays the
     # shootable's hit effect on the copy with the game's own xlink search and emit, where the copy
@@ -240,24 +238,10 @@ STAND_IN_EXTRA_COMPONENTS = {
     "CoopShot_Bombchu": ("ASRef", "ASInfoRef", "AnimationRef"),
     "CoopShot_Hook": ("ASRef", "ASInfoRef", "AnimationRef"),
     "CoopShot_HookLong": ("ASRef", "ASInfoRef", "AnimationRef"),
-    "CoopRide_Epona": ("ASRef", "ASInfoRef", "AnimationRef"),
     "CoopShotFx_Seed": STAND_IN_XLINK_COMPONENTS,
     "CoopShotFx_Arrow": STAND_IN_XLINK_COMPONENTS,
     "CoopShotTrail_Seed": STAND_IN_XLINK_COMPONENTS,
 }
-# P3 (design-anim-sync-all, horse hit): another player's Epona, CoopRide_Epona, is also hit like their own one.
-# Without a sensor or Life our Link's blade passed through her and the owner's Epona was never told. She gets her
-# own hit pieces from Animal_Epona_Adult's pack (2026-12-08): a body that is her target sensor chain only (the
-# ControllerSet's TgtContact collection on AnimalReceipt, the Tgt controller sensor tracking Spine_1, the TgtBody
-# sensor on the Animal layer, its shape Tgt_TgtBody and the Tgt alias), as the game's sensor-only actors have it
-# (AtHitPerceiveAreaActor, AirWall_EnemyPerceptionSight: no character controller, entity or matter body), so she
-# never falls, pushes or stands in anyone's way; her SensorHitRef (Horse) as it is; and a LifeRef of her own cut as
-# the _Pvp copies' (pvp_life: calculator extensions None, so no Horse-only helper reads a horse part the copy does not
-# have; no save sync). The hook holds that Life up and sends the hit to the owner (lichii/hook/coop_horse_hit.h).
-RIDE_HIT = ("CoopRide_Epona",)
-RIDE_HIT_SENSORS = {"CColSensorNamePathAry": ("TgtContact",), "ControllerSensorNamePathAry": ("Tgt",),
-                    "RigidBodySensorNamePathAry": ("TgtBody",), "AliasSensorList": ("Tgt",)}
-RIDE_HIT_KEEP = ("InitializerName",)
 # ActorInfo fields of the shootable that a model-only actor must not take over.
 STAND_IN_DROP_INFO = ("ActorName", "ELinkUserName", "SLinkUserName")
 # Issue 198: stand-ins that also play one effect of the shootable's ELink user, through an AI root
@@ -1974,59 +1958,13 @@ def make_stand_in_param(components, extra=()):
     return {"Components": comps}
 
 
-def ride_hit(members, components, name):
-    """A RIDE_HIT stand-in's own hit files: {member path: (bytes, the member it is cut from)}: its PhysicsParam and
-    ControllerSet (the source's target sensor chain only, RIDE_HIT_SENSORS) and its LifeParam (pvp_life). The
-    source's merged ActorParam components `components`."""
-    for key in ("SensorHitRef", "LifeRef"):
-        if ref_to_member(components.get(key)) not in members:
-            raise BuildError(f"{name}: its source's ActorParam has no {key} in the pack")
-    src = ref_to_member(components.get("PhysicsRef"))
-    if not src or src not in members:
-        raise BuildError(f"{name}: its source's ActorParam has no PhysicsRef in the pack")
-    cs_src = ref_to_member(_merged_chain(members, src).get("ControllerSetPath"))
-    if not cs_src or cs_src not in members:
-        raise BuildError(f"{name}: its source's physics param {src} has no ControllerSet in the pack")
-    cs = _merged_chain(members, cs_src)
-    own_cs = {k: cs[k] for k in RIDE_HIT_KEEP if k in cs}
-    for key, names in RIDE_HIT_SENSORS.items():
-        field = "AliasSensor" if key == "AliasSensorList" else "Name"
-        keep = [e for e in cs.get(key) or () if isinstance(e, dict) and e.get(field) in names]
-        if len(keep) != len(names):
-            raise BuildError(f"{name}: the ControllerSet {cs_src} has no {'/'.join(names)} in {key}")
-        own_cs[key] = keep
-    shapes = set()
-    for e in own_cs["RigidBodySensorNamePathAry"]:
-        s_src = ref_to_member(e.get("FilePath"))
-        if s_src not in members:
-            raise BuildError(f"{name}: {e.get('FilePath')} is not in the pack")
-        shapes.add(_merged_chain(members, s_src).get("ShapeName"))
-    own_cs["ShapeNamePathAry"] = [e for e in cs.get("ShapeNamePathAry") or ()
-                                  if isinstance(e, dict) and e.get("Name") in shapes]
-    if len(own_cs["ShapeNamePathAry"]) != len(shapes):
-        raise BuildError(f"{name}: the ControllerSet {cs_src} has no shape {'/'.join(sorted(map(str, shapes)))}")
-    phys_path, cs_path = body_paths(name)[:2]
-    own = {phys_path: (byml.dumps({"ControllerSetPath": _work_ref(cs_path)}), src),
-           cs_path: (byml.dumps(own_cs), cs_src)}
-    own.update(pvp_life(members, ref_to_member(components["LifeRef"]), name))
-    return own
-
-
-def build_stand_in(members, source, name, template=None, hit=None):
+def build_stand_in(members, source, name, template=None):
     """Returns (pack bytes, actor param bytes, member list) for one stand-in. With the impacts' AI
     `template`, a stand-in in STAND_IN_EFFECTS also gets its ELink user and an AI root that plays
-    its effect key once. `hit`: a RIDE_HIT stand-in's own hit files (ride_hit), so it can be hit."""
+    its effect key once."""
     components = flatten_actor_param(members, source)
     doc = make_stand_in_param(components, STAND_IN_EXTRA_COMPONENTS.get(name, ()))
     files = collect_members(members, doc)
-    if hit:
-        for path, (data, _) in hit.items():
-            files[path] = data
-            files.update(collect_members(members, byml.loads(data)))
-        files.update(collect_members(members, {"SensorHitRef": components["SensorHitRef"]}))
-        doc["Components"]["PhysicsRef"] = "?" + body_paths(name)[0]
-        doc["Components"]["SensorHitRef"] = components["SensorHitRef"]
-        doc["Components"]["LifeRef"] = "?" + pvp_life_path(ref_to_member(components["LifeRef"]), name)
     effect = STAND_IN_EFFECTS.get(name) if template is not None else None
     if effect:
         extra, comps = effect_files(template, name, effect[0], None, effect[1])
@@ -4008,13 +3946,7 @@ def make_actors_small(out, log, rec, romfs, dicts, ai_rows, sp, stand_in_effects
             log(f"{name}: no {source} in this romfs, left out")
             continue
         members = sarc.read(dicts.decompress(read(src)))
-        hit = None
-        if name in RIDE_HIT:  # P3: her target sensor and a Life of her own (ride_hit)
-            try:
-                hit = ride_hit(members, flatten_actor_param(members, source), name)
-            except (BuildError, byml.BymlError) as e:
-                log(f"{name}: no hit sensor or Life ({e}): another player's horse cannot be hit")
-        pack, ap, names = build_stand_in(members, source, name, fx_template, hit)
+        pack, ap, names = build_stand_in(members, source, name, fx_template)
         effect = name in STAND_IN_EFFECTS and fx_template is not None
         dst_rel = f"Pack/Actor/{name}.pack.zs"
         write(os.path.join(out_romfs, dst_rel), dicts.compress(pack, PACK_DICT))
@@ -4028,13 +3960,9 @@ def make_actors_small(out, log, rec, romfs, dicts, ai_rows, sp, stand_in_effects
             for path, data in effect_files(template, name, STAND_IN_EFFECTS[name][0], None,
                                            STAND_IN_EFFECTS[name][1])[0].items():
                 table.add_new(path, effect_entry(table, path, data, impact_members))
-        for path, (data, h_src) in (hit or {}).items():  # sized as the files they are cut from (chain_entry)
-            table.add_new(path, chain_entry(table, chain_paths(members, h_src), data, members))
         shots.append({"actor": name, "from": source, "pack": dst_rel, "pack_bytes": len(pack),
                       "param_size": ap_size, "members": names,
                       "effect": STAND_IN_EFFECTS[name][1] if effect else None})
-        if hit:
-            shots[-1]["hit"] = sorted(hit)
         log(f"{name}: {len(names)} files, {len(pack)} bytes -> {dst_rel}")
 
     for name, source in FIELD_STAND_INS:  # row 343 (listed with the shots: the hook's StandInsIn reads them there)

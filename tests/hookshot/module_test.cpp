@@ -374,10 +374,10 @@ TEST_CASE("hookshot: Link-model puppets are not made (they crash Hookshot's game
     CHECK(CoopHookshot::RefuseCreate("CoopPuppet_Adult", false));
     CHECK(CoopHookshot::RefuseCreate("CoopPuppet_Child_Red", false));
     CHECK(CoopHookshot::RefuseCreate("CoopPuppet_Adult_Cyan", false));
-    // The fairy, the shot and ride stand-ins and a chosen other actor still are.
+    // The fairy, the shot stand-ins, the ride copy (the game's own Epona) and a chosen other actor still are.
     CHECK_FALSE(CoopHookshot::RefuseCreate("Dm_Npc_Navi", false));
     CHECK_FALSE(CoopHookshot::RefuseCreate("CoopShot_Arrow", false));
-    CHECK_FALSE(CoopHookshot::RefuseCreate("CoopRide_Epona", false));
+    CHECK_FALSE(CoopHookshot::RefuseCreate("Animal_Epona_Adult", false));
     CHECK_FALSE(CoopHookshot::RefuseCreate("Animal_Cow_LinkHouse", false));
     CHECK_FALSE(CoopHookshot::RefuseCreate("", false));
     // LICHII_COOP_HOOKSHOT_LINK_PUPPETS=1: made again (to check a Hookshot fix).

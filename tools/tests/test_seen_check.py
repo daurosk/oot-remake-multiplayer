@@ -39,8 +39,8 @@ GOOD = [
 # Lines the game already writes (shapes copied from the owner's 0.14.0 logs; probe-unseen-known-issues).
 H = "[hos sead::MainThread] coop: "
 KNOWN = [
-    "[hos Presentation Thread] coop: ride: P2 rides Animal_Epona_Adult (horse copy CoopRide_Epona, the same copy)",
-    "[hos Presentation Thread] coop: ride: P2's Animal_Epona_Adult is here, nobody on her (horse copy CoopRide_Epona)",
+    "[hos Presentation Thread] coop: ride: P2 rides Animal_Epona_Adult (horse copy the game's Animal_Epona_Adult, brain held, the same copy)",
+    "[hos Presentation Thread] coop: ride: P2's Animal_Epona_Adult is here, nobody on her (horse copy the game's Animal_Epona_Adult, brain held)",
     H + "party hud: watch (row 434): 3 of the game's own heart parts under Pa_HeartGauge_00 found by path",
     H + 'party hud: text Pa_CoopName_0: set on 2 text pane(s): "x"',
     H + "seed gate: the host's game refused this one for the randomizer seed: x plays randomizer seed ABCD1234",

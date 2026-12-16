@@ -3,6 +3,7 @@
 // Where Steam's library is: --dll, next to this program, or an installed Spacewar (App 480) in a Steam library.
 #pragma once
 
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -14,6 +15,10 @@ const char* steam_library_name();
 std::vector<std::string> steam_library_candidates();
 // The first candidate that exists; empty when none.
 std::string find_steam_library();
+// Every path string here is UTF-8. On Windows path::string() is the ANSI code page and throws on a name it cannot
+// hold (a user folder in Chinese, say), and libraryfolders.vdf is UTF-8, so paths cross to text only through these.
+std::string utf8_of(const std::filesystem::path& p);
+std::filesystem::path path_from_utf8(const std::string& s);
 // The "path" entries of a Steam libraryfolders.vdf text.
 std::vector<std::string> library_folders_from_vdf(const std::string& vdf);
 

@@ -183,6 +183,16 @@ TEST_CASE("steam_link: library folders come from libraryfolders.vdf") {
   CHECK_FALSE(steam_library_candidates().empty());
 }
 
+TEST_CASE("steam_link: a library path outside the ANSI code page survives (a Chinese user folder)") {
+  const std::string folder = "C:/\xE7\x8E\xA9\xE5\xAE\xB6/Steam";   // UTF-8 for a two-character Chinese name
+  const auto p = path_from_utf8(folder) / "steam_api64.dll";
+  CHECK(utf8_of(p.parent_path()) == folder);
+  CHECK(utf8_of(p.filename()) == "steam_api64.dll");
+  const auto f = library_folders_from_vdf("\t\"path\"\t\t\"" + folder + "\"\n");
+  REQUIRE(f.size() == 1);
+  CHECK(utf8_of(path_from_utf8(f[0])) == folder);
+}
+
 TEST_CASE("steam_link: a guest plays through the host's lobby; the server sees it at 127.0.0.1") {
   std::string why;
   REQUIRE(net_start(why));

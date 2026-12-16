@@ -61,6 +61,13 @@ std::string read_file(const fs::path& p) {
 
 }  // namespace
 
+std::string utf8_of(const fs::path& p) {
+  const std::u8string u = p.u8string();
+  return std::string(u.begin(), u.end());
+}
+
+fs::path path_from_utf8(const std::string& s) { return fs::path(std::u8string(s.begin(), s.end())); }
+
 const char* steam_library_name() {
 #ifdef _WIN32
   return "steam_api64.dll";
@@ -93,22 +100,22 @@ std::vector<std::string> steam_library_candidates() {
   std::vector<std::string> out;
   const char* name = steam_library_name();
   const fs::path here = this_program_folder();
-  if (!here.empty()) out.push_back((here / name).string());
+  if (!here.empty()) out.push_back(utf8_of(here / name));
   std::vector<fs::path> libraries;
   for (const fs::path& root : steam_roots()) {
     libraries.push_back(root);
     for (const std::string& l : library_folders_from_vdf(read_file(root / "steamapps" / "libraryfolders.vdf"))) {
-      libraries.emplace_back(l);
+      libraries.push_back(path_from_utf8(l));
     }
   }
   for (const fs::path& lib : libraries) {
     const fs::path spacewar = lib / "steamapps" / "common" / "Spacewar";
 #ifdef _WIN32
-    out.push_back((spacewar / name).string());
-    out.push_back((spacewar / "win64" / name).string());
+    out.push_back(utf8_of(spacewar / name));
+    out.push_back(utf8_of(spacewar / "win64" / name));
 #else
-    out.push_back((spacewar / "linux64" / name).string());
-    out.push_back((spacewar / name).string());
+    out.push_back(utf8_of(spacewar / "linux64" / name));
+    out.push_back(utf8_of(spacewar / name));
 #endif
   }
   return out;
@@ -117,7 +124,7 @@ std::vector<std::string> steam_library_candidates() {
 std::string find_steam_library() {
   for (const std::string& c : steam_library_candidates()) {
     std::error_code ec;
-    if (fs::is_regular_file(fs::path(c), ec)) return c;
+    if (fs::is_regular_file(path_from_utf8(c), ec)) return c;
   }
   return {};
 }

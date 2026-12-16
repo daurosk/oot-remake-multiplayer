@@ -2,6 +2,8 @@
 // squadala-steam-link: a separate program, MIT-licensed (steam_link/LICENSE), not part of the GPL co-op code.
 #include "steam_flat.hpp"
 
+#include "find_dll.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -181,7 +183,7 @@ std::unique_ptr<FlatSteam> FlatSteam::open(const std::string& dll, std::string& 
   s->api_ = std::make_unique<Api>();
   Api& a = *s->api_;
 #ifdef _WIN32
-  a.lib = LoadLibraryA(dll.c_str());
+  a.lib = LoadLibraryW(path_from_utf8(dll).c_str());   // dll is UTF-8 (find_dll.hpp)
 #else
   a.lib = dlopen(dll.c_str(), RTLD_NOW | RTLD_LOCAL);
 #endif

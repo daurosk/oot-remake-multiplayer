@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // design-epona-native-seat-0144 Phase 2 (coord reports/design-epona-native-seat-0144.md, guard layer (b)): another
-// player's horse copy is the game's own Animal_Epona_Adult (coop_ride.h, LICHII_COOP_HORSE_SEAT). Its brain is held,
+// player's horse copy is the game's own Animal_Epona_Adult (coop_ride.h; on unless LICHII_COOP_HORSE_SEAT=0). Its brain is held,
 // so no horse AI node runs on it; this guard makes sure the three game functions that would make a horse ours return at
 // once for a copy, whoever calls them:
 //   main+0x329f0c0 (mgr, x1 horse, flag)  last ridden: links x1 at OwnedHorseMgr+0xa0 (main+0x2bc440 at 0x329f0f8);

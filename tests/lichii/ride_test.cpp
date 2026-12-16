@@ -854,7 +854,7 @@ TEST_CASE("native-seat P2: the guard is patched with the switch and its table wr
         return s;
     };
     const std::string svc = read("/../lichii/hook/coop_svc.cpp");
-    CHECK(svc.find("if (EnvOn(\"LICHII_COOP_HORSE_SEAT\")) {\n        namespace hg = CoopHorseGuard;") != std::string::npos);
+    CHECK(svc.find("if (CoopRide::HorseSeatOn()) {\n        namespace hg = CoopHorseGuard;") != std::string::npos);
     CHECK(read("/../lichii/hook/coop_objects.cpp").find("CoopHorseGuard::Table(CoopRide::CopyHorseActors())") !=
           std::string::npos);
 }

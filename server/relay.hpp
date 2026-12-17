@@ -25,6 +25,9 @@
 //   was made with the join password) goes back to that guest. One address
 //   sends 20 kDirect in ten minutes (wrong rooms and codes count with the
 //   lookups'); a host has at most 8 answers waiting, 10 seconds each.
+// - One address has at most 4 live connections into a room on the list, and
+//   opens 12 a minute into any room; more are not taken (a lookup hears
+//   kFull). A private address or this PC's own is not counted.
 //
 // Relay is the rules without a network (tests drive it); RelayServer is the
 // socket loop around it.
@@ -64,6 +67,12 @@ struct RelayConfig {
   std::uint64_t session_timeout_ms = 30'000;  // no word from the host's link
   std::uint64_t flow_idle_ms = 60'000;        // no datagram from that guest port
   std::uint64_t guest_idle_ms = 30 * 60'000;  // an address let in by a code
+  // design-bot-flood-0144 A: connections from one address. A flow is live while its last datagram is younger than
+  // flow_live_ms: longer than a game server's own silence limit (10 s), so a flow cannot pause to dodge the count.
+  std::size_t max_listed_flows_per_address = 4;  // live ones into one room on the list
+  std::uint64_t flow_live_ms = 15'000;
+  std::uint32_t new_flows_per_window = 12;       // new ones into any room in new_flow_window_ms
+  std::uint64_t new_flow_window_ms = 60'000;
   std::uint32_t lookups_per_window = 10;      // wrong codes from one address
   std::uint32_t registers_per_window = 6;     // new hosts from one address
   std::uint64_t window_ms = 10 * 60'000;
@@ -88,7 +97,8 @@ struct RelayConfig {
 
 // --relay-max-per-address N (test relays; the default 2 stays for public ones):
 // N sessions from one address, and the per-address rate limits for new hosts, new
-// listings and LIST_ROOM raised to match so N hosts can register and list at once.
+// listings and LIST_ROOM raised to match so N hosts can register and list at once;
+// so are the guest connections from one address (N live, 3 N new ones a minute).
 inline void allow_sessions_per_address(RelayConfig& c, std::size_t n) {
   c.max_sessions_per_address = n;
   if (c.max_sessions < n) c.max_sessions = n;
@@ -97,6 +107,8 @@ inline void allow_sessions_per_address(RelayConfig& c, std::size_t n) {
   if (c.new_listings_per_window < count) c.new_listings_per_window = count;
   if (c.listings_per_window < count * 12) c.listings_per_window = count * 12;
   if (c.lists_per_window < count * 12) c.lists_per_window = count * 12;
+  if (c.max_listed_flows_per_address < n) c.max_listed_flows_per_address = n;
+  if (c.new_flows_per_window < count * 3) c.new_flows_per_window = count * 3;
 }
 
 struct RelayStats {
@@ -108,6 +120,7 @@ struct RelayStats {
   std::uint64_t lookups_limited = 0;
   std::uint64_t lookups_full = 0;   // a right code or room whose host had max_guest_addresses guests (or max_flows_per_session flows) already
   std::uint64_t flows_full = 0;     // datagrams of a new guest flow not taken: its host had max_flows_per_session flows
+  std::uint64_t flows_per_address_refused = 0;  // datagrams and lookups not taken: that address had its most connections
   std::uint64_t hosts_registered = 0;
   std::uint64_t hosts_refused = 0;
   std::uint64_t rooms_taken = 0;  // a room name another host already had
@@ -185,6 +198,10 @@ class Relay {
                       std::uint64_t now_ms);
   void from_guest(Endpoint from, std::span<const std::uint8_t> bytes, std::uint64_t now_ms,
                   std::vector<Outgoing>& out);
+  // design-bot-flood-0144 A: this address has its most live flows into `s` (a room on the list).
+  bool most_live_flows(const Session& s, std::uint32_t address, std::uint64_t now_ms) const;
+  // Counts a connection not taken for its address's limits, and says it once a window for each address.
+  void refuse_flow(const Session& s, std::uint32_t address, std::uint64_t now_ms);
   void remove_session(std::map<std::uint64_t, Session>::iterator it, const char* why);
   void remove_flow(Session& s, std::uint16_t flow);
   bool over_limit(std::map<std::uint32_t, Tries>& tries, std::uint32_t address, std::uint32_t limit,
@@ -217,6 +234,7 @@ class Relay {
   std::map<std::uint32_t, Tries> proofs_in_, tags_in_;  // ROOM_PROOF, ROOM_TAG (listings_per_window each)
   std::map<std::uint32_t, Tries> new_listings_;
   std::map<std::uint32_t, Tries> directs_by_address_;
+  std::map<std::uint32_t, Tries> new_flows_, flow_refusals_;  // new_flow_window_ms each (the second: said or not)
   std::map<std::uint32_t, Direct> directs_;  // by ticket
   std::uint32_t next_ticket_ = 0;
   std::uint64_t list_order_ = 0;  // a number that goes up with each new listing (newest first)

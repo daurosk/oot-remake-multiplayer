@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "bind_host.hpp"
+#include "coop/protocol/join_password.hpp"
 
 namespace coop::server::relay {
 
@@ -19,6 +20,12 @@ std::uint32_t first_bytes_value(std::uint32_t enet_host) {
   unsigned char b[4];
   std::memcpy(b, &enet_host, 4);
   return (std::uint32_t{b[0]} << 24) | (std::uint32_t{b[1]} << 16) | (std::uint32_t{b[2]} << 8) | b[3];
+}
+
+// A relay run at home: its guests at a private address, or on its own PC, are not held to the limits for one address.
+bool is_home_address(std::uint32_t enet_host) {
+  const std::uint32_t v = first_bytes_value(enet_host);
+  return protocol::is_same_network_ipv4(v) || (v >> 24) == 127;
 }
 
 }  // namespace
@@ -145,6 +152,14 @@ LookupResult Relay::let_in(Endpoint from, std::optional<std::uint64_t> token, co
     ++stats_.lookups_full;
     say("a guest from " + address_text(from.host) + " asked for " + what + ": that host has " +
         std::to_string(s.guests.size()) + " guest addresses already (the most it takes)");
+    return LookupResult::kFull;
+  }
+  // design-bot-flood-0144 A: no place for one more connection from this address (from_guest would not take it).
+  if (!is_home_address(from.host) &&
+      (most_live_flows(s, from.host, now_ms) ||
+       over_limit(new_flows_, from.host, config_.new_flows_per_window, now_ms, false, config_.new_flow_window_ms))) {
+    ++stats_.lookups_full;
+    refuse_flow(s, from.host, now_ms);
     return LookupResult::kFull;
   }
   if (!known) say("a guest from " + address_text(from.host) + " used " + what);
@@ -420,6 +435,26 @@ void Relay::direct(Endpoint from, const Message& m, std::uint64_t now_ms, std::v
   say("a guest from " + address_text(from.host) + " asked " + what + " for the direct way");
 }
 
+bool Relay::most_live_flows(const Session& s, std::uint32_t address, std::uint64_t now_ms) const {
+  if (!s.listed) return false;
+  const auto live = std::count_if(s.flows.begin(), s.flows.end(), [&](const auto& f) {
+    return f.second.guest.host == address && now_ms - f.second.last_ms < config_.flow_live_ms;
+  });
+  return static_cast<std::size_t>(live) >= config_.max_listed_flows_per_address;
+}
+
+void Relay::refuse_flow(const Session& s, std::uint32_t address, std::uint64_t now_ms) {
+  ++stats_.flows_per_address_refused;
+  if (over_limit(flow_refusals_, address, 1, now_ms, true, config_.new_flow_window_ms)) return;  // (said already)
+  const auto flows = std::count_if(s.flows.begin(), s.flows.end(),
+                                   [&](const auto& f) { return f.second.guest.host == address; });
+  say("a guest from " + address_text(address) + " gets no more connections into " +
+      (s.room.empty() ? std::string("a game with a join code") : "room \"" + s.room + "\"") + " for now: it has " +
+      std::to_string(flows) + " there (the most from one address: " +
+      std::to_string(config_.max_listed_flows_per_address) + " live into a listed room, " +
+      std::to_string(config_.new_flows_per_window) + " new ones a minute)");
+}
+
 void Relay::from_guest(Endpoint from, std::span<const std::uint8_t> bytes, std::uint64_t now_ms,
                        std::vector<Outgoing>& out) {
   if (bytes.size() > kMaxPayloadBytes) return;
@@ -428,6 +463,12 @@ void Relay::from_guest(Endpoint from, std::span<const std::uint8_t> bytes, std::
   if (auto known = flows_by_guest_.find(from); known != flows_by_guest_.end()) {
     s = &sessions_.at(known->second.first);
     flow = known->second.second;
+    // A flow that comes back after its quiet time was not counted meanwhile: it needs a free place again, or an
+    // address could rest old flows, open new ones and then use them all.
+    if (now_ms - s->flows[flow].last_ms >= config_.flow_live_ms && !is_home_address(from.host) &&
+        most_live_flows(*s, from.host, now_ms)) {
+      return refuse_flow(*s, from.host, now_ms);
+    }
   } else {
     auto let_in = guest_session_.find(from.host);
     if (let_in == guest_session_.end()) {
@@ -443,6 +484,11 @@ void Relay::from_guest(Endpoint from, std::span<const std::uint8_t> bytes, std::
             std::to_string(s->flows.size()) + " guest flows already (the most it takes)");
       }
       return;
+    }
+    if (!is_home_address(from.host) &&
+        (most_live_flows(*s, from.host, now_ms) ||
+         over_limit(new_flows_, from.host, config_.new_flows_per_window, now_ms, true, config_.new_flow_window_ms))) {
+      return refuse_flow(*s, from.host, now_ms);
     }
     s->said_flows_full = false;
     do {
@@ -602,6 +648,8 @@ std::vector<Outgoing> Relay::tick(std::uint64_t now_ms) {
                                std::pair{&new_listings_, config_.window_ms}, std::pair{&lists_, config_.list_window_ms},
                                std::pair{&listings_, config_.list_window_ms},
                                std::pair{&directs_by_address_, config_.window_ms},
+                               std::pair{&new_flows_, config_.new_flow_window_ms},
+                               std::pair{&flow_refusals_, config_.new_flow_window_ms},
                                std::pair{&proof_lists_, config_.list_window_ms},
                                std::pair{&tag_lists_, config_.list_window_ms},
                                std::pair{&proofs_in_, config_.list_window_ms},

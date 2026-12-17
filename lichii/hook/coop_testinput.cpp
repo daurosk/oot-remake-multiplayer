@@ -1948,7 +1948,9 @@ void Do(Core::System& system, const Runner::Request& request, double now,
         LOG_INFO(Core, "coop: test menu {}: {}", request.name,
                  asked ? "asked" : "NOT asked (no menu in this build)");
     } else if (request.kind == Kind::chat) {
-        const bool sent = CoopHook::SendChat(request.name);
+        // as the chat box: SendTypedChat (the /rogue dev commands answer there first, then SendChat), so a test line
+        // reaches what a typed line reaches (ingame-proofs-0144-3: "/rogue cond 1" was "NOT sent" through SendChat alone)
+        const bool sent = CoopHook::SendTypedChat(request.name);
         LOG_INFO(Core, "coop: test chat '{}': {}", request.name, sent ? "sent" : "NOT sent");
     } else {
         Give(system, request.name);

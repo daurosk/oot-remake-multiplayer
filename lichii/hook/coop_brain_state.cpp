@@ -3,6 +3,7 @@
 // A boss's move state goes with the boss (row 149): coop_brain_state.h.
 #include "coop_brain_state.h"
 
+#include "coop_cct_gate.h"
 #include "coop_move_probe.h"
 
 #include <algorithm>
@@ -696,6 +697,7 @@ std::optional<CoopPuppet::Call> Table::Step(CoopPuppet::Guest& guest, bool after
         ++frame_;
         // fix-boss-takeover-edges-0145 (1): one kept past the session's end for its lock clear goes once it is made.
         std::erase_if(entries_, [](const auto& listed) { return listed.second.lock_only && !listed.second.clear_lock; });
+        GateCopies();  // design-boss-rally-0151 P-B: the copies whose own CCT asks are refused this frame
         for (auto& [actor, e] : entries_) {
             AskOf(guest, e);  // design-boss-event-flag-0142 P0: one bool per boss with an ask key
             LockOf(guest, e);  // build-twinrova-sisters-idle-0144: one bool per sister
@@ -1232,6 +1234,7 @@ void Table::DropGame() {
         SayCounts(e);  // (design-boss-sync-adult1 r8 L4)
     }
     entries_.clear();
+    GateCopies();  // (design-boss-rally-0151 P-B: none gated; each copy's refused total said)
     block_ = 0;
     allocating_ = false;
     malloc_failed_ = false;
@@ -1263,6 +1266,60 @@ std::vector<std::string> Table::TakeNotes() {
 std::vector<std::string> Table::TakeFightLines() {
     std::lock_guard lock(mutex_);
     return std::exchange(fight_lines_, {});
+}
+
+// design-boss-rally-0151 P-B (coop_cct_gate.h): the boss and part copies that follow their owner's CCT move state
+// (CopyFollowsOwner), not running their own changes, with an owner's state come: their own asks of the game's change for
+// another state are refused from now on. Our put (CopyPlan) is then asked only when the owner's state changes: the copy's
+// own knock-down no longer flips it back every frame. Notes: a copy's first refusal (its own ask and its owner's state:
+// the N2 check of the design), and its total when it leaves the table (the fight's end, made ours, gone).
+void Table::GateCopies() {
+    std::vector<CoopCctGate::Entry> gated;
+    for (const auto& [actor, e] : entries_) {
+        if (e.lock_only || e.member.role == Role::owner || e.member.runs_own ||
+            !CoopMoveState::CopyFollowsOwner(e.member.name)) {
+            continue;
+        }
+        const BrainValue* v = ValueOf(e.in, kCctMoveKey.id);
+        if (v == nullptr || v->value < 0 || v->value >= 3) {
+            continue;
+        }
+        gated.push_back({actor, static_cast<std::uint32_t>(v->value)});
+    }
+    CoopCctGate::Table& gate = CoopCctGate::TheTable();
+    if (gated.empty() && gate.Count() == 0 && cct_refused_.empty()) {
+        return;
+    }
+    gate.Update(gated);
+    const std::vector<CoopCctGate::Refused> counts = gate.Counts();
+    for (const CoopCctGate::Refused& r : counts) {
+        CctRefused& was = cct_refused_[r.actor];
+        if (const auto it = entries_.find(r.actor); it != entries_.end()) {
+            was.name = it->second.member.name;
+            if (const BrainValue* v = ValueOf(it->second.in, kCctMoveKey.id)) {
+                was.owners = v->value;
+            }
+        }
+        if (was.count == 0 && r.count != 0) {
+            Note("boss copy CCT: " + was.name + ": its own ask for move state " + std::to_string(r.last) +
+                 " refused (its owner's " + std::to_string(was.owners) +
+                 "): one writer, the body stays in its owner's state (design-boss-rally-0151 P-B)");
+        }
+        was.count = r.count;
+    }
+    for (auto it = cct_refused_.begin(); it != cct_refused_.end();) {
+        const bool here = std::any_of(counts.begin(), counts.end(),
+                                      [&it](const CoopCctGate::Refused& r) { return r.actor == it->first; });
+        if (here) {
+            ++it;
+            continue;
+        }
+        if (it->second.count != 0) {
+            Note("boss copy CCT: " + it->second.name + ": own asks refused " + std::to_string(it->second.count) +
+                 " while a copy (design-boss-rally-0151 P-B)");
+        }
+        it = cct_refused_.erase(it);
+    }
 }
 
 void Table::FightLineOf(CoopPuppet::Guest& guest, Entry& e) {

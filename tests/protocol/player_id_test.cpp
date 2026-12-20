@@ -115,7 +115,7 @@ TEST_CASE("player id: filler PC ids count as none, real ones harden the same way
 TEST_CASE("player id: HOST_ID and PLAYER_ID have their numbers, channel, senders and sizes") {
   CHECK(static_cast<std::uint16_t>(MessageType::host_id) == 527);
   CHECK(static_cast<std::uint16_t>(MessageType::player_id) == 528);
-  CHECK(kProtocolVersion == 27);   // (no bump: older builds drop both as unknown types)
+  CHECK(kProtocolVersion >= 27);   // (no bump: older builds drop both as unknown types)
   for (const auto t : {MessageType::host_id, MessageType::player_id}) {
     CHECK(channel_of(t) == kChannelSession);
     CHECK_FALSE(allowed_on_channel(t, kChannelProgress));

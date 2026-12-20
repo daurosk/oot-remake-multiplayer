@@ -2824,7 +2824,7 @@ TEST_CASE("flag reset: type 135, progress channel, both ways, the same entries a
 
 TEST_CASE("flag load: type 136, progress channel, both ways, room and load number") {
   CHECK(static_cast<int>(MessageType::flag_load) == 136);
-  CHECK(kProtocolVersion == 27);
+  CHECK(kProtocolVersion >= 27);
   CHECK(channel_of(MessageType::flag_load) == kChannelProgress);
   CHECK(allowed_on_channel(MessageType::flag_load, kChannelProgress));
   CHECK_FALSE(allowed_on_channel(MessageType::flag_load, kChannelSession));
@@ -4218,6 +4218,23 @@ TEST_CASE("BOSS_ALIVE: the host's save load, its bosses alive (row 159)") {
   b = must_encode(alive);
   b[kHeaderSize + 3] = 0x01;  // alive's low byte: boss 0, not read by the host
   CHECK(decode(b, back) == Error::bad_value);
+}
+
+TEST_CASE("BOSS_SCENE start_in_ms: round trip, absent reads as 0 (build-boss-rally-pd)") {
+  BossScene timed{0, "FireTemple", 4, BossSceneKind::intro_start, {-82.0f, 40.0f, 0.0f}};
+  timed.start_in_ms = 250;
+  Bytes b = must_encode(timed);
+  Message back;
+  REQUIRE(decode(b, back) == Error::none);
+  CHECK(std::get<BossScene>(back).start_in_ms == 250);
+  CHECK(back == Message{timed});
+  // A protocol 27 body (no start_in_ms): its last two bytes gone, the header's length with them.
+  Bytes old = must_encode(BossScene{0, "FireTemple", 4, BossSceneKind::intro_start, {}});
+  old.resize(old.size() - 2);
+  fix_length(old);
+  REQUIRE(decode(old, back) == Error::none);
+  CHECK(std::get<BossScene>(back).start_in_ms == 0);
+  CHECK(kProtocolVersion >= 28);
 }
 
 TEST_CASE("bad boss cutscene messages are refused") {

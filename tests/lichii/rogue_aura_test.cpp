@@ -77,18 +77,25 @@ TEST_CASE("upgrade aura table: P1 kinds, every leaf once, rows that exist") {
 // P3 (design 4.5): the table test over kRows + grants.
 TEST_CASE("upgrade aura table: all 8 kinds, every row and grant mapped or named none") {
     using K = au::Kind;
-    // Every kind has at least one leaf; at most 2 leaves a kind; the whole table fits the game block.
+    // Every kind has at least one lasting leaf; at most 2 leaves a kind play at once (a P4 fallback set, at most 2,
+    // plays only while the kind's pack key is refused); the whole table fits the game block.
     for (std::size_t k = 0; k < au::kKinds; ++k) {
-        const auto n = std::count_if(au::kLeaves.begin(), au::kLeaves.end(),
-                                     [k](const au::Leaf& l) { return static_cast<std::size_t>(l.kind) == k; });
+        const auto n = std::count_if(au::kLeaves.begin(), au::kLeaves.end(), [k](const au::Leaf& l) {
+            return static_cast<std::size_t>(l.kind) == k && !l.fallback;
+        });
+        const auto fb = std::count_if(au::kLeaves.begin(), au::kLeaves.end(), [k](const au::Leaf& l) {
+            return static_cast<std::size_t>(l.kind) == k && l.fallback;
+        });
         CHECK(n >= 1);
         CHECK(n <= 2);
+        CHECK(fb <= 2);
     }
     CHECK(au::kLeaves.size() <= au::kLeavesMax);
     // The leaf keys of design 4.5, each a single row of both Link users (au.py), the ice adult only.
-    constexpr std::array<std::string_view, 9> kBothAges{"右前腕", "左前腕", "水ポタ_肩_左", "水ポタ_肩_右",
+    constexpr std::array<std::string_view, 12> kBothAges{"右前腕", "左前腕", "水ポタ_肩_左", "水ポタ_肩_右",
                                                        "蒸気_右足_立ち止まり", "蒸気_左足_立ち止まり", "腰",
-                                                       "NayruTrigger_01_L", "NayruTrigger_01_R"};
+                                                       "NayruTrigger_01_L", "NayruTrigger_01_R", "Coop_Aura_Guard",
+                                                       "Coop_Aura_Life", "Coop_Aura_Magic"};
     constexpr std::array<std::string_view, 2> kBothAgesVeils{"Healing_HP_Full_01", "Healing_MP_Full_01"};
     constexpr std::array<std::string_view, 2> kAdultOnly{"右手氷", "左手氷"};
     for (const au::Leaf& l : au::kLeaves) {
@@ -103,10 +110,10 @@ TEST_CASE("upgrade aura table: all 8 kinds, every row and grant mapped or named 
         CHECK(l.key.substr(0, 4) != "Wet_");
         CHECK(l.key.substr(0, 10) != "Condition_");
     }
-    // Pulsed until P4: Guard, Life, Magic only.
+    // Pulsed: only the game one-shots of Guard, Life, Magic, each a fallback of that kind's P4 pack key.
     for (const au::Leaf& l : au::kLeaves) {
-        const bool pulsed = l.kind == K::guard || l.kind == K::life || l.kind == K::magic;
-        CHECK((l.pulse_ms != 0) == pulsed);
+        const bool kind57 = l.kind == K::guard || l.kind == K::life || l.kind == K::magic;
+        CHECK((l.pulse_ms != 0) == (kind57 && l.fallback));
     }
     // Every row of kRows: an item row has no aura (named); every other row lights at least one kind.
     for (const auto& row : CoopRogueArsenal::kRows) {
@@ -172,6 +179,10 @@ TEST_CASE("upgrade aura keeper: a pulsed kind starts again every pulse, not ever
     REQUIRE(pulse > au::kCheckMs);
     std::uint64_t now = 1000;
     auto op = k.Step(now, life, kBody, false);
+    REQUIRE(op);
+    CHECK(op->Key() == "Coop_Aura_Life");  // (P4: the pack key first; refused here: no pack -> the pulse)
+    CHECK(Chain(k, op, {false, false}) == std::vector<Type>{Type::find, Type::search});
+    op = k.Step(now, life, kBody, false);
     REQUIRE(op);
     CHECK(op->leaf == veil);
     CHECK(Chain(k, op, {false, true, true}) == std::vector<Type>{Type::find, Type::search, Type::emit});
@@ -351,6 +362,71 @@ TEST_CASE("upgrade aura keeper: a new body starts again, a refused key is asked 
     op = k.Step(now, kTide, kNew, false);
     REQUIRE(op);
     CHECK(op->type == Type::find);
+}
+
+TEST_CASE("upgrade aura P4: Guard / Life / Magic wear the pack key, the game's pulse only when it is missing") {
+    constexpr au::Kinds kGuard = au::Bit(au::Kind::guard);
+    constexpr au::Kinds kLife = au::Bit(au::Kind::life);
+    constexpr au::Kinds kMagic = au::Bit(au::Kind::magic);
+    for (const char* key : {"Coop_Aura_Guard", "Coop_Aura_Life", "Coop_Aura_Magic"}) {
+        REQUIRE(LeafOf(key) < au::kLeaves.size());
+        CHECK(au::kLeaves[LeafOf(key)].pulse_ms == 0);  // (lasting)
+        CHECK_FALSE(au::kLeaves[LeafOf(key)].fallback);
+    }
+    for (const au::Leaf& l : au::kLeaves) {
+        CHECK(l.fallback == (l.pulse_ms != 0));  // (every pulsed leaf is a fallback of a lasting key of its kind)
+        if (l.fallback) {
+            CHECK(std::any_of(au::kLeaves.begin(), au::kLeaves.end(),
+                              [&](const au::Leaf& o) { return o.kind == l.kind && !o.fallback; }));
+        }
+    }
+    CHECK(au::kLeaves.size() <= au::kLeavesMax);
+    // The pack is in: one lasting key a kind, started once, never the game's pulse.
+    {
+        au::Keeper k;
+        std::uint64_t now = 1000;
+        std::set<std::string_view> started;
+        for (int round = 0; round < 40; ++round, now += au::kCheckMs) {
+            while (auto op = k.Step(now, kGuard | kLife | kMagic, kBody, false)) {
+                if (op->type == Type::find && !k.Started(op->leaf)) {
+                    started.insert(op->Key());
+                    Chain(k, op, {false, true, true});
+                } else {
+                    Chain(k, op, {true});  // (still playing)
+                }
+            }
+        }
+        CHECK(started == std::set<std::string_view>{"Coop_Aura_Guard", "Coop_Aura_Life", "Coop_Aura_Magic"});
+        // Guard goes: its own key killed, nothing else.
+        auto op = k.Step(now, kLife | kMagic, kBody, false);
+        REQUIRE(op);
+        CHECK(op->type == Type::kill);
+        CHECK(op->Key() == "Coop_Aura_Guard");
+        k.Done(true);
+    }
+    // No pack (an old pack): the key is refused once, the game's leaves pulse instead, on their period.
+    {
+        au::Keeper k;
+        std::uint64_t now = 1000;
+        auto op = k.Step(now, kGuard, kBody, false);
+        REQUIRE(op);
+        CHECK(op->Key() == "Coop_Aura_Guard");
+        CHECK(Chain(k, op, {false, false}) == std::vector<Type>{Type::find, Type::search});
+        std::vector<std::string_view> emitted;
+        for (int round = 0; round < 30; ++round, now += au::kCheckMs) {  // 15 s
+            while (auto next = k.Step(now, kGuard, kBody, false)) {
+                CHECK(next->Key() != "Coop_Aura_Guard");  // (asked once per body)
+                const auto made = Chain(k, next, {false, true, true});  // (a one-shot: ended by the next check)
+                if (made.back() == Type::emit) {
+                    emitted.push_back(next->Key());
+                }
+            }
+        }
+        CHECK(std::count(emitted.begin(), emitted.end(), "NayruTrigger_01_L") == 3);  // (0, 6, 12 s)
+        CHECK(std::count(emitted.begin(), emitted.end(), "NayruTrigger_01_R") == 3);
+        const auto lines = k.TakeLines();
+        CHECK(std::count(lines.begin(), lines.end(), "aura guard Coop_Aura_Guard: not in this body's user") == 1);
+    }
 }
 
 TEST_CASE("upgrade aura keeper: a dropped call is asked again, no body -> no call") {

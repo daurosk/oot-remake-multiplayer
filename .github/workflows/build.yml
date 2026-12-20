@@ -587,6 +587,8 @@ jobs:
         run: python tools/puppet_pack/tests/test_screen_rows.py -v
       - name: The game's actor tag table (PvP enemy lock-on cursor) tests
         run: python tools/puppet_pack/tests/test_tag_table.py -v
+      - name: The game's ELink2 effect table reader / writer and the weapon-look keys tests
+        run: python tools/puppet_pack/tests/test_elink.py -v
       - name: The kit's Character Select part check (row 280) tests
         run: python tools/puppet_pack/tests/test_part_check.py -v
       - name: The Linux kit's Character Select game files taken out of the .nup (only what it reads) tests

@@ -48,12 +48,15 @@ struct Leaf {
     Kind kind;
     std::string_view key;
     bool adult_only = false;
-    std::uint32_t pulse_ms = 0;  // 0: lasting; else a one-shot started again at most this often (kinds 5-7 until P4)
+    std::uint32_t pulse_ms = 0;  // 0: lasting; else a one-shot started again at most this often
+    // P4: a game leaf shown only while every lasting leaf of its kind is refused on this body (the pack's Coop_Aura_*
+    // key is missing: an older pack, no pack): the kind then pulses as before P4 instead of showing nothing.
+    bool fallback = false;
 };
 
 // Design 4.5 (CHOICES, tuned on the owner's look: N3). Every key is ONE row of Player and of Player_Adult (au.py
 // `leaf Player,Player_Adult`: x1 each), except the heel steam (x4: the walk / run rows of the same steam, N4) and the
-// ice (Player_Adult only). Kinds 5-7 have no lasting leaf: one-shots started again every pulse_ms until P4's pack keys.
+// ice (Player_Adult only). Kinds 5-7 wear P4's pack keys; their game one-shots pulse only as the fallback (no pack key).
 inline constexpr std::array kLeaves{
     Leaf{Kind::power, "右前腕"},                  // Chemical_Fire: right forearm
     Leaf{Kind::power, "左前腕"},                  // Chemical_Fire: left forearm
@@ -64,10 +67,15 @@ inline constexpr std::array kLeaves{
     Leaf{Kind::arsenal, "腰"},                    // Chemical_Fire: a small flame at the belt (a lit fuse)
     Leaf{Kind::frost, "右手氷", true},            // Condition_Frozen > 簡易凍結: ice on the right hand (adult)
     Leaf{Kind::frost, "左手氷", true},            // Condition_Frozen > 簡易凍結: ice on the left hand (adult)
-    Leaf{Kind::guard, "NayruTrigger_01_L", false, 6000},   // NayruTrigger: a blue glint, left hand, pulsed
-    Leaf{Kind::guard, "NayruTrigger_01_R", false, 6000},   // NayruTrigger: a blue glint, right hand, pulsed
-    Leaf{Kind::life, "Healing_HP_Full_01", false, 8000},   // Healing_HP_Full: a pink veil, pulsed
-    Leaf{Kind::magic, "Healing_MP_Full_01", false, 8000},  // Healing_MP_Full: a green veil, pulsed
+    // P4: the pack's lasting keys (tools/puppet_pack/weapon_looks.py AURAS, on Player and Player_Adult), and the game's
+    // own one-shot leaves they replace, kept only for a body whose user lacks the pack key.
+    Leaf{Kind::guard, "Coop_Aura_Guard"},  // Nayru's Love's ward set, small, at the chest
+    Leaf{Kind::life, "Coop_Aura_Life"},    // the heart refill glow, small, at the chest
+    Leaf{Kind::magic, "Coop_Aura_Magic"},  // the magic refill glow, small, at the upper chest
+    Leaf{Kind::guard, "NayruTrigger_01_L", false, 6000, true},
+    Leaf{Kind::guard, "NayruTrigger_01_R", false, 6000, true},
+    Leaf{Kind::life, "Healing_HP_Full_01", false, 8000, true},
+    Leaf{Kind::magic, "Healing_MP_Full_01", false, 8000, true},
 };
 inline constexpr std::size_t kLeavesMax = 16;  // the game block's handles (8 kinds x 2 leaves)
 static_assert(kLeaves.size() <= kLeavesMax);
@@ -307,7 +315,21 @@ private:
         bool said_found = false, said_refused = false, said_started = false, said_killed = false;
     };
 
-    bool Wanted(std::size_t leaf) const { return (want_ & Bit(kLeaves[leaf].kind)) != 0; }
+    bool Wanted(std::size_t leaf) const {
+        const Kind kind = kLeaves[leaf].kind;
+        if ((want_ & Bit(kind)) == 0) {
+            return false;
+        }
+        if (!kLeaves[leaf].fallback) {
+            return true;
+        }
+        for (std::size_t i = 0; i < kLeaves.size(); ++i) {  // (a fallback: only once the lasting key is refused)
+            if (kLeaves[i].kind == kind && !kLeaves[i].fallback && !slots_[i].refused) {
+                return false;
+            }
+        }
+        return true;
+    }
 
     std::optional<Op> Ask(Op op) {
         pending_ = op;

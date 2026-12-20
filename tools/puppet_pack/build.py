@@ -7,6 +7,7 @@ Writes, under <mod folder>/romfs:
   Pack/Actor/CoopPuppet_Child.pack.zs, Pack/Actor/CoopPuppet_Adult.pack.zs
   RSDB/ActorInfo.Product.<v>.rstbl.byml.zs        (game table plus two rows)
   RSDB/GameActorInfo.Product.<v>.rstbl.byml.zs    (game table plus two rows)
+  ELink2/elink2.Product.<v>.belnk.zs                (game file plus the weapon-look keys, weapon_looks.py)
   System/Resource/ResourceSizeTable.Product.<v>.<platform>.rsizetable.zs (plus new entries)
 and <mod folder>/coop_puppet.json describing what it made, and <mod folder>/coop_rooms.txt:
 where each dungeon room's placements stand (dungeon_rooms.py; the hook guesses a player's room
@@ -42,6 +43,7 @@ if __package__ in (None, ""):
 
 from . import merge_tables  # noqa: E402
 from . import parts  # noqa: E402  (the make's parts and their store, design-pack-parts-0144)
+from . import elink, weapon_looks  # noqa: E402  (design-trial-weapon-looks-0144 P1)
 from . import ainb, asb_carry, bfres, byml, coop_models, longpath, native_copy, charsel_ui, coop_chat, coop_menu, coop_talk, dumpcheck, dungeon_rooms, enemy_forms, spirit_fairy, form_icons, form_swap_ui, hud, look_cap, look_items, look_live, look_metal, map_captures, map_icons, msbt, nup, pause_menu, pick_icons, rogue_ui, rstb, sarc, skin, talk_marks, title_menu, tunic, tunic_extra, ui_pack, voice_cache, zs  # noqa: E402
 
 TITLE_ID = "0400486024DEC000"
@@ -1568,6 +1570,55 @@ def pvp_cursor_tags(romfs, dicts, table, new_rows, log):
         return None
     table.set(key, size + max(0, len(new) - len(old)) + PACK_SIZE_MARGIN)
     log(f"{rel(romfs, path)}: {tag_table.LOCK_ON_ENEMY} on {len(actors)} _Pvp actors ({len(added)} new rows)")
+    return path, new
+
+
+ELINK_GLOB = ("ELink2", "elink2.Product.*.belnk.zs")
+STATIC_EFFECT_GLOB = ("Effect", "static.*.vsetb.byml.zs")
+
+
+def static_effect_sets(romfs, dicts):
+    """The set names of the game's always-loaded effect file (Effect/static.*.vsetb.byml: Esets), or None."""
+    hits = sorted(glob.glob(os.path.join(romfs, *STATIC_EFFECT_GLOB)))
+    if len(hits) != 1:
+        return None
+    return {str(s) for s in byml.loads(dicts.decompress(read(hits[0])))["Esets"]}
+
+
+def weapon_look_elink(romfs, dicts, table, log):
+    """(the ELink2 file's path, its new bytes) with the weapon-look keys (weapon_looks.py: Coop_Look_Frost / _Flame /
+    _Storm on each sword's own ELink user, design-trial-weapon-looks-0144 P1), its size-table entry raised by twice
+    what it grew and the margin; None (the game's own file is used, the weapons show no look) when the file, the
+    static effect file or its entry is missing, or the file is one this reader does not give back byte for byte."""
+    hits = sorted(glob.glob(os.path.join(romfs, *ELINK_GLOB)))
+    if len(hits) != 1:
+        log(f"note: {len(hits)} files for {'/'.join(ELINK_GLOB)}: the weapons show no element look")
+        return None
+    path = hits[0]
+    try:
+        old = dicts.decompress(read(path))
+        e = elink.ELink(old)
+        if e.write() != old:
+            raise elink.ELinkError("the reader does not give this file back byte for byte")
+        static = static_effect_sets(romfs, dicts)
+        if static is None:
+            raise elink.ELinkError("no single " + "/".join(STATIC_EFFECT_GLOB))
+        added = weapon_looks.apply(e, static, log)
+        new = e.write()
+        elink.ELink(new).check()
+    except (ValueError, KeyError, IndexError, struct.error) as e:   # (ELinkError, BymlError, zstd's: ValueErrors)
+        log(f"note: {rel(romfs, path)}: {e}: the weapons show no element look")
+        return None
+    if not added:
+        return None
+    key = strip_zs(rel(romfs, path))
+    size = table.get(key)
+    if size is None:
+        log(f"note: the size table has no {key}: the weapons show no element look")
+        return None
+    table.set(key, size + 2 * max(0, len(new) - len(old)) + PACK_SIZE_MARGIN)
+    log(f"{rel(romfs, path)}: {len(added)} look keys on {len({u for u, _ in added})} users (weapon looks + upgrade aura) "
+        f"(+{len(new) - len(old)} bytes)")
     return path, new
 
 
@@ -4666,8 +4717,9 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
                 if kept and cache.get("partial") is not None:   # (row 526: the stopped make's archives are in it now)
                     cache["partial"].discard()
     tag_file = pvp_cursor_tags(romfs, dicts, table, [r["__RowId"] for r in new_ai], log)
+    elink_file = weapon_look_elink(romfs, dicts, table, log)
     for path, new in ((ai_path, ai_new), (gai_path, gai_new), *((tag_file,) if tag_file else ()),
-                      (rs_path, table.dumps())):
+                      *((elink_file,) if elink_file else ()), (rs_path, table.dumps())):
         r = rel(romfs, path)
         write(os.path.join(out_romfs, r), recompress(dicts, read(path), new))
         log(f"wrote {r}")
@@ -4733,6 +4785,8 @@ def build(romfs, mod_dir, log=print, heaps=None, sound=True, player_footsteps=Fa
         "xlink": "player" if sound and not basic_xlink else "basic",
         "tables": [rel(romfs, p) for p in (ai_path, gai_path, rs_path)],
         **({"tag_table": rel(romfs, tag_file[0])} if tag_file else {}),   # (pvp-cursor: the _Pvp rows' enemy cursor)
+        # design-trial-weapon-looks-0144 P1: the ELink2 file with the weapon-look keys (None: the game's own is used)
+        "elink2": rel(romfs, elink_file[0]) if elink_file else None,
         "title_rows": bool(title_rows),  # asked for (--title-rows); title_menu: what was made
         "title_menu": title_files,
         "pause_menu": pause_files,

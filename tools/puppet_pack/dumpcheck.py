@@ -109,6 +109,11 @@ OPTIONAL = (
     #  - tag_table.GLOB (row 383): the _Pvp players' tags, so the lock-on cursor over a player is the red enemy
     #    arrow ('0 files for RSDB/Tag...: the _Pvp players keep the normal lock-on cursor').
     "RSDB/Tag.Product.*.rstbl.byml.zs",
+    #  - build.ELINK_GLOB + STATIC_EFFECT_GLOB (design-trial-weapon-looks-0144 P1): the effect table the weapon-look
+    #    keys are added to and the always-loaded effect file their sets must be in ('0 files for ELink2/...: the
+    #    weapons show no element look').
+    "ELink2/elink2.Product.*.belnk.zs",
+    "Effect/static.*.vsetb.byml.zs",
 )
 
 REDUMP = ("Delete the folder {romfs} and dump again: Join.bat, right-click the game, "

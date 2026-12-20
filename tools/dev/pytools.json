@@ -156,6 +156,7 @@
   {"name": "The kit's size table, actor rows and menu archives merge tests", "area": "puppet_pack", "run": ["python", "tools/puppet_pack/tests/test_merge_tables.py", "-v"], "xdist": 8, "cost": 59.2},
   {"name": "The kit's check of the screen rows against their layouts tests", "area": "puppet_pack", "run": ["python", "tools/puppet_pack/tests/test_screen_rows.py", "-v"], "cost": 1.0},
   {"name": "The game's actor tag table (PvP enemy lock-on cursor) tests", "area": "puppet_pack", "run": ["python", "tools/puppet_pack/tests/test_tag_table.py", "-v"], "cost": 9.9},
+  {"name": "The game's ELink2 effect table reader / writer and the weapon-look keys tests", "area": "puppet_pack", "run": ["python", "tools/puppet_pack/tests/test_elink.py", "-v"], "cost": 1.0},
   {"name": "The kit's Character Select part check (row 280) tests", "area": "puppet_pack", "run": ["python", "tools/puppet_pack/tests/test_part_check.py", "-v"], "cost": 1.6},
   {"name": "The Linux kit's Character Select game files taken out of the .nup (only what it reads) tests", "area": "puppet_pack", "run": ["python", "tools/puppet_pack/tests/test_charsel_romfs.py", "-v"], "cost": 6},
   {"name": "Shared bean plants: the game's soil spots by area (bean_spots.py) tests", "area": "puppet_pack", "run": ["python", "tools/puppet_pack/tests/test_bean_spots.py", "-v"], "cost": 2},

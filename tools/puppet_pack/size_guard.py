@@ -144,6 +144,27 @@ def grown_entries(game_packs, game_table, packs, table):
 
 MARGIN = 0x1000   # (build.PACK_SIZE_MARGIN: build imports this module)
 
+# Loose game files (no actor pack) a mod replaces with a longer copy, held to the `grown` rule as a pack member:
+# the ELink2 effect table with the weapon-look keys (build.weapon_look_elink, design-trial-weapon-looks-0144 P1).
+GROWN_FILES = (("ELink2", "elink2.Product.*.belnk.zs"),)
+
+
+def grown_files(dicts, romfs, game_table, mod_romfs, mod_table):
+    """[Short] for every GROWN_FILES file the mod has that is longer than the game's and whose entry in `mod_table`
+    is below the game's entry plus twice what it grew by (actor: the file's folder)."""
+    out = []
+    for parts in GROWN_FILES:
+        for path in sorted(glob.glob(os.path.join(mod_romfs, *parts))):
+            name = os.path.relpath(path, mod_romfs).replace(os.sep, "/")
+            src = os.path.join(romfs, *name.split("/"))
+            if not os.path.isfile(src):
+                continue
+            key = name[:-3] if name.endswith(".zs") else name
+            new = zs.maybe_decompress(dicts, _read(path))
+            old = zs.maybe_decompress(dicts, _read(src))
+            out += grown_entries({parts[0]: {key: old}}, game_table, {parts[0]: {key: new}}, mod_table)
+    return out
+
 
 def parent_of(path, data):
     """The pack member a byml file's `$parent` names (build.ref_to_member), else None."""
@@ -281,6 +302,7 @@ def check_romfs(romfs, mod_romfs, dicts=None):
     shorts = short_entries(new, mod_table, game)
     for name in sorted(_pack_names(mod_dir) & game_names):  # (the game packs it replaces: their grown members)
         shorts += grown_entries(_packs(dicts, game_dir, [name]), game_table, _packs(dicts, mod_dir, [name]), mod_table)
+    shorts += grown_files(dicts, romfs, game_table, mod_romfs, mod_table)
     return shorts, len(new)
 
 

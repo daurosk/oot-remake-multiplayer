@@ -3902,7 +3902,8 @@ Error decode_body(Reader& r, LocalSample& m) { return decode_envelope(r, m, loca
 Error encode_body(const LocalMessage& m, Writer& w) { return encode_envelope(m, w, local_message_carries); }
 Error decode_body(Reader& r, LocalMessage& m) { return decode_envelope(r, m, local_message_carries); }
 
-// BOSS_SCENE: u8 player, scene, u8 boss (0 to 15), u8 kind (1 to 4), 3 x f32 position.
+// BOSS_SCENE: u8 player, scene, u8 boss (0 to 15), u8 kind (1 to 4), 3 x f32 position, u16 start_in_ms (protocol 28:
+// always written; a body without it reads as 0).
 Error check_boss_scene(const BossScene& m) {
   if (!valid_player_or_self(m.player_number) || m.scene.empty() || m.boss > kMaxSceneBoss) {
     return Error::bad_value;
@@ -3922,6 +3923,7 @@ Error encode_body(const BossScene& m, Writer& w) {
   w.u8(m.boss);
   w.u8(static_cast<std::uint8_t>(m.kind));
   for (float f : m.position) w.f32(f);
+  w.u16(m.start_in_ms);
   return Error::none;
 }
 
@@ -3933,6 +3935,7 @@ Error decode_body(Reader& r, BossScene& m) {
   COOP_READ(r.u8(m.boss));
   COOP_READ(r.u8(kind));
   for (float& f : m.position) COOP_READ(r.f32(f));
+  if (r.left() != 0) COOP_READ(r.u16(m.start_in_ms));
   m.kind = static_cast<BossSceneKind>(kind);
   return check_boss_scene(m);
 }

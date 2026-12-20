@@ -842,8 +842,14 @@ struct BossScene {
   std::uint8_t boss = 0;  // 0 to kMaxSceneBoss
   BossSceneKind kind = BossSceneKind::intro_start;
   Vec3 position{};        // the sender's Link when it sent (finite)
+  // build-boss-rally-pd (protocol 28): a start's shared time: every game of the area asks it this many ms after
+  // the message was sent (the receiver takes off its own round trip). 0: at once (an older game's message, absent).
+  std::uint16_t start_in_ms = 0;
   bool operator==(const BossScene&) const = default;
 };
+// An intro_start whose start_in_ms is this asks the boss's owner to start it (the design, C2: a copy's game asked its
+// boss's start first): the owner's game asks its own and starts it for the area at a shared time; others wait for it.
+inline constexpr std::uint16_t kBossSceneAskOwner = 0xffff;
 
 // BOSS_HEART: one shared heart container per boss. A client sends a claim
 // (given false) when its own game's maximum life rose in a beaten boss's

@@ -29,6 +29,18 @@
 // - Death: the first game whose game takes the boss's death event sends
 //   outro_start; every game in the area asks its game for it. Outside: a chat
 //   line; the progress comes by the shared flags.
+// - build-boss-rally-pd (design-boss-rally-0151 part 4): one shared start time. In a session with other players
+//   our game's own ask of a boss's intro (or, owning the boss, its death) is refused at the event request
+//   (HeldAsks, the same wrap as RefuseAsk) while that fight is fresh here; the refused ask makes us its starter:
+//   BOSS_SCENE carries start_in_ms (our round trip + kLeadMs, at most kLeadMaxMs) and at that time every game of
+//   the area, ours too, asks it (our held ask by name; the boss's own Appear / Die is let through first and asked
+//   by name only kReaskUs later). A member whose game has not made the boss (an event-appear room) is put at its
+//   spot INSIDE the room at that time and asks the intro setting (intro_asks: it makes the boss and plays the
+//   movie), no door entry. Only the starter's intro end ends the others' (a non-starter's end is taken only as the
+//   answer to our start, within kJoinUs). One who comes into the area after the start, during the intro, waits at
+//   the boss door (one line) and comes in by today's rules once the starter's intro is over. start_in_ms 0 (an
+//   older game, Solo, a held ask that failed): today's rules. A held ask not taken kJoinUs after its time turns
+//   the hold off for the session (design N5 fallback).
 // - Heart container (one for all): our maximum life rising in a beaten boss's
 //   area is a pickup: a BOSS_HEART claim. The server's answer (the first claim
 //   it got) raises every game to that maximum, once. While in that area our
@@ -142,6 +154,10 @@ struct Local {
     bool sisters_ours = false;
     bool twinrova_walked = false;
     std::string sister_body;
+    // build-boss-rally-pd: in a session with other players (Solo: false, nothing held or scheduled), and our round
+    // trip to the server (nothing: unknown).
+    bool others = false;
+    std::optional<std::uint32_t> rtt_ms;
 };
 
 // One of our game's own event requests since the last tick.
@@ -183,6 +199,8 @@ struct Actions {
     // the request (RefuseAsk: the manager's own "not taken"), whoever asks (its own death logic, late). While an
     // event runs the manager refuses such asks itself (the boss's logic asks every frame during its death).
     std::uint16_t refuse_deaths = 0;
+    // build-boss-rally-pd: the asks to hold at the event request (HeldAsks' layout).
+    std::uint32_t hold = 0;
     // fix-boss-end-hold-0144: the boss-asked settings (CoopBossWatch::kAskScenes: its Die, or Appear) of a fight whose
     // death (or intro) another game started and our game has not played yet, while we are in its area: the glue lets
     // them through the boss ask gate (CoopBossAsk::Book::Allow), so our copy's own ask ends it here at once.
@@ -197,6 +215,9 @@ static_assert(kBossCount <= 16);
 
 // The glue publishes the last Tick's refuse_deaths here; the game's event request (any game thread) reads it.
 std::atomic<std::uint16_t>& RefusedDeaths();
+// build-boss-rally-pd: the last Tick's held asks (bit b: boss row b's intro, bit b + 16: its death); RefuseAsk
+// refuses them too, so our game's own ask waits for the area's shared start.
+std::atomic<std::uint32_t>& HeldAsks();
 // Whether our game's ask of `name` is refused now: the death (flow or setting) of a boss in RefusedDeaths.
 bool RefuseAsk(std::string_view name);
 // fix-ganon-p2-starter-0144 P1: the boss body whose performer must ask `setting` in our game, as the boss's own
@@ -246,6 +267,18 @@ public:
     static constexpr std::uint64_t kMergeNamedUs = 3'000'000;
     // The merge row (kBosses: "Twinrova (the sisters merge)", SageOfSpirit_BossChange).
     static constexpr std::uint8_t kMergeRow = 10;  // during the intro a joiner this near its spot is not moved
+    // build-boss-rally-pd: the shared start (start_in_ms = our round trip + kLeadMs, at most kLeadMaxMs); a boss's own
+    // held ask is asked by name only kReaskUs after its time (its own logic asks again first); a member with no boss
+    // made asks the intro setting kSettleAskUs after its move in.
+    static constexpr std::uint32_t kLeadMs = 150;
+    static constexpr std::uint32_t kLeadMaxMs = 600;
+    static constexpr std::uint64_t kReaskUs = 500'000;
+    static constexpr std::uint64_t kSettleAskUs = 300'000;
+    static constexpr std::uint8_t kHeldRows = 10;  // the ten bosses (never a mid-fight stage change)
+    // The design: C3, the starter's end skips ours only when both started within kApartUs; C4, a cutscene our game
+    // played within kReplayUs (an owner change, a reload) is skipped at once, never played again or started for all.
+    static constexpr std::uint64_t kApartUs = 2'000'000;
+    static constexpr std::uint64_t kReplayUs = 60'000'000;
 
     // Network thread: BOSS_SCENE, BOSS_HEART, PLAYER_LEFT. Taken on the next Tick.
     void Receive(const coop::protocol::Message& message);
@@ -261,6 +294,8 @@ public:
         door_starter_ = std::move(starter);
     }
     bool DoorEntry() const { return door_entry_; }
+    // build-boss-rally-pd: whether our game's own asks are held for a shared start (off after a held ask failed).
+    bool HoldsOn() const { return holds_on_; }
 
     enum class Phase : std::uint8_t { none, intro, fight, outro, done };
     Phase phase(std::uint8_t boss) const { return boss < fights_.size() ? fights_[boss].phase : Phase::none; }
@@ -321,6 +356,22 @@ private:
         CoopBossDoor::Entry door;  // design-boss-door-entry-0142: our door entry in this fight (one at most)
         bool door_said = false;    // its fallback chat line was said (once per fight)
         bool past_door_said = false;  // fix-boss-sync-entry-0151: "past its door: no door entry" logged (once a fight)
+        // build-boss-rally-pd: the shared start of this phase (intro or outro). start_at: when every game asks it (0:
+        // not scheduled, today's rules); join_at: our Join waits for it (0: none waiting); held: our own refused ask,
+        // asked at start_at (empty: none); held_kind; reask_at: the boss's own held ask asked by name then (0: not);
+        // held_done: our game took it after the hold (or it failed); joined: we were in the area at the start (or are
+        // the starter); late_said: the late arrival's line; setting_at: our intro setting is asked then (0: not).
+        std::uint64_t start_at = 0;
+        std::uint64_t join_at = 0;
+        Kind join_kind = Kind::intro;
+        std::string held;
+        Kind held_kind = Kind::intro;
+        std::uint64_t reask_at = 0;
+        bool held_done = false;
+        bool joined = false;
+        bool late_said = false;
+        std::uint64_t setting_at = 0;
+        std::uint64_t asked_owner_at = 0;  // C2: our copy's held ask asked the boss's owner to start it then (0: not)
         // build-boss-morpha-room-0144 (A1): our Link was in the room (InRoom) in this scene and has not left it
         // through its door since (CoopBoss::StillInside): a corner outside the circle is no reason to move him.
         bool was_in = false;
@@ -344,6 +395,7 @@ private:
         // the fight's own start in our game, never skipped (boss-fix, player report #30).
         bool own_setting = false;
         bool kept_said = false;  // logged once that it is not skipped
+        std::uint64_t started_at = 0;  // the design, C3: when our game took it
         std::uint64_t skip_since = 0, skip_at = 0;
     };
     void Take(const coop::protocol::Message& m, const Local& local, std::uint64_t now_us, Actions& out);
@@ -354,8 +406,15 @@ private:
     void LetAsk(std::uint8_t b, const Local& local, Actions& out) const;
     bool Here(std::uint8_t b, const Local& local) const;
     std::int32_t Base(const Local& local) const;
-    void Say(Actions& out, std::uint8_t b, coop::protocol::BossSceneKind kind, const Local& local) const;
+    void Say(Actions& out, std::uint8_t b, coop::protocol::BossSceneKind kind, const Local& local,
+             std::uint16_t start_in_ms = 0) const;
     void Skip(const char* why, std::uint64_t now_us, Actions& out);
+    // build-boss-rally-pd: our held ask refused at the request: we start this phase for the area at a shared time.
+    void StartHeld(std::uint8_t b, Kind kind, const Request& r, const Local& local, std::uint64_t now_us, Actions& out);
+    // ... and each tick: the held ask at its time, a Join waiting for its time, the intro setting after our move.
+    void ScheduleStep(std::uint8_t b, const Local& local, std::uint64_t now_us, Actions& out);
+    std::uint32_t Holds(const Local& local) const;
+    std::uint16_t LeadMs(const Local& local) const;
     // fix-twinrova-join-stage2-0144: a stage change the others went past while our game was not there (it joined,
     // came back or walked in late) and that our game, still in the stage before, never ran: its own event asked here.
     void CatchUpStage(std::uint8_t s, const Local& local, std::uint64_t now_us, Actions& out);
@@ -386,6 +445,9 @@ private:
     std::uint64_t last_now_ = 0;
     bool door_entry_ = true;
     std::string door_starter_ = "link";
+    bool holds_on_ = true;  // build-boss-rally-pd: off for the session once a held ask was not taken
+    std::uint32_t last_hold_ = 0;
+    std::array<std::array<std::uint64_t, 2>, kBossCount> played_at_{};  // C4: when our game's intro / death ended  // ... and the asks the last Tick held (a refused ask of one of them is ours to start)
 
     mutable std::mutex inbox_mutex_;
     std::vector<coop::protocol::Message> inbox_;

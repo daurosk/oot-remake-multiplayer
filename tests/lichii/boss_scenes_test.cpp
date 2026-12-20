@@ -1828,3 +1828,343 @@ TEST_CASE("fix-twinrova-merge-0144: a copy's game waits for the owner's merge st
         }
     }
 }
+
+// build-boss-rally-pd (design-boss-rally-0151 part 4): boss cutscenes start together in every game of the area.
+namespace {
+constexpr std::uint8_t kVolv = 4;
+const std::string kFire = "FireTemple";
+Local FireAt(const Vec& p, std::uint8_t self, bool event = false) {
+    Local l = At(p, self, event, kFire);
+    l.others = true;
+    l.rtt_ms = 100;  // a shared start 250 ms after it is sent
+    return l;
+}
+Vec VolvRoom() {
+    const auto* room = CoopBoss::RoomByIndex(kVolv);
+    return Vec{room->centre_x, room->y_low + 1.0f, room->centre_z};
+}
+bool Same(const Vec& a, const Vec& b) { return a.x == b.x && a.y == b.y && a.z == b.z; }
+constexpr std::uint32_t kIntroBit = 1u << kVolv;
+constexpr std::uint32_t kDeathBit = 1u << (kVolv + 16);
+} // namespace
+
+TEST_CASE("build-boss-rally-pd: all members ask at T, the starter's own ask held until T") {
+    Director a;
+    Local la = FireAt(VolvRoom(), 1);
+    la.boss_made = true;
+    // In a session with others, a fresh intro of the room we stand in is held at the request.
+    Actions out = a.Tick(la, {}, 1'000'000);
+    CHECK((out.hold & kIntroBit) != 0);
+    CHECK((out.hold & 1u) == 0);  // never Gohma's (her intro is never asked by name)
+    CHECK(CoopBossScenes::HeldAsks().load() == 0);  // (the glue publishes it)
+    CoopBossScenes::HeldAsks().store(out.hold);
+    CHECK(CoopBossScenes::RefuseAsk("SageOfFire_BossAppear"));
+    CHECK(CoopBossScenes::RefuseAsk("Dm_FireTemple_BossIn"));
+    CHECK_FALSE(CoopBossScenes::RefuseAsk("Dm_FireTemple_BossOut"));  // (no death held: the boss is not ours here)
+    CoopBossScenes::HeldAsks().store(0);
+    // Our game's ask, refused by the hold: we start it for the area, 100 + 150 ms from now; ours not asked yet.
+    out = a.Tick(la, {Request{"SageOfFire_BossAppear", false}}, 1'050'000);
+    REQUIRE(out.send.size() == 1);
+    CHECK(out.send[0].kind == proto::BossSceneKind::intro_start);
+    CHECK(out.send[0].start_in_ms == 250);
+    CHECK_FALSE(out.play);
+    CHECK(a.phase(kVolv) == Phase::intro);
+    CHECK(a.starter(kVolv) == 1);
+    CHECK((out.hold & kIntroBit) != 0);  // still held: its own asks again are refused until T
+    out = a.Tick(la, {Request{"SageOfFire_BossAppear", false}}, 1'200'000);
+    CHECK(out.send.empty());
+    CHECK(out.log.empty());
+    CHECK_FALSE(out.play);
+    // At T: let through and asked by name, the same moment the others ask theirs.
+    out = a.Tick(la, {}, 1'300'000);
+    CHECK((out.hold & kIntroBit) == 0);
+    CHECK(out.play == std::optional<std::string>("SageOfFire_BossAppear"));
+    out = a.Tick(FireAt(VolvRoom(), 1, true), {Request{"SageOfFire_BossAppear", true}}, 1'350'000);
+    CHECK(out.send.empty());  // (no second start)
+
+    proto::BossScene start = Scene(1, kVolv, proto::BossSceneKind::intro_start, VolvRoom(), kFire);
+    start.start_in_ms = 250;
+    // B, in the room with its boss made: asks at T less its own round trip, not on hearing.
+    Director b;
+    Local lb = FireAt(VolvRoom(), 2);
+    lb.boss_made = true;
+    b.Receive(start);
+    out = b.Tick(lb, {}, 5'000'000);
+    CHECK_FALSE(out.play);
+    CHECK(b.phase(kVolv) == Phase::intro);
+    CHECK((out.hold & kIntroBit) == 0);  // another's start is known: ours is not held, theirs leads
+    out = b.Tick(lb, {}, 5'100'000);
+    CHECK_FALSE(out.play);
+    out = b.Tick(lb, {}, 5'150'000);
+    CHECK(out.play == std::optional<std::string>("Dm_FireTemple_BossIn"));
+
+    // Solo (no others): nothing held, our game's start is today's (at once, start_in_ms 0).
+    Director s;
+    Local solo = At(VolvRoom(), 1, true, kFire);
+    out = s.Tick(solo, {}, 1'000'000);
+    CHECK(out.hold == 0);
+    out = s.Tick(solo, Took("SageOfFire_BossAppear"), 1'100'000);
+    REQUIRE(out.send.size() == 1);
+    CHECK(out.send[0].start_in_ms == 0);
+}
+
+TEST_CASE("build-boss-rally-pd: a member with no boss made during an intro is put in the room and asks the intro setting at T, no door entry") {
+    // Guest 21775 (rc-0151-2): "not played here: our game has not made the boss; door entry instead" and no movie.
+    const auto* room = CoopBoss::RoomByIndex(kVolv);
+    const auto* door = CoopBossDoor::RowFor(kVolv);
+    REQUIRE(door != nullptr);
+    const Vec before = CoopBossDoor::StandFor(*door, 2);
+    REQUIRE(CoopBossScenes::InArea(CoopBossScenes::Bosses()[kVolv], kFire, VolvRoom(), kFire, before));
+    proto::BossScene start = Scene(1, kVolv, proto::BossSceneKind::intro_start, VolvRoom(), kFire);
+    start.start_in_ms = 250;
+    Director c;
+    Local lc = FireAt(before, 2);
+    lc.boss_made = false;
+    lc.boss_door = true;
+    c.Receive(start);
+    Actions out = c.Tick(lc, {}, 1'000'000);
+    CHECK_FALSE(out.play);
+    CHECK_FALSE(out.move_to);
+    CHECK(out.door_log.empty());
+    out = c.Tick(lc, {}, 1'160'000);  // T (less our round trip)
+    REQUIRE(out.move_to);
+    CHECK(CoopBossScenes::InRoom(CoopBossScenes::Bosses()[kVolv], kFire, std::nullopt, kFire, *out.move_to));
+    CHECK(Same(*out.move_to, CoopBoss::ArrivalFor(*room, 2)));
+    CHECK_FALSE(out.play);
+    CHECK(out.door_log.empty());
+    CHECK_FALSE(out.door_ask);
+    Local inside = FireAt(*out.move_to, 2);
+    inside.boss_made = false;
+    out = c.Tick(inside, {}, 1'300'000);
+    CHECK_FALSE(out.play);  // (it settles first)
+    out = c.Tick(inside, {}, 1'500'000);
+    CHECK(out.play == std::optional<std::string>("SageOfFire_BossAppear"));
+    CHECK(out.door_log.empty());
+    // Taken: the boss's own start of the fight here, played whole (never skipped by the starter's end).
+    out = c.Tick(FireAt(inside.position.value_or(VolvRoom()), 2, true), {Request{"SageOfFire_BossAppear", true}},
+                 1'600'000);
+    c.Receive(Scene(1, kVolv, proto::BossSceneKind::intro_end, VolvRoom(), kFire));
+    out = c.Tick(FireAt(VolvRoom(), 2, true), {}, 2'000'000);
+    CHECK(c.phase(kVolv) == Phase::fight);
+    CHECK_FALSE(out.skip);
+    for (std::uint64_t t = 2'100'000; t < 12'000'000; t += 500'000) {
+        CHECK_FALSE(c.Tick(FireAt(VolvRoom(), 2, true), {}, t).door_ask);
+    }
+}
+
+TEST_CASE("build-boss-rally-pd: a non-starter's intro end never ends the starter's") {
+    // Host 22354-22355 (rc-0151-2): player 2's own short event ended and the host's intro was to be cut.
+    Director a;
+    Actions out = a.Tick(At(kInRoom, 1, true), Took("Dm_Deku_BossIn"), 1'000'000);
+    REQUIRE(out.send.size() == 1);
+    a.Tick(At(kInRoom, 1, true), {}, 1'200'000);
+    a.Receive(Scene(2, kGohma, proto::BossSceneKind::intro_end, kInRoom));
+    out = a.Tick(At(kInRoom, 1, true), {}, 6'000'000);
+    CHECK(a.phase(kGohma) == Phase::intro);
+    CHECK_FALSE(out.skip);
+    CHECK(out.send.empty());
+    // Our own end still ends it for all.
+    out = a.Tick(At(kInRoom, 1, false), {}, 7'000'000);
+    CHECK(a.phase(kGohma) == Phase::fight);
+    REQUIRE(out.send.size() == 1);
+    CHECK(out.send[0].kind == proto::BossSceneKind::intro_end);
+    // A game whose fight is on answers our start at once: that end is still taken (the fight is on there).
+    Director d;
+    d.Tick(At(kInRoom, 1, true), Took("Dm_Deku_BossIn"), 1'000'000);
+    d.Receive(Scene(2, kGohma, proto::BossSceneKind::intro_end, kInRoom));
+    d.Tick(At(kInRoom, 1, true), {}, 1'400'000);
+    CHECK(d.phase(kGohma) == Phase::fight);
+}
+
+TEST_CASE("build-boss-rally-pd: a late arrival during the intro is held at the door until intro_end, then comes in") {
+    const auto* room = CoopBoss::RoomByIndex(kVolv);
+    const auto* door = CoopBossDoor::RowFor(kVolv);
+    REQUIRE(door != nullptr);
+    proto::BossScene start = Scene(1, kVolv, proto::BossSceneKind::intro_start, VolvRoom(), kFire);
+    start.start_in_ms = 250;
+    Director d;
+    Local away = FireAt(VolvRoom(), 3);
+    away.scene = "DeathMountainCrater";  // elsewhere at T
+    d.Receive(start);
+    Actions out = d.Tick(away, {}, 1'000'000);
+    out = d.Tick(away, {}, 1'300'000);
+    CHECK_FALSE(out.play);
+    // It comes into the room before the door during the intro: one line, stood at the door, no intro, no move in.
+    Local near = FireAt(CoopBossDoor::StandFor(*door, 3), 3);
+    near.boss_made = true;
+    near.position->x += 0.5f;
+    out = d.Tick(near, {}, 5'000'000);
+    CHECK_FALSE(out.play);
+    REQUIRE(out.chat.size() == 1);
+    CHECK(out.chat[0].player == 0);
+    REQUIRE(out.move_to);
+    CHECK(Same(*out.move_to, CoopBossDoor::StandFor(*door, 3)));
+    for (std::uint64_t t = 5'500'000; t < 12'000'000; t += 500'000) {
+        const Actions o = d.Tick(near, {}, t);
+        CHECK_FALSE(o.move_to);
+        CHECK_FALSE(o.play);
+        CHECK(o.chat.empty());
+    }
+    // The starter's end: the fight's rules take it in (its game has the boss: moved to its spot).
+    d.Receive(Scene(1, kVolv, proto::BossSceneKind::intro_end, VolvRoom(), kFire));
+    out = d.Tick(near, {}, 12'500'000);
+    CHECK(d.phase(kVolv) == Phase::fight);
+    REQUIRE(out.move_to);
+    CHECK(Same(*out.move_to, CoopBoss::ArrivalFor(*room, 3)));
+}
+
+TEST_CASE("build-boss-rally-pd: the death starts at T for every member") {
+    Director a;
+    Local owner = FireAt(VolvRoom(), 1);
+    owner.boss_made = true;
+    owner.boss_ours = true;
+    owner.boss_alive = true;
+    Actions out = a.Tick(owner, {}, 1'000'000);
+    CHECK((out.hold & kDeathBit) != 0);
+    // The owner's boss asks its death: held, the area's death starts at T.
+    out = a.Tick(owner, {Request{"Dm_FireTemple_BossOut", false}}, 1'100'000);
+    REQUIRE(out.send.size() == 1);
+    CHECK(out.send[0].kind == proto::BossSceneKind::outro_start);
+    CHECK(out.send[0].start_in_ms == 250);
+    CHECK_FALSE(out.play);
+    CHECK(a.phase(kVolv) == Phase::outro);
+    out = a.Tick(owner, {Request{"Dm_FireTemple_BossOut", false}}, 1'300'000);
+    CHECK_FALSE(out.play);
+    CHECK((out.hold & kDeathBit) != 0);
+    out = a.Tick(owner, {}, 1'350'000);
+    CHECK((out.hold & kDeathBit) == 0);
+    CHECK(out.play == std::optional<std::string>("Dm_FireTemple_BossOut"));
+
+    // A copy's game in the area: its Join waits for T.
+    proto::BossScene death = Scene(1, kVolv, proto::BossSceneKind::outro_start, VolvRoom(), kFire);
+    death.start_in_ms = 250;
+    Director b;
+    Local copy = FireAt(VolvRoom(), 2);
+    copy.boss_made = true;
+    copy.boss_ours = false;
+    copy.boss_alive = false;
+    b.Receive(death);
+    out = b.Tick(copy, {}, 3'000'000);
+    CHECK(b.phase(kVolv) == Phase::outro);
+    CHECK_FALSE(out.play);
+    out = b.Tick(copy, {}, 3'160'000);
+    CHECK(out.play.has_value());
+}
+
+TEST_CASE("build-boss-rally-pd: a held ask not taken after its time turns the holds off (design N5 fallback)") {
+    Director a;
+    Local la = FireAt(VolvRoom(), 1);
+    la.boss_made = true;
+    a.Tick(la, {}, 1'000'000);
+    Actions out = a.Tick(la, {Request{"Dm_FireTemple_BossIn", false}}, 1'050'000);
+    REQUIRE(out.send.size() == 1);
+    out = a.Tick(la, {}, 1'300'000);
+    CHECK(out.play == std::optional<std::string>("Dm_FireTemple_BossIn"));
+    out = a.Tick(la, {Request{"Dm_FireTemple_BossIn", false}}, 1'400'000);
+    out = a.Tick(la, {}, 5'000'000);
+    CHECK_FALSE(a.HoldsOn());
+    CHECK(out.hold == 0);
+    CHECK(a.phase(kVolv) == Phase::fight);  // nobody waits for an intro that never ran here
+    REQUIRE(out.send.size() == 1);
+    CHECK(out.send[0].kind == proto::BossSceneKind::intro_end);
+}
+
+TEST_CASE("the design C2: a copy that asks its boss's start first asks the owner, who starts it for all at T") {
+    Director b, a, c;
+    Local copy = FireAt(VolvRoom(), 2);
+    copy.boss_made = true;
+    copy.boss_ours = false;
+    Actions out = b.Tick(copy, {}, 1'000'000);
+    REQUIRE((out.hold & kIntroBit) != 0);
+    out = b.Tick(copy, {Request{"SageOfFire_BossAppear", false}}, 1'050'000);
+    REQUIRE(out.send.size() == 1);
+    CHECK(out.send[0].kind == proto::BossSceneKind::intro_start);
+    CHECK(out.send[0].start_in_ms == proto::kBossSceneAskOwner);
+    CHECK(b.phase(kVolv) == Phase::none);
+    CHECK_FALSE(out.play);
+    out = b.Tick(copy, {Request{"SageOfFire_BossAppear", false}}, 1'100'000);
+    CHECK(out.send.empty());  // asked once
+    proto::BossScene ask = Scene(2, kVolv, proto::BossSceneKind::intro_start, VolvRoom(), kFire);
+    ask.start_in_ms = proto::kBossSceneAskOwner;
+    // Another copy's game: waits for the owner's start.
+    Local other = FireAt(VolvRoom(), 3);
+    other.boss_made = true;
+    other.boss_ours = false;
+    c.Receive(ask);
+    out = c.Tick(other, {}, 1'200'000);
+    CHECK_FALSE(out.play);
+    CHECK(c.phase(kVolv) == Phase::none);
+    // The owner's game asks its own start; held at the request, it starts it for the area at a shared time.
+    Local owner = FireAt(VolvRoom(), 1);
+    owner.boss_made = true;
+    owner.boss_ours = true;
+    a.Tick(owner, {}, 1'150'000);
+    a.Receive(ask);
+    out = a.Tick(owner, {}, 1'200'000);
+    REQUIRE(out.play);
+    const std::string asked = *out.play;
+    out = a.Tick(owner, {Request{asked, false}}, 1'250'000);
+    REQUIRE(out.send.size() == 1);
+    CHECK(out.send[0].kind == proto::BossSceneKind::intro_start);
+    CHECK(out.send[0].start_in_ms == 250);
+    CHECK(a.starter(kVolv) == 1);
+    // The copy follows the owner's start at T.
+    proto::BossScene start = out.send[0];
+    start.player_number = 1;
+    b.Receive(start);
+    out = b.Tick(copy, {}, 1'300'000);
+    CHECK(b.phase(kVolv) == Phase::intro);
+    CHECK(b.starter(kVolv) == 1);
+    CHECK_FALSE(out.play);
+    out = b.Tick(copy, {}, 1'460'000);
+    CHECK(out.play == std::optional<std::string>("Dm_FireTemple_BossIn"));
+}
+
+TEST_CASE("the design C3: the starter's end skips ours only if both started within 2 s") {
+    const proto::BossScene start = Scene(1, kGohma, proto::BossSceneKind::intro_start, kInRoom);
+    const proto::BossScene end = Scene(1, kGohma, proto::BossSceneKind::intro_end, kInRoom);
+    Director b;
+    b.Receive(start);
+    b.Tick(At(kInRoom, 2), {}, 1'000'000);
+    b.Tick(At(kInRoom, 2, true), Took("Dm_Deku_BossIn"), 1'200'000);
+    b.Receive(end);
+    Actions out = b.Tick(At(kInRoom, 2, true), {}, 20'000'000);
+    CHECK(out.skip);
+    Director c;
+    c.Receive(start);
+    c.Tick(At(kFar, 3), {}, 1'000'000);  // elsewhere: not played
+    c.Tick(At(kInRoom, 3, true), Took("Dm_Deku_BossIn"), 6'000'000);  // its own, 5 s later
+    c.Receive(end);
+    out = c.Tick(At(kInRoom, 3, true), {}, 20'000'000);
+    CHECK_FALSE(out.skip);
+    CHECK(c.phase(kGohma) == Phase::fight);
+    CHECK(std::any_of(out.log.begin(), out.log.end(),
+                      [](const std::string& l) { return l.find("too far apart") != std::string::npos; }));
+}
+
+TEST_CASE("the design C4: a cutscene our game played within 60 s is skipped at once, never started again") {
+    Director a;
+    a.Tick(At(kInRoom, 1, true), Took("Dm_Deku_BossIn"), 1'000'000);
+    a.Tick(At(kInRoom, 1, true), {}, 1'200'000);
+    Actions out = a.Tick(At(kInRoom, 1, false), {}, 30'000'000);  // ours ended
+    REQUIRE(out.send.size() == 1);
+    a.Receive(proto::BossHeart{2, kGohma, true, 16});  // (beaten: its fight is over here)
+    a.Tick(At(kInRoom, 1, false), {}, 31'000'000);
+    CHECK(a.phase(kGohma) == Phase::done);
+    // A reload in the room plays it again 20 s later: skipped, nobody told, no new fight.
+    out = a.Tick(At(kInRoom, 1, true), Took("Dm_Deku_BossIn"), 50'000'000);
+    CHECK(out.send.empty());
+    CHECK(a.phase(kGohma) == Phase::done);
+    out = a.Tick(At(kInRoom, 1, true), {}, 50'500'000);
+    CHECK(out.skip);
+    // Past 60 s it is a new fight as before.
+    Director d;
+    d.Tick(At(kInRoom, 1, true), Took("Dm_Deku_BossIn"), 1'000'000);
+    d.Tick(At(kInRoom, 1, true), {}, 1'200'000);
+    d.Tick(At(kInRoom, 1, false), {}, 30'000'000);
+    d.Receive(proto::BossHeart{2, kGohma, true, 16});
+    d.Tick(At(kInRoom, 1, false), {}, 31'000'000);
+    out = d.Tick(At(kInRoom, 1, true), Took("Dm_Deku_BossIn"), 95'000'000);
+    REQUIRE(out.send.size() == 1);
+    CHECK(out.send[0].kind == proto::BossSceneKind::intro_start);
+}

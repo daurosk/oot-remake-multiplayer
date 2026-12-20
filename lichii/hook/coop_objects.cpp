@@ -206,6 +206,7 @@
 #include "coop_core_switches.h"
 #include "coop_copy_awake.h"  // design-enemy-copy-awake-0145 phase 1: the hold rule (log only)
 #include "coop_copy_look.h"   // rca-copy-hidden-torchslug-0144: the look line of a held copy
+#include "coop_cct_gate.h"
 #include "coop_copy_gate.h"
 #include "coop_frame_top.h"
 #include <set>
@@ -1056,6 +1057,7 @@ public:
             // made before this release gates it again (the next one handed in was made before it too: Plays runs
             // before Release in the walk).
             CoopCopyGate::TheTable().Lift(a);
+            CoopCctGate::TheTable().Lift(a);  // design-boss-rally-0151 P-B: its own CCT asks run as ours at once
             handover_.Released(a, want_seq_ + 1, SteadyMs());
             // Issue 157 (peahat autotest 2026-11-12): the Peahat's own AI
             // started 'TakeOffAnticipation' for our Link, the copy was put

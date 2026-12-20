@@ -1,0 +1,75 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: coop-fetch <coop-fetch@localhost>
+Date: Sun, 20 Dec 2026 20:00:00 +0000
+Subject: [PATCH] Co-op boss copy CCT wrap: the game's change of a CCT move
+ state to the module
+
+One more wrapped game function in patch 0005's table (nx2/coop_world_wraps.py
+WRAPS; its id in host/hos_coop_cct_move.h), for oot-remake-multiplayer's
+design-boss-rally-0151 phase B (a downed boss lies on the floor on every screen):
+- 63: main+0x28fff10, OneShotPhysicsCctChangeMoveState's execute (x0 the node,
+  void): the game's change of a CCT move state.
+A boss copy runs on its owner's CCT move state (the module puts it in through
+this same function); its own AI's ask for another state (Phantom Ganon's
+knock-down asks 1, the fall, every frame) is refused at phase 0 (1: the module
+wrote the node's done state, the function does not run). The module's own puts
+pass. Nothing else changes: the wrap machinery, the checks (build id, first
+words) and the hello's bits are 0005's. patches-v4 0093 is the same on v4.
+---
+ host/hos_coop_cct_move.h | 28 ++++++++++++++++++++++++++++
+ nx2/coop_world_wraps.py  |  4 ++++
+ 2 files changed, 32 insertions(+)
+ create mode 100644 host/hos_coop_cct_move.h
+
+diff --git a/host/hos_coop_cct_move.h b/host/hos_coop_cct_move.h
+new file mode 100644
+index 00000000..1105d254
+--- /dev/null
++++ b/host/hos_coop_cct_move.h
+@@ -0,0 +1,28 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later
++   A boss copy's CCT move state on Hookshot (oot-remake-multiplayer, design-boss-rally-0151 phase B; patch 0102,
++   patches-v4 0093).
++
++   A boss copy (another player's boss in our game) runs on its owner's CCT move state: the module puts the owner's state
++   in through the game's own change (lichii/hook/coop_brain_state.cpp, fix-gohma-walls-0144). The copy's own AI may
++   still ask another one (Phantom Ganon's knock-down asks NextMoveState 1, the fall, every frame its end does not come),
++   so its body fell under the floor between our puts. The change is one more game function in the one wrap table, and
++   the module refuses there the ask of a gated boss copy for any state but its owner's (lichii/hook/coop_cct_gate.h).
++
++   Read on main e0f3ccfa:
++   - 63 OneShotPhysicsCctChangeMoveState's execute main+0x28fff10 (x0 the node; void). The actor is
++     [[[node + 8] + 8] + 0x1f0], the asked state the u32 at [[node + 0x20] & ~3]. Its own end (main+0x28fffb0..c4)
++     marks the node done: its state word +0x18 = 0x80000000 | (word & 0x3fffffff), as patch 0082's shoot node. Refused
++     (phase 0 answers 1): the module writes that same done state and the function is skipped: the copy's AI goes on as
++     after a change, its CCT keeps its owner's state. Our own puts run inside the module's own call and pass.
++   Plain C; Hookshot's host/hos_coop_cct_move.h is the same file (tests/hookshot/module_test.cpp checks it). */
++#ifndef HOS_COOP_CCT_MOVE_H
++#define HOS_COOP_CCT_MOVE_H
++
++#define HOS_COOP_WRAP_CCT_MOVE 63u              /* main+0x28fff10: OneShotPhysicsCctChangeMoveState's execute (x0 the node) */
++#define HOS_COOP_CCT_MOVE_HOLDER 0x08u          /* node + 8: -> + 8 -> + 0x1f0 the actor */
++#define HOS_COOP_CCT_MOVE_VALUE 0x20u           /* node + 0x20: the asked state's word (low 2 bits are tags) */
++#define HOS_COOP_CCT_MOVE_STATE 0x18u           /* the node's state word */
++#define HOS_COOP_CCT_MOVE_DONE 0x80000000u      /* its top bits when done (the function's own end) */
++#define HOS_COOP_CCT_MOVE_KEEP 0x3fffffffu      /* the bits the end keeps */
++
++#endif
+diff --git a/nx2/coop_world_wraps.py b/nx2/coop_world_wraps.py
+index 463b9862..89727df3 100644
+--- a/nx2/coop_world_wraps.py
++++ b/nx2/coop_world_wraps.py
+@@ -171,6 +171,10 @@ WRAPS = (
+     # the deciding game's in through these same functions (phase 0 answers 1: the message taken)
+     (60, 0x264ecb0, (0xd503237f, 0xd10243ff, 0xa9067bfd, 0xa90757f6)),  # pacibsp; sub sp, sp, #0x90; stp x29, x30, [sp, #0x60]; stp x22, x21, [sp, #0x70]
+     (61, 0x2650550, (0xd503237f, 0xd102c3ff, 0xa9077bfd, 0xf90043f7)),  # pacibsp; sub sp, sp, #0xb0; stp x29, x30, [sp, #0x70]; str x23, [sp, #0x80]
++    # HOS_COOP_WRAP_CCT_MOVE (patch 0102, design-boss-rally-0151 P-B): OneShotPhysicsCctChangeMoveState's execute, the
++    # game's change of a CCT move state (x0 the node; void). Phase 0 answers 1 (not run; the module wrote the node's
++    # done state) for a gated boss copy's own ask of a state other than its owner's; the module's own puts pass
++    (63, 0x28fff10, (0xf9400408, 0xf9400508, 0xf940f908, 0xf9413908)),  # ldr x8, [x0, #8]; ldr x8, [x8, #8]; ldr x8, [x8, #0x1f0]; ldr x8, [x8, #0x270]
+ )
+ 
+ 
+-- 
+2.56.0.windows.4
+

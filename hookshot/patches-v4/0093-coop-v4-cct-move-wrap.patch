@@ -1,0 +1,127 @@
+coop: v4 boss copy CCT wrap (v3 0102): the game's change of a CCT move state to the module (coop.wrap.cctMove 63)
+
+Base: Longshot v4.2.0 (2843429fd) + patches-v4 0001-0092. Apply with: git apply hookshot/patches-v4/0093-coop-v4-cct-move-wrap.patch
+
+build-boss-rally-pb (oot-remake-multiplayer design-boss-rally-0151 phase B: a downed boss lies on the floor on every
+screen): a boss copy (another player's boss in our game) runs on its owner's CCT move state, put in by the module
+through the game's own change. The copy's own AI still asked that change for another state (Phantom Ganon's knock-down
+asks 1, the fall, every frame its end does not come), so the copy's body fell under the floor between the module's puts.
+The change is one more wrap site (patches-v4 0014's shape, hos_coop_wrap_<id>, host/coop_bridge.c) answered by the
+module's hos_coop_wrap (hookshot/src/coop_hookshot.cpp, shared with v3; the id and host/hos_coop_cct_move.h are the
+module's):
+- 63 coop.wrap.cctMove, main+0x28fff10 (f_8291ff10): OneShotPhysicsCctChangeMoveState's execute (x0 the node, void).
+At phase 0 the module answers 1 for a gated boss copy's own ask of a state other than its owner's, after writing the
+node's done state (+0x18 = 0x80000000 | low 30 bits, what the function's own end writes); else 0. Its own puts run
+inside its own call and pass. Solo, our own bosses, Link and every other actor: as shipped (one load in the module).
+Bit 63 in hos_coop_wrap_mask: a game without it has no bit 63 and the module keeps the old path (its put each frame).
+The signature is three words at 0x48 (no relative words), unique in build e0f3ccfa's main. Rebuilds the game.
+
+diff --git a/builder/crates/sites/tests/site_owners.txt b/builder/crates/sites/tests/site_owners.txt
+index bfd629489..aa440efaf 100644
+--- a/builder/crates/sites/tests/site_owners.txt
++++ b/builder/crates/sites/tests/site_owners.txt
+@@ -476,6 +476,7 @@ coop.feel.rumble	core
+ coop.feel.shake	core
+ coop.feel.notice	core
+ coop.copyCtx.shoot	core
++coop.wrap.cctMove	core
+ coop.itemRead	core
+ coop.wrap.paneText	core
+ coop.wrap.paneBody	core
+diff --git a/game/sites/sites.toml b/game/sites/sites.toml
+index ad342f6ba..61e4fc506 100644
+--- a/game/sites/sites.toml
++++ b/game/sites/sites.toml
+@@ -6284,6 +6284,21 @@ signature_offset = 0x1c
+ signature = "d12643ff f9401808 910023f7"   # (three words, unique in build e0f3ccfa)
+ builds.e0f3ccfa = { fn = "f_829608a0" }
+ 
++# Co-op boss copy CCT (oot-remake-multiplayer patches-v4 0093 = v3 0102, design-boss-rally-0151 P-B): the game's change
++# of a CCT move state runs inside hos_coop_wrap_63 (host/coop_bridge.c). At phase 0 the module answers 1 (not run; it
++# wrote the node's own done state) for a gated boss copy's own ask of a state other than its owner's; else 0 (as shipped).
++
++[[site]]
++name = "coop.wrap.cctMove"
++doc = "patches-v4 0093 = v3 0102, wrap 63 (main+0x28fff10): HOS_COOP_WRAP_CCT_MOVE: OneShotPhysicsCctChangeMoveState's execute (x0 the node; void; actor [[[node+8]+8]+0x1f0], NextMoveState u32 [[node+0x20]&~3]). A gated boss copy's own ask for a state other than its owner's: phase 0 writes the node's done state (+0x18 = 0x80000000 | low 30 bits, as its own end) and answers 1, else 0"
++at = "wrap"
++wrapper = "hos_coop_wrap_63"
++shape = "event"
++thread = "worker"
++signature_offset = 0x48
++signature = "f9401009 f9402515 927ef529"   # (ldr x9, [x0, #0x20]; ldr x21, [x8, #0x48]; and x9, x9, #~3: three words, unique in build e0f3ccfa)
++builds.e0f3ccfa = { fn = "f_8291ff10" }
++
+ # Co-op world sync, part 2 (oot-remake-multiplayer patches-v4 0015 = v3 0003 0007 0029 0074 0060 0062 0063 0079: the
+ # lift's C hooks). Each v3 `Lifter.after` text is an `after` site here, a v3 goto out of one is a `jump` site, a v3
+ # `Lifter.unless` is a `replace` (its instruction made in C when the guard does not hold). The handlers are in
+diff --git a/host/coop_bridge.c b/host/coop_bridge.c
+index 175a1660e..bab8bdc0e 100644
+--- a/host/coop_bridge.c
++++ b/host/coop_bridge.c
+@@ -1199,6 +1199,8 @@ COOP_WRAPPER(53) COOP_WRAPPER(54) COOP_WRAPPER(55)
+ COOP_WRAPPER(59)
+ /* coop.copyCtx.shoot (patches-v4 0082): the Player's shoot node, refused in a copy's update. */
+ COOP_WRAPPER(62)
++/* coop.wrap.cctMove (patches-v4 0093 = v3 0102): the game's change of a CCT move state, a boss copy's own ask refused. */
++COOP_WRAPPER(63)
+ 
+ /* Co-op world sync, part 2 (patches-v4 0015 = v3 0003 0007 0029 0074 0060 0062 0063 0079: the lift's C hooks, the same
+    C on v4 sites). Each v3 `Lifter.after` text is an `after` site's handler; a v3 goto out of one is a `jump` site (1 =
+diff --git a/host/coop_world.c b/host/coop_world.c
+index 5ec9095ec..a81bcdce4 100644
+--- a/host/coop_world.c
++++ b/host/coop_world.c
+@@ -44,14 +44,17 @@
+    Bits 49-52 = patches-v4 0077 (v3 0089): coop.copyCtx.*, the actor update pair and the save setters (the copy context).
+    Bits 53-55 = patches-v4 0078 (v3 0092 + 0096): coop.feel.*, the rumble, camera shake and HUD notice requests.
+    Bit 59 = patches-v4 0079 (v3 0098): coop.itemRead, the save's selected item read.
+-   Bit 62 = patches-v4 0082: coop.copyCtx.shoot, the Player's shoot node (a copy's shot refused). */
++   Bit 62 = patches-v4 0082: coop.copyCtx.shoot, the Player's shoot node (a copy's shot refused).
++   Bit 63 = patches-v4 0093 (v3 0102): coop.wrap.cctMove, the game's change of a CCT move state (a boss copy's own ask
++   refused). */
+ #define COOP_BITS(lo, hi) ((((1ull << ((hi) - (lo) + 1)) - 1)) << (lo))
+ const uint64_t hos_coop_wrap_mask = (1ull << 16) | (1ull << 17) | (1ull << 18) | (1ull << 19) | (1ull << 32) | (1ull << 38) |
+                                     (1ull << 40) | COOP_BITS(1, 10) | COOP_BITS(24, 31) | COOP_BITS(33, 37) |
+                                     (1ull << 39) | COOP_BITS(41, 47) | (1ull << 11) | (1ull << 12) |
+                                     (1ull << 13) | (1ull << 48) | COOP_BITS(56, 58) |
+                                     COOP_BITS(60, 61) | COOP_BITS(49, 52) |
+-                                    COOP_BITS(53, 55) | (1ull << 59) | (1ull << 62);
++                                    COOP_BITS(53, 55) | (1ull << 59) | (1ull << 62) |
++                                    (1ull << 63);
+ 
+ static hos_coop_world_fn world;   /* (atomic) the module's exports, once it said it is on */
+ static hos_coop_wrap_fn wrap;
+diff --git a/host/hos_coop_cct_move.h b/host/hos_coop_cct_move.h
+new file mode 100644
+index 000000000..1105d2544
+--- /dev/null
++++ b/host/hos_coop_cct_move.h
+@@ -0,0 +1,28 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later
++   A boss copy's CCT move state on Hookshot (oot-remake-multiplayer, design-boss-rally-0151 phase B; patch 0102,
++   patches-v4 0093).
++
++   A boss copy (another player's boss in our game) runs on its owner's CCT move state: the module puts the owner's state
++   in through the game's own change (lichii/hook/coop_brain_state.cpp, fix-gohma-walls-0144). The copy's own AI may
++   still ask another one (Phantom Ganon's knock-down asks NextMoveState 1, the fall, every frame its end does not come),
++   so its body fell under the floor between our puts. The change is one more game function in the one wrap table, and
++   the module refuses there the ask of a gated boss copy for any state but its owner's (lichii/hook/coop_cct_gate.h).
++
++   Read on main e0f3ccfa:
++   - 63 OneShotPhysicsCctChangeMoveState's execute main+0x28fff10 (x0 the node; void). The actor is
++     [[[node + 8] + 8] + 0x1f0], the asked state the u32 at [[node + 0x20] & ~3]. Its own end (main+0x28fffb0..c4)
++     marks the node done: its state word +0x18 = 0x80000000 | (word & 0x3fffffff), as patch 0082's shoot node. Refused
++     (phase 0 answers 1): the module writes that same done state and the function is skipped: the copy's AI goes on as
++     after a change, its CCT keeps its owner's state. Our own puts run inside the module's own call and pass.
++   Plain C; Hookshot's host/hos_coop_cct_move.h is the same file (tests/hookshot/module_test.cpp checks it). */
++#ifndef HOS_COOP_CCT_MOVE_H
++#define HOS_COOP_CCT_MOVE_H
++
++#define HOS_COOP_WRAP_CCT_MOVE 63u              /* main+0x28fff10: OneShotPhysicsCctChangeMoveState's execute (x0 the node) */
++#define HOS_COOP_CCT_MOVE_HOLDER 0x08u          /* node + 8: -> + 8 -> + 0x1f0 the actor */
++#define HOS_COOP_CCT_MOVE_VALUE 0x20u           /* node + 0x20: the asked state's word (low 2 bits are tags) */
++#define HOS_COOP_CCT_MOVE_STATE 0x18u           /* the node's state word */
++#define HOS_COOP_CCT_MOVE_DONE 0x80000000u      /* its top bits when done (the function's own end) */
++#define HOS_COOP_CCT_MOVE_KEEP 0x3fffffffu      /* the bits the end keeps */
++
++#endif

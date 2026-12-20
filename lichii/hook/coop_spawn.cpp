@@ -3306,8 +3306,7 @@ public:
                 }
             }
             LOG_INFO(Core, "coop: shots: P{} sent our {} {:#x} back in its game: asking ours ({} of our enemies)",
-                     ask.player, ask.name, ask.address, makers.size());
-            CoopShotReflect::TheQueue().Ask(ask.address, ask.name, std::move(makers), main_);
+                     ask.player, ask.name, ask.address, makers.size());            CoopShotReflect::TheQueue().Ask(ask.address, ask.name, std::move(makers), main_);
         }
         for (const auto& note : CoopShotReflect::TheQueue().TakeNotes()) {
             LOG_INFO(Core, "coop: shots: {}", note);
@@ -3315,6 +3314,8 @@ public:
         for (const auto& d : sync_.EnemyShotsDecided()) {
             const char* verdict = CoopEnemyShots::IsSplitShot(d.name)
                                       ? "kept here (a split shot: each game's own, never sent)"
+                                  : CoopEnemyShots::IsShooterBall(d.name)
+                                      ? "kept here (a rally ball: every game's Shooter makes the owner's shot)"
                                       : CoopEnemyShots::NameOf(d.verdict);
             LOG_INFO(Core, "coop: shots: enemy shot {} at {:.2f} {:.2f} {:.2f}: {}", d.name,
                      d.position[0], d.position[1], d.position[2], verdict);

@@ -7656,18 +7656,13 @@ private:
             }
         }
         sync_.SetRallyMakers(RallyMakers(rally_balls));  // row 211: for this walk's Tick (AttackWithRally)
-        // Rows 177/211: a boss ball our Link sent back is answered by its maker's own AI here (RallyReturnedTo).
-        // NoteOwnRally lets only a copy run its own (an owner's own AI runs anyway; design-enemy-sync phase 6: the
-        // one listed exception to "own time = our event and the death", its place stays the owner's); each walk the
-        // ball flies back again keeps it so, and its knockdown is then its own stun (TakeOwnStuns), whose DAMAGE 0
-        // hands him to us.
-        for (const u64 boss : RallyReturnedTo(out, RallyMakers(rally_returned))) {
-            CoopBossNative::TheTable().NoteOwnRally(boss);
-        }
+        // Rows 177/211, design-boss-rally-0151 P-A: a rally ball is one shared ball (never a split shot), so the one
+        // our Link sent back is the owner's: in the owner's game its boss's own AI answers it; in a copy's game the
+        // swing goes to the owner as DAMAGE reflected (CoopSpawn). No copy runs an answer of its own (NoteOwnRally gone).
         for (std::size_t i = 0; i < rally_returned_at.size(); ++i) {
             if (std::find(rally_said_.begin(), rally_said_.end(), rally_returned_at[i]) == rally_said_.end()) {
-                LOG_INFO(Core, "coop: objects: {} {:#x} sent back by our Link: its maker answers it with its own AI "
-                               "here (rows 177/211)",
+                LOG_INFO(Core, "coop: objects: {} {:#x} sent back by our Link: its owner's boss answers it (one "
+                               "shared ball, rows 177/211)",
                          rally_returned[i], rally_returned_at[i]);
             }
         }

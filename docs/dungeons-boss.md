@@ -1600,9 +1600,9 @@ effect differs on a copy; no writer = stays per game. **Result: no row is proven
 - **Ganondorf's `Parry` on a copy:** action.root command `Parry` [0] (`action.parry.module`). Its rally state is
   module-local (`BlackboardType=0`: `ParrySuccessNum` [25], `CurrentRallyNum` [152], `NextParryType` [112]/[36],
   `IsReflectedOnce` [37]) or AS-side (type 3: `ParryASPlayRate` [49]/[57]). None of these is an actor key that kKeys
-  can carry. A copy's own volley already runs: `NoteOwnRally` (`coop_boss_native.h`:643-650,
-  `coop_objects_sync.h`:776-784, enemy-sync phase 6) lets the copy's own `Parry*` / `LightBallDamage_*` run when our
-  Link sends the ball back. The "Open" note in `docs/boss-multiplayer.md` (Ganondorf, row 211) is older than that path.
+  can carry. design-boss-rally-0151 P-A: the ball is one shared ball, so only the owner's Ganondorf answers a return
+  (its own `Parry*` / `LightBallDamage_*`) and every copy plays the owner's verbs; the copy's own answer
+  (`NoteOwnRally`) is gone.
   Not seen in a game. No row.
 - **Phantom Ganon's painting (P1):** `Obj_ForestTemple_PhantomGanonPainting_A_01.root`: its state is the native
   `SelectorPhantomGanonAppearPointActor` [12] (Appear / Disappear / BattleStartDisappear / Dummy), told by its own

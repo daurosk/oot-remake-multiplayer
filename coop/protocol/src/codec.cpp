@@ -1175,7 +1175,7 @@ Error check_object_state(const ObjectState& s) {
     for (const BossShooterCall& o : s.shooter->recent) {
       if (o.seq == 0 || o.seq <= before || o.seq > s.shooter->seq) return Error::bad_value;
       const auto k = static_cast<std::uint8_t>(o.kind);
-      if (k < 1 || k > 3) return Error::bad_value;
+      if (k < 1 || k > 4) return Error::bad_value;
       // Bytes past the kind's wire tail never go out: a list that holds any would not read back the same.
       for (std::size_t i = BossShooterTailOnWire(o.kind); i < o.tail.size(); ++i) {
         if (o.tail[i] != 0) return Error::bad_value;
@@ -1673,6 +1673,9 @@ Error encode_body(const Damage& m, Writer& w) {
   COOP_TRY(check_object_id(m.id));
   if (m.amount < 0 || !all_finite(m.position)) return Error::bad_value;
   if (m.hit_at && !all_finite(*m.hit_at)) return Error::bad_value;
+  // Protocol 28: the rally tail only with cause rally_return, and that cause always with it.
+  if (m.rally.has_value() != (m.cause == static_cast<std::uint8_t>(DamageCause::rally_return))) return Error::bad_value;
+  if (m.rally && (!std::isfinite(m.rally->link_distance) || m.rally->link_distance < 0.0f)) return Error::bad_value;
   w.u8(m.player_number);
   write_object_id(m.id, w);
   w.u16(m.epoch);
@@ -1684,6 +1687,12 @@ Error encode_body(const Damage& m, Writer& w) {
   }
   if (m.hit_record) {
     for (std::uint32_t word : *m.hit_record) w.u32(word);
+  }
+  if (m.rally) {
+    w.u32(m.rally->key);
+    w.u32(static_cast<std::uint32_t>(m.rally->index));
+    w.u32(m.rally->seq);
+    w.f32(m.rally->link_distance);
   }
   return Error::none;
 }
@@ -2643,7 +2652,7 @@ Error decode_component(ObjectComponent id, Reader& c, ObjectState& s, bool& know
         COOP_READ(c.u32(o.key));
         COOP_READ(c.u32(asked));
         COOP_READ(c.u32(index));
-        if (o.seq == 0 || o.seq <= before || o.seq > b.seq || kind < 1 || kind > 3) return Error::bad_value;
+        if (o.seq == 0 || o.seq <= before || o.seq > b.seq || kind < 1 || kind > 4) return Error::bad_value;
         before = o.seq;
         o.kind = static_cast<BossShooterKind>(kind);
         o.asked = static_cast<std::int32_t>(asked);
@@ -2928,12 +2937,30 @@ Error decode_body(Reader& r, Damage& m) {
   if (m.amount < 0) return Error::bad_value;
   COOP_READ(r.u8(m.cause));
   COOP_TRY(read_floats(r, m.position));
-  // The tail tells by its length what follows: 12 the hit place, 152 the hit record (protocol 14), 164 both.
+  // The tail tells by its length what follows: 12 the hit place, 152 the hit record (protocol 14), 164 both; protocol
+  // 28: 16 more at the end for a rally_return's ball (16, 28, 168, 180; none of them one of the others).
   constexpr std::size_t kRecordBytes = kHitRecordWords * 4;
-  const std::size_t tail = r.left();
+  constexpr std::size_t kRallyBytes = 16;
+  const bool rally = m.cause == static_cast<std::uint8_t>(DamageCause::rally_return);
+  std::size_t tail = r.left();
+  if (rally) {
+    if (tail < kRallyBytes) return Error::bad_value;
+    tail -= kRallyBytes;
+  }
+  if (tail != 0 && tail != 12 && tail != kRecordBytes && tail != 12 + kRecordBytes && rally) return Error::bad_value;
   if (tail == 12 || tail == 12 + kRecordBytes) COOP_TRY(read_floats(r, m.hit_at.emplace()));
   if (tail == kRecordBytes || tail == 12 + kRecordBytes) {
     for (std::uint32_t& word : m.hit_record.emplace()) COOP_READ(r.u32(word));
+  }
+  if (rally) {
+    RallyReturn& b = m.rally.emplace();
+    std::uint32_t index = 0;
+    COOP_READ(r.u32(b.key));
+    COOP_READ(r.u32(index));
+    b.index = static_cast<std::int32_t>(index);
+    COOP_READ(r.u32(b.seq));
+    COOP_READ(r.f32(b.link_distance));
+    if (!std::isfinite(b.link_distance) || b.link_distance < 0.0f) return Error::bad_value;
   }
   return Error::none;
 }

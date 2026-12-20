@@ -288,11 +288,14 @@ bool ValidVariantName(std::string_view name);
 // only those bytes. seq is the owner's count for this part, from 1; recent holds the newest kMaxBossShooterCalls,
 // oldest first, seqs rising, nonzero, at most `seq`. An empty list with any seq (also 0) is valid: it tells a copy
 // its owner shares shots.
+// Protocol 28 (design-boss-rally-0151 P-A): kind 4, reflect: the owner's game sent the shot of record (key, asked)
+// back to its maker (Shooter::RequestChangeStateReflected: its own Link's return, or another player's rally_return
+// DAMAGE it took); a copy asks the same of its own record, so the ball flies back on every screen. No tail.
 inline constexpr std::size_t kBossShooterTail = 0x48;
 inline constexpr std::size_t kBossShooterPrepareTail = 0x48;
 inline constexpr std::size_t kBossShooterShootTail = 0x20;
 inline constexpr std::size_t kMaxBossShooterCalls = 8;
-enum class BossShooterKind : std::uint8_t { prepare = 1, shoot = 2, sleep = 3 };
+enum class BossShooterKind : std::uint8_t { prepare = 1, shoot = 2, sleep = 3, reflect = 4 };
 struct BossShooterCall {
   std::uint32_t seq = 0;
   BossShooterKind kind = BossShooterKind::prepare;
@@ -669,6 +672,20 @@ enum class DamageCause : std::uint8_t {
   // an enemy's light ball, rock or nut) back on its copy, by the hit the game sends that shot back with; the
   // owner's game sends its real one back. Amount 0. Older modules take it as a hit of 0 on an unknown object.
   reflected = 14,
+  // Protocol 28 (design-boss-rally-0151 P-A): the sender's Link sent a boss's rally ball back on its copy (a ball its
+  // copy boss's Shooter made from the owner's shot). Amount 0; Damage::rally names the owner's shooter record. The
+  // server relays it to the owner and nothing else (no hit, no stun hand-over); the owner's game decides it.
+  rally_return = 15,
+};
+// DAMAGE rally_return's ball (protocol 28, after hit_record on the wire; 16 bytes): the shooter key, the OWNER's
+// record of it (the copy maps its own), the owner's shoot seq the sender knew (the ball's id: one return each), and
+// how far the sender's Link was from the ball on its screen (metres).
+struct RallyReturn {
+  std::uint32_t key = 0;
+  std::int32_t index = -1;
+  std::uint32_t seq = 0;
+  float link_distance = 0.0f;
+  bool operator==(const RallyReturn&) const = default;
 };
 
 // DAMAGE: life lost on a copy, for the owner to take off. Amount 0 or more.
@@ -687,6 +704,7 @@ struct Damage {
   // game takes the same hit (bomb, arrow, fire, hammer ...) instead of a stand-in sword hit. Optional, after
   // hit_at (or after position when there is no hit_at) on the wire.
   std::optional<HitRecord> hit_record{};
+  std::optional<RallyReturn> rally{};  // protocol 28: cause rally_return only
   bool operator==(const Damage&) const = default;
 };
 

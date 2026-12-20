@@ -75,7 +75,10 @@ namespace coop::protocol {
 // a body's bad condition): a 26 server re-encodes what it relays and keeps no 34 in an object's last state. And
 // DROP_SPAWN flag bit 2 sourced + the source's object id (design-drop-owner-roll-0142 P1: a 26 reader refuses the bit);
 // OBJECT_SPAWN component 37 slot (design-child-ids-0142 P1, skipped by older builds).
-inline constexpr std::uint16_t kProtocolVersion = 27;
+// 28 (0.15.1): design-boss-rally-0151 P-A, component 30 kind 4 (reflect) and DAMAGE cause 15 (rally_return) with its
+// 16-byte rally tail: a 27 game refuses the kind (bad_value: the whole sample lost) and would take the return as a
+// stun DAMAGE 0, so mixed versions are refused at HELLO.
+inline constexpr std::uint16_t kProtocolVersion = 28;
 // A public game (anyone joins without typing a password) lists itself on the relay's room list with this bit
 // on top of kProtocolVersion; the relay repeats the version as given. A listing without it is a private game
 // (or an older kit's): the joiner asks for the host's password and never tries the public one on it.
